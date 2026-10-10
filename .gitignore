@@ -1,0 +1,29 @@
+# Secrets and runtime state from deployments
+.env
+.env.*
+!.env.example
+/data/
+/vault/
+/local-vault/
+rehearsal-handoffs.json
+
+# Build output and dependencies
+node_modules/
+dist/
+
+# Local design review hub (server/scripts/dev-hub.mjs)
+/.dev/
+docs/plans/
+eval/out/
+/.claude/
+
+# Vault stress run output (setup.mjs writes session keys here)
+stress-secrets.json
+stress-out/
+
+# Local working notes
+/.local/
+
+# Local benchmark results
+/bench/tokens.json
+/bench/tokens.md
