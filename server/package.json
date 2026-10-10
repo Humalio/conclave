@@ -1,0 +1,39 @@
+{
+  "name": "agent-hub-server",
+  "version": "2.0.0",
+  "description": "Conclave server",
+  "main": "dist/main.js",
+  "license": "MIT",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
+    "migrations:manifest": "tsx scripts/core-migration-manifest.mts",
+    "start": "node dist/main.js",
+    "dev": "tsx src/main.ts",
+    "test": "vitest run && npm run test:helper",
+    "test:helper": "node scripts/test-helper.mjs ../deploy/client/connector-allowance-changes.test.mjs ../deploy/client/connector-reach.test.mjs ../deploy/client/connector-update-migration.test.mjs ../deploy/client/connector-restart.test.mjs ../deploy/client/connector-service-named.test.mjs ../deploy/client/agent-hub-headers.test.mjs ../deploy/client/setup.test.mjs ../deploy/client/codex.test.mjs ../deploy/client/codex-wake.test.mjs ../deploy/client/codex-wake-start.test.mjs ../deploy/client/conclave.test.mjs ../deploy/client/legacy-leftovers.test.mjs ../deploy/client/connector-hardware.test.mjs ../deploy/client/connector-wake.test.mjs ../deploy/client/connector-wake-wiring.test.mjs ../deploy/client/connector-stream.test.mjs ../deploy/client/connector-restore.test.mjs ../deploy/client/connector-codex-commit.test.mjs ../deploy/client/connector-reminder.test.mjs ../deploy/client/connector-profiles.test.mjs ../deploy/client/connector-context.test.mjs ../deploy/client/usage.test.mjs ../deploy/client/connector-service.test.mjs ../deploy/client/connector-hardened.test.mjs ../deploy/client/connector-onboarding.test.mjs ../deploy/client/connector-screen.test.mjs ../deploy/client/connector-isolation.test.mjs ../deploy/client/vault-sync-connector.test.mjs ../deploy/client/uninstall.test.mjs ../deploy/client/migrate.test.mjs ../deploy/client/transfers-config.test.mjs ../deploy/client/transfers-path.test.mjs ../deploy/client/transfers-agent-send.test.mjs ../deploy/client/transfers-gaps.test.mjs ../deploy/client/transfers-transfer.test.mjs ../deploy/client/transfers-ended.test.mjs ../deploy/client/connector-gap-rest.test.mjs ../deploy/client/connector-one-prompt.test.mjs ../deploy/client/connector-skills.test.mjs ../deploy/client/connector-registered.test.mjs ../deploy/client/connector-codex-zero-click.test.mjs ../deploy/client/connector-retry-allow.test.mjs ../deploy/client/connector-shim.test.mjs ../deploy/client/connector-agent-id.test.mjs ../deploy/client/connector-agent-model.test.mjs ../deploy/client/connector-client-snapshot.test.mjs ../deploy/client/connector-handover.test.mjs ../deploy/client/connector-hermes-reliable.test.mjs ../deploy/client/connector-hermes-session.test.mjs ../deploy/client/connector-installer-service.test.mjs ../deploy/client/connector-public-trust.test.mjs ../deploy/client/connector-reconnect.test.mjs ../deploy/client/connector-wake-allow.test.mjs ../deploy/client/connector-wake-cli.test.mjs ../deploy/client/connector-wake-default.test.mjs ../deploy/client/connector-0108.test.mjs ../deploy/client/connector-wake-signin.test.mjs ../deploy/client/connector-no-repair.test.mjs ../deploy/client/connector-short-login.test.mjs ../deploy/client/connector-container-runtime.test.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev:hub": "node scripts/dev-hub.mjs",
+    "dev:seed": "node ../eval/run.mjs --hub",
+    "story": "node ../eval/run.mjs"
+  },
+  "type": "module",
+  "dependencies": {
+    "@fastify/cookie": "^11.1.5",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "fastify": "^5.12.8",
+    "mermaid": "12.3.0",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "fast-check": "^4.10.3",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=26"
+  }
+}

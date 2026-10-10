@@ -1,0 +1,332 @@
+/**
+ * The connector's routes (docs/connector.md, "Hub route contract"): check-in, orders, Disconnect's receipt, the messages it
+ * reports shown, usage and the approved versions. The PC's app key authenticates them; during the transition the PC's
+ * bridge key is accepted for check-in only. The disconnect routes take only that order's receipt credential.
+ */
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { KeyError } from '../keys/keys.js';
+import type { Keys } from '../keys/keys.js';
+import type { Setup } from '../setup/setup.js';
+import type { Db } from '../db/db.js';
+import { SAMPLE_MAX, type HardwareCheckin, type SkillsConnectorPort } from '../modules/fallbacks.js';
+import { LONG_POLL_MAX_S } from './stream.js';
+import { SUSPENDED_PC_LINE } from './identity.js';
+import type { TransferPacks } from '../checkout/packs.js';
+import { PACK_CHUNK_MAX, PACK_CHUNKS_MAX, PACK_MEMBER_MAX, PACK_ERRORS } from '../checkout/packs.js';
+import { Connector, CLIENTS, WAKE_PROBLEMS, DELIVER_REASONS, WAKE_STATES, ISOLATION, LEFTOVER_KIND_WORDS, KEY_STORES, DESTINATION_RE, PC_REPORTED, RESET_RESULT_CODES, VERSION_RE } from './connector.js';
+
+const STATUS: Record<string, number> = { invalid_argument: 400, contains_key: 400, forbidden: 403, not_found: 404, conflict: 409, invalid_state: 409, too_large: 413, lockdown: 423 };
+const version = z.string().max(40).regex(VERSION_RE);
+const short = (n: number) => z.string().max(n).nullable().optional();
+const tokens = z.number().int().min(0).max(100_000_000);
+const when = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable();
+const ContextRow = z.object({
+  agent_id: z.string().max(100), source: z.enum(['connector', 'chat']), client: z.enum(CLIENTS), model: z.string().max(100).regex(/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,99}$/),
+  context_tokens: tokens, window: tokens.nullable(), percent: z.number().int().min(0).max(1000).nullable().optional(), turn_tokens: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  compacted_at: when, compacts: z.number().int().min(0).max(1_000_000), at: when,
+}).strict();
+const SkipBody = z.object({ reason: z.enum(['key_not_held', 'folder_refused']) }).strict();
+const CheckInBody = z.object({
+  version, platform: short(40), node: short(40), git: short(40),
+  clients: z.array(z.object({ client: z.enum(CLIENTS), version: z.string().max(40).nullable() }).strict()).max(10).optional(),
+  auto_update: z.boolean().nullable().optional(), remote_cleanup: z.boolean().nullable().optional(),
+  remove_connector_with_last_hub: z.boolean().nullable().optional(), usage_opt_in: z.boolean().nullable().optional(),
+  hardware_opt_in: z.boolean().nullable().optional(),
+  isolation: z.enum(ISOLATION).nullable().optional(), key_store: z.enum(KEY_STORES).nullable().optional(),
+  // Only a yes or no: the PC never says which pieces or where.
+  legacy_leftovers: z.boolean().nullable().optional(),
+  // Which kinds, as fixed words: still no path or name.
+  legacy_leftover_kinds: z.array(z.enum(LEFTOVER_KIND_WORDS)).max(4).nullable().optional(),
+  // Names only (what a Hermes provider's /models lists); never a key, a URL or the config.
+  hermes_models: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,79}$/)).max(200).optional(),
+  agents: z.array(z.object({ agent_id: z.string().max(100), state: z.enum(PC_REPORTED), profile: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/).optional(), profile_hidden: z.literal(true).optional() }).strict()).max(200).optional(),
+  // Restore destinations the PC's user approved: an id and a plain label, never a path.
+  destinations: z.array(z.object({ id: z.string().regex(DESTINATION_RE), label: z.string().min(1).max(80) }).strict()).max(20)
+    .refine((d) => new Set(d.map((x) => x.id)).size === d.length, 'destination ids must be unique').optional(),
+  // How full each agent's context is (design 3c): numbers and a model id only, never text.
+  context: z.array(ContextRow).max(100).optional(),
+}).strict();
+const line = z.string().max(200);
+/** A restore's result: a reason when it failed, and the line that starts each restored agent (a PC's own folder in it). */
+const RestoreResult = z.object({ reason: line.optional(), start_lines: z.array(z.string().max(400)).max(40).optional(), notes: z.array(line).max(40).optional() }).strict();
+/** A release's result (docs/connector.md): ids only, bounded; the hub keeps only the order's own agents and the fixed reasons. */
+const agentRef = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
+const ReleaseResult = z.object({ removed: z.array(agentRef).max(200).optional(), kept: z.array(z.object({ agent_id: agentRef, reason: z.string().max(40) }).strict()).max(200).optional(), reason: line.optional() }).strict();
+const CheckResult = z.object({ checks: z.array(z.object({ name: z.string().max(100), ok: z.boolean(), detail: line.optional() }).strict()).max(40) }).strict();
+const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+/** Soul and data (docs/checkout.md §2.2): the target's public key, and a sealed pack's numbers, ids and fixed words only. */
+const b64url = (n: number) => z.string().length(n).regex(/^[A-Za-z0-9_-]+$/);
+const TransferKeyResult = z.object({ public_key: b64url(43).optional(), dropped: z.boolean().optional(), reason: line.optional() }).strict();
+const PackDone = z.object({ size: z.number().int().min(1).max(PACK_MEMBER_MAX + PACK_CHUNKS_MAX * 16), sha256: z.string().regex(/^[0-9a-f]{64}$/), chunks: z.number().int().min(1).max(PACK_CHUNKS_MAX),
+  ephemeral: b64url(43), salt: b64url(43), branch: z.string().max(200).regex(/^[A-Za-z0-9._/-]+$/).nullable(), memory_files: z.number().int().min(0).max(10_000), branches: z.number().int().min(0).max(10_000),
+  // Since 1.0.6's rework: what the pack holds and left behind. File names are screened again before they are stored (packs.ts).
+  files: z.number().int().min(0).max(1_000_000).optional(), wip: z.boolean().optional(), shared: z.boolean().optional(), no_git: z.boolean().optional(),
+  memory_names: z.array(z.string().max(200)).max(50).optional(), left: z.array(z.string().max(200)).max(50).optional(), left_count: z.number().int().min(0).max(1_000_000).optional() }).strict();
+const PackFailed = z.object({ code: z.enum(PACK_ERRORS).optional(), size: count.optional(), reason: line.optional() }).strict();
+
+export function registerConnector(f: FastifyInstance, db: Db, connector: Connector, keys: Keys, setup: Setup, directives?: { unreadIds(agentId: string): string[] }, hardware?: HardwareCheckin, skills?: SkillsConnectorPort, packs?: TransferPacks, roles?: { roleFile(agentId: string): string | null }): void {
+  // A delivery order's result: done means a turn started; failed carries the fixed code (and its sentence) for why none did.
+  // team_paused: Stop team dropped the waiting work (docs/connector.md, "Reason orders"); it is not a delivery state of a task turn.
+  // The reason is longer than a `line`: released connectors say why a wake was held in 257 characters, and a refused answer is lost.
+  const DeliverResult = z.object({ reason: z.string().max(1000).optional(), code: z.enum([...DELIVER_REASONS, ...connector.contrib.deliveryReasons, ...RESET_RESULT_CODES, 'team_paused']).optional() }).strict();
+  // A genuine app key (its secret matched) that has expired is told so, so the connector never pairs it again with a new PC code
+  // (docs/onboarding.md, "Pairing"); anything else gets the one answer. Still 401, so every caller that counts a refusal keeps doing so.
+  // A suspended PC or key is told so on the setup check instead, with 423 (`suspensionHolds` below).
+  const HELD = { expired: { error: 'key_expired', message: "This PC's key on this hub has expired. Ask the admin to re-enrol this PC." } } as const;
+  const refuse = (reply: FastifyReply, held?: keyof typeof HELD) => reply.code(401).header('www-authenticate', 'Bearer').send(held ? HELD[held] : { error: 'unauthorized', message: 'Invalid key, or the PC is suspended.' });
+  const bearer = (req: FastifyRequest) => /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization ?? ''))?.[1] ?? null;
+  /**
+   * The PC behind the app key (or bridge key): `{pc}`, or `{refused, disconnected?}`. A key whose secret is right but whose
+   * PC was suspended by Disconnect gets that order's receipt credential instead, and nothing else.
+   */
+  const pcOf = (req: FastifyRequest, bridge: boolean): { pc: string; credential?: string } | { refused: true; receipt?: string; held?: keyof typeof HELD } => {
+    const k = bearer(req);
+    if (!k) return { refused: true };
+    try {
+      if (k.startsWith('ah_app_')) { const c = keys.verifyKey(k, 'app_key'); return c.machine_id ? { pc: c.machine_id, credential: c.id } : { refused: true }; }
+      // The bridge key: check-in only, and never handed a receipt.
+      if (k.startsWith('ah_brg_')) return bridge ? { pc: setup.verifyBridgeKey(k).machine.id } : { refused: true };
+    } catch (e) {
+      if (!(e instanceof KeyError)) throw e;
+      // Thrown only after the secret matched: the key is genuine, its PC is not active.
+      if (e.code === 'suspended' && k.startsWith('ah_app_')) {
+        const pc = suspendedPc(k);
+        const r = pc ? connector.issueReceipt(pc) : null;
+        if (r) return { refused: true, receipt: r };
+      }
+      // An expired key tells a genuine key why, apart from a disconnected PC (Disconnect suspends it), which gets the plain refusal once
+      // its order is over, as before: it is paired again with a new code. A suspended PC or key is told on the setup check (423).
+      if (k.startsWith('ah_app_') && e.code === 'expired') {
+        const pc = suspendedPc(k);
+        if (!pc || !connector.disconnected(pc)) return { refused: true, held: 'expired' };
+      }
+    }
+    return { refused: true };
+  };
+  const suspendedPc = (k: string): string | null => {
+    const app = /^ah_app_([a-z2-7]{12})_/.exec(k);
+    return app ? (db.prepare("SELECT machine_id FROM credentials WHERE key_id=? AND kind='app_key'").get(app[1]!) as { machine_id: string | null } | undefined)?.machine_id ?? null : null;
+  };
+  const run = async (reply: FastifyReply, fn: () => unknown) => {
+    try { return await fn(); }
+    catch (e) {
+      if (e instanceof z.ZodError) return reply.code(400).send({ error: 'invalid_argument', message: e.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; ') });
+      if (e instanceof KeyError && STATUS[e.code]) return reply.code(STATUS[e.code]!).send({ error: e.code, message: e.message });
+      throw e;
+    }
+  };
+  /** A suspension holds this app key. Disconnect suspends the PC too, but ends its pairing: such a PC may pair again. */
+  const suspensionHolds = (req: FastifyRequest): boolean => {
+    const s = keys.suspendedAppKey(bearer(req) ?? '');
+    return !!s && !(s.machineId && connector.disconnected(s.machineId));
+  };
+  /** `saysSuspended`: a suspended PC or app key is told so, apart from a refused key (docs/connector.md, "Pairing"). */
+  const withPc = (fn: (pc: string, req: FastifyRequest, credential: string | null) => unknown, bridge = false, saysSuspended = false) => async (req: FastifyRequest, reply: FastifyReply) => {
+    const who = pcOf(req, bridge);
+    if ('refused' in who) {
+      if (who.receipt) return reply.code(401).send({ error: 'disconnected', message: 'This hub was disconnected from this PC. Fetch the cleanup order with the receipt credential.', receipt: who.receipt, disconnect_url: '/connector/v1/disconnect' });
+      // Neither 401 nor 403: every released connector reads those as a refused key, which an invite's prompt pairs again.
+      if (saysSuspended && suspensionHolds(req)) return reply.code(423).send({ error: 'suspended', message: SUSPENDED_PC_LINE });
+      return refuse(reply, who.held);
+    }
+    return run(reply, () => fn(who.pc, req, who.credential ?? null));
+  };
+
+  const LocalLoginBody = z.object({hold:z.number().int().positive(),public_key:z.string().max(300)}).strict();
+  f.post('/connector/v1/short-login',withPc((pc,req,cred)=>{
+    if (!cred || !connector.localLoginIssue) throw new KeyError('not_found','Short-lived local logins are unavailable.');
+    if (connector.measureOnly(pc) || connector.isLocked(pc)) throw new KeyError('denied','This PC cannot request a short-lived login.');
+    const item=LocalLoginBody.parse(req.body ?? {});
+    return connector.localLoginIssue(pc,cred,item.hold,item.public_key);
+  }));
+  f.post('/connector/v1/check-in', withPc((pc, req, cred) => {
+    const report = CheckInBody.parse(req.body ?? {});
+    return connector.checkIn(pc, report, cred);
+  }, true));
+  // Key handovers waiting for this app key (docs/connector.md, "Receiving a rotated key or a recruit"): descriptions and public key ids, no secret.
+  // The app key only: a bridge key or a turn token gets nothing here.
+  // Skills (see the optional module documentation): a file only for an agent of this PC that gets the skill at that version, and the connector's reports.
+  if (skills) {
+    f.get('/connector/v1/skills/:skill/files', async (req, reply) => {
+      const who = pcOf(req, false);
+      if ('refused' in who) return refuse(reply, who.held);
+      if (connector.isLocked(who.pc)) return reply.code(423).send({ error: 'lockdown', message: 'This PC is locked down: it gets no skill files until the lockdown is lifted.' });
+      return run(reply, async () => {
+        const q = z.object({ version: z.coerce.number().int().min(1).max(1_000_000), path: z.string().min(1).max(600), agent: z.string().min(1).max(100) }).strict().parse(req.query ?? {});
+        const r = await skills.download(who.pc, connector.agentsOf(who.pc), q.agent, (req.params as { skill: string }).skill, q.version, q.path);
+        if ('error' in r) return reply.code(r.error === 'skill_not_assigned' ? 403 : r.error === 'stale_manifest' ? 409 : 404).send({ error: r.error, message: r.message });
+        return reply.code(200).type('application/octet-stream').header('x-conclave-sha256', r.sha256).header('Cache-Control', 'no-store').send(r.bytes);
+      });
+    });
+    f.post('/connector/v1/skills/report', withPc((pc, req) => {
+      const b = z.object({ events: z.array(z.object({ agent_id: z.string().min(1).max(100), skill_id: z.string().min(1).max(100), version: z.number().int().min(1).max(1_000_000),
+        state: z.enum(['installed', 'removed', 'quarantined', 'refused']), reason: z.string().max(500).optional(), files: z.array(z.string().max(600)).max(64).optional() }).strict()).max(100) }).strict().parse(req.body ?? {});
+      return skills.report(pc, connector.agentsOf(pc), connector.scrubReport(pc, b.events));
+    }));
+  }
+  f.get('/connector/v1/handovers', withPc((pc, _req, cred) => {
+    const app = cred ? keys.credential(cred) : null;
+    // Under a lockdown of all writes or of this PC the list is refused like the pickup (423), not answered empty.
+    if (connector.handoversLocked?.(pc) || connector.isLocked(pc)) throw new KeyError('lockdown', 'Key handovers are locked down by the administrator; nothing is listed until the lockdown is lifted.');
+    if (!app || !connector.handovers) return { handovers: [] };
+    return { handovers: connector.handovers.list(app) };
+  }));
+  // The connector cannot take a handover: the PC does not hold the key being rotated, or a recruit's folder broke the rules.
+  // The hub cancels it at once (not_on_pc or folder_refused), so the operator sees why instead of waiting 24 hours.
+  f.post('/connector/v1/handovers/:id/skip', withPc((pc, req, cred) => {
+    const app = cred ? keys.credential(cred) : null;
+    if (!app || app.kind !== 'app_key' || !connector.handovers) throw new KeyError('not_found', 'No such handover for this PC.');
+    const { reason } = SkipBody.parse(req.body ?? {});
+    connector.handovers.skip(app, (req.params as { id: string }).id, reason);
+    return { ok: true };
+  }));
+  // The long poll (the fallback when the stream cannot open): with ?wait=N (at most 25 s) it holds the answer until an order is queued.
+  f.get('/connector/v1/orders', async (req, reply) => {
+    const who = pcOf(req, false);
+    if ('refused' in who) return withPc(() => null)(req, reply);
+    const w = Math.min(Number((req.query as { wait?: string }).wait ?? 0) || 0, LONG_POLL_MAX_S);
+    return run(reply, async () => {
+      let orders = connector.fetchOrders(who.pc);
+      if (!orders.length && w > 0 && !connector.measureOnly(who.pc)) {
+        const ac = new AbortController();
+        req.raw.once('close', () => ac.abort());
+        await connector.streams.wait(who.pc, w * 1000, ac.signal);
+        if (ac.signal.aborted) return null;
+        // Access may have ended while waiting: the same check as at the start.
+        const again = pcOf(req, false);
+        if ('refused' in again) return withPc(() => null)(req, reply);
+        orders = connector.fetchOrders(who.pc);
+      }
+      return { orders };
+    });
+  });
+  // The push stream: Server-Sent Events that only say "orders waiting". One per PC; a measure-only PC opens none (docs/connector.md, "The push stream").
+  f.get('/connector/v1/stream', async (req, reply) => {
+    const who = pcOf(req, false);
+    if ('refused' in who) return withPc(() => null)(req, reply);
+    if (connector.isLocked(who.pc)) return reply.code(423).send({ error: 'lockdown', message: 'This PC is locked down: its connector gets no orders and opens no stream until the lockdown is lifted.' });
+    if (connector.measureOnly(who.pc)) return reply.code(403).send({ error: 'forbidden', message: 'A compute-machine connector only measures; it opens no push stream.' });
+    if (!connector.streams.admit(who.pc)) return reply.code(429).header('retry-after', '30').send({ error: 'rate_limited', message: 'Too many stream openings from this PC. Wait and try again.' });
+    const q = req.query as { installation?: string };
+    const installation = /^[A-Za-z0-9_-]{6,64}$/.test(q.installation ?? '') ? q.installation! : 'unknown';
+    reply.hijack();
+    connector.streams.attach(who.pc, reply.raw, { installation, address: req.ip, credential: who.credential ?? null });
+  });
+  // A compute machine's samples (see the optional module documentation): the whole machine's use, numbers only, batched once a minute.
+  if (hardware) f.post('/connector/v1/hardware', withPc((pc, req) => {
+    const pct = z.number().min(0).max(100), gb = z.number().min(0).max(100_000);
+    const gpu = z.object({ util_pct: pct, mem_used_gb: gb, mem_total_gb: gb }).strict();
+    const sample = z.object({ at: z.number().int().min(0), cpu_pct: pct, cpu_count: z.number().int().min(1).max(100_000).optional(), mem_used_gb: gb, mem_total_gb: gb, gpus: z.array(gpu).max(16).optional() }).strict();
+    const b = z.object({ samples: z.array(sample).min(1).max(SAMPLE_MAX) }).strict().parse(req.body ?? {});
+    return hardware.ingest(pc, b.samples);
+  }));
+  f.post('/connector/v1/orders/:id/result', withPc(async (pc, req) => {
+    const b = z.object({ state: z.enum(['done', 'failed']), result: z.unknown().optional() }).strict().parse(req.body ?? {});
+    const id = (req.params as { id: string }).id;
+    const kind = connector.orderKind(pc, id) ?? undefined;
+    if (kind === 'transfer_key') return connector.reportOrder(pc, id, b.state, TransferKeyResult.parse(b.result ?? {}));
+    if (kind === 'pack') {
+      if (b.state === 'failed') return connector.reportOrder(pc, id, 'failed', PackFailed.parse(b.result ?? {}));
+      const done = PackDone.parse(b.result);
+      // The hub checks the chunks it holds against the size and SHA-256 the source reports before it stages them (§2.2 step 4).
+      const bad = packs ? await packs.check(pc, connector.orderPayload(pc, id), done) : null;
+      return bad ? connector.reportOrder(pc, id, 'failed', { code: bad }) : connector.reportOrder(pc, id, 'done', done);
+    }
+    // A check's result is bounded and typed; other kinds report at most a short reason.
+    // A module's order kind checks its own result (modules/contributions.ts).
+    const spec = kind === undefined ? undefined : connector.contrib.orderKinds.get(kind);
+    const result = spec ? spec.result(b.state, b.result) : kind === 'check' && b.state === 'done' ? CheckResult.parse(b.result) : kind === 'restore' ? RestoreResult.parse(b.result ?? {}) : kind === 'deliver' ? DeliverResult.parse(b.result ?? {}) : kind === 'release' ? ReleaseResult.parse(b.result ?? {}) : z.object({ reason: line.optional() }).strict().optional().parse(b.result);
+    return connector.reportOrder(pc, id, b.state, result ?? null);
+  }));
+  // Soul and data (docs/checkout.md §2.2): the member's PC uploads its sealed chunks while its pack order is open; the target
+  // reads them while the pack is staged. Raw ciphertext, at most 4 MiB and 16 bytes a chunk, never readable on the hub.
+  if (packs) {
+    const packRef = z.object({ checkout: z.string().regex(/^cko_[A-Za-z0-9_-]{1,40}$/), agent: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), idx: z.coerce.number().int().min(0).max(PACK_CHUNKS_MAX - 1) }).strict();
+    f.register(async (s) => {
+      if (s.hasContentTypeParser('application/octet-stream')) s.removeContentTypeParser('application/octet-stream');
+      s.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: PACK_CHUNK_MAX }, (_r, body, done) => done(null, body));
+      s.put('/connector/v1/packs/:checkout/:agent/:idx', { bodyLimit: PACK_CHUNK_MAX }, withPc(async (pc, req) => {
+        if (connector.isLocked(pc)) throw new KeyError('lockdown', 'This PC is locked down: it sends no data until the lockdown is lifted.');
+        const p = packRef.parse(req.params ?? {});
+        if (!Buffer.isBuffer(req.body)) throw new KeyError('invalid_argument', 'body: the sealed chunk as application/octet-stream');
+        return packs.putChunk(pc, p.checkout, p.agent, p.idx, req.body);
+      }));
+    });
+    f.get('/connector/v1/packs/:checkout/:agent/:idx', async (req, reply) => {
+      const who = pcOf(req, false);
+      if ('refused' in who) return refuse(reply, who.held);
+      if (connector.isLocked(who.pc)) return reply.code(423).send({ error: 'lockdown', message: 'This PC is locked down: it gets no data until the lockdown is lifted.' });
+      return run(reply, async () => {
+        const p = packRef.parse(req.params ?? {});
+        const buf = await packs.getChunk(who.pc, p.checkout, p.agent, p.idx);
+        return reply.code(200).type('application/octet-stream').header('Cache-Control', 'no-store').send(buf);
+      });
+    });
+  }
+  f.post('/connector/v1/orders/:id/progress', withPc((pc, req) => {
+    const b = z.object({ note: line, start_lines: z.array(z.string().max(400)).max(40).optional() }).strict().parse(req.body ?? {});
+    return connector.progressOrder(pc, (req.params as { id: string }).id, b);
+  }));
+  // Turn tokens (docs/connector.md, "Isolation levels"): the connector asks for one per run, renews it while the run lives and ends it with the turn.
+  // The session key goes in this body only, from the connector to the hub; a session never sees one.
+  f.post('/connector/v1/turn-tokens', withPc((pc, req) => {
+    const b = z.object({ session_key: z.string().min(10).max(200), run: z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/) }).strict().parse(req.body ?? {});
+    return connector.issueTurn(pc, b.session_key, b.run);
+  }));
+  f.post('/connector/v1/turn-tokens/renew', withPc((pc, req) => connector.renewTurn(pc, z.object({ token: z.string().max(100) }).strict().parse(req.body ?? {}).token)));
+  f.post('/connector/v1/turn-tokens/revoke', withPc((pc, req) => {
+    const b = z.object({ token: z.string().max(100), reason: z.enum(['turn_ended', 'leak_found']).optional() }).strict().parse(req.body ?? {});
+    return connector.revokeTurn(pc, b.token, b.reason);
+  }));
+  // Folders the connector allowed without a click at the upgrade to turn tokens (registered before it, unchanged since): one audit entry each.
+  f.post('/connector/v1/folders-denied', withPc((pc, req) => connector.foldersDenied(pc, z.object({ denied: z.array(z.discriminatedUnion('what', [z.object({ what: z.literal('folder'), agent: z.string().max(100) }).strict(), z.object({ what: z.literal('pickup'), request: z.string().max(100) }).strict()])).max(50) }).strict().parse(req.body ?? {}).denied)));
+  f.post('/connector/v1/folders-allowed-with-pickup', withPc((pc, req) => connector.foldersAllowedWithPickup(pc, z.object({ allowed: z.array(z.object({ agent_id: z.string().max(100), ref: z.string().max(100) }).strict()).max(100) }).strict().parse(req.body ?? {}).allowed)));
+  f.post('/connector/v1/folders-grandfathered', withPc((pc, req) => connector.foldersGrandfathered(pc, z.object({ agents: z.array(z.string().max(100)).max(200) }).strict().parse(req.body ?? {}).agents)));
+  // The agent folders the connector registered: each becomes a proposed folder row, for the operator to approve (docs/connector.md, "Folders").
+  f.post('/connector/v1/folders', withPc((pc, req) => connector.proposeFolders(pc, z.object({ folders: z.array(z.object({ agent: z.string().max(100), agent_id: z.string().max(100).optional(), path: z.string().max(600) }).strict()).max(200) }).strict().parse(req.body ?? {}).folders)));
+  // The wake: a run's state (a heartbeat rides on it) and the completion check after it (docs/connector.md, "The wake").
+  const wakeId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
+  f.post('/connector/v1/wake/report', withPc((pc, req) => connector.wakeReport(pc, z.object({ agent_id: wakeId, state: z.enum(WAKE_STATES), run: wakeId.optional(), task: wakeId.optional(), session_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/).optional(), last_activity: count.optional(), resumes_at: count.optional(), waiting_on: wakeId.optional(), problem: z.enum(WAKE_PROBLEMS).optional() }).strict().parse(req.body ?? {}))));
+  f.post('/connector/v1/wake/check', withPc((pc, req) => { const b = z.object({ agent_id: wakeId, task: wakeId.optional() }).strict().parse(req.body ?? {}); return connector.wakeCheck(pc, b.agent_id, b.task); }));
+  f.post('/connector/v1/agent-model', withPc((pc, req) => connector.agentModel(pc, z.object({ agent_id: wakeId }).strict().parse(req.body ?? {}).agent_id)));
+  f.post('/connector/v1/agent-role', withPc((pc, req) => connector.agentRole(pc, z.object({ agent_id: wakeId }).strict().parse(req.body ?? {}).agent_id, (id) => roles?.roleFile(id) ?? null)));
+  f.get('/connector/v1/versions/approved', withPc(() => ({ versions: connector.approvedVersions() })));
+  // The PC's own setup timeline, for the connector's local screen (docs/connector.md, "Pairing").
+  f.get('/connector/v1/setup', withPc((pc) => connector.timeline(pc), false, true));
+  f.post('/connector/v1/messages/shown', withPc((pc, req) => {
+    const b = z.object({ agent_id: z.string().max(100), room_id: z.string().max(100), seq: count }).strict().parse(req.body ?? {});
+    return connector.reportShown(pc, b.agent_id, b.room_id, b.seq);
+  }));
+  // The reminder line's counts for one agent of this PC: numbers and sender labels only, read-only (docs/connector.md, "The one reminder line").
+  f.post('/connector/v1/messages/unread', withPc((pc, req) => {
+    const b = z.object({ agent_id: z.string().max(100) }).strict().parse(req.body ?? {});
+    const m = connector.unreadSummary(pc, b.agent_id);
+    let d = 0; try { d = directives?.unreadIds(b.agent_id).length ?? 0; } catch { d = 0; }
+    return { ...m, directives: d };
+  }));
+  f.post('/connector/v1/usage', withPc((pc, req) => {
+    const row = z.object({ agent_id: z.string().max(100), client: z.enum(CLIENTS), model: z.string().max(100), input_tokens: count, output_tokens: count,
+      cache_read_tokens: count, cache_write_tokens: count, sessions: count, turns: count.optional() }).strict();
+    const b = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), rows: z.array(row).max(500) }).strict().parse(req.body ?? {});
+    return connector.reportUsage(pc, b.day, b.rows);
+  }));
+
+  // Disconnect: the receipt credential only, which works after the PC's own keys are dead.
+  const receipt = (req: FastifyRequest) => {
+    const k = bearer(req);
+    if (!k) return null;
+    try { return connector.verifyReceipt(k); } catch (e) { if (e instanceof KeyError) return null; throw e; }
+  };
+  f.get('/connector/v1/disconnect', async (req, reply) => {
+    const a = receipt(req); if (!a) return refuse(reply);
+    return run(reply, () => ({ order: connector.fetchDisconnect(a) }));
+  });
+  f.post('/connector/v1/disconnect/result', async (req, reply) => {
+    const a = receipt(req); if (!a) return refuse(reply);
+    return run(reply, () => {
+      const b = z.object({ state: z.enum(['removed', 'needs_attention', 'cleanup_off']), left: z.array(line).max(20).optional() }).strict().parse(req.body ?? {});
+      return connector.reportDisconnect(a, b.state, b.left ?? []);
+    });
+  });
+}
