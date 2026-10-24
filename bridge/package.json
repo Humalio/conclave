@@ -1,0 +1,9 @@
+{
+  "name": "agent-hub-bridge",
+  "version": "0.4.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": { "test": "node --test" }
+}
