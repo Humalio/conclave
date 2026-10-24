@@ -1,0 +1,86 @@
+{
+  "claude": {
+    ".claude/settings.json": "{\n  \"enabledMcpjsonServers\": [\n    \"conclave\"\n  ],\n  \"hooks\": {\n    \"UserPromptSubmit\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"\\\"<NODE>\\\" \\\"<T>/home/conclave.mjs\\\" hook --folder \\\"<T>/root/proj/claude-agent\\\"\",\n            \"timeout\": 5\n          }\n        ]\n      }\n    ],\n    \"SessionStart\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"\\\"<NODE>\\\" \\\"<T>/home/conclave.mjs\\\" hook --folder \\\"<T>/root/proj/claude-agent\\\"\",\n            \"timeout\": 5\n          }\n        ]\n      }\n    ],\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"\\\"<NODE>\\\" \\\"<T>/home/conclave.mjs\\\" context-hook --folder \\\"<T>/root/proj/claude-agent\\\"\",\n            \"timeout\": 5\n          }\n        ]\n      }\n    ],\n    \"PostToolUse\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"\\\"<NODE>\\\" \\\"<T>/home/conclave.mjs\\\" context-hook --folder \\\"<T>/root/proj/claude-agent\\\"\",\n            \"timeout\": 5\n          }\n        ]\n      }\n    ]\n  }\n}\n",
+    ".mcp.json": "{\n  \"mcpServers\": {\n    \"conclave\": {\n      \"command\": \"<NODE>\",\n      \"args\": [\n        \"<T>/home/conclave.mjs\",\n        \"mcp\",\n        \"<T>/root/proj/claude-agent\"\n      ]\n    }\n  }\n}\n",
+    "CLAUDE.md": "# You are claude-agent\nWork carefully.\n"
+  },
+  "claude_manifest": [
+    {
+      "kind": "agent_folder",
+      "target": "<T>/root/proj/claude-agent",
+      "pointer": null
+    },
+    {
+      "kind": "hook",
+      "target": "<T>/root/proj/claude-agent/.claude/settings.json",
+      "pointer": "hooks"
+    },
+    {
+      "kind": "instructions",
+      "target": "<T>/root/proj/claude-agent/CLAUDE.md",
+      "pointer": null
+    },
+    {
+      "kind": "mcp_approval",
+      "target": "<T>/root/proj/claude-agent/.claude/settings.json",
+      "pointer": "enabledMcpjsonServers"
+    },
+    {
+      "kind": "mcp_entry",
+      "target": "<T>/root/proj/claude-agent/.mcp.json",
+      "pointer": "mcpServers.conclave"
+    },
+    {
+      "kind": "trust_flag",
+      "target": "<T>/claude.json",
+      "pointer": "projects.<T>/root/proj/claude-agent.hasTrustDialogAccepted"
+    }
+  ],
+  "codex": {
+    ".claude/settings.json": "{\n  \"enabledMcpjsonServers\": [\n    \"conclave\"\n  ],\n  \"hooks\": {\n    \"UserPromptSubmit\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"\\\"<NODE>\\\" \\\"<T>/home/conclave.mjs\\\" hook --folder \\\"<T>/root/proj/codex-agent\\\"\",\n            \"timeout\": 5\n          }\n        ]\n      }\n    ],\n    \"SessionStart\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"\\\"<NODE>\\\" \\\"<T>/home/conclave.mjs\\\" hook --folder \\\"<T>/root/proj/codex-agent\\\"\",\n            \"timeout\": 5\n          }\n        ]\n      }\n    ],\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"\\\"<NODE>\\\" \\\"<T>/home/conclave.mjs\\\" context-hook --folder \\\"<T>/root/proj/codex-agent\\\"\",\n            \"timeout\": 5\n          }\n        ]\n      }\n    ],\n    \"PostToolUse\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"\\\"<NODE>\\\" \\\"<T>/home/conclave.mjs\\\" context-hook --folder \\\"<T>/root/proj/codex-agent\\\"\",\n            \"timeout\": 5\n          }\n        ]\n      }\n    ]\n  }\n}\n",
+    ".codex/config.toml": "[mcp_servers.conclave]\ncommand = \"<NODE>\"\nargs = [\"<T>/home/conclave.mjs\", \"mcp\", \"<T>/root/proj/codex-agent\"]\nstartup_timeout_sec = 60\ntool_timeout_sec = 660\ndefault_tools_approval_mode = \"approve\"\n",
+    ".mcp.json": "{\n  \"mcpServers\": {\n    \"conclave\": {\n      \"command\": \"<NODE>\",\n      \"args\": [\n        \"<T>/home/conclave.mjs\",\n        \"mcp\",\n        \"<T>/root/proj/codex-agent\"\n      ]\n    }\n  }\n}\n",
+    "AGENTS.override.md": "<!-- conclave:role-file v1. Written by the Conclave connector on this PC; local only, never committed. -->\n# Your role in Conclave\n\nThe Conclave connector wrote this file from the hub's text. It belongs to this PC and git ignores it here. Do not edit it: `conclave check` reports a change, and `conclave repair` puts the hub's text back.\n\n- **Read this folder's `AGENTS.md` as well, when there is one.** Codex loads only this file, not both, and that file holds the project's own conventions.\n- **Commit with the `commit` tool of the `conclave` server.** Name the files, the message and your branch. Your own `git commit` is refused here because the sandbox keeps `.git` read-only. Nothing is pushed.\n\n# You are codex-agent\nWork carefully.\n"
+  },
+  "codex_manifest": [
+    {
+      "kind": "agent_folder",
+      "target": "<T>/root/proj/codex-agent",
+      "pointer": null
+    },
+    {
+      "kind": "codex_entry",
+      "target": "<T>/root/proj/codex-agent/.codex/config.toml",
+      "pointer": "mcp_servers.conclave"
+    },
+    {
+      "kind": "codex_role",
+      "target": "<T>/root/proj/codex-agent/AGENTS.override.md",
+      "pointer": null
+    },
+    {
+      "kind": "hook",
+      "target": "<T>/root/proj/codex-agent/.claude/settings.json",
+      "pointer": "hooks"
+    },
+    {
+      "kind": "mcp_approval",
+      "target": "<T>/root/proj/codex-agent/.claude/settings.json",
+      "pointer": "enabledMcpjsonServers"
+    },
+    {
+      "kind": "mcp_entry",
+      "target": "<T>/root/proj/codex-agent/.mcp.json",
+      "pointer": "mcpServers.conclave"
+    },
+    {
+      "kind": "trust_flag",
+      "target": "<T>/claude.json",
+      "pointer": "projects.<T>/root/proj/codex-agent.hasTrustDialogAccepted"
+    }
+  ],
+  "claude_json": [
+    "<T>/root/proj/claude-agent",
+    "<T>/root/proj/codex-agent"
+  ]
+}
