@@ -1,0 +1,170 @@
+/**
+ * The workspace tab bars (docs/design-guidelines.md, Workspace tab bar): one row at every width. Security's tabs never wrap
+ * (they scroll sideways when they do not fit) and the screen's buttons share their line: the view's actions, then one "New"
+ * button, an action and not a tab, at the right end, apart from the tabs. New's menu creates a session key, an app key or a permission template, or opens every access option
+ * (Agent access). On a phone Agent access stays the last tab.
+ */
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import vm from 'node:vm';
+
+const pub = (f: string) => readFileSync(join(process.cwd(), 'public', f), 'utf8').replace(/\r\n/g, '\n');
+const html = pub('index.html'), css = pub('style.css');
+const bar = html.slice(html.indexOf('id="securityBar"'), html.indexOf('id="vaultBar"'));
+const appJs = () => pub('app.js');
+
+describe('the Settings entry (the security area)', () => {
+  const order = (h: string, re: RegExp) => [...h.matchAll(re)].map((x) => x[1]);
+  it('the rail reads Work, Vault, Settings, Auditing and the phone nav the same; the ids stay', () => {
+    const rail = html.slice(html.indexOf('<aside class="side"'), html.indexOf('</aside>'));
+    expect(order(rail, /data-go="(agents|vault|security|log)"/g)).toEqual(['agents', 'vault', 'security', 'log']);
+    expect(rail).toContain('aria-label="Settings"');
+    expect(rail).not.toContain('aria-label="Security"');
+    const nav = html.slice(html.indexOf('<nav class="bnav"'), html.indexOf('</nav>', html.indexOf('<nav class="bnav"')));
+    expect(order(nav, /data-go="([a-z]+)"/g)).toEqual(['agents', 'vault', 'security', 'log']);
+    expect(nav).toContain('Settings<');
+    expect(html).toContain('id="securityTitle"');
+    expect(appJs()).toContain("security: 'Settings'");
+  });
+});
+
+describe('Security tab bar', () => {
+  it('the desktop tabs no longer hold Agent access; one New menu button sits beside them in the same row', () => {
+    const seg = bar.slice(bar.indexOf('<nav class="seg ws-tabs'), bar.indexOf('</nav>'));
+    expect(seg).not.toContain('data-go="grant"');
+    expect([...seg.matchAll(/data-go="([a-z]+)"/g)].map((x) => x[1])).toEqual(['keys', 'pcs', 'req', 'shares', 'relays', 'db', 'mods']);
+    expect(seg).not.toContain('data-go="reset"'); // Reset is in Lockdown's danger zone, not a tab
+    const row = bar.slice(bar.indexOf('<div class="ws-row only-d">'), bar.indexOf('</div>'));
+    expect(row).toContain('<nav class="seg ws-tabs');
+    expect(row).toContain('<button type="button" class="btn sm ws-grant" data-sec-new aria-haspopup="true"><svg class="i"><use href="#i-plus"/></svg>New<svg class="i"><use href="#i-cdown"/></svg></button>');
+    expect(row).not.toContain('data-go="grant"');
+  });
+  it('the phone tabs end with Agent access, have no Reset tab and no New button', () => {
+    const m = bar.slice(bar.indexOf('<nav class="tabs only-m"'));
+    expect([...m.slice(0, m.indexOf('</nav>')).matchAll(/data-go="([a-z]+)"/g)].map((x) => x[1])).toEqual(['keys', 'pcs', 'req', 'shares', 'db', 'mods', 'grant']);
+    expect(m).not.toContain('data-sec-new');
+  });
+  it('Reset is a danger zone at the end of the Lockdown page, for admins only (operator walk-through finding 3)', () => {
+    expect(html).not.toContain('data-go="reset"');
+    const js = appJs();
+    const dangerFn = js.slice(js.indexOf('const lkDanger = '), js.indexOf('VIEWS.lock = '));
+    expect(dangerFn).toContain("S.me?.role !== 'admin' ? ''");
+    expect(dangerFn).toContain("kd('Danger zone')");
+    expect(dangerFn).toContain('data-go="reset"');
+    expect(dangerFn).toContain('nothing is removed until you confirm with your password');
+    const lock = js.slice(js.indexOf('VIEWS.lock = '), js.indexOf('\n};\n', js.indexOf('VIEWS.lock = ')));
+    expect(lock).toContain("'<div id=\"lkNone\" hidden></div>' + lkDanger(),");
+  });
+  it('a workspace tab bar is one row: the tabs never wrap and scroll sideways instead', () => {
+    expect(css).toContain('.ws-tabs{flex-wrap:nowrap;overflow-x:auto;max-width:100%;min-width:0;scrollbar-width:none}');
+    expect(css).not.toMatch(/\.ws-tabs\{flex-wrap:wrap\}/);
+    expect(css).toContain('.ws-tabs button{flex:none}');
+    // The strip clips what is outside it, so the focus ring sits inside the button.
+    expect(css).toContain('.ws-tabs button:focus-visible{outline-offset:-2px}');
+    expect(css).toContain('.ws-row{display:flex;align-items:center;gap:var(--s3);flex:1 1 420px;min-width:0}');
+    expect(css).toContain('.ws-grant{flex:none;margin-left:auto}');
+    // The Security row fills the page's width, so New sits at its right end, not right after the tabs.
+    expect(css).toContain('#securityBar>.ws-row{flex:1 1 100%}');
+  });
+});
+
+const js = pub('app.js');
+const part = (start: string, end: string) => { const i = js.indexOf(start); if (i < 0) throw new Error(`app.js has no ${start}`); return js.slice(i, js.indexOf(end, i) + end.length); };
+
+describe('the Security bar\'s New menu', () => {
+  const went: string[] = [];
+  let sheet = '';
+  const sh = { listeners: [] as ((e: unknown) => void)[], addEventListener(_: string, f: (e: unknown) => void) { this.listeners.push(f); } };
+  const ctx = vm.createContext({
+    go: (t: string) => went.push(t), esc: (x: string) => x, ic: (n: string) => `<i data-ic="${n}"></i>`, closeSheet: () => {},
+    openSheet: (o: { html: string }) => { sheet = o.html; return sh; },
+  });
+  vm.runInContext(part('const SEC_NEW = ', '}];\n') + part('function openMenu(', '\n}\n') + '\nthis.F = { SEC_NEW, openMenu };', ctx);
+  const F = (ctx as unknown as { F: Record<string, any> }).F;
+
+  it('lists Session key and Permission template, then a divider and All access options; each opens its route', () => {
+    const items = F.SEC_NEW();
+    expect(items.map((m: { label?: string; divider?: boolean }) => m.divider ? '---' : m.label)).toEqual(['Session key', 'Permission template', '---', 'All access options']);
+    for (const m of items) if (m.fn) m.fn();
+    expect(went).toEqual(['new', 'tplnew', 'grant']);
+  });
+
+  it('draws the divider as a rule between the items, in the console\'s menu, and a click runs the item', () => {
+    went.length = 0;
+    F.openMenu(F.SEC_NEW(), {});
+    expect(sheet.match(/class="sheet-item"/g)).toHaveLength(3);
+    expect(sheet).toMatch(/Permission template<\/span><\/button><hr class="sheet-sep"><button type="button" class="sheet-item" data-ovf="3">/);
+    expect(sheet).toContain('<span class="sheet-val">for an agent</span>');
+    const b = { dataset: { ovf: '3' }, classList: { contains: () => false } };
+    sh.listeners[0]!({ target: { closest: () => b } });
+    expect(went).toEqual(['grant']);
+    expect(css).toContain('.sheet-list .sheet-sep{border:0;border-top:1px solid var(--line);margin:var(--s1) 0}');
+  });
+
+  it('is wired: the button opens the menu, and it is lit while a key, a template or Agent access is open', () => {
+    expect(js).toContain("const sn = t.closest('[data-sec-new]'); if (sn) { openMenu(SEC_NEW(), sn); return; }");
+    expect(js).toContain("grant: 'grant', new: 'grant', app: 'grant', tpls: 'grant', tplnew: 'grant',");
+    expect(js).toContain("$$('#securityBar [data-sec-new]').forEach(button => highlight(button, securityTab === 'grant'));");
+  });
+
+  it('the Keys header no longer has Session or App buttons; its filters and search stay', () => {
+    const keys = part('  async keys() {', '\n  },\n');
+    expect(keys).not.toContain('data-go="new"');
+    expect(keys).not.toContain('data-go="app"');
+    expect(keys).not.toMatch(/\ba: `/);
+    expect(keys).toContain('id="fKind"');
+    expect(keys).toContain('id="fMore"');
+  });
+});
+
+describe('the Settings header keeps every button on the tabs\' line', () => {
+  /** openD's placing of a view's actions, run on a stand-in bar. */
+  const place = (actions: string, grant: boolean) => {
+    const calls: string[] = [], rec = (on: string) => ({ insertAdjacentHTML: (at: string, h: string) => calls.push(`${on} ${at} ${h}`) });
+    const dA = { innerHTML: actions }, button = grant ? rec('New') : null;
+    new Function('host', 'r', '$', part('  if (host && r.a) {', '\n  }\n'))(rec('bar'), { a: actions }, (q: string) => (q === '#dA' ? dA : q === ':scope > .ws-row > .ws-grant' ? button : null));
+    return { calls, header: dA.innerHTML };
+  };
+
+  it('puts the view\'s actions into the tab row right before New, and elsewhere at the end of the bar', () => {
+    expect(place('<button>Add</button>', true)).toEqual({ calls: ['New beforebegin <div class="ws-act"><button>Add</button></div>'], header: '' });
+    expect(place('<button>Add</button>', false)).toEqual({ calls: ['bar beforeend <div class="ws-act"><button>Add</button></div>'], header: '' });
+    expect(place('', true).calls).toEqual([]);
+  });
+
+  it('lays them on one line from 1024 px, all 32 px and 8 px apart', () => {
+    expect(css).toContain('@media (min-width:1024px){\n  #securityBar>.ws-row{flex-wrap:nowrap}\n  #securityBar>.ws-row>.ws-act{flex-wrap:nowrap}\n}');
+    expect(css).toContain('#securityBar>.ws-row>.ws-act{flex:none;max-width:100%;justify-content:flex-end}');
+    expect(css).toContain('#securityBar>.ws-row>.ws-act+.ws-grant{margin-left:calc(var(--s2) - var(--s3))}');
+    expect(css).toContain('@media (min-width:768px){\n  #securityBar>.ws-row :is(.btn,.sel){height:var(--h-ctl)}\n}');
+    expect(css).toContain('@media (min-width:768px) and (max-width:1439.98px){\n  #securityBar .ws-tabs button>svg{display:none}\n}');
+    // Phones keep their own rules: the desktop row is hidden and the view's action bar holds the actions.
+    expect(css).toContain('.section-bar .ws-act{display:none}');
+  });
+
+  it('from 768 to 1023 px gives the tabs their own line, so the buttons and New wrap together to the right end', () => {
+    const mid = /@media \(min-width:768px\) and \(max-width:1023\.98px\)\{\n  #securityBar>[\s\S]*?\n\}/.exec(css)?.[0] ?? '';
+    expect(mid).toContain('#securityBar>.ws-row:has(>.ws-act){display:grid;grid-template-columns:minmax(0,1fr) auto auto}');
+    expect(mid).toContain('#securityBar>.ws-row:has(>.ws-act)>.ws-tabs{grid-column:1/-1;justify-self:start;max-width:100%}');
+    expect(mid).toContain('#securityBar>.ws-row:has(>.ws-act)>.ws-act{grid-column:2}');
+    const doc = readFileSync(join(process.cwd(), '..', 'docs', 'design-guidelines.md'), 'utf8');
+    expect(doc).toContain('those buttons and **New** the next, together at its right end');
+  });
+
+  it('fades the clipped edge of the tabs and brings the selected one into view', () => {
+    const asked: string[] = [];
+    const lines = ['const SCROLL_TABS = ', 'const tabsFade = ', 'const tabsReveal = '].map((a) => part(a, '\n')).join('');
+    new Function('$$', 'tabsFadeOne', `${lines}\ntabsFade({}); tabsReveal({});`)((q: string) => { asked.push(q); return []; }, () => {});
+    expect(asked).toEqual(['.tabs,#securityBar .ws-tabs', '.tabs,#securityBar .ws-tabs']);
+    expect(js).toContain("if (e.target.matches?.(SCROLL_TABS)) tabsFadeOne(e.target); }, true);");
+    expect(css).toContain('#securityBar .ws-tabs.fade-l{--fl:var(--s6)}');
+    expect(css).toContain('#securityBar .ws-tabs.fade-r{--fr:var(--s6)}');
+    expect(css).toMatch(/#securityBar \.ws-tabs\{position:relative;--fl:0px;--fr:0px;-webkit-mask-image:linear-gradient/);
+  });
+
+  it('is described in the design guidelines', () => {
+    const doc = readFileSync(join(process.cwd(), '..', 'docs', 'design-guidelines.md'), 'utf8');
+    expect(doc).toContain('From 1024 px that line never wraps');
+  });
+});
