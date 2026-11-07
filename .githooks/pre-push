@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+root=$(git rev-parse --show-toplevel)
+: "${CONCLAVE_PRIVATE_DENY:?Set CONCLAVE_PRIVATE_DENY to the protected deny-list file}"
+while read -r local_ref local_oid remote_ref remote_oid; do
+  case "$local_oid" in *[!0]*) ;; *) continue ;; esac
+  case "$remote_oid" in
+    *[!0]*) upstream=$remote_oid ;;
+    *) upstream=${CONCLAVE_LEAK_UPSTREAM:?Set an upstream for a new published ref} ;;
+  esac
+  node "$root/deploy/check-module-leaks.mjs" "$CONCLAVE_PRIVATE_DENY" "$root" "$upstream" "$local_oid" "$local_ref" "$remote_ref"
+done
