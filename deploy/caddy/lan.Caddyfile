@@ -1,0 +1,52 @@
+# HTTPS on a private network: an IP address or a LAN name without a public certificate.
+# Caddy runs its own certificate authority; trust its root once per client (see docs/getting-started.md).
+# The HTTPS site serves everything, MCP and bridge included, and is the recommended endpoint.
+# The console and admin API are HTTPS only. Plain HTTP also carries machine traffic (MCP, bridge, health)
+# so clients that do not trust the internal CA keep working, but app keys, session tokens, pairing codes
+# and file contents then cross the network in clear text. Kept for compatibility; setup.sh warns about it.
+# Plain HTTP also serves the hash-checked onboarding downloads (see the @onboard_files block); nothing else
+# of onboarding: enrolment, requests and pickup are HTTPS only.
+{
+	auto_https disable_redirects
+	local_certs
+	# Clients connecting by IP send no SNI; present this host's certificate anyway.
+	default_sni {$HUB_HOST}
+}
+
+https://{$HUB_HOST}:{$HTTPS_PORT} {
+	tls internal
+	encode zstd gzip
+	reverse_proxy agent-hub:8080
+}
+
+http://:{$HTTP_PORT} {
+	@machine path /mcp /mcp/* /bridge/* /health
+	handle @machine {
+		reverse_proxy agent-hub:8080
+	}
+	# The CA certificate (docs/onboarding.md): a new PC may fetch it before it trusts the internal CA,
+	# so it works over plain HTTP. That is safe because it is public and checked against the fingerprint
+	# in the prompt. A PC installs the connector from its release, so no other onboarding file is served
+	# here. Pairing, requests and pickup carry codes and keys, so they keep the redirect below (and the
+	# hub answers 426 on plain HTTP); the connector reaches them over HTTPS with the CA pinned.
+	@onboard_files path /onboard/ca.crt
+	handle @onboard_files {
+		reverse_proxy agent-hub:8080
+	}
+	# The hub has no OAuth. When a header login fails, an MCP client gets a 401 and falls back to
+	# the spec's default OAuth endpoints; a 308 to HTTPS there makes it report a refused OAuth
+	# redirect and hides the real cause. Answer them with 404 so the 401 stays visible.
+	@oauth path /authorize /authorize/* /register /token /revoke
+	handle @oauth {
+		respond 404
+	}
+	# Likewise answer discovery here instead of redirecting it to the internal-CA
+	# HTTPS port, where an MCP client fails with a certificate error that hides the real cause
+	# (no app key sent).
+	handle /.well-known/* {
+		respond 404
+	}
+	handle {
+		redir https://{$HUB_HOST}:{$HTTPS_PORT}{uri} 308
+	}
+}
