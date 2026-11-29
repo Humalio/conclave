@@ -1,3 +1,4 @@
 {
-  "0230_core_baseline.sql": "ffdf3064457340efe345abc3ed39af6a0366566dc686ace7f46a68e1d3e28d27"
+  "0230_core_baseline.sql": "ffdf3064457340efe345abc3ed39af6a0366566dc686ace7f46a68e1d3e28d27",
+  "0231_knowledge_section_progress.sql": "206b0dd2d9e5958060919f11b4ee8272703786054d43afac7ea004748d93df2e"
 }

@@ -416,6 +416,8 @@ const NEVER = list(`
   PUT /api/teams/keyword
   GET /api/teams/organize
   PUT /api/teams/organize
+  GET /api/projects/pins
+  PUT /api/projects/pins
   GET /api/teams/pins
   PUT /api/teams/pins
   PUT /api/telemetry/baseline

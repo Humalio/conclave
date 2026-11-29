@@ -438,6 +438,22 @@ describe('what keeps a turn from starting', () => {
     } finally { un(); }
   });
 
+  test('a chat that connects during the model lookup keeps its turn', async () => {
+    const { markRunning } = await import('./connector/run.mjs');
+    let unmark;
+    const w = world({ hub: { request: async (_hub, _method, path) => {
+      if (path === '/connector/v1/turn-tokens') return { status: 200, json: { token: 'ah_turn_fixture', agent_id: 'agent-dev' } };
+      if (path === '/connector/v1/agent-model') unmark = markRunning(w.home, 'hk', 'dev', 'agent-dev');
+      return { status: 200, json: {} };
+    } } });
+    try {
+      const r = await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+      assert.equal(r.state, 'open');
+      assert.equal(w.wake.state('hk').agents['agent-dev'].queue.length, 1);
+      assert.deepEqual(w.started(), []);
+    } finally { unmark?.(); }
+  });
+
   test('an item that waited behind a turn is held when a person opened the chat meanwhile: no run, the order fails as chat_in_use, the item is kept', async () => {
     const w = world({ mode: 'hang' });
     const { markRunning } = await import('./connector/run.mjs');

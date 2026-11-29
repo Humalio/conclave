@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,12 +15,41 @@ describe('the packaged core baseline', () => {
     try {
       migrate(db);
       const ledger = db.prepare('SELECT * FROM schema_migrations').all();
-      expect(ledger).toEqual([expect.objectContaining({ module: '', version: 230, name: baseline })]);
+      expect(ledger).toEqual([
+        expect.objectContaining({ module: '', version: 230, name: baseline }),
+        expect.objectContaining({ module: '', version: 231, name: '0231_knowledge_section_progress.sql' }),
+      ]);
       db.exec("INSERT INTO machines(id,name,created_at) VALUES ('test-pc','Test PC',1)");
       migrate(db);
       expect(db.prepare('SELECT * FROM schema_migrations').all()).toEqual(ledger);
       expect(db.prepare('SELECT id FROM machines').all()).toEqual([{ id: 'test-pc' }]);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('reopens a section recorded as complete after receiving only its prefix', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      const sql = readFileSync(join(shipped, baseline), 'utf8');
+      db.exec(`CREATE TABLE schema_migrations (
+        version INTEGER NOT NULL, name TEXT NOT NULL, applied_at INTEGER NOT NULL, checksum TEXT NOT NULL,
+        module TEXT NOT NULL DEFAULT '', PRIMARY KEY (module, version)
+      );`);
+      db.exec(sql);
+      db.prepare('INSERT INTO schema_migrations(module,version,name,applied_at,checksum) VALUES (?,?,?,?,?)')
+        .run('', 230, baseline, 1, migrationChecksum(sql));
+      db.exec(`
+        INSERT INTO kg_sections(file_id,anchor,heading,rev,hash,start,"end",tokens_est,indexed_hash)
+          VALUES ('file','split','Split','rev','h1',0,26000,6500,'h1'),
+                 ('file','whole','Whole','rev','h2',26000,26004,1,'h2');
+        INSERT INTO kg_note_state(file_id,coverage) VALUES ('file','current');
+      `);
+      db.prepare("INSERT INTO kg_jobs(id,type,priority,tier,scope_ref,dedupe_key,state,input_json,created_at,updated_at) VALUES ('job','index_note',1,'light','file','index_note:file','done',?,1,1)")
+        .run(JSON.stringify({ sections: [{ anchor: 'split', hash: 'h1', truncated: true }] }));
+      migrate(db);
+      expect(db.prepare("SELECT anchor,indexed_hash,indexed_offset FROM kg_sections ORDER BY anchor").all())
+        .toEqual([{ anchor: 'split', indexed_hash: null, indexed_offset: 0 }, { anchor: 'whole', indexed_hash: 'h2', indexed_offset: 0 }]);
+      expect(db.prepare("SELECT coverage FROM kg_note_state WHERE file_id='file'").get()).toEqual({ coverage: 'stale' });
     } finally { db.close(); }
   });
 

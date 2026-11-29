@@ -1058,8 +1058,8 @@ export class Teams {
     });
     this.overrun.delete(id);
     this.audit.event(actor, 'team.resume', { kind: 'team', id }, t.paused_until ? { reason: t.paused_reason, until: t.paused_until } : undefined);
-    // A member with live work (a task assigned to it or waiting for its review) is woken; the others see it at their next turn. A coordinator is always woken on a resume, whatever the tasks: it decides what the team does next.
-    const busy = new Set((this.db.prepare("SELECT assignee_agent_id a, reviewer_agent_id r, status FROM tasks WHERE team_id=? AND status IN ('assigned','changes_requested','in_progress','in_review')").all(id) as { a: string | null; r: string | null; status: string }[])
+    // Wake coordinators and members with work they can act on now. An explicit future progress check-in keeps an in-progress worker quiet until its next turn.
+    const busy = new Set((this.db.prepare("SELECT assignee_agent_id a, reviewer_agent_id r, status FROM tasks WHERE team_id=? AND (status IN ('assigned','changes_requested','in_review') OR (status='in_progress' AND (progress_until IS NULL OR progress_until<=?)))").all(id, now) as { a: string | null; r: string | null; status: string }[])
       .map((x) => (x.status === 'in_review' ? x.r : x.a)).filter((x): x is string => !!x));
     for (const m of this.members(id)) this.keys.notify(m.agent_id, busy.has(m.agent_id) || m.role === 'coordinator' ?'team_resumed' : 'team_resumed_note', `Team "${t.name}" resumed.`);
     this.wake();

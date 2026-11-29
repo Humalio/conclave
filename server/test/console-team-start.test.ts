@@ -1,4 +1,4 @@
-/* Start team on the team page (docs/connector.md, "Reason orders"): an admin-only "Start on PCs" row in the Team popup opens a sheet
+/* Start team on the team page (docs/connector.md, "Reason orders"): the admin-only check-in action under Run members opens a sheet
    that lists each member's check-in in fixed words and starts the team; a paused team is resumed first. */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -37,9 +37,10 @@ describe('Start team in the console', () => {
 
   it('is the admin\'s, on a running or paused team, and a paused team is resumed first', () => {
     expect(js).toContain("S.me?.role === 'admin' && ['running', 'paused'].includes(t.status) ? await api(tp + '/start-turns')");
-    expect(js).toContain("tStart && t.status === 'running' ? { label: 'Start on its PCs'");
+    expect(js).toContain("title: 'Check in on current PCs'");
+    expect(js).not.toContain("label: 'Start on its PCs'");
     const sheet = between('function teamStartSheet', '/* The team\'s conversations');
-    expect(sheet).toContain("if (t.status !== 'running') return 'The team is paused. Resume it first, then start it.';");
+    expect(sheet).toContain("if (t.status !== 'running') return 'The team is paused. Resume it before running a check-in.';");
     expect(sheet).toContain('await post(`${tp}/start-turns`)');
   });
 });

@@ -129,11 +129,13 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
 
   api.get('/api/teams', async (req) => {
     const m = req.member;
+    const names = new Map((d.db.prepare('SELECT id,name FROM projects').all() as { id: string; name: string }[]).map((p) => [p.id, p.name]));
+    const named = <T extends { project_id: string | null }>(t: T) => ({ ...t, project_name: names.get(t.project_id ?? '') ?? null });
     if (!m) {
       const tk = K.allTeams(), pk = K.allProjects();
-      return { teams: teams.teams().map((t) => { const s = { ...teams.summary(t), stall_warnings: stallWarnings(t.id) }; return withKw(s, tk.get(s.id) ?? [], s.project_id ? pk.get(s.project_id) ?? [] : []); }) };
+      return { teams: teams.teams().map((t) => { const s = { ...teams.summary(t), stall_warnings: stallWarnings(t.id) }; return named(withKw(s, tk.get(s.id) ?? [], s.project_id ? pk.get(s.project_id) ?? [] : [])); }) };
     }
-    return { teams: teams.teams().filter((t) => m.team(t.id, 'blueprint')).map((t) => (m.team(t.id, 'tasks') ? { ...memberSummary(t), tasks: true } : memberBrief(t))) };
+    return { teams: teams.teams().filter((t) => m.team(t.id, 'blueprint')).map((t) => named(m.team(t.id, 'tasks') ? { ...memberSummary(t), tasks: true } : memberBrief(t))) };
   });
   // Home Teams card pins: per operator, in pin order, kept in system_settings so they follow the operator across browsers.
   const pinKey = (req: FastifyRequest) => `home.pinned_teams:${req.admin!.id}`;
@@ -152,6 +154,29 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     d.db.prepare('INSERT INTO system_settings(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at')
       .run(pinKey(req), JSON.stringify(ids), Date.now());
     return { team_ids: ids };
+  });
+  // Project shortcuts share the Home team's visibility and live beside the separate team preferences.
+  const projectPinKey = (req: FastifyRequest) => `home.pinned_projects:${req.admin!.id}`;
+  const pinnableProjects = (req: FastifyRequest) => new Set(teams.teams()
+    .filter((t) => !req.member || req.member.team(t.id, 'blueprint')).map((t) => t.project_id).filter((id): id is string => !!id));
+  const projectPins = (req: FastifyRequest, visible: Set<string>): string[] => {
+    const row = d.db.prepare('SELECT value FROM system_settings WHERE key=?').get(projectPinKey(req)) as { value: string } | undefined;
+    let ids: unknown;
+    try { ids = row ? JSON.parse(row.value) : []; } catch { return []; }
+    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string' && visible.has(id)) : [];
+  };
+  api.get('/api/projects/pins', async (req) => ({ project_ids: projectPins(req, pinnableProjects(req)) }));
+  api.put('/api/projects/pins', async (req) => {
+    const { project_id, pinned } = body(z.object({ project_id: z.string().min(1).max(100), pinned: z.boolean() }).strict(), req);
+    const visible = pinnableProjects(req);
+    if (!visible.has(project_id)) throw new KeyError('invalid_argument', 'No such project in your team list.');
+    const ids = new Set(projectPins(req, visible));
+    if (pinned) ids.add(project_id); else ids.delete(project_id);
+    if (ids.size > MAX_PINS) throw new KeyError('invalid_argument', `You can pin up to ${MAX_PINS} projects.`);
+    const project_ids = [...ids];
+    d.db.prepare('INSERT INTO system_settings(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at')
+      .run(projectPinKey(req), JSON.stringify(project_ids), Date.now());
+    return { project_ids };
   });
   // Teams Organize choice: per operator, stored like the pins. A missing or unknown stored value reads as '' (Attention).
   const ORGANIZE = ['', 'status', 'project', 'name'] as const;

@@ -97,7 +97,7 @@ export function registerGraphTools(reg: Reg, d: GraphToolDeps): void {
   });
 
   const Payload = z.record(z.string(), z.unknown()).describe('entities, claims, relations, section_summaries, note_summary - see the job input payload_format');
-  reg('graph_job_submit', 'Curator: submit the result of a knowledge job. Every claim needs entity names, the section anchor and an exact quote from that section; invalid items are rejected one by one with the reason. Returns the validation report.', {
+  reg('graph_job_submit', 'Curator: submit the result of a knowledge job. Every claim needs entity names, the section anchor and an exact quote from that section; invalid items are rejected one by one with the reason. Returns the validation report. For a partially accepted index job that is still leased, submit only the corrected items to the same job.', {
     job_id: z.string().max(100), payload: Payload,
   }, true, async (ctx, a) => {
     if (!can(ctx, 'graph.write') && !graph.ext.offeredTo(ctx.session.agent.id, a.job_id)) gate(ctx, 'graph.write');       // an opted-in editor may submit the impact check offered to it

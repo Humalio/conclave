@@ -919,10 +919,11 @@ let fdDone = 0;
    and when the tab comes back, not on every tick. A save in flight is not overwritten by a read that started before it. */
 let prefSaves = 0;
 async function loadPrefs() {
-  const [pn, og, tk, kw] = await Promise.all([api('/teams/pins').catch(() => null), api('/teams/organize').catch(() => null), api('/teams/keyword').catch(() => null), api('/settings/keywords').catch(() => null)]);
+  const [pn, projects, og, tk, kw] = await Promise.all([api('/teams/pins').catch(() => null), api('/projects/pins').catch(() => null), api('/teams/organize').catch(() => null), api('/teams/keyword').catch(() => null), api('/settings/keywords').catch(() => null)]);
   if (kw) S.kws = kw;
   if (prefSaves) return;
   if (pn) S.pins = pn.team_ids;
+  if (projects) S.projectPins = projects.project_ids;
   if (og) S.org = og.organize;
   if (tk) S.tkw = tk.keyword;
 }
@@ -1452,7 +1453,6 @@ async function coTeamFill(t) {
   const el = $('#coTeam'); if (el && el.dataset.coTeam === t.id && el.innerHTML !== html) { el.innerHTML = html; tipIcons(el); }
 }
 // Only an open checkout: Check out team is gone (§2.2), ticking every member with Soul and data moves a team with its work.
-const coMenuItem = (t) => (CO.team[t.id] || coHeld(t) ? { label: 'Open checkout', icon: 'pc', fn: () => openD('tco', t.id) } : null);
 document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-co-open]'); if (b) openD('tco', b.dataset.coOpen); });
 document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-tf-team]'); if (!b) return; const t = (S.teams || []).find((x) => x.id === b.dataset.tfTeam); if (t) { closeSheet(true); run(() => tfSheet(t)); } });
 /* Called once VIEWS exists: the screen, its route check, and its place among the team screens (Work area, live redraw). */
@@ -3969,7 +3969,7 @@ const ROUTES = {
   ob: navUnder(homeUp, 'Onboarding request'), tbuild: navUnder(homeUp, 'New team'), projects: navUnder(homeUp, 'Projects'),
   team: { parent: homeUp, label: (a) => S.teams.find((t) => t.id === a)?.name || 'Team' },
   members: navUnder(teamUp, 'Members'), tsettings: navUnder(teamUp, 'Settings'), rules: navUnder(homeUp, 'Changes applied by rules'), tstatus: navUnder(teamUp, 'Coordinator reports'), tdirs: navUnder(teamUp, 'Directives'),
-  tchats: navUnder(teamUp, 'Chats'), tses: navUnder(teamUp, 'Agents'), tco: navUnder(teamUp, 'Checkout'), thist: navUnder(teamUp, 'Recruits and start-overs'),
+  tchats: navUnder(teamUp, 'Chats'), tses: navUnder((a) => ['members', navArg0(a)], 'Sessions'), tco: navUnder(teamUp, 'Checkout'), thist: navUnder(teamUp, 'Recruits and start-overs'),
   tasks: navUnder(teamUp, 'Tasks'), task: navUnder(teamUp, 'Task'), decisions: navUnder(teamUp, 'Decisions'),
   dec: { parent: (a) => { const t = navSeen('dec', a).team; return t ? ['decisions', t] : homeUp(); }, label: () => 'Question' },
   // #tdir/<team>|<id>|<tab>: Back returns to the tab it was opened from (no tab: This team).
@@ -4083,8 +4083,8 @@ function fitHeader() {
   if (h.hidden || !h.classList.contains('one')) return;
   const cut = (e) => e.scrollWidth > e.clientWidth + 1;
   if (h.querySelector('.crumbs .cr-mid') && $$('.crumbs a>span,#dT .ellip,#dT .tk-h,#dT .tmeta', h).some(cut)) h.classList.add('fold');
-  // What must stay whole at the title's end: the Backlog link, else, beside Other teams ▾, the status pill.
-  const end = h.querySelector('#dT .tm-bl') || (h.querySelector('[data-tm-pop="others"]') && h.querySelector('#dT .pill'));
+  // What must stay whole at the title's end: the Backlog link, else, beside the Teams menu, the status pill.
+  const end = h.querySelector('#dT .tm-bl') || (h.querySelector('[data-tm-pop="team"]') && h.querySelector('#dT .pill'));
   const lost = () => end.getBoundingClientRect().right > end.parentElement.getBoundingClientRect().right + 1;
   for (const c of ['tight', 'tighter', 'tightest']) if (end && lost()) h.classList.add(c);
 }
@@ -5264,8 +5264,9 @@ function topoModel(src = S) {
    Without one, the whole hub. */
 function topoScope(M, f = TG_S.focus) {
   if (f?.kind === 'project' || f?.kind === 'team') {
-    const team = f.kind === 'team' ? new Set(M.teams.find((t) => t.id === f.id)?.agent_ids || []) : null;
-    const inside = new Set(M.agents.filter((a) => (team ? team.has(a.id) : M.proj.get(a.id) === f.id)).map((a) => a.id)), ext = new Set();
+    const matching = f.kind === 'team' ? M.teams.filter((t) => t.id === f.id) : M.teams.filter((t) => t.project_id === f.id);
+    const members = f.kind === 'team' || matching.length ? new Set(matching.flatMap((t) => t.agent_ids || [])) : null;
+    const inside = new Set(M.agents.filter((a) => (members ? members.has(a.id) : M.proj.get(a.id) === f.id)).map((a) => a.id)), ext = new Set();
     // Outside agents this project talks to stay visible, faded, so cross-project traffic is not hidden.
     for (const e of M.edges) if (!e.b.includes(':') && inside.has(e.a) !== inside.has(e.b)) ext.add(inside.has(e.a) ? e.b : e.a);
     const ids = new Set([...inside, ...ext]), between = (e) => ids.has(e.a) && ids.has(e.b) && (inside.has(e.a) || inside.has(e.b));
@@ -5962,7 +5963,7 @@ function syncTopoBar() {
   const crumb = $('#tgCrumb'); if (!crumb) return;
   const f = TG_S.focus; crumb.hidden = !f; if (!f) { crumb.innerHTML = ''; return; }
   const up = 'Projects';
-  crumb.innerHTML = `<button class="btn sm" data-tg-up>${ic('back')}${up}</button>${ic('chev', 'sep')}<b>${f.kind === 'project' ? `${ic('graph')}Connections graph · ${esc(f.id)}` : f.kind === 'team' ? `${ic('team')}${esc(S.teams.find((x) => x.id === f.id)?.name || 'Team')}` : esc(f.id)}</b>`;
+  crumb.innerHTML = `<button class="btn sm" data-tg-up>${ic('back')}${up}</button>${ic('chev', 'sep')}<b>${f.kind === 'project' ? `${ic('graph')}Connections graph · ${esc(S.teams.find((t) => t.project_id === f.id)?.project_name || f.id)}` : f.kind === 'team' ? `${ic('team')}${esc(S.teams.find((x) => x.id === f.id)?.name || 'Team')}` : esc(f.id)}</b>`;
 }
 function topoFocus(f, agent) {
   DR.arg = f ? f.kind + ':' + f.id : ''; setRoute('topology', DR.arg, false);
@@ -6017,7 +6018,7 @@ async function topoPrep(arg) {
   TG_S.focus = null; egoReset();
   // A zoom suffix (|z2.6@0.42,0.31) reopens the same zoom and place; without one the graph opens at Overview.
   const t = tzArg(arg); arg = t.f; Object.assign(TZ, { z: t.z, c: t.c, drag: null, pinch: null, moved: false }); TZ.pts.clear();
-  // project:<name> scopes the graph to a project; agent:<id> opens with that agent focused and pinned.
+  // project:<id or name> scopes the graph; agent:<id> opens with that agent focused and pinned.
   if (typeof arg === 'string' && arg.startsWith('project:')) TG_S.focus = { kind: 'project', id: arg.slice(8) };
   else if (typeof arg === 'string' && arg.startsWith('team:')) TG_S.focus = { kind: 'team', id: arg.slice(5) };
   else if (typeof arg === 'string' && arg.startsWith('agent:')) Object.assign(EGO, { focus: arg.slice(6), pinned: true });
@@ -7981,15 +7982,28 @@ function tmAttn(t) {
 /* Pinned teams in the page app bar (not on phones: the More menu lists them there). The pin list is Home's (S.pins); a button shows the team's
    waiting-on-you count (tmAttn) and a dot while it is paused; the team on screen is current. As many as fit are shown, the rest sit behind +N. */
 function pinTeams() { return (S.pins || []).map((id) => (S.teams || []).find((t) => t.id === id)).filter(Boolean); }
+function pinProjects() {
+  return (S.projectPins || []).map((id) => {
+    const teams = S.teams.filter((t) => t.project_id === id);
+    return teams.length ? { id, name: teams[0].project_name, teams } : null;
+  }).filter((p) => p?.name);
+}
+const projectPinItem = (p, btn) => ({ label: p.name, icon: 'proj', fn: () => pinProjectMenu(p, btn) });
+function pinProjectMenu(p, btn) {
+  openMenu(p.teams.slice().sort((a, b) => a.name.localeCompare(b.name)).map((t) => ({
+    label: t.name, icon: 'team', val: tmAttn(t).asks ? String(tmAttn(t).asks) : '', fn: () => openD('team', t.id),
+  })).concat({ label: 'Unpin project', icon: 'pin', val: '', bad: true, fn: () => toggleProjectPin(p.id) }), btn);
+}
 const pinHere = (id) => !!DR.type && TEAM_SCREENS.has(DR.type) && String(DR.arg ?? '').split('|')[0] === id;
 let pinSig = '';
 function renderPinBar() {
   const nav = $('#pinBar'); if (!nav) return;
   const L = S.me ? pinTeams() : [];
-  const sig = L.map((t) => [t.id, t.name, t.status === 'paused', tmAttn(t).asks, pinHere(t.id)].join('~')).join('|');
+  const P = S.me ? pinProjects() : [];
+  const sig = JSON.stringify(P.map((p) => [p.id, p.name, p.teams.some((t) => pinHere(t.id))])) + L.map((t) => [t.id, t.name, t.status === 'paused', tmAttn(t).asks, pinHere(t.id)].join('~')).join('|');
   if (sig !== pinSig) {
-    pinSig = sig; nav.hidden = !L.length;
-    nav.innerHTML = L.map((t) => { const n = tmAttn(t).asks, here = pinHere(t.id);
+    pinSig = sig; nav.hidden = !L.length && !P.length;
+    nav.innerHTML = P.map((p) => `<button type="button" class="btn sm pinb" data-pin-project-open="${esc(p.id)}" title="${esc(p.name)}" aria-label="${esc('Choose a team in ' + p.name)}" aria-haspopup="dialog"${p.teams.some((t) => pinHere(t.id)) ? ' aria-current="page"' : ''}><span>${esc(p.name)}</span>${ic('cdown')}</button>`).join('') + L.map((t) => { const n = tmAttn(t).asks, here = pinHere(t.id);
       return `<button type="button" class="btn sm pinb" data-team="${esc(t.id)}" title="${esc(t.name)}${t.status === 'paused' ? ' (paused)' : ''}${n ? `: ${n} waiting on you` : ''}"${here ? ' aria-current="page"' : ''}>${t.status === 'paused' ? '<i class="dot warn" aria-hidden="true"></i>' : ''}<span>${esc(t.name)}</span>${n ? `<i class="pinb-n" aria-label="${n} waiting on you">${n}</i>` : ''}</button>`; }).join('') + '<button type="button" class="btn sm pinb pinb-more" data-pin-more hidden aria-haspopup="dialog"></button>';
   }
   fitPinBar();
@@ -8006,8 +8020,10 @@ function fitPinBar() {
   more.dataset.rest = String(hid);
 }
 function pinMoreMenu(btn) {
-  const rest = pinTeams().slice(pinTeams().length - +(btn.dataset.rest || 0));
-  openMenu(rest.map((t) => ({ label: t.name + (t.status === 'paused' ? ' (paused)' : ''), icon: 'team', fn: () => openD('team', t.id) })), btn);
+  const rest = [...pinProjects().map((p) => projectPinItem(p, btn)), ...pinTeams().map((t) => ({
+    label: t.name + (t.status === 'paused' ? ' (paused)' : ''), icon: 'team', fn: () => openD('team', t.id),
+  }))].slice(-Number(btn.dataset.rest));
+  openMenu(rest, btn);
 }
 new ResizeObserver(() => fitPinBar()).observe($('#appbar'));
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-pin-more]'); if (b) { e.stopPropagation(); pinMoreMenu(b); } }, true);
@@ -8048,7 +8064,7 @@ function tmModel(f) {
   const M = topoModel(), q = f.q.toLowerCase(), inTeam = new Set(S.teams.flatMap((t) => t.agent_ids || []));
   const teams = S.teams.map((t) => {
     const mem = (t.agent_ids || []).map((id) => AG(id)).filter(Boolean);
-    return { t, proj: tmProject(t), mem, lead: t.lead_id ? agLabel(t.lead_id) : '', attn: tmAttn(t), last: t.last_activity_at || t.updated_at || 0 };
+    return { t, proj: t.project_name || tmProject(t), mem, lead: t.lead_id ? agLabel(t.lead_id) : '', attn: tmAttn(t), last: t.last_activity_at || t.updated_at || 0 };
   });
   const hit = (x) => tmMatch(x.t, f.k) && (!q || [x.t.name, x.proj, x.lead, ...x.mem.map((a) => a.label)].some((s) => String(s || '').toLowerCase().includes(q)));
   const shown = teams.filter(hit), byId = new Map(shown.map((x) => [x.t.id, x])), pins = S.pins || [];
@@ -8065,8 +8081,9 @@ function tmGroups(f, D) {
   const R = D.rest;
   if (f.o === 'status') return TM_STATUS.map((k) => ({ k, label: cap(k), L: R.filter((x) => x.t.status === k).sort(tmCmp) })).filter((g) => g.L.length);
   if (f.o === 'project') {
-    const by = new Map(); for (const x of R) { if (!by.has(x.proj)) by.set(x.proj, []); by.get(x.proj).push(x); }
-    return [...by].map(([name, L]) => ({ k: name, label: name, proj: name, L: L.sort(tmCmp), all: D.teams.filter((x) => x.proj === name) }))
+    const key = (x) => x.t.project_id || x.proj;
+    const by = new Map(); for (const x of R) { const id = key(x); if (!by.has(id)) by.set(id, []); by.get(id).push(x); }
+    return [...by].map(([k, L]) => ({ k, label: L[0].proj, proj: L[0].proj, projectId: L[0].t.project_id, L: L.sort(tmCmp), all: D.teams.filter((x) => key(x) === k) }))
       .sort((a, b) => (a.proj === NO_PROJECT) - (b.proj === NO_PROJECT) || Math.max(...b.L.map((x) => tmScore(x.attn))) - Math.max(...a.L.map((x) => tmScore(x.attn))) || a.label.localeCompare(b.label));
   }
   if (f.o === 'name') return R.length ? [{ k: 'all', label: D.pinned.length ? 'Other teams' : 'All teams', L: R.slice().sort((a, b) => a.t.name.localeCompare(b.t.name)) }] : [];
@@ -8098,15 +8115,18 @@ function tmPoolRow(p) {
   return `<div class="tl-row tl-agent" role="listitem" data-ses="${esc(a.id)}" title="Open agent ${esc(a.label)}"><span class="tm-ico agent" aria-hidden="true">${ic('bot')}</span><span class="tl-nm"><button type="button" class="tl-open" aria-label="Open agent ${esc(a.label)}">${esc(a.label)}</button><span class="meta">${meta}</span></span><span class="tl-at">${p.live ? pill('Live', 'ok') : ''}</span><span class="tl-pg only-d"></span><span class="tl-wh" title="${p.last ? 'Last seen' : 'Never signed in'}">${p.last ? ago(p.last) : '–'}${ic('chev', 'chev only-m')}</span><span class="tl-ch only-d" aria-hidden="true">${ic('chev')}</span></div>`;
 }
 const tmHead = (label, n, acts = '') => `<div class="overline tl-ov"><span>${esc(label)}</span>${n == null ? '' : `<span>· ${n}</span>`}<span class="sp"></span>${acts}</div>`;
-/* A project group's line (Organize → Project): the denied-calls pill (opens Audit) and Connections graph. */
+/* A project group's pin, denied-calls pill and connections graph. */
 function tmProjActs(g) {
-  if (g.proj === NO_PROJECT) return '';
+  if (g.proj === NO_PROJECT && !g.projectId) return '';
   const now = Date.now(), ids = new Set(g.all.flatMap((x) => x.t.agent_ids || []));
   const den = S.inv.filter((i) => i.result === 'denied' && !i.now_allowed && now - i.created_at < 3600_000 && ids.has(i.agent_id || keyAgentOf(i.credential_id))).sort((a, b) => b.created_at - a.created_at);
   const who = [...new Set(den.map((i) => i.agent_id || keyAgentOf(i.credential_id)))], calls = plural(den.length, 'denied call');
   const tip = den.length ? `${calls} in the last hour. Latest: ${agLabel(who[0])}, ${den[0].tool}${denTarget(den[0]) ? ' on ' + denTarget(den[0]) : ''}, ${ago(den[0].created_at)} ago. Open them in Audit.` : '';
   const pl = den.length ? `<button type="button" class="pill bad pill-btn tl-den" data-go="log" data-arg="calls|${who.length === 1 ? 'agent:' + esc(who[0]) : ''}|denied" title="${esc(tip)}" aria-label="${esc(`${calls} in the last hour, open in Audit`)}">${ic('ban')}<span class="only-d">${calls} · Open in Audit</span><span class="only-m">${den.length} denied</span></button>` : '';
-  return `<span class="tl-acts">${pl}<button type="button" class="btn sm ghost" data-go="topology" data-arg="${esc('project:' + g.proj)}" title="Open the connections graph for ${esc(g.proj)}" aria-label="Open the connections graph for ${esc(g.proj)}">${ic('graph')}<span class="only-d">Connections graph</span></button></span>`;
+  const pinned = (S.projectPins || []).includes(g.projectId);
+  const label = `${pinned ? 'Unpin' : 'Pin'} project ${g.label}`;
+  const pin = g.projectId ? `<button type="button" class="pinbtn${pinned ? ' on' : ''}" data-pin-project="${esc(g.projectId)}" aria-pressed="${pinned}" aria-label="${esc(label)}" title="${esc(label)}">${ic('pin')}</button>` : '';
+  return `<span class="tl-acts">${pin}${pl}<button type="button" class="btn sm ghost" data-go="topology" data-arg="${esc('project:' + (g.projectId || g.proj))}" title="Open the connections graph for ${esc(g.proj)}" aria-label="Open the connections graph for ${esc(g.proj)}">${ic('graph')}<span class="only-d">Connections graph</span></button></span>`;
 }
 function tmListHtml(f, D) {
   if (!S.teams.length && !D.pool.length) return `<div class="empty lg">${ic('team')}<span>No teams yet</span></div>`;
@@ -8174,7 +8194,7 @@ async function tmKw(v) {
 /* Keep keyboard focus on the same control across a redraw (the arrows are told apart by direction; a disabled one hands focus to its pair). */
 function tmFocusKey() {
   const a = document.activeElement; if (!a || !TL.host?.querySelector('#tmList')?.contains(a)) return null;
-  for (const k of ['data-tlmv', 'data-tlgrip', 'data-pin-team']) if (a.hasAttribute(k)) return [k, a.getAttribute(k), a.dataset.d];
+  for (const k of ['data-tlmv', 'data-tlgrip', 'data-pin-team', 'data-pin-project']) if (a.hasAttribute(k)) return [k, a.getAttribute(k), a.dataset.d];
   return a.classList.contains('tl-open') && a.closest('[data-team]') ? ['open', a.closest('[data-team]').dataset.team] : null;
 }
 function tmFocusBack(k) {
@@ -8188,6 +8208,18 @@ function tmFocusBack(k) {
 function tmRefreshPins() {
   renderPinBar();
   if (tlOn()) { const k = tmFocusKey(); tmDraw(); tmFocusBack(k); }
+}
+let projectPinSaving = false;
+async function toggleProjectPin(id) {
+  if (projectPinSaving) return;
+  projectPinSaving = true;
+  prefSaves++;
+  try {
+    const pinned = !(S.projectPins || []).includes(id);
+    S.projectPins = (await api('/projects/pins', 'PUT', { project_id: id, pinned })).project_ids;
+    tmRefreshPins();
+  } catch (e) { toast(`Could not save project pin: ${e.message}`, true); }
+  finally { prefSaves--; projectPinSaving = false; }
 }
 async function setPins(next, failed) {
   const before = S.pins || []; S.pins = next; tmRefreshPins(); prefSaves++;
@@ -8764,19 +8796,20 @@ function prjPopH(t, id, s, ny = null, { whole = null, ov = null } = {}) {
   // A bar with nothing to measure (0 of 0) is left out; the row stays, so the section and its first action are one click away.
   const frac = (k) => (x(k).total ? `${x(k).done} / ${x(k).total}` : ''), bar = (k, tone = '') => (x(k).total ? { ...x(k), tone } : null);
   // The milestone and the proposals are the whole project's; a one-team project's own summary already is that.
-  const w = whole || (s.scope === 'project' ? s : null), ms = (w || s).next_milestone, open = w?.needs_me?.proposals;
-  const next = s.project.ecosystem ? '' : `<p class="meta">${esc(ms ? ['Next milestone', ms.title, ms.target_at ? planDate(ms.target_at) : '', ms.target_at ? bpTimeLeft(ms.target_at) : ''].filter(Boolean).join(' · ') : 'No milestone planned')}</p>`;
-  // What waits for the operator, counted from the list Blueprint Review shows (bpWaits), so Review opens what the line counts.
+  const w = whole || (s.scope === 'project' ? s : null), ms = (w || s).next_milestone, open = w?.needs_me?.proposals ?? (one ? n.proposals : undefined);
+  const next = !s.project.ecosystem && ms ? `<p class="meta">${esc(['Next milestone', ms.title, ms.target_at ? planDate(ms.target_at) : '', ms.target_at ? bpTimeLeft(ms.target_at) : ''].filter(Boolean).join(' · '))}</p>` : '';
+  // Needs you counts proposals by their review route. The project-wide list also includes proposals owned by another team.
   const wl = bpWaitLine(ny && bpWaits(ny), n.failing_acs || 0, n.proposals || 0);
-  const wait = wl ? `<div class="tk-act"><span>${esc(wl.text)}</span><button type="button" class="btn sm" data-bpv="${esc(to(wl.tab))}">${esc(wl.btn)}</button></div>` : '';
+  const proposals = bpArg(pid, 'prop', id, one ? '' : 'all');
+  const wait = wl ? `<div class="tk-act"><span>${esc(wl.text)}</span><button type="button" class="btn sm" data-bpv="${esc(wl.tab === 'prop' ? proposals : to(wl.tab))}">${esc(wl.btn)}</button></div>` : '';
   const list = (rows) => `<div class="bp-list">${rows.join('')}</div>`;
   const fold = (title, trail, body) => row({ one: true, title, trail, group: true, attrs: { 'data-gtoggle': '1' } }) + `<div hidden>${body}</div>`;
   const decisions = bpLine('Decisions', to('3'), sn(3));
-  const risks = bpLine('Risks', s.risks?.open ? list_('5', 'risk', 'open') : to('5'), s.risks?.open ? `${s.risks.open} open` : 'None');
+  const risks = s.risks?.open ? bpLine('Risks', list_('5', 'risk', 'open'), `${s.risks.open} open`) : '';
   // Coverage is a view of the gaps (§6): a count, never a Needs you line.
   const cg = bpGapN(s.plain?.coverage), cov = s.plain?.coverage ? [bpLine('Coverage', to('cov'), cg ? plural(cg, 'gap') : 'No gaps')] : [];
   // Proposals across every team of the project (|all); a one-team project has one list.
-  const props = bpLine('Proposals', bpArg(pid, 'prop', id, one ? '' : 'all'), open === undefined ? '' : open ? `${open} open` : 'None open');
+  const props = open === 0 ? '' : bpLine('Proposals', proposals, open ? `${open} open` : '');
   const main = s.measures?.kind === 'research'
     ? [bpLine('Lines', x('lines').total ? list_('2', 'line', 'open') : to('2'), x('lines').total ? `${x('lines').done} active` : ''),
       bpLine('Hypotheses', x('hypotheses').total ? list_('2', 'hypothesis', 'live') : to('2'), frac('hypotheses'), bar('hypotheses', 'ok')),
@@ -8812,11 +8845,11 @@ function prjOthersH(id, whole) {
   if (!L.length) return none('team', whole ? 'No other team works on this project now' : 'The other teams could not be read');
   return L.map((p) => row({ lead: ic('team'), title: p.team.name, meta: p.health ? `${bpLabel(p.health.health)} · ${planDate(p.health.at)}` : 'No report yet', chev: true, attrs: { 'data-team': p.team.id } })).join('');
 }
-/* The actions on a project, from the Blueprint screen's ⋯ and the team page's Project popup and ⋯. done redraws the screen that
+/* The actions on a project, from the Blueprint screen's ⋯ and the team page's ⋯. done redraws the screen that
    asked. */
 function prjAskSheet(proj, anchor, done) {
-  return fbSheet({ title: 'Ask for a status report', anchor, label: 'Ask',
-    fields: `<p class="meta">Every running team of ${esc(proj.name)} reports for its own part.</p>${fbArea('bpRq', 'What should the reports cover? (optional)', 500, 2)}`,
+  return fbSheet({ title: 'Ask all teams for reports', anchor, label: 'Ask',
+    fields: `<p class="meta">This asks each running team in ${esc(proj.name)} that has a coordinator.</p>${fbArea('bpRq', 'What should the reports cover? (optional)', 500, 2)}`,
     onGo: async (sh) => { const r = await post(bpP(proj.id) + '/report-request', { note: fbVal(sh, 'bpRq') || undefined }); toast(`Asked ${plural(r.teams.length, 'team')}`); done(); } });
 }
 /* Refine with coordinator (docs/dashboard-ux.md): what should change, which requirements (frozen as keys now), the checks. A team
@@ -8863,30 +8896,41 @@ function rpCancelSheet(id, anchor, done) {
 const rpSubmit = (id, done) => run(async () => { await post(`/replans/${encodeURIComponent(id)}/submit`, {}); toast('Review filed'); done(); });
 const prjExport = (pid) => download(`/api/projects/${encodeURIComponent(pid)}/export.md`);
 const prjSettings = (pid) => run(async () => { const r = await api('/projects?limit=100'); const p = r.projects.find((x) => x.id === pid); if (p) admPrjSheet(p, r.projects); else toast('That project could not be found.', true); });
-/* The Project popup's foot, the administrator's. A one-team project has nobody else to ask or to refine with. */
-function prjPopActs(id, s, whole) {
+/* Briefing requests across teams. Refine requires a coordinator who can receive it. */
+function prjBriefingActs(id, s, anchor) {
   if (S.me?.role !== 'admin' || !s) return [];
-  const proj = s.project, many = (s.contributing ?? 0) > 1, done = () => openD('team', id, true);
-  const coords = (whole?.parts || []).filter((p) => p.team.status !== 'stopped' && S.teams.find((x) => x.id === p.team.id)?.lead_id);
-  return [many ? { label: 'Ask every team for a report', icon: 'note', fn: (a) => prjAskSheet(proj, a, done) } : null,
-    many && coords.length ? { label: 'Refine with coordinators', icon: 'graph', fn: (a) => prjRefineSheet({ pid: proj.id, parts: coords, pick: id, shown: coords.length === 1 ? `${coords[0].team.name}'s part` : "The chosen team's part", anchor: a, done }) } : null,
-    ...(projectPeople() ? [{ label: 'Invite someone', icon: 'plus', fn: () => run(() => projectPeople()?.sheet(proj.id)) }] : []),
-    { label: 'Export', icon: 'dl', fn: () => prjExport(proj.id) },
-    { label: 'Project settings', icon: 'sl', fn: () => prjSettings(proj.id) }];
+  const proj = s.project, done = () => openD('team', id, true);
+  const led = S.teams.filter((t) => t.project_id === proj.id && t.lead_id);
+  const canRefine = (t) => ['running', 'paused'].includes(t.status) && led.some((x) => x.id === t.id);
+  return [proj.status === 'active' && led.filter((t) => t.status === 'running').length > 1 ? { label: 'Ask all teams for reports', icon: 'note', fn: () => prjAskSheet(proj, anchor(), done) } : null,
+    led.some(canRefine) ? { label: 'Refine requirements', icon: 'graph', fn: () => run(async () => {
+      const whole = await api(bpP(proj.id) + '/summary');
+      const parts = (whole.parts || []).filter((p) => canRefine(p.team));
+      if (!parts.length) { toast('No project team has a coordinator.', true); return; }
+      prjRefineSheet({ pid: proj.id, parts, pick: id, shown: parts.length === 1 ? `${parts[0].team.name}'s part` : "The chosen team's part", anchor: anchor(), done });
+    }) } : null];
+}
+function prjPopActs(s) {
+  if (S.me?.role !== 'admin' || !s) return [];
+  const pid = s.project.id;
+  return [...(projectPeople() ? [{ label: 'Invite someone', icon: 'plus', fn: () => run(() => projectPeople()?.sheet(pid)) }] : []),
+    { label: 'Export', icon: 'dl', fn: () => prjExport(pid) },
+    { label: 'Project settings', icon: 'sl', fn: () => prjSettings(pid) }];
 }
 /* One team's status request, to its coordinator. */
 function teamAskSheet(t, tp, anchor, done) {
-  return fbSheet({ title: 'Ask for a status report', anchor, label: 'Ask',
+  return fbSheet({ title: 'Ask this team for a report', anchor, label: 'Ask',
     fields: `<p class="meta">The coordinator of ${esc(t.name)} reports on this team's work.</p>${fbArea('tmRq', 'What should the report cover? (optional)', 500, 2)}`,
     onGo: async (sh) => { await post(`${tp}/status-request`, { note: fbVal(sh, 'tmRq') || undefined }); toast('Update requested'); done(); } });
 }
 /* The team page's popups: a popover under its button, a sheet on a phone. Rows open their screens through the page's own
    [data-*] handlers, after the sheet closes; onRow takes the rows only this page knows. One listener on the sheet does it all: a
    listener on a row would close the sheet that row opens. An action with confirm asks once more. */
-function teamPop(anchor, title, body, acts = [], onRow = () => {}) {
+function teamPop(anchor, title, body, acts = [], onRow = () => {}, footer = '') {
   const L = acts.filter(Boolean);
-  const sh = openSheet({ title, anchor, cls: 'tm-pop', scroll: true, html: `<div class="tm-pop-b">${body}</div>`
-    + (L.length ? `<div class="sheet-list tm-pop-acts">${L.map((m, i) => `<button type="button" class="sheet-item${m.bad ? ' bad' : ''}" data-pa="${i}">${ic(m.icon || 'more')}<span>${esc(m.label)}</span></button>`).join('')}</div>` : '') });
+  const sh = openSheet({ title, anchor, cls: 'tm-pop', scroll: true, html: (body ? `<div class="tm-pop-b">${body}</div>` : '')
+    + (L.length ? `<div class="sheet-list${body ? ' tm-pop-acts' : ''}">${L.map((m, i) => m.heading ? `<div class="overline sheet-group">${esc(m.heading)}</div>` : `<button type="button" class="sheet-item${m.bad ? ' bad' : ''}${m.wrap ? ' wrap' : ''}" data-pa="${i}">${ic(m.icon || 'more')}<span>${esc(m.label)}</span></button>`).join('')}</div>` : '')
+    + (footer ? `<div class="tm-pop-b">${footer}</div>` : '') });
   sh.addEventListener('click', (e) => {
     const a = e.target.closest('[data-pa]');
     if (a) {
@@ -9597,7 +9641,7 @@ VIEWS.blueprint = async (arg) => {
     const { N, A, pr } = nyB ? bpWaits(nyB, team) : { N: [], A: [], pr: 0 }, fail = items.filter((i) => i.kind === 'ac' && i.status === 'failing');
     const fl = `project=${encodeURIComponent(pid)}&review=1${bpPart(team) ? '&team=' + encodeURIComponent(team) + '&shared=1' : ''}`;
     const asOwn = (r) => (bpPart(team) && !r.scope.team_id ? { ...r, project_level: true } : r);
-    body = (N.length ? `<div class="bp-c" data-ny-box="bp" data-ny-filter="${esc(fl)}">${overline('Needs you', N.length)}${pr ? row({ lead: planGlyph('acc', ic('graph'), 'Proposals'), title: `${plural(pr, 'proposal')} ${pr === 1 ? 'waits' : 'wait'} for you`, meta: 'Review each change, then apply or reject it', chev: true, attrs: { 'data-bpv': go('prop') } }) : ''}${N.filter((r) => r.kind !== 'proposal').map((r) => nyRow(asOwn(r))).join('')}</div>` : '')
+    body = (N.length ? `<div class="bp-c" data-ny-box="bp" data-ny-filter="${esc(fl)}">${overline('Needs you', N.length)}${pr ? row({ lead: planGlyph('acc', ic('graph'), 'Proposals'), title: `${plural(pr, 'proposal')} ${pr === 1 ? 'waits' : 'wait'} for you`, meta: 'Review each change, then apply or reject it', chev: true, attrs: { 'data-bpv': go('prop', undefined, one ? '' : 'all') } }) : ''}${N.filter((r) => r.kind !== 'proposal').map((r) => nyRow(asOwn(r))).join('')}</div>` : '')
       + (A.length || fail.length ? `<div class="bp-c" data-ny-box="bp-aw">${overline('For awareness', A.length + fail.length)}${A.map((r) => awRow(asOwn(r))).join('')}${fail.map((i) => bpRow(pid, i, `Failing · acceptance criterion of ${i.parent}`)).join('')}</div>` : '')
       || (nyB ? `<div class="bp-c">${none('check', 'Nothing waits for you', true)}</div>`
         : `<div class="bp-c">${none('warn', 'Could not check what waits for you', false, `<button type="button" class="btn sm" data-bpv="${esc(go('needs'))}">Try again</button>`)}</div>`);
@@ -11621,14 +11665,14 @@ const startMeta = (st) => {
 };
 /* The hub's start state with each member's standby from the team view. */
 const startState = (st, t) => st && { ...st, members: st.members.map((m) => (t.members.find((x) => x.agent_id === m.agent_id)?.standby ? { ...m, standby: true } : m)) };
-function teamStartSheet(t, tp, st, done) {
+function teamStartSheet(t, tp, st, anchor, done) {
   const list = `<div class="doors">${st.members.map((m) => { const [w, tone] = startLine(m); return row({ title: m.label, meta: m.role === 'coordinator' ? 'Coordinator' : '', trail: pill(w, tone) }); }).join('')}</div>`;
-  fbSheet({ title: 'Start team', label: 'Start team', tone: t.status === 'running' ? 'pri' : '',
+  fbSheet({ title: 'Check in on current PCs', anchor, label: 'Run check-in', tone: t.status === 'running' ? 'pri' : '',
     fields: vnote(t.status === 'running'
       ? 'Each member\'s PC runs one check-in turn, coordinator first: it reads its directives, checks its tasks and stops. Pressing again while a member\'s turn waits sends nothing new.'
-      : 'The team is paused. Resume it first, then start it.') + list,
+      : 'The team is paused. Resume it before running a check-in.') + list,
     onGo: async () => {
-      if (t.status !== 'running') return 'The team is paused. Resume it first, then start it.';
+      if (t.status !== 'running') return 'The team is paused. Resume it before running a check-in.';
       const r = await post(`${tp}/start-turns`), sent = r.members.filter((m) => m.order && !m.already).length, none = r.members.filter((m) => !m.order && m.why !== 'standby').length, off = r.members.filter((m) => m.why === 'standby').length;
       toast(`${sent ? `Sent to ${plural(sent, 'member')}'s PC${none ? `; ${none} without a PC` : ''}` : none && none === r.members.length - off ? 'No member has a PC to wake' : r.members.length === off ? 'Every member is on standby' : 'Already sent; waiting for the PCs'}${off && r.members.length !== off ? `; ${off} on standby` : ''}`);
       await done();
@@ -12132,14 +12176,13 @@ VIEWS.team = async (id) => {
     const again = async () => { await refresh(); openD('team', id, true); }, ta = (p) => () => run(async () => { await post(`${tp}/${p}`); await again(); });
     return [t.status === 'draft' ? { label: 'Start', icon: 'play', phone: true, fn: ta('start') } : null,
       t.status === 'running' ? { label: 'Pause', icon: 'pause', phone: true, fn: () => teamPauseSheet(t, tp, again) } : null,
-      t.status === 'paused' && !coHeld(t) ? { label: 'Resume', icon: 'play', phone: true, fn: ta('resume') } : null,
-      t.room_id ? { label: 'Chat', icon: 'chat', phone: true, fn: () => openD('room', t.room_id) } : null];
+      t.status === 'paused' && !coHeld(t) ? { label: 'Resume', icon: 'play', phone: true, fn: ta('resume') } : null];
   };
-  const startSheet = () => teamStartSheet(t, tp, tStart, async () => { await refresh(); openD('team', id, true); });
+  const startSheet = (anchor) => teamStartSheet(t, tp, tStart, anchor, async () => { await refresh(); openD('team', id, true); });
   // Switching the way of working is the operator's, in a project, while the team has not ended.
   const canSwitch = S.me?.role === 'admin' && !!t.project_id && ['draft', 'running', 'paused'].includes(t.status);
   const waySheet = () => dynSheet(t, tp, async () => { await refresh(); openD('team', id, true); });
-  const prim = (sm) => `${t.status === 'draft' ? act('ok', 'play', 'Start', 'start', sm) : ''}${t.status === 'running' ? act('', 'pause', 'Pause', 'pause', sm) : ''}${t.status === 'paused' && !coHeld(t) ? act('ok', 'play', 'Resume', 'resume', sm) : ''}${t.room_id ? `<button class="btn${sm ? ' sm' : ''}" data-room="${esc(t.room_id)}">${ic('chat')}Chat</button>` : ''}`;
+  const prim = (sm) => `${t.status === 'draft' ? act('ok', 'play', 'Start', 'start', sm) : ''}${t.status === 'running' ? act('', 'pause', 'Pause', 'pause', sm) : ''}${t.status === 'paused' && !coHeld(t) ? act('ok', 'play', 'Resume', 'resume', sm) : ''}`;
   // Hourly limits, when set, read as part of the settings line: "tasks 2/10 · messages 14/60".
   const limitList = Object.entries(t.limits || {}).map(([k, v]) => { const u = t.usage?.[k] ?? t.usage?.[k.replace('_per_hour', '')] ?? 0; return { k: k.replace(/_per_hour|_bytes/g, '').replace(/_/g, ' '), u, v }; });
   const settings = [`Messaging ${t.grant_messaging ? 'on' : 'off'}`, limitList.length ? 'Limits ' + limitList.map((x) => `${x.k} ${x.u}/${x.v}`).join(' · ') : '', t.close_on_approve ? 'Closes on approval' : '', t.coordinator_reviews ? 'Coordinator reviews' : '', t.checkpoints?.length ? 'Approval before done' : '', t.project_id ? (t.task_intake === 'open' ? 'New tasks open at once' : 'New tasks to backlog') : ''].filter(Boolean);
@@ -12148,6 +12191,8 @@ VIEWS.team = async (id) => {
     .map((g) => row({ one: true, lead: `<span class="dot ${g.tone}"></span>`, dot: true, title: g.label, trail: `<span>${g.L.length}</span>`, chev: true, attrs: { 'data-tasks': `${id}|${g.key}` } })).join('')}</div>`
     : bl || dc ? `<div class="doors tm-idx">${G.filter((g) => ['backlog', 'discarded'].includes(g.key) && g.L.length).map((g) => row({ one: true, lead: `<span class="dot ${g.tone}"></span>`, dot: true, title: g.label, trail: `<span>${g.L.length}</span>`, chev: true, attrs: { 'data-tasks': `${id}|${g.key}` } })).join('')}</div>` : none('note', 'No tasks yet');
   const avs = `<span class="t-avs">${t.members.slice(0, 4).map((m) => `<span class="av">${esc(initials(m.label || m.agent_id || '?'))}</span>`).join('')}${nMem > 4 ? `<span class="av more">+${nMem - 4}</span>` : ''}</span>`;
+  const checkoutOpen = !!CO.team[t.id] || coHeld(t);
+  const canTransfer = S.me?.role === 'admin' && ['running', 'paused'].includes(t.status) && !checkoutOpen;
   // The Team popup's rows: each opens a screen inside the team, whose Back returns here.
   const lastChat = chats?.[0] && (chats[0].last_message?.created_at || 0);
   const teamRows = () => row({ lead: ic('team'), title: 'Members', meta: raw(`${plural(nMem, 'member')}${liveN ? ` · ${liveN} live` : ''}${t.dynamic?.standby ? ` · ${t.dynamic.standby} on standby` : ''}${stalled ? ` · <span class="warn-t">${stalled} stalled</span>` : ''}`), trail: avs, chev: true, attrs: { 'data-members': id, title: 'Open the members and their connections graph' } })
@@ -12155,29 +12200,24 @@ VIEWS.team = async (id) => {
     + (tdir ? row({ lead: ic('sl'), title: 'Directives', meta: raw(teamDirMeta(tdir)), chev: true, attrs: { 'data-tdirs': id, title: 'Open the directives that apply to this team' } }) : '')
     + (chats ? row({ lead: ic('chat'), title: 'Chats', meta: chats.length ? [t.room_id ? 'Team room' : '', plural(chats.filter((c) => c.kind === 'direct').length, 'direct chat'), lastChat ? `last ${ago(lastChat)} ago` : ''].filter(Boolean).join(' · ') : 'No chats yet', chev: true, attrs: { 'data-tchats': id, title: 'Open the team room and the members\' direct chats' } }) : '')
     + row({ lead: ic('dec'), title: 'Decisions', meta: raw(decDoor(t)), chev: true, attrs: { 'data-decs': id, title: 'Open the questions the team asked you' } })
-    + row({ lead: ic('user'), title: 'Agents', meta: sess.length ? `${liveN} live of ${sess.length}` : 'No agents', chev: true, attrs: { 'data-tses': id, title: 'Open the members\' agents' } })
     + admTeamHistRow(t, id)
-    + (tStart ? row({ lead: ic('play'), title: 'Start on PCs', meta: raw(startMeta(tStart)), chev: true, attrs: { 'data-tstart': id, title: 'See each member\'s check-in turn, or start the team on its PCs' } }) : '')
-    + row({ lead: ic('limit'), title: 'Settings', meta: settings.join(' · '), chev: true, attrs: { 'data-tsettings': id, title: 'Open how the team works' } })
-    + row({ lead: ic('note'), title: 'Coordinator reports', meta: 'The coordinator\'s status reports', chev: true, attrs: { 'data-tstatus': id } });
+    + (tStart || canTransfer || checkoutOpen ? row({ lead: ic('pc'), title: 'Run members', meta: checkoutOpen ? 'Checkout in progress' : 'Check in on current PCs or move members', chev: true, attrs: { 'data-team-runs': id } }) : '')
+    + row({ lead: ic('limit'), title: 'Settings', meta: settings.join(' · '), chev: true, attrs: { 'data-tsettings': id, title: 'Open how the team works' } });
   const again = async () => { await refresh(); openD('team', id, true); };
   const hasCoord = t.members.some((m) => m.role === 'coordinator');
-  const teamActs = () => [tStart && t.status === 'running' ? { label: 'Start on its PCs', icon: 'play', fn: startSheet } : null,
-    S.me?.role === 'admin' && hasCoord && ['running', 'paused'].includes(t.status) ? { label: 'Ask for a report', icon: 'note', fn: (a) => teamAskSheet(t, tp, a, again) } : null,
-    coMenuItem(t),
-    ['running', 'paused'].includes(t.status) && !CO.team[t.id] && !coHeld(t) ? { label: 'Transfer members…', icon: 'pc', fn: (a) => tfSheet(t, a) } : null,
+  const teamActs = () => S.me?.role === 'admin' ? [
+    ['draft', 'running', 'paused'].includes(t.status) ? { label: `Stop ${t.name}…`, icon: 'stop', bad: true, wrap: true, confirm: 'Tap again to stop the team', fn: stopTeam } : null,
     t.status === 'paused' && ['admin', 'coordinator'].includes(t.paused_reason) ? { label: 'Change the pause', icon: 'clock', fn: () => teamPauseSheet(t, tp, again) } : null,
-    ['draft', 'running', 'paused'].includes(t.status) ? { label: 'Stop team…', icon: 'stop', bad: true, confirm: 'Tap again to stop the team', fn: stopTeam } : null];
+  ] : [];
   // The desktop board's ⋯, beside New task: each item only for who may use it, and no button when there is none.
   const boardMenu = (btn) => [
-    canSwitch && t.dynamic ? { label: `Way of working: ${t.dynamic.label}`, icon: 'swap', wrap: true, val: t.members.some((m) => m.standby_stopping) ? 'Switching' : '', fn: waySheet } : null,
-    S.me?.role === 'admin' ? { label: 'Record past work…', icon: 'check', fn: () => recordDoneSheet(tp, btn, async (k) => { await refresh(); openD('task', `${id}|${k.id}`); }) } : null,
+    canSwitch && t.dynamic ? { label: 'Way of working', icon: 'swap', val: t.members.some((m) => m.standby_stopping) ? 'Switching' : '', fn: waySheet } : null,
+    S.me?.role === 'admin' ? { label: 'Log work…', icon: 'check', fn: () => recordDoneSheet(tp, btn, async (k) => { await refresh(); openD('task', `${id}|${k.id}`); }) } : null,
     dc ? { label: 'Discarded', icon: 'x', val: String(dc), fn: () => openD('tasks', `${id}|discarded`) } : null,
   ].filter(Boolean);
   const popRow = (r) => {
     // A project in the ecosystem: its first running team's page, or its settings when no team runs.
     if (r.dataset.prj) { const to = prjFirstTeam(r.dataset.prj); if (to) openD('team', to.id); else prjSettings(r.dataset.prj); }
-    else if (r.matches('[data-tstart]')) startSheet();
     else if (r.matches('[data-tdyn]')) waySheet();
     else if (r.matches('[data-tmuse]')) tmUseSheet(tUse, t.members.map((m) => m.agent_id));
   };
@@ -12188,12 +12228,26 @@ VIEWS.team = async (id) => {
       const P = bpP(bps.project.id);
       [whole, ov] = await Promise.all([(bps.contributing ?? 0) > 1 ? api(P + '/summary').catch(() => null) : null, bps.project.ecosystem ? api(P + '/overview').catch(() => null) : null]);
     }
-    teamPop(anchor, bps ? bps.project.name : 'Project', prjPopH(t, id, bps, bpRev, { whole, ov }), prjPopActs(id, bps, whole), popRow);
+    teamPop(anchor, bps ? bps.project.name : 'Project', prjPopH(t, id, bps, bpRev, { whole, ov }), [], popRow);
   });
-  const openTeam = (anchor) => teamPop(anchor, 'Team', teamRows() + `${tmUseSec(WC?.teams[id], tUse)}`, teamActs(), popRow);
-  const hasOthers = prjHasOthers(t, bps);
-  const openOthers = (anchor) => run(async () => teamPop(anchor, 'Other teams', prjOthersH(id, await api(bpP(bps.project.id) + '/summary').catch(() => null))));
-  const popOpen = { project: openProject, others: openOthers, team: openTeam };
+  const openRuns = (anchor) => teamPop(anchor, 'Run members',
+    (tStart ? row({ lead: ic('play'), title: 'Check in on current PCs', meta: raw(`Run one turn per member · ${startMeta(tStart)}`), chev: true, attrs: { 'data-run-case': 'checkin' } }) : '')
+      + (canTransfer ? row({ lead: ic('swap'), title: 'Transfer members', meta: 'Move selected members to another PC or agent app', chev: true, attrs: { 'data-run-case': 'transfer' } }) : '')
+      + (checkoutOpen ? row({ lead: ic('pc'), title: 'Open checkout', meta: 'See progress or cancel checkout', chev: true, attrs: { 'data-run-case': 'checkout' } }) : ''),
+    [], (r) => {
+      if (r.dataset.runCase === 'checkin') startSheet(anchor);
+      else if (r.dataset.runCase === 'transfer') tfSheet(t, anchor);
+      else if (r.dataset.runCase === 'checkout') openD('tco', id);
+    });
+  const openOthers = (anchor) => run(async () => teamPop(anchor, 'Switch team', prjOthersH(id, await api(bpP(bps.project.id) + '/summary').catch(() => null))));
+  const openTeam = (anchor) => {
+    const switchTeam = prjHasOthers(t, bps) ? row({ lead: ic('team'), title: 'Switch team', meta: 'Other teams in this project', chev: true, attrs: { 'data-team-others': '' } }) : '';
+    teamPop(anchor, 'Teams', overline(t.name) + teamRows(), teamActs(), (r) => {
+      if (r.matches('[data-team-others]')) openOthers(anchor);
+      else if (r.matches('[data-team-runs]')) openRuns(anchor);
+      else popRow(r);
+    }, tmUseSec(WC?.teams[id], tUse) + switchTeam);
+  };
   // An icon is what the button keeps where the one-row header has no room for its words (fitHeader, .tightest).
   const popBtn = (k, l, icon = '') => `<button type="button" class="btn sm" data-tm-pop="${k}" aria-haspopup="dialog"${icon ? ` title="${l}"` : ''}>${icon ? ic(icon, 'tm-ic') : ''}${l}${ic('cdown')}</button>`;
   // ⋯ holds project actions and the controls for a replan.
@@ -12203,25 +12257,40 @@ VIEWS.team = async (id) => {
   ]) : [[], []];
   const projectExtras = projectLines.length ? '<section class="pcard">' + projectLines.map((line) =>
     row({ title: line.label, meta: line.detail, href: line.href, chev: !!line.href })).join('') + '</section>' : '';
-  const dots = () => $('#viewHeader [data-dbar-more]') || $('[data-dbar-more]');
+  const dots = () => matchMedia('(max-width: 767.98px)').matches ? $('#dbar [data-dbar-more]') : $('#viewHeader [data-dbar-more]');
+  const openBriefings = (anchor) => {
+    const meetingItems = projectMenu.filter((item) => item.group === 'briefings');
+    const section = (heading, actions) => actions.length ? [{ heading }, ...actions] : [];
+    const requests = [
+      S.me?.role === 'admin' && hasCoord && ['running', 'paused'].includes(t.status) ? { label: 'Ask this team for a report', icon: 'note', fn: (a) => teamAskSheet(t, tp, a, again) } : null,
+      ...prjBriefingActs(id, bps, () => anchor),
+    ].filter(Boolean);
+    teamPop(anchor, 'Briefings', '', [
+      ...section('Read', [{ label: 'Coordinator reports', icon: 'note', fn: () => openD('tstatus', id) }, ...meetingItems.filter((item) => item.section === 'read')]),
+      ...section('Request', requests),
+      ...section('Meet', meetingItems.filter((item) => item.section !== 'read')),
+    ]);
+  };
+  const popOpen = { project: openProject, team: openTeam, briefings: openBriefings };
+  const projectActions = prjPopActs(bps);
   const over = openRps.flatMap((r) => {
     const of_ = openRps.length > 1 || (r.team_id && r.team_id !== id) ? ` · ${rpScope(r)}` : '', toProps = () => openD('blueprint', bpArg(pid, 'prop', id, rpList(r, id, (bps.contributing ?? 0) <= 1)));
     return [{ label: `Cancel replan${of_}`, icon: 'x', bad: true, fn: () => rpCancelSheet(r.id, dots(), again) },
       r.proposal?.status === 'open' ? { label: `Review replan${of_}`, icon: 'check', fn: toProps }
         : { label: `Submit replan${of_}`, icon: 'check', bad: true, confirm: 'Tap again to file the review', fn: () => rpSubmit(r.id, toProps) }];
   });
-  over.push(...projectMenu);
+  over.unshift(...projectActions, ...projectMenu.filter((item) => item.group !== 'briefings').map((item) => ({ ...item, fn: () => item.fn(dots()) })));
   // One start over at a time for the whole project and for this team's part (the hub refuses the second).
   if (rps && wide && !openRps.some((r) => !r.team_id || r.team_id === id)) over.push({ label: 'Start project over…', icon: 'rot', bad: true,
     fn: () => run(async () => { const w = await api(bpP(pid) + '/summary'); prjStartOverSheet({ pid, parts: w.parts || [], anchor: dots(), done: again }); }) });
   const recruits = (pendingRec.length ? sec('Recruit requests', `<div class="rq-list">${pendingRec.map((q) => `<div class="rq" data-rq="${esc(q.id)}"><div><b>${esc(q.label)}</b> <span class="tag">${esc(q.role)}</span><small>${esc(q.purpose)} · asked by ${esc(nm(q.requested_by))}, ${ago(q.created_at)} ago</small></div><div class="row"><button class="btn ok sm" data-rq-ok="${esc(q.id)}">${ic('check')}Approve</button><button class="btn sm" data-rq-no="${esc(q.id)}">${ic('x')}Deny</button></div><div class="rq-out"></div></div>`).join('')}</div>`) : '');
   return {
     t: `${ic('team')}<span class="ellip">${esc(t.name)}</span>${coHeld(t) ? pill('Paused for checkout', 'warn') : pill(teamStatusText(t), TEAM_TONE[t.status] || 'idle')}<span class="tmeta">${esc(`${plural(nMem, 'member')}${stalled ? ` · ${stalled} stalled` : ''}`)}</span>${blLink('team=' + id, t.counts?.backlog ?? S.teams.find((x) => x.id === id)?.counts?.backlog, 'tmeta tm-bl')}`,
-    a: prim(true) + popBtn('project', 'Project') + (hasOthers ? popBtn('others', 'Other teams', 'team') : '') + popBtn('team', 'Team') + (over.length ? moreBtn() : ''),
+    a: prim(true) + popBtn('project', 'Project') + popBtn('team', 'Teams', 'team') + popBtn('briefings', 'Briefings', 'note') + (over.length ? moreBtn() : ''),
     // Under Home with the list filters (ROUTES.team); opened from an agent, Back names that agent (navTrail).
     here: { label: t.name, meta: `${teamStatusText(t)} · ${plural(nMem, 'member')}` },
     dbar: { title: t.name,
-      menu: [...teamPhoneActs(), { label: 'Project', icon: 'graph', phone: true, fn: () => openProject($('#dbar [data-dbar-more]')) }, hasOthers ? { label: 'Other teams', icon: 'team', phone: true, fn: () => openOthers($('#dbar [data-dbar-more]')) } : null, { label: 'Team', icon: 'team', phone: true, fn: () => openTeam($('#dbar [data-dbar-more]')) }, ...over] },
+      menu: [...teamPhoneActs(), { label: 'Project', icon: 'graph', phone: true, fn: () => openProject($('#dbar [data-dbar-more]')) }, { label: 'Teams', icon: 'team', phone: true, fn: () => openTeam($('#dbar [data-dbar-more]')) }, { label: 'Briefings', icon: 'note', phone: true, fn: () => openBriefings($('#dbar [data-dbar-more]')) }, ...over] },
     b: `<div class="tm-grid"><div class="tm-a">${coTeamSlot(id)}${tfStaleSlot(id)}${teamRulesNot(t.setup)}${teamAttention(t, id, nm, bps, nyT)}${projectExtras}${recruits}${t.setup && !obSetupFolds(t.setup, bps) ? obSetupCard(t.setup, t.project_id) : ''}</div>`
       + `<div class="tm-tasks only-m">${sec(total ? `Tasks · ${total}` : 'Tasks', tasksIdx)}</div></div>`
       + `<section class="sec tm-board only-d"><div class="bh"><h4>Board</h4>${total ? progressBar(t) + `<span class="meta">${t.progress.done} of ${total} done</span>` : ''}<span class="bh-acts">${S.me?.role === 'admin' && ['running', 'paused'].includes(t.status) ? `<button type="button" class="btn sm" data-new-task="${esc(id)}">${ic('plus')}New task</button>` : ''}${boardMenu().length ? '<button type="button" class="btn sm ic" data-board-more aria-label="More board actions" aria-haspopup="dialog">' + ic('more') + '</button>' : ''}</span></div>${boardHtml(t, id, nm)}</section>`,
@@ -12318,8 +12387,8 @@ VIEWS.members = async (teamId) => {
   return {
     t: `${ic('team')}<span class="ellip">${esc(t.name)} · Members</span>`,
     here: { label: 'Members', meta: plural(t.members.length, 'member') },
-    a: tmgAddBtn(t),
-    dbar: { title: 'Members', menu: [tmgCanAdd(t) ? { label: 'Add member', icon: 'plus', fn: () => tmgAddMember(t, null) } : null] },
+    a: `<button type="button" class="btn sm" data-tses="${esc(teamId)}">${ic('user')}Sessions</button>` + tmgAddBtn(t),
+    dbar: { title: 'Members', menu: [{ label: 'Sessions', icon: 'user', phone: true, fn: () => openD('tses', teamId) }, tmgCanAdd(t) ? { label: 'Add member', icon: 'plus', fn: () => tmgAddMember(t, null) } : null] },
     b: `<section class="sec"><h4>Members · ${t.members.length}</h4><div id="memL">${list(t)}</div></section>`
       + `<section class="sec tm-graph"><div class="bh"><h4>Connections${info('Agents of the team and what they connect to: team hubs, messages, group chats and links. Rest on an agent or focus it with Tab to see its connections; click to pin. Outside agents show faded.')}</h4><span class="tg-lg only-d">${TG_LEGEND}</span><button class="btn sm ml-auto" data-go="topology" data-arg="${esc('team:' + teamId)}" title="Open this graph in Work → Topology, with the time window and layers">${ic('graph')}<span class="only-d">Open in Topology</span><span class="only-m">Topology</span></button></div>`
       + `<div class="tg-wrap"><div class="pcard tg-card"><div id="agentGraph" class="agent-graph"></div></div><aside id="topoFeed" class="tg-feed only-d" aria-label="Recent activity of the team"></aside></div><div class="pcard only-m" id="tgRank"></div></section>`,
@@ -12445,9 +12514,9 @@ VIEWS.tses = async (teamId) => {
     return row({ lead, title: a.label, meta, trail, chev: true, attrs: { 'data-ses': a.id, title: `Open ${a.label}` } });
   };
   return {
-    t: `${ic('user')}<span class="ellip">${esc(t.name)} · Agents</span><span class="n">${liveN} live of ${L.length}</span>`,
-    here: { label: 'Agents', meta: `${liveN} live of ${L.length}` },
-    dbar: { title: 'Agents' },
+    t: `${ic('user')}<span class="ellip">${esc(t.name)} · Sessions</span><span class="n">${liveN} live of ${L.length}</span>`,
+    here: { label: 'Sessions', meta: `${liveN} live of ${L.length}` },
+    dbar: { title: 'Sessions' },
     b: L.length ? `<div class="pcard">${L.map(tsRow).join('')}</div>` : none('user', 'No members, so no agents'),
   };
 };
@@ -13678,11 +13747,14 @@ function openMe(btn) {
 /* Phone overflow: Lockdown, two-factor, theme and sign-out in one labelled sheet (the app bar keeps only the clock and this button). */
 function openMore(btn) {
   const pins = pinTeams().map((t) => ({ label: t.name, icon: 'team', fn: () => openD('team', t.id) }));
-  if (PAGE_MENU.length) return openMenu([...(pins.length ? [{ heading: 'Pinned teams' }, ...pins, { divider: true }] : []), { heading: AREA_TITLE[areaOf(DR.type)] || 'Screen' }, ...PAGE_MENU, ...hubMenu()], btn);
+  const projects = pinProjects().map((p) => projectPinItem(p, btn));
+  const head = projects.length ? [{ heading: 'Pinned projects' }, ...projects, { divider: true }] : [];
+  if (PAGE_MENU.length) return openMenu([...head, ...(pins.length ? [{ heading: 'Pinned teams' }, ...pins, { divider: true }] : []), { heading: AREA_TITLE[areaOf(DR.type)] || 'Screen' }, ...PAGE_MENU, ...hubMenu()], btn);
   const me = S.me, dark = document.documentElement.dataset.theme === 'dark';
   const item = (mi, icon, label, val = '', cls = '') => `<button type="button" class="sheet-item${cls ? ' ' + cls : ''}" data-mi="${mi}">${ic(icon)}<span>${label}</span>${val ? `<span class="sheet-val">${val}</span>` : ''}</button>`;
   const pinned = pinTeams(), newTask = me.role === 'admin' && !$('#overview').hidden; // Home's New task: the bar has no buttons on a phone
-  openSheet({ title: me.username, anchor: btn, html: `<div class="sheet-list">${pinned.length ? `<div class="overline sheet-group">Pinned teams</div>${pinned.map((t) => `<button type="button" class="sheet-item" data-pin-go="${esc(t.id)}">${ic('team')}<span>${esc(t.name)}</span>${tmAttn(t).asks ? `<span class="sheet-val">${tmAttn(t).asks}</span>` : ''}</button>`).join('')}<hr class="sheet-sep">` : ''}${newTask ? item('newtask', 'plus', 'New task') + '<hr class="sheet-sep">' : ''}${item('lock', 'lock', 'Lockdown', '', '')}${item('join', 'plus', 'Add', '', '')}${item('account', 'user', 'Account', me.totp_enrolled ? '' : 'Set up 2FA ›')}${item('theme', dark ? 'moon' : 'sun', 'Theme', dark ? 'Dark' : 'Light')}${item('out', 'out', 'Sign out', '', 'bad')}</div>` });
+  const projectRows = pinProjects().map((p) => `<button type="button" class="sheet-item" data-pin-project-open="${esc(p.id)}">${ic('proj')}<span>${esc(p.name)}</span>${ic('chev')}</button>`).join('');
+  openSheet({ title: me.username, anchor: btn, html: `<div class="sheet-list">${projectRows ? '<div class="overline sheet-group">Pinned projects</div>' + projectRows + '<hr class="sheet-sep">' : ''}${pinned.length ? `<div class="overline sheet-group">Pinned teams</div>${pinned.map((t) => `<button type="button" class="sheet-item" data-pin-go="${esc(t.id)}">${ic('team')}<span>${esc(t.name)}</span>${tmAttn(t).asks ? `<span class="sheet-val">${tmAttn(t).asks}</span>` : ''}</button>`).join('')}<hr class="sheet-sep">` : ''}${newTask ? item('newtask', 'plus', 'New task') + '<hr class="sheet-sep">' : ''}${item('lock', 'lock', 'Lockdown', '', '')}${item('join', 'plus', 'Add', '', '')}${item('account', 'user', 'Account', me.totp_enrolled ? '' : 'Set up 2FA ›')}${item('theme', dark ? 'moon' : 'sun', 'Theme', dark ? 'Dark' : 'Light')}${item('out', 'out', 'Sign out', '', 'bad')}</div>` });
 }
 $('#moreBtn').addEventListener('click', (e) => openMore(e.currentTarget));
 $('#joinBtn').addEventListener('click', () => joinSheet(null));
@@ -17070,6 +17142,18 @@ document.addEventListener('click', (e) => {
   const ktg = t.closest('[data-ktag]'); if (ktg) { tagPick(ktg.dataset.ktag); return; }
   const trev = t.closest('[data-trev]'); if (trev) { reviewSheet(trev); return; }
   const tsk = t.closest('[data-task]'); if (tsk) { openD('task', tsk.dataset.task); return; }
+  const projectPin = t.closest('[data-pin-project]');
+  if (projectPin) { toggleProjectPin(projectPin.dataset.pinProject); return; }
+  const projectShortcut = t.closest('[data-pin-project-open]');
+  if (projectShortcut) {
+    const p = pinProjects().find((p) => p.id === projectShortcut.dataset.pinProjectOpen);
+    if (p) {
+      const anchor = projectShortcut.closest('.sheet') ? $('#moreBtn') : projectShortcut;
+      if (anchor !== projectShortcut) closeSheet();
+      pinProjectMenu(p, anchor);
+    }
+    return;
+  }
   const pin = t.closest('[data-pin-team]'); if (pin) { togglePin(pin.dataset.pinTeam); return; } // before [data-team]: the toggle sits inside the row
   const tpb = t.closest('[data-tm-pill]'); if (tpb) { const [id, k] = tpb.dataset.tmPill.split('|'); tmSheet(id, k); return; } // before [data-team]: the pill sits inside the row
   const tmm = t.closest('[data-team]'); if (tmm) { openD('team', tmm.dataset.team); return; }

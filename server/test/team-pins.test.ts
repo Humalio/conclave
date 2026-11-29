@@ -48,6 +48,21 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app?.close(); });
 
+describe('project pins', () => {
+  it('persists the project shortcut separately from team pins', async () => {
+    const projectId = app.teams.mustTeam(teamIds[0]!).project_id;
+    expect(projectId).toBeTruthy();
+    expect((await api(ops.a, 'GET', '/projects/pins')).body).toEqual({ project_ids: [] });
+    expect(await api(ops.a, 'PUT', '/projects/pins', { project_id: projectId, pinned: true }))
+      .toEqual({ status: 200, body: { project_ids: [projectId] } });
+    expect((await api(ops.a, 'GET', '/projects/pins')).body.project_ids).toEqual([projectId]);
+    expect((await api(ops.a, 'GET', '/teams/pins')).body.team_ids).toEqual([]);
+    if (ops.b) expect((await api(ops.b, 'GET', '/projects/pins')).body.project_ids).toEqual([]);
+    expect((await api(ops.a, 'PUT', '/projects/pins', { project_id: 'unknown', pinned: true })).status).toBe(400);
+    expect((await api(ops.a, 'PUT', '/projects/pins', { project_id: projectId, pinned: false })).body.project_ids).toEqual([]);
+  });
+});
+
 describe('team pins', () => {
   it('start empty, keep the pin order, and drop duplicates', async () => {
     expect((await api(ops.a, 'GET', '/teams/pins')).body).toEqual({ team_ids: [] });

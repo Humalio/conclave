@@ -152,13 +152,13 @@ describe('the team page', () => {
   it('holds the way of working in the board menu, only for who may switch, and in the Team popup', async () => {
     const t = await makeTeam(), v = await view(t.id);
     const mine = boardMenu(v, { discarded: 2 });
-    expect(mine.labels).toEqual(['Way of working: Development, Balanced', 'Record past work…', 'Discarded']);
+    expect(mine.labels).toEqual(['Way of working', 'Log work…', 'Discarded']);
     expect(mine.items.map((m) => m.val || '')).toEqual(['', '', '2']);
     mine.items.forEach((m) => m.fn());
     expect(mine.did).toEqual([['way'], ['record', `/teams/${t.id}`, 'the button'], ['open', 'tasks', `${t.id}|discarded`]]);
     // Only what the viewer may use; with nothing left there is no button.
-    expect(boardMenu(v).labels).toEqual(['Way of working: Development, Balanced', 'Record past work…']);
-    expect(boardMenu(v, { canSwitch: false }).labels).toEqual(['Record past work…']);
+    expect(boardMenu(v).labels).toEqual(['Way of working', 'Log work…']);
+    expect(boardMenu(v, { canSwitch: false }).labels).toEqual(['Log work…']);
     expect(boardMenu(v, { role: 'member', canSwitch: false, discarded: 1 }).labels).toEqual(['Discarded']);
     expect(boardMenu(v, { role: 'member', canSwitch: false }).labels).toEqual([]);
     const page = fn('VIEWS.team = async');
@@ -596,7 +596,7 @@ describe('members on standby', () => {
     const off = state.members.find((m: any) => m.agent_id === t.rel);
     expect(con.startLine(off)).toEqual(['On standby: not woken', 'idle']);
     expect(con.startMeta({ members: [off] })).not.toContain('not started</span>');
-    con.teamStartSheet(v, t.tp, state, async () => {});
+    con.teamStartSheet(v, t.tp, state, null, async () => {});
     await (stubs as any).lastFb.onGo();
     expect(toasts.at(-1)).toMatch(/on standby|without a PC|No member has a PC/);
     expect(toasts.at(-1)).not.toContain(`${state.members.length} without a PC`);
