@@ -113,26 +113,17 @@ describe('a module’s data without the module', () => {
     await expect(refusal(dir, { withoutModules: ['ext-things'] })).resolves.toContain('module ext-other (Other), which');
   });
 
-  // A hub coming from 1.0 has no module ledger yet: the migration core ran then says whose the table is.
-  it('knows a 1.0 database’s module by the migration core ran for it, before anything is changed', async () => {
+  it('refuses a pre-baseline database without applying migrations', async () => {
     const dir = hubDir();
     await (await start(dir)).close();
-    read(dir, (db) => db.exec(`INSERT INTO schema_migrations(version,name,applied_at,checksum) VALUES (116,'0116_folder_grants.sql',0,'x');
-      CREATE TABLE old_grants (id TEXT PRIMARY KEY);`));
-    await (await start(dir)).close(); // the tables are empty: nothing would be hidden
-    read(dir, (db) => db.exec("INSERT INTO old_grants VALUES ('g')"));
-
-    const message = await refusal(dir);
-    expect(message).toContain('The database holds data of module users (Users), which is not loaded.');
-    expect(message).toContain('--without users');
-
-    // With the module that owns the table loaded, nothing is hidden, whatever else the ledger knows.
-    const owner = things({ id: 'users' as ModuleManifest['id'], name: 'Users', tables: ['old_grants', 'ext_*'] });
-    await (await start(dir, [owner])).close();
-    read(dir, (db) => db.exec("INSERT INTO schema_migrations(module,version,name,applied_at,checksum) VALUES ('ext-old',1,'0001_old.sql',0,'x')"));
-    const loaded = await start(dir, [owner]);
-    expect(startedWithout(loaded.db)).toEqual([]);
-    await loaded.close();
+    read(dir, (db) => db.exec(`UPDATE schema_migrations SET version=225 WHERE module='';
+      CREATE TABLE old_extension (id TEXT PRIMARY KEY);
+      INSERT INTO old_extension VALUES ('record');`));
+    await expect(refusal(dir)).resolves.toContain('predates the supported core schema 230');
+    read(dir, (db) => {
+      expect(db.prepare('SELECT id FROM old_extension').get()).toEqual({ id: 'record' });
+      expect(db.prepare('SELECT version FROM schema_migrations').get()).toEqual({ version: 225 });
+    });
   });
 
   it('counts a module whose services fail to start as not loaded', async () => {

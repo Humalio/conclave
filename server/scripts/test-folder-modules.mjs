@@ -42,7 +42,6 @@ try {
   const tests = join(server, 'test');
   mkdirSync(tests);
   for (const name of ['builtins.ts', 'headless-browser.ts', 'hub.ts', 'intake.ts', 'global-tmp.ts', 'test-ca.mjs', 'restoreTemplate.ts']) copy(join(core, 'server', 'test'), tests, name);
-  copy(join(core, 'server', 'test'), tests, 'fixtures/core-212');
   for (const name of modules.has('users') ? accountIntegrationTests : []) copy(join(core, 'server', 'test'), tests, name + '.test.ts');
   for (const [id, source] of modules) {
     if (existsSync(join(source, 'docs', id + '.md'))) copy(join(source, 'docs'), join(scratch, 'docs'), id + '.md');

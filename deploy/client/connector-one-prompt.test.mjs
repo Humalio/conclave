@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { PAIR_LINES, REFUSED_CODE_LINE } from './connector/pairing.mjs';
 import { allowOwnPickup, pickupApproved, pendingList } from './connector/approvals.mjs';
 
-const CODE = 'cnv_enrol_' + 'a'.repeat(26);
+const CODE = 'cnc-pair-' + 'a'.repeat(26);
 const installer = join(import.meta.dirname, 'install.mjs');
 const run = (args, input) => {
   const home = mkdtempSync(join(tmpdir(), 'cn-op-'));
@@ -56,9 +56,10 @@ describe('the pickup of a request this PC filed', () => {
 
 import { CODE_RE } from './connector/pairing.mjs';
 describe('the pairing code format', () => {
-  test('cnc-pair- is the code now, cnv_enrol_ is still accepted, anything else is not', () => {
+  test('accepts the current format and rejects the retired prefix', () => {
     assert.ok(CODE_RE.test('cnc-pair-' + 'a2'.repeat(13)));
     assert.ok(CODE_RE.test(CODE));
+    assert.ok(!CODE_RE.test('cnv_enrol_' + 'a'.repeat(26)));
     assert.ok(!CODE_RE.test('cnc-pair-short') && !CODE_RE.test('cnc-pair-' + 'A'.repeat(26)) && !CODE_RE.test('xyz_' + 'a'.repeat(26)));
   });
 });

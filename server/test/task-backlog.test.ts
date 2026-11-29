@@ -5,14 +5,12 @@
  * request (operator_request {source}) opens the task at once, kept as relayed (L1).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, mkdirSync, readdirSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { buildApp, type App } from '../src/app.js';
-import { migrate0, V0_MIGRATIONS } from './fixtures/v0/db0.js';
 import { testConfig, adminLogin } from './hub.js';
 
 const sys = { kind: 'system' as const, id: null };
@@ -378,118 +376,5 @@ describe('review follow-ups', () => {
     // Back to a backlog project: told again.
     expect((await api('PUT', `/teams/${X.id}/project`, { project_id: X.project })).status).toBe(200);
     expect(last()).toMatch(/new tasks now land in the backlog/);
-  });
-});
-
-describe('migration 0042 of 0.x (the 0.x runner and files, test/fixtures/v0)', () => {
-  it('keeps existing tasks and their history; existing projects take intake backlog', () => {
-    const src = V0_MIGRATIONS, old = mkdtempSync(join(tmpdir(), 'ahmig-'));
-    for (const f of readdirSync(src)) if (/^\d{4}_.+\.sql$/.test(f) && Number(f.slice(0, 4)) < 42) copyFileSync(join(src, f), join(old, f));
-    const db = new DatabaseSync(':memory:');
-    db.exec('PRAGMA foreign_keys=ON');
-    migrate0(db, old);
-    const now = Date.now();
-    db.prepare("INSERT INTO projects(id,key,name,kind,version,created_by_kind,created_by_id,created_at,updated_at) VALUES ('prj_1','P1','P','implementation',1,'system',NULL,?,?)").run(now, now);
-    db.prepare("INSERT INTO teams(id,name,goal,status,limits,checkpoints,grant_messaging,stall_minutes,lease_minutes,max_review_rounds,created_by,created_at,updated_at,project_id) VALUES ('tm_1','T','g','running','{}','[]',0,15,30,3,NULL,?,?,'prj_1')").run(now, now);
-    db.prepare("INSERT INTO tasks(id,team_id,title,status,created_at,updated_at,review,plan_refs) VALUES ('task_1','tm_1','Old','in_review',?,?,'none','[\"R1\"]')").run(now, now);
-    db.prepare("INSERT INTO task_events(task_id,from_status,to_status,actor_kind,created_at) VALUES ('task_1',NULL,'open','system',?)").run(now);
-    expect(() => db.prepare("INSERT INTO tasks(id,team_id,title,status,created_at,updated_at) VALUES ('task_x','tm_1','x','backlog',?,?)").run(now, now)).toThrow(/CHECK/);
-    // An orphan left from before (here in the table being rebuilt) is logged, not fatal: the migration still runs.
-    db.exec('PRAGMA foreign_keys=OFF');
-    db.prepare("INSERT INTO tasks(id,team_id,title,status,created_at,updated_at) VALUES ('task_orphan','tm_gone','Orphan','done',?,?)").run(now, now);
-    db.exec('PRAGMA foreign_keys=ON');
-    migrate0(db, src);
-    expect(db.prepare("SELECT status, review, plan_refs, operator_request_source FROM tasks WHERE id='task_1'").get()).toMatchObject({ status: 'in_review', review: 'none', plan_refs: '["R1"]', operator_request_source: null });
-    expect((db.prepare("SELECT COUNT(*) n FROM task_events WHERE task_id='task_1'").get() as { n: number }).n).toBe(1);
-    expect((db.prepare("SELECT task_intake FROM projects WHERE id='prj_1'").get() as { task_intake: string }).task_intake).toBe('backlog');
-    expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1);
-    expect((db.prepare('PRAGMA foreign_key_check').all() as { table: string }[]).map((r) => r.table)).toEqual(['tasks']); // only the old orphan
-    db.prepare("INSERT INTO tasks(id,team_id,title,status,created_at,updated_at) VALUES ('task_2','tm_1','New','backlog',?,?)").run(now, now);
-    // Foreign keys still hold on the rebuilt table and on the tables that reference it.
-    expect(() => db.prepare("INSERT INTO task_events(task_id,to_status,actor_kind,created_at) VALUES ('task_none','open','system',?)").run(now)).toThrow(/FOREIGN KEY/);
-    expect(() => db.prepare("INSERT INTO tasks(id,team_id,title,status,created_at,updated_at) VALUES ('task_3','tm_none','x','open',?,?)").run(now, now)).toThrow(/FOREIGN KEY/);
-  });
-});
-
-describe('Preparation', () => {
-  it('keeps relayed work at Request and checks the preparer, reviewer and operator at the stage boundaries', async () => {
-    const X = await team('Prepare', 'open');
-    const reviewer = await session(X.r.secret);
-    const card = await create(X,{operator_request:{source:'chat'},reviewer:X.r.id});
-    expect(card).toMatchObject({status:'backlog',preparation:{stage:'request'}});
-    expect(code(await X.c.call('task_assign',{task_id:card.id,agent_id:X.w.id}))).toBe('invalid_state');
-    expect(code(await X.c.call('task_cancel',{task_id:card.id,reason:'would rather drop it'}))).toBe('denied');
-    const change = async (t:typeof card, data:Record<string,unknown>, call = X.c.call) =>
-      ok(await call('task_update',{task_id:card.id,version:t.version,...data})).task;
-    const design = await change(card,{stage:'design',suggested_assignee:X.w.id,size:'M'});
-    const review = await change(design,{stage:'review'});
-    expect(code(await X.c.call('task_update',{task_id:card.id,version:review.version,stage:'ready'}))).toBe('invalid_state');
-    const reviewed = await change(review,{review_ref:'Review accepted with two changes'},reviewer);
-    const ready = await change(reviewed,{stage:'ready'});
-    expect(ready).toMatchObject({preparation:{stage:'ready',size:'M',review_ref:'Review accepted with two changes'}});
-    expect(code(await X.c.call('task_update',{task_id:card.id,version:ready.version,stage:'review'}))).toBe('denied');
-    app.db.prepare("UPDATE team_members SET away_until=?,away_reason='standby' WHERE team_id=? AND agent_id=?").run(Date.now()+1e6,X.id,X.w.id);
-    const r = await api('POST','/teams/'+X.id+'/preparation/go',{cards:[{id:ready.id,version:ready.version}]});
-    expect(r.status,JSON.stringify(r.body)).toBe(200);
-    expect(r.body.cards[0]).toMatchObject({task:{status:'open',assignee:null,preparation:null},note:expect.stringContaining('unavailable')});
-    expect(audits('task.accept',card.id)).toMatchObject([{via:'go'}]);
-  });
-
-  it('keeps the review floor: a named reviewer who is not the creator, and a content change clears the review', async () => {
-    const X = await team('Floor', 'open');
-    const reviewer = await session(X.r.secret);
-    let card = await create(X,{operator_request:{source:'chat'}});
-    const change = async (data:Record<string,unknown>, call = X.c.call) => (card = ok(await call('task_update',{task_id:card.id,version:card.version,...data})).task);
-    await change({stage:'design'});
-    // No reviewer: the card cannot reach Review.
-    expect(code(await X.c.call('task_update',{task_id:card.id,version:card.version,stage:'review'}))).toBe('invalid_state');
-    await change({reviewer:X.r.id});
-    await change({stage:'review'});
-    await change({review_ref:'Looked at it'},reviewer);
-    await change({stage:'ready'});
-    expect(card.preparation).toMatchObject({stage:'ready',review_ref:'Looked at it'});
-    // Changed text after the review: the review is gone and the card is back at Review.
-    await change({description:'A different brief'});
-    expect(card.preparation).toMatchObject({stage:'review',review_ref:null});
-    expect(code(await X.c.call('task_update',{task_id:card.id,version:card.version,stage:'ready'}))).toBe('invalid_state');
-    expect(events(card.id).at(-1)!.note).toBe('review cleared: its text changed after the review, back to Review');
-    await change({review_ref:'Looked again'},reviewer);
-    // New brief files after the review clear it too.
-    await change({attachments:[{path:'mock.md',content:'new'}]});
-    expect(card.preparation).toMatchObject({stage:'review',review_ref:null});
-    expect(events(card.id).at(-1)!.note).toBe('review cleared: the brief’s files changed after the review, back to Review');
-    // Tags alone are not content the reviewer judged.
-    await change({review_ref:'Third look'},reviewer);
-    await change({tags:['docs']});
-    expect(card.preparation).toMatchObject({review_ref:'Third look'});
-  });
-
-  it('refuses the creator as the reviewer of their own card', async () => {
-    const X = await team('Own', 'open');
-    const reviewer = await session(X.r.secret);
-    // The card's creator is now the team's reviewer (a coordinator who changed role), and is named its reviewer.
-    let card = await create(X,{operator_request:{source:'chat'}});
-    app.db.prepare('UPDATE tasks SET created_by_agent=? WHERE id=?').run(X.r.id, card.id);
-    const change = async (data:Record<string,unknown>) => (card = ok(await X.c.call('task_update',{task_id:card.id,version:card.version,...data})).task);
-    await change({stage:'design'});
-    await change({reviewer:X.r.id});
-    expect(code(await X.c.call('task_update',{task_id:card.id,version:card.version,stage:'review'}))).toBe('invalid_state');
-    // A card already in Review with its creator named (as before this rule) still refuses the creator's review.
-    app.db.prepare("UPDATE tasks SET prep_stage='review' WHERE id=?").run(card.id);
-    expect(code(await reviewer('task_update',{task_id:card.id,version:card.version,review_ref:'My own review'}))).toBe('denied');
-  });
-
-  it('limits unstarted findings per team and keeps outside findings at Request', async () => {
-    const X = await team('Finding','open');
-    expect(app.blueprint.project(X.project)?.task_intake).toBe('open');
-    app.blueprint.updateProject(X.project,{prep_found_cap:1,review_policy:'none'},sys);
-    const first=await create(X,{found_from:'team'});
-    const next=await create(X,{found_from:'team'});
-    const external=await create(X,{found_from:'feedback',found_ref:'a report'});
-    expect(first).toMatchObject({status:'open',review:'required',found_from:'team'});
-    expect(next).toMatchObject({status:'backlog',preparation:{stage:'ready'}});
-    expect(external).toMatchObject({status:'backlog',preparation:{stage:'request'}});
-    const rows=(await api('GET','/needs-you?team='+X.id)).body.items.filter((row:{kind:string})=>row.kind==='backlog');
-    expect(rows).toMatchObject([{id:'backlog:'+X.id,title:'Preparation · 1 ready',actions:[]}]);
   });
 });

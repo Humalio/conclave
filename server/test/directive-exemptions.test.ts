@@ -4,22 +4,17 @@
  * consumer reads the same rule: forAgent and what follows it (summaryFor, read, agentView), coverage, list, teamView and
  * the notices. The first block inserts exemption rows directly; the second makes them with exempt/unexempt and checks
  * the notices they send and how directive notices settle (keys.ts NOTICE_SETTLERS; it supersedes the F5 fix 129c42a).
- * Migration 0106 adds the exemption table, the notice refs and directive_reads, and changes nothing a 0105 hub shows.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, mkdirSync, readdirSync, copyFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { migrate } from '../src/db/db.js';
+import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
 import type { DirectiveRow, ExemptionKind } from '../src/directives/directives.js';
 import { inForceSql } from '../src/directives/reachSql.js';
 import { testConfig } from './hub.js';
 
 const sys = { kind: 'system' as const, id: 'test' };
-const MIGRATIONS = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'core-212');
 
 describe('reach: scope minus exemptions', () => {
   let app: App, root = '';
@@ -524,28 +519,15 @@ describe('keep off and apply again: exempt, unexempt and the notices that settle
   });
 });
 
-/**
- * A hub at 0105, then upgraded with every migration. `extra` are later migrations it already recorded: the live hub ran
- * 0111 (D90) before 0106 existed, so there 0106 applies out of order (6.A14).
- */
-const migration0106 = (name: string, extra: number[]) => describe(name, () => {
-  const root = mkdtempSync(join(tmpdir(), 'conclave-0106-'));
-  const UPTO_0105 = join(root, 'migrations');
-  mkdirSync(UPTO_0105);
-  for (const f of readdirSync(MIGRATIONS)) {
-    const v = Number(f.slice(0, 4));
-    if (/^\d{4}_.+\.sql$/.test(f) && (v <= 105 || extra.includes(v))) copyFileSync(join(MIGRATIONS, f), join(UPTO_0105, f));
-  }
+describe('directive and notice records', () => {
+  const root = mkdtempSync(join(tmpdir(), 'conclave-directive-records-'));
   let app: App;
   const T = 'tm_old', POL = 'pol_old';
   beforeAll(async () => {
     mkdirSync(join(root, 'vault'), { recursive: true }); mkdirSync(join(root, 'data'), { recursive: true });
     const config = testConfig(root, { vaultDir: join(root, 'vault'), vaultScanSeconds: undefined, vaultWatch: undefined, maintenanceSeconds: undefined });
-    // A hub at 0105: four agents (one archived), a running team, directives of every scope, acks and notices.
-    const db = new DatabaseSync(config.dbFile);
-    migrate(db, UPTO_0105);
-    expect((db.prepare('SELECT max(version) AS v FROM schema_migrations').get() as { v: number }).v).toBe(Math.max(105, ...extra));
-    expect(db.prepare('SELECT 1 FROM schema_migrations WHERE version=106').get()).toBeUndefined();
+    app = await buildApp(config);
+    const db = app.db;
     const now = Date.now();
     const ag = db.prepare("INSERT INTO agents(id,label,project,status,created_at) VALUES (?,?,?,?,?)");
     ag.run('ag_c', 'coord', null, 'active', now); ag.run('ag_w', 'worker', 'APPS', 'active', now); ag.run('ag_o', 'other', null, 'active', now); ag.run('ag_x', 'gone', null, 'archived', now);
@@ -553,7 +535,7 @@ const migration0106 = (name: string, extra: number[]) => describe(name, () => {
     pol.run(`${POL}c`, now, now); pol.run(`${POL}w`, now, now);
     const cred = db.prepare("INSERT INTO credentials(id,kind,agent_id,label,key_id,verifier,status,policy_id,created_at) VALUES (?,'session_key',?,?,?,?,'active',?,?)");
     cred.run('crd_c', 'ag_c', 'c', 'kidc', '00', `${POL}c`, now); cred.run('crd_w', 'ag_w', 'w', 'kidw', '00', `${POL}w`, now);
-    // The team is in project APPS (key): migration 0117 maps the project rule's label to it, so the rule reaches its members.
+    // The project directive reaches the agents on the project team.
     db.prepare("INSERT INTO projects(id,key,name,kind,created_by_kind,created_at,updated_at) VALUES ('prj_apps','APPS','Apps','implementation','system',?,?)").run(now, now);
     db.prepare("INSERT INTO teams(id,name,goal,status,created_at,updated_at,project_id) VALUES (?,?,?,'running',?,?,'prj_apps')").run(T, 'Old team', 'goal', now, now);
     const mem = db.prepare('INSERT INTO team_members(team_id,agent_id,credential_id,role,joined_at) VALUES (?,?,?,?,?)');
@@ -562,29 +544,15 @@ const migration0106 = (name: string, extra: number[]) => describe(name, () => {
     d.run('dir_hub', 'Hub', 'h', 'hub', null, 1, 'active', now, now);
     d.run('dir_team', 'Team', 't', 'team', T, 2, 'active', now + 1, now);
     d.run('dir_role', 'Role', 'r', 'role', `${T}|worker`, 1, 'active', now + 2, now);
-    d.run('dir_prj', 'Project', 'p', 'project', 'APPS', 1, 'active', now + 3, now);
+    d.run('dir_prj', 'Project', 'p', 'project', 'prj_apps', 1, 'active', now + 3, now);
     d.run('dir_agent', 'Agent', 'a', 'agent', 'ag_o', 1, 'active', now + 4, now);
     d.run('dir_old', 'Retired', 'x', 'hub', null, 1, 'retired', now + 5, now);
     const ack = db.prepare('INSERT INTO directive_acks(directive_id,agent_id,version,acked_at) VALUES (?,?,?,?)');
     ack.run('dir_hub', 'ag_c', 1, now); ack.run('dir_team', 'ag_w', 1, now); ack.run('dir_team', 'ag_c', 2, now);
-    const ntc = db.prepare('INSERT INTO agent_notices(id,agent_id,seq,kind,body,created_at,ref_task_id,ref_state,ref_feedback_id) VALUES (?,?,?,?,?,?,?,?,?)');
-    ntc.run('ntc_task', 'ag_w', 1, 'task_assigned', 'task', now, 'tsk_x', 'assigned', null);
-    ntc.run('ntc_fb', 'ag_w', 2, 'feedback', 'fb', now, null, '3', 'fb_x');
-    ntc.run('ntc_dir', 'ag_w', 3, 'directive_changed', 'New directive', now, null, null, null);
-    migrate(db, MIGRATIONS);
-    db.close();
-    app = await buildApp(config);
   });
   afterAll(async () => { await app?.close(); rmSync(root, { recursive: true, force: true }); });
 
-  it('runs unattended and adds the exemption table, the notice refs and directive_reads', () => {
-    const v = (app.db.prepare('SELECT version FROM schema_migrations WHERE version > 105 ORDER BY version').all() as { version: number }[]).map((r) => r.version);
-    expect(v).toContain(106);
-    const cols = (t: string) => (app.db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
-    expect(cols('directive_exemptions')).toEqual(['id', 'directive_id', 'target_kind', 'target_ref', 'note', 'created_by', 'created_at', 'removed_by', 'removed_at']);
-    expect(cols('directive_reads')).toEqual(['agent_id', 'read_at']);
-    expect(cols('agent_notices')).toEqual(expect.arrayContaining(['ref_kind', 'ref_id', 'ref_task_id', 'ref_feedback_id', 'ref_state']));
-    expect(app.db.prepare('SELECT COUNT(*) n FROM directive_exemptions').get()).toEqual({ n: 0 });
+  it('allows only one active exemption per target', () => {
     // One active exemption per target; a removed one may be made again.
     const ins = app.db.prepare("INSERT INTO directive_exemptions(id,directive_id,target_kind,target_ref,created_at,removed_at) VALUES (?,?,?,?,?,?)");
     ins.run('dex_1', 'dir_hub', 'team', T, 1, 2);
@@ -594,13 +562,7 @@ const migration0106 = (name: string, extra: number[]) => describe(name, () => {
     app.db.prepare('DELETE FROM directive_exemptions').run();
   });
 
-  it('backfills ref_kind and ref_id for task and feedback notices only', () => {
-    expect(app.db.prepare('SELECT id, ref_kind, ref_id, ref_task_id, ref_feedback_id, ref_state FROM agent_notices ORDER BY seq').all()).toEqual([
-      { id: 'ntc_task', ref_kind: 'task', ref_id: 'tsk_x', ref_task_id: 'tsk_x', ref_feedback_id: null, ref_state: 'assigned' },
-      { id: 'ntc_fb', ref_kind: 'feedback', ref_id: 'fb_x', ref_task_id: null, ref_feedback_id: 'fb_x', ref_state: '3' },
-      { id: 'ntc_dir', ref_kind: null, ref_id: null, ref_task_id: null, ref_feedback_id: null, ref_state: null },
-    ]);
-    // New notices write both shapes.
+  it('records task and feedback references on new notices', () => {
     app.keys.notify('ag_o', 'task_assigned', 'x', { task: 'tsk_y', state: 'open' });
     app.keys.notify('ag_o', 'feedback', 'y', { feedback: 'fb_y', rev: 4 });
     app.keys.notify('ag_o', 'other', 'z');
@@ -611,7 +573,7 @@ const migration0106 = (name: string, extra: number[]) => describe(name, () => {
     ]);
   });
 
-  it('settles legacy-shaped notices (old columns, no ref_kind) by the old columns, as after a rollback and upgrade', () => {
+  it('settles stored notices that only carry the older task or feedback reference', () => {
     const now = Date.now();
     app.db.prepare("INSERT INTO tasks(id,team_id,title,status,created_at,updated_at) VALUES ('tsk_leg',?,'Legacy','assigned',?,?)").run(T, now, now);
     const ins = app.db.prepare('INSERT INTO agent_notices(id,agent_id,seq,kind,body,created_at,ref_task_id,ref_state,ref_feedback_id) VALUES (?,?,?,?,?,?,?,?,?)');
@@ -628,7 +590,7 @@ const migration0106 = (name: string, extra: number[]) => describe(name, () => {
     app.db.prepare("DELETE FROM tasks WHERE id='tsk_leg'").run();
   });
 
-  it('leaves every agent\'s directive list and every coverage count as it was, the project rule now reaching the project\'s team (0117)', () => {
+  it('counts current, outdated and unread directives across scopes', () => {
     const l = (a: string) => app.directives.summaryFor(a).map((d) => [d.id, d.read]);
     expect(l('ag_c')).toEqual([['dir_team', 'current'], ['dir_prj', 'unread'], ['dir_hub', 'current']]);
     expect(l('ag_w')).toEqual([['dir_role', 'unread'], ['dir_team', 'outdated'], ['dir_prj', 'unread'], ['dir_hub', 'unread']]);
@@ -640,5 +602,3 @@ const migration0106 = (name: string, extra: number[]) => describe(name, () => {
     expect(tv).toMatchObject({ count: 3, behind: 4, hub: 1, hub_behind: 1 });
   });
 });
-migration0106('migration 0106', []);
-migration0106('migration 0106 after 0111 (the live hub)', [111]);

@@ -3,21 +3,16 @@
  * the raw key is shown once with the chat warning and the key's tool groups. A key whose PC runs the connector reaches it by
  * key handover instead (key-handover.test.ts); the pickup codes of earlier releases are refused. Make a new prompt is Rotate
  * secret on a key that never logged in: the old secret stops, the binding and the variable stay, audited as key.rotate.
- * Migration 0138 adds the column and the table without touching existing rows.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { migrate } from '../src/db/db.js';
+import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
 import { toolsLine, clientOf } from '../src/keys/keyPrompt.js';
 import { testConfig, adminLogin } from './hub.js';
 
 vi.spyOn(console, 'warn').mockImplementation(() => {});
-const MIGRATIONS = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'core-212');
 const sys = { kind: 'system' as const, id: null };
 let app: App, base = '', cookie = '', csrf = '';
 const SETUP = 'export const setup = 1;\n';
@@ -53,28 +48,6 @@ beforeAll(async () => {
   ({ cookie, csrf } = await adminLogin(base));
 });
 afterAll(async () => { await app.close(); });
-
-describe('migration 0138', () => {
-  it('adds session_var and key_pickups and keeps every existing key as it was', () => {
-    const before = mkdtempSync(join(tmpdir(), 'kp-0138-'));
-    for (const f of readdirSync(MIGRATIONS)) if (/^\d{4}_.+\.sql$/.test(f) && Number(f.slice(0, 4)) < 138) copyFileSync(join(MIGRATIONS, f), join(before, f));
-    const db = new DatabaseSync(join(before, 'x.db'));
-    db.exec('PRAGMA foreign_keys=ON');
-    migrate(db, before);
-    const now = Date.now();
-    db.prepare("INSERT INTO agents(id,label,created_at) VALUES ('agent-a','A',?)").run(now);
-    db.prepare("INSERT INTO permission_policies(id,kind,version,created_at,updated_at) VALUES ('pol_1','credential',1,?,?)").run(now, now);
-    db.prepare("INSERT INTO credentials(id,kind,agent_id,label,key_id,verifier,policy_id,created_at) VALUES ('crd_1','session_key','agent-a','k','kid1','v1','pol_1',?)").run(now);
-    const row = () => db.prepare("SELECT id,kind,agent_id,label,key_id,verifier,policy_id,status FROM credentials WHERE id='crd_1'").get();
-    const was = row();
-    migrate(db, MIGRATIONS);
-    expect(row()).toEqual(was);
-    expect(db.prepare("SELECT session_var FROM credentials WHERE id='crd_1'").get()).toEqual({ session_var: null });
-    expect(db.prepare('SELECT COUNT(*) c FROM key_pickups').get()).toEqual({ c: 0 });
-    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-    db.close();
-  });
-});
 
 describe('a free key with no PC', () => {
   it('shows the raw key once with the chat warning, and the key works', async () => {

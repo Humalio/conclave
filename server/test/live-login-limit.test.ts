@@ -1,56 +1,17 @@
 /**
  * The limit of live logins per app key (docs/onboarding.md#the-app-key-and-its-onboarding-capability): a new app key allows 100;
- * migration 0137 moves an app key still at exactly 20 to 100 and leaves other values (60, 5, 100) and session keys alone; the admin
- * sets a limit from 1 to 500 with PUT /api/keys/:id/live-limit, audited with the old and the new value, admin only.
+ * the admin sets a limit from 1 to 500 with PUT /api/keys/:id/live-limit, audited with the old and the new value, admin only.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { HAS_ACCOUNT_PROVIDER } from './builtins.js';
-import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, mkdirSync, readdirSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { migrate } from '../src/db/db.js';
+import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
 import { testConfig, adminLogin } from './hub.js';
 
 vi.spyOn(console, 'warn').mockImplementation(() => {});
-const MIGRATIONS = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'core-212');
 const sys = { kind: 'system' as const, id: null };
-
-describe('migration 0137: the default limit is 100', () => {
-  it('moves app keys at exactly 20 to 100, keeps other limits, and the column default is 100', () => {
-    const before = mkdtempSync(join(tmpdir(), 'live-0137-'));
-    for (const f of readdirSync(MIGRATIONS)) if (/^\d{4}_.+\.sql$/.test(f) && Number(f.slice(0, 4)) < 137) copyFileSync(join(MIGRATIONS, f), join(before, f));
-    const db = new DatabaseSync(join(before, 'x.db'));
-    db.exec('PRAGMA foreign_keys=ON');
-    migrate(db, before);
-    const now = Date.now();
-    db.prepare("INSERT INTO machines(id,name,status,created_at) VALUES ('pc-a','pc-a','active',?)").run(now);
-    db.prepare("INSERT INTO agents(id,label,created_at) VALUES ('agent-a','A',?)").run(now);
-    let n = 0;
-    const key = (kind: string, limit: number | null) => {
-      const i = ++n;
-      db.prepare("INSERT INTO permission_policies(id,kind,version,created_at,updated_at) VALUES (?, 'credential',1,?,?)").run('pol_' + i, now, now);
-      const cols = limit === null ? '' : ',max_live_sessions';
-      db.prepare(`INSERT INTO credentials(id,kind,agent_id,machine_id,label,key_id,verifier,policy_id,created_at${cols}) VALUES (?,?,?,?,?,?,?,?,?${limit === null ? '' : ',?'})`)
-        .run(...[`crd_${i}`, kind, kind === 'session_key' ? 'agent-a' : null, kind === 'app_key' ? 'pc-a' : null, `k${i}`, `kid${i}`, 'v', 'pol_' + i, now, ...(limit === null ? [] : [limit])]);
-      return `crd_${i}`;
-    };
-    const at20 = key('app_key', 20), at60 = key('app_key', 60), at5 = key('app_key', 5), at100 = key('app_key', 100), sess = key('session_key', 20);
-    expect((db.prepare('SELECT max_live_sessions m FROM credentials WHERE id=?').get(at20) as { m: number }).m).toBe(20);
-    migrate(db, MIGRATIONS);
-    const lim = (id: string) => (db.prepare('SELECT max_live_sessions m FROM credentials WHERE id=?').get(id) as { m: number }).m;
-    expect([lim(at20), lim(at60), lim(at5), lim(at100), lim(sess)]).toEqual([100, 60, 5, 100, 20]);
-    expect(db.prepare('SELECT COUNT(*) c FROM credentials').get()).toEqual({ c: 5 });
-    // A row that names no limit gets the new column default; the indexes are back.
-    expect(lim(key('app_key', null))).toBe(100);
-    const idx = (db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='credentials' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[]).map((r) => r.name).sort();
-    expect(idx).toEqual(['credentials_agent', 'credentials_machine']);
-    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-    db.close();
-  });
-});
 
 describe('the limit on an app key', () => {
   type Who = { cookie: string; csrf: string };

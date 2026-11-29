@@ -8,7 +8,7 @@ import { PublicLimiter, publicBucket, limitAddress } from './util/publicLimit.js
 import { ZodError } from 'zod';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { Config } from './config.js';
-import { checkModuleLegacy, migrateModule, openDb, type Db } from './db/db.js';
+import { migrateModule, openDb, type Db } from './db/db.js';
 import { RateLimit } from './db/rateLimit.js';
 import { AuditRollup } from './audit/rollup.js';
 import { Audit } from './audit/audit.js';
@@ -113,9 +113,6 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
     for (const module of checkModuleData(db, loaded, { modulesDir: config.modulesDir, without: config.withoutModules, refused })) without.add(module.id);
   };
   const db = openDb(config.dbFile, (db) => {
-    for (const module of allModules) {
-      if (module.legacyMigrations) checkModuleLegacy(db, module.id, module.legacyMigrations);
-    }
     moduleData(db, allModules, extras.modules?.refused ?? folder?.refused); // before any migration: a refused start changes nothing
   });
   // The module registry (src/modules): each module is on unless an administrator switched it off (hub_modules).

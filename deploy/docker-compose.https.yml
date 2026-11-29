@@ -9,7 +9,10 @@ services:
     # Only the Caddy container below may set X-Forwarded-For; any other address that reaches the hub is taken at its connection address.
     environment:
       TRUST_PROXY: ${TRUST_PROXY:-172.29.0.2}
-    networks: [default]
+    networks:
+      default:
+        # The hub starts first. Give it its own address so it cannot take Caddy's trusted address.
+        ipv4_address: 172.29.0.3
   caddy:
     image: caddy:2.10.2-alpine
     restart: unless-stopped

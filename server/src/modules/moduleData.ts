@@ -8,14 +8,6 @@
 import { openDb, type Db } from '../db/db.js';
 import type { ModuleManifest, RefusedModule } from './registry.js';
 
-/** Migrations of 1.0 that core ran then and a module owns now: a database that records one has been that module's. */
-const MOVED_FROM_CORE: Readonly<Record<string, readonly [id: string, name: string]>> = {
-  '0116_folder_grants.sql': ['users', 'Users'],
-  '0125_hardware.sql': ['hardware', 'Hardware'],
-  '0175_ideas.sql': ['ideas', 'Ideas'],
-  '0198_skills.sql': ['skills', 'Skills'],
-};
-
 export interface MissingModule { id: string; name: string }
 
 const ident = (name: string) => '"' + name.replaceAll('"', '""') + '"';
@@ -46,14 +38,9 @@ export function recordModuleTables(db: Db, loaded: readonly ModuleManifest[]): v
 /** The modules the database has had, by its record or its ledger, that are not among the loaded ones. */
 function unloaded(db: Db, loaded: readonly ModuleManifest[], owners: Owners): MissingModule[] {
   if (!hasTable(db, 'schema_migrations')) return [];
-  const ledger = !!db.prepare("SELECT 1 FROM pragma_table_info('schema_migrations') WHERE name='module'").get();
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('schema_migrations') WHERE name='module'").get()) return [];
   const found = new Map<string, string>(Object.entries(owners).map(([id, o]) => [id, o.name]));
-  const core = db.prepare('SELECT name FROM schema_migrations' + (ledger ? " WHERE module=''" : '') + ' ORDER BY version').all() as { name: string }[];
-  for (const row of core) {
-    const moved = Object.hasOwn(MOVED_FROM_CORE, row.name) ? MOVED_FROM_CORE[row.name] : undefined;
-    if (moved && !found.has(moved[0])) found.set(moved[0], moved[1]);
-  }
-  if (ledger) for (const row of db.prepare("SELECT DISTINCT module FROM schema_migrations WHERE module<>'' ORDER BY module").all() as { module: string }[]) {
+  for (const row of db.prepare("SELECT DISTINCT module FROM schema_migrations WHERE module<>'' ORDER BY module").all() as { module: string }[]) {
     if (!found.has(row.module)) found.set(row.module, row.module);
   }
   const have = new Set<string>(loaded.map((m) => m.id));
@@ -79,7 +66,7 @@ export function checkModuleData(db: Db, loaded: readonly ModuleManifest[], o: { 
   if (!missing.length) return [];
   const tables = orphanedTables(db, loaded);
   const owns = (m: MissingModule, t: string) => !!owners[m.id] && claims(owners[m.id]!.tables, t);
-  // A module with no record (a database from 1.0) may own any table that no recorded module claims.
+  // A module with no ownership record may own any table that no recorded module claims.
   const unclaimed = tables.filter((t) => !missing.some((m) => owns(m, t)));
   const holding = missing.filter((m) => (owners[m.id] ? tables.some((t) => owns(m, t)) : unclaimed.length > 0));
   const blocking = holding.filter((m) => !o.without?.includes(m.id));

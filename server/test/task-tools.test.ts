@@ -6,10 +6,9 @@
  * task_list, my_turns in session_whoami, and the shipped hand-off playbook line.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { HANDOFF_LINE, ON_DEMAND_PLAYBOOKS } from '../src/teams/teams.js';
 import { BLOCK_ASK_HINT } from '../src/mcp/teamTools.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -450,16 +449,12 @@ describe('task turns in task_list and session_whoami (§8.4)', () => {
 });
 
 describe('the shipped hand-off playbook line (§8.4, D-21)', () => {
-  const MIGRATION = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'core-212', '0107_task_turns.sql'), 'utf8');
-  const q = (s: string) => `'${s.replace(/'/g, "''")}'`;
   const ends = (s: string) => s.endsWith(` ${HANDOFF_LINE}`) && s.split(HANDOFF_LINE).length === 2;
-  it('equals the line migration 0107 appends and ends the shipped coordinator and worker playbooks once', async () => {
+  it('ends the shipped coordinator and worker playbooks exactly once', async () => {
     expect(HANDOFF_LINE).toBe('After task_submit or task_assign, if the result names a hand-off to an on-demand member, end your turn by passing its wake line to whoever runs you.');
-    // Coordinator copies, worker copies, then the polling defaults: the same replacement text each time.
-    expect(MIGRATION.split(`playbook || ' ' || ${q(HANDOFF_LINE)}`)).toHaveLength(4);
     for (const role of ['coordinator', 'worker']) {
       expect(ends(ON_DEMAND_PLAYBOOKS[role]!)).toBe(true);
-      // The polling defaults live in team_role_defaults: a fresh hub runs 0107, which appends the line there.
+      // The stored defaults also include the hand-off line.
       expect(ends((app.db.prepare('SELECT playbook FROM team_role_defaults WHERE role=?').get(role) as { playbook: string }).playbook)).toBe(true);
     }
     expect(ON_DEMAND_PLAYBOOKS.reviewer).not.toContain(HANDOFF_LINE);
