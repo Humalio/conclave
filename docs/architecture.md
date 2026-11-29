@@ -42,7 +42,7 @@ Messages have ordered room sequences and explicit cursors. The hub stores team w
 | Project governance | SQLite stores Blueprint items and revisions, team ownership, proposals, and directive versions and confirmations. Project exports and hub-generated Markdown copies are derived records. |
 | Knowledge | Sections and signals derive from notes. Evidence, review decisions and job state persist separately and cannot be recreated by a vault scan. |
 
-Migrations start from `0212_core_baseline.sql` on a fresh database. The runner verifies the shipped migration files and the recorded checksums on supported databases. Keep applied migrations immutable and restore a compatible snapshot for rollback. See the [migration runner](../server/src/db/db.ts) and [upgrade procedure](getting-started.md#upgrading-the-hub-schema).
+Migrations start from `0230_core_baseline.sql` on a fresh database. The runner verifies the shipped migration files and the recorded checksums on supported databases. Keep applied migrations immutable and restore a compatible snapshot for rollback. See the [migration runner](../server/src/db/db.ts) and [upgrade procedure](getting-started.md#upgrading-the-hub-schema).
 
 ## Modules
 

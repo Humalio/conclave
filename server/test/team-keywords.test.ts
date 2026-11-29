@@ -1,12 +1,12 @@
 /**
- * Keywords on projects and teams (docs/proposals/team-keywords.md): migration 0103 and its default triggers, the known list
+ * Keywords on projects and teams (docs/proposals/team-keywords.md): default triggers, the known list
  * (GET/PUT /api/settings/keywords), keywords on project and team create and patch, the remembered Teams filter
  * (GET/PUT /api/teams/keyword), and the console's matching rule and route arguments (tmMatch, tmArgs, tmFilters in app.js).
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { HAS_ACCOUNT_PROVIDER } from './builtins.js';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, mkdtempSync, readFileSync, copyFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,36 +17,20 @@ import { hashPassword } from '../src/util/crypto.js';
 import { testConfig, adminLogin } from './hub.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const MIGRATIONS = join(HERE, 'fixtures', 'core-212');
 const RD = 'Research & Development';
 const sys = { kind: 'system' as const, id: null };
 const dirs: string[] = [];
 const tmp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); dirs.push(d); return d; };
 vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-describe('migration 0103', () => {
+describe('default keyword triggers', () => {
   const kw = (db: DatabaseSync, table: string, col: string, id: string) => (db.prepare(`SELECT keyword FROM ${table} WHERE ${col}=? ORDER BY position`).all(id) as { keyword: string }[]).map((r) => r.keyword);
-  const upTo0102 = () => {
-    const d = tmp('conclave-0103-');
-    for (const f of readdirSync(MIGRATIONS)) if (/^\d{4}_.*\.sql$/.test(f) && f < '0103') copyFileSync(join(MIGRATIONS, f), join(d, f));
-    return d;
-  };
   const addProject = (db: DatabaseSync, id: string) => db.prepare("INSERT INTO projects(id,key,name,kind,created_by_kind,created_at,updated_at) VALUES (?,?,?,'implementation','system',1,1)").run(id, id.slice(-3).toUpperCase(), id);
   const addTeam = (db: DatabaseSync, id: string, project: string | null = null) => db.prepare('INSERT INTO teams(id,name,goal,created_at,updated_at,project_id) VALUES (?,?,?,1,1,?)').run(id, id, 'g', project);
 
-  it('gives every existing project and team Research & Development', () => {
-    const db = new DatabaseSync(':memory:');
-    migrate(db, upTo0102());
-    addProject(db, 'prj_one'); addTeam(db, 'team_one', 'prj_one'); addTeam(db, 'team_two');
-    migrate(db, MIGRATIONS);
-    expect(kw(db, 'project_keywords', 'project_id', 'prj_one')).toEqual([RD]);
-    expect(kw(db, 'team_keywords', 'team_id', 'team_one')).toEqual([RD]);
-    expect(kw(db, 'team_keywords', 'team_id', 'team_two')).toEqual([RD]);
-  });
-
   it('gives new ones Research & Development while it is known, and not once it is removed', () => {
     const db = new DatabaseSync(':memory:');
-    migrate(db, MIGRATIONS);
+    migrate(db);
     addProject(db, 'prj_new'); addTeam(db, 'team_new');
     expect(kw(db, 'project_keywords', 'project_id', 'prj_new')).toEqual([RD]);
     expect(kw(db, 'team_keywords', 'team_id', 'team_new')).toEqual([RD]);
@@ -65,7 +49,7 @@ describe('migration 0103', () => {
   it('removes keywords with their project or team', () => {
     const db = new DatabaseSync(':memory:');
     db.exec('PRAGMA foreign_keys=ON');
-    migrate(db, MIGRATIONS);
+    migrate(db);
     addProject(db, 'prj_gone'); addTeam(db, 'team_gone');
     db.prepare("DELETE FROM teams WHERE id='team_gone'").run();
     db.prepare("DELETE FROM projects WHERE id='prj_gone'").run();

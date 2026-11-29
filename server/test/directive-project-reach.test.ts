@@ -7,23 +7,18 @@
  * 3. a project is its id; an older client's key or name resolves to it, and an unknown one is refused;
  * 4. joining or leaving a team, a team ending and a team moving project tell each agent once what it gained or lost;
  * 5. the preview shows who a scope or a keep off reaches, gains and loses, and saves nothing;
- * 6. migration 0117 turns stored labels into project ids and keeps every agent a project exemption kept off.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { HAS_ACCOUNT_PROVIDER } from './builtins.js';
-import { mkdtempSync, mkdirSync, rmSync, readdirSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
-import { migrate } from '../src/db/db.js';
 import { testConfig, adminLogin } from './hub.js';
 import { inForceSql } from '../src/directives/reachSql.js';
 
 const sys = { kind: 'system' as const, id: 'test' };
 const admin = { kind: 'admin' as const, id: 'adm_test' };
-const MIGRATIONS = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'core-212');
 
 describe('project reach follows live team memberships', () => {
   let app: App, root = '', base = '', cookie = '', csrf = '';
@@ -190,72 +185,6 @@ describe('project reach follows live team memberships', () => {
 });
 
 /** A hub at 0116, with project labels on directives and exemptions, upgraded with 0117 and the rest. */
-describe('migration 0117: project labels become project ids', () => {
-  const root = mkdtempSync(join(tmpdir(), 'conclave-0117-'));
-  const UPTO = join(root, 'migrations');
-  mkdirSync(UPTO);
-  for (const f of readdirSync(MIGRATIONS)) if (/^\d{4}_.+\.sql$/.test(f) && Number(f.slice(0, 4)) < 117) copyFileSync(join(MIGRATIONS, f), join(UPTO, f));
-  let app: App;
-  beforeAll(async () => {
-    mkdirSync(join(root, 'vault'), { recursive: true }); mkdirSync(join(root, 'data'), { recursive: true });
-    const config = testConfig(root, { vaultDir: join(root, 'vault'), vaultScanSeconds: undefined, vaultWatch: undefined, maintenanceSeconds: undefined });
-    const db = new DatabaseSync(config.dbFile);
-    migrate(db, UPTO);
-    expect(db.prepare('SELECT 1 FROM schema_migrations WHERE version=117').get()).toBeUndefined();
-    const now = Date.now();
-    const prj = db.prepare("INSERT INTO projects(id,key,name,kind,status,created_by_kind,created_at,updated_at) VALUES (?,?,?,'implementation',?,'system',?,?)");
-    prj.run('prj_apps', 'APPS', 'Apps', 'active', now, now); prj.run('prj_beta', 'BETA', 'Beta', 'active', now, now);
-    const ag = db.prepare("INSERT INTO agents(id,label,project,status,created_at) VALUES (?,?,?,'active',?)");
-    ag.run('ag_in', 'in apps team', 'APPS', now); ag.run('ag_lbl', 'label only', 'APPS', now); ag.run('ag_ghost', 'ghost label', 'Ghost', now); ag.run('ag_beta', 'in beta', null, now);
-    const pol = db.prepare("INSERT INTO permission_policies(id,kind,created_at,updated_at) VALUES (?,'credential',?,?)");
-    const cred = db.prepare("INSERT INTO credentials(id,kind,agent_id,label,key_id,verifier,status,policy_id,created_at) VALUES (?,'session_key',?,?,?,?,'active',?,?)");
-    for (const a of ['in', 'beta']) { pol.run(`pol_${a}`, now, now); cred.run(`crd_${a}`, `ag_${a}`, a, `kid${a}`, '00', `pol_${a}`, now); }
-    const tm = db.prepare("INSERT INTO teams(id,name,goal,status,created_at,updated_at,project_id) VALUES (?,?,'goal','running',?,?,?)");
-    tm.run('tm_apps', 'Apps team', now, now, 'prj_apps'); tm.run('tm_beta', 'Beta team', now, now, 'prj_beta');
-    const mem = db.prepare("INSERT INTO team_members(team_id,agent_id,credential_id,role,joined_at) VALUES (?,?,?,'coordinator',?)");
-    mem.run('tm_apps', 'ag_in', 'crd_in', now); mem.run('tm_beta', 'ag_beta', 'crd_beta', now);
-    const d = db.prepare("INSERT INTO directives(id,title,body,scope_kind,scope_ref,version,status,created_at,updated_at,tags) VALUES (?,?,?,?,?,1,'active',?,?,'[]')");
-    d.run('dir_apps', 'Apps', 'a', 'project', 'APPS', now, now);
-    d.run('dir_beta', 'Beta', 'b', 'project', 'beta', now + 1, now);
-    d.run('dir_ghost', 'Ghost', 'g', 'project', 'Ghost', now + 2, now);
-    d.run('dir_hub1', 'Hub off apps', 'h', 'hub', null, now + 3, now);
-    d.run('dir_hub2', 'Hub off ghost', 'h', 'hub', null, now + 4, now);
-    const x = db.prepare("INSERT INTO directive_exemptions(id,directive_id,target_kind,target_ref,note,created_by,created_at) VALUES (?,?,'project',?,?,'adm_x',?)");
-    x.run('dex_apps', 'dir_hub1', 'APPS', 'apps have their own', now); x.run('dex_ghost', 'dir_hub2', 'Ghost', null, now);
-    migrate(db, MIGRATIONS);
-    db.close();
-    app = await buildApp(config);
-  });
-  afterAll(async () => { await app?.close(); rmSync(root, { recursive: true, force: true }); });
-
-  it('maps scopes by key or name, leaves an unknown label reaching nobody, and keeps the version history', () => {
-    const scope = (id: string) => (app.db.prepare('SELECT scope_ref r FROM directives WHERE id=?').get(id) as { r: string }).r;
-    expect([scope('dir_apps'), scope('dir_beta'), scope('dir_ghost')]).toEqual(['prj_apps', 'prj_beta', 'Ghost']);
-    const reach = (id: string) => app.directives.reach(app.directives.detail(id).directive).map((a) => a.id).sort();
-    expect(reach('dir_apps')).toEqual(['ag_in']);
-    expect(reach('dir_beta')).toEqual(['ag_beta']);
-    expect(reach('dir_ghost')).toEqual([]);
-  });
-
-  it('keeps every agent a project exemption kept off, with agent exemptions where membership no longer covers it', () => {
-    const rows = app.db.prepare("SELECT directive_id d, target_kind k, target_ref r, note, removed_by FROM directive_exemptions ORDER BY directive_id, target_kind, target_ref").all();
-    expect(rows).toEqual([
-      { d: 'dir_hub1', k: 'agent', r: 'ag_lbl', note: 'Kept off project APPS before reach followed teams', removed_by: null },
-      { d: 'dir_hub1', k: 'project', r: 'prj_apps', note: 'apps have their own', removed_by: null },
-      { d: 'dir_hub2', k: 'agent', r: 'ag_ghost', note: 'Kept off project Ghost before reach followed teams', removed_by: null },
-      { d: 'dir_hub2', k: 'project', r: 'Ghost', note: null, removed_by: 'migration:0117' },
-    ]);
-    const reach = (id: string) => app.directives.reach(app.directives.detail(id).directive).map((a) => a.id).sort();
-    expect(reach('dir_hub1')).toEqual(['ag_beta', 'ag_ghost']);
-    expect(reach('dir_hub2')).toEqual(['ag_beta', 'ag_in', 'ag_lbl']);
-    const label = app.directives.detail('dir_hub1').directive.reach_label as string;
-    expect(label).toMatch(/^All agents except /);
-    expect(label).toContain('project Apps');
-    expect(label).toContain('agent label only');
-  });
-});
-
-/** While owner enforcement is on, only eligible memberships put an agent in a project, and grant changes refresh notices. */
 describe.runIf(HAS_ACCOUNT_PROVIDER)('project reach under owner enforcement follows the owner\'s grant', () => {
   let app: App, root = '', base = '', cookie = '', csrf = '', adminId = '';
   const api = async (method: string, path: string, body?: unknown) => {

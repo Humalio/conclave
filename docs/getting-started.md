@@ -72,12 +72,9 @@ Mount a trusted module directory read-only, for example `/srv/conclave/modules:/
 
 The build and hub startup check the core SQL files against the checked-in migration manifest. When adding a core migration, run `npm run migrations:manifest` in `server/` and review the manifest diff alongside the new SQL.
 
-The oldest supported database is at core schema 212. Take a coordinated backup before adopting an existing database.
+A fresh hub starts at core schema 230. Modules manage their own tables and migration ledgers.
 
-- A fresh hub applies `0212_core_baseline.sql` and all later core SQL. Optional modules install their own tables when registered.
-- An existing hub at or above schema 212 keeps its recorded history. The hub verifies the earlier core checksums and runs only pending migrations after the floor.
-- A database below schema 212 requires conversion to a supported schema before this hub can open it. A database with objects and no migration ledger is refused.
-- To roll back after a migration, restore the backup made before upgrading.
+Keep a coordinated backup of the database, vault, and blobs before upgrading. Restore with an app that supports the backup's schema. For a pre-230 backup, use the matching older release. The one-time schema 225 conversion script is available in the cutover commit (947f3594).
 
 ### Trusting the LAN certificate
 

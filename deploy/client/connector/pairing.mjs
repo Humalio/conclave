@@ -23,8 +23,7 @@ import { PUBLIC_CA } from './tls.mjs';
 import { readKeyFile, putHub, normalizeOrigin, caFingerprint, pemBlocks, singleCaPem, hubKeyOf, HUB_ID_RE } from './keyfile.mjs';
 import { CONNECTOR_VERSION } from './version.mjs';
 
-// `cnc-pair-` is the code the hub makes now; `cnv_enrol_` is the older form, still accepted from a hub that has not changed yet.
-export const CODE_RE = /^(?:cnc-pair-|cnv_enrol_)[a-z2-7]{26}$/;
+export const CODE_RE = /^cnc-pair-[a-z2-7]{26}$/;
 
 /** What a one-prompt install tells the operator when the hub refuses a code (docs/onboarding.md, "The prompt"): the same words as the hub's prompt. */
 export const REFUSED_CODE_LINE = 'This code was refused. If you just received it, tell the operator now: someone else may have used it.';

@@ -77,7 +77,7 @@ A member ticked **Soul and data** brings what lives only on its old PC: its unme
 
 ## 3. Data model
 
-The [schema baseline](../server/src/db/migrations/0212_core_baseline.sql) defines checkout, handout, and key succession records.
+The [schema baseline](../server/src/db/migrations/0230_core_baseline.sql) defines checkout, handout, and key succession records.
 
 **`checkouts`**
 

@@ -1,17 +1,3 @@
 {
-  "0212_core_baseline.sql": "a5cf2df2d55d0b39b08f884795f5c5b6c95126c818644f972cd2c375aee21929",
-  "0213_audit_action_time.sql": "82040af00941b9a998f819617e119d47201224a0797e9ebbb35b3fd77428558e",
-  "0214_audit_actor_time.sql": "2ce014d3d60a556c312bb6730a10fd8f66e352f1662c930202063f480b41799d",
-  "0215_invocations_tool_time.sql": "ff3765a71232ac542d2fe28f7ae560d6b2432b49418d604f9250301cd5bae634",
-  "0216_invocations_result_time.sql": "eaf7e77722748d7e26a1ef23757a6909ae960e473d90c270f1ee2f79e43f3818",
-  "0217_revisions_op_time.sql": "4362090faa5c3594211e7fb78c4f9ae4e2ec7bae64544c3dd68a070ec8046426",
-  "0218_revisions_origin_time.sql": "e70a0bba6f185b41311c79af5ed62afb7d68d16a5fae1f30374ede9cef6a2831",
-  "0219_resource_access_time.sql": "4841a0696c083e0b66071a0cb71d1844bd573c971c751bba136e44d51e236844",
-  "0220_resource_access_decision_time.sql": "362e2bc256de5bbd16b88b6562781d76cf3d1b52ad527c12aca89136a79a8e40",
-  "0221_audit_hourly.sql": "01ac8374d6e0bcb2987cff53fca7f64f0427c37c29ff70fb20282a501562f8ef",
-  "0222_preparation.sql": "496a6068308d2e21f328b037de5efeb4d1cfce486bd90803ba93368d75df87a3",
-  "0223_connector_host.sql": "1e9184bff99239f5d9a5d50711ab314de9157edb53107d40c7c272dc1beb6518",
-  "0224_container_work.sql": "8c5501294e1faa155f6ac7ee0978b5322535df7aa2e09148ddd34319afccb877",
-  "0225_preparation_intake.sql": "6418d11b91cbb10704627b26fb99d2a4dcc5c8f55bd61e39e4bba369a1f87246",
-  "retired.json": "50335f6406aa5a2d841d289fcaf221823898c63646b89a2dbaed874d7a3ebdcd"
+  "0230_core_baseline.sql": "ffdf3064457340efe345abc3ed39af6a0366566dc686ace7f46a68e1d3e28d27"
 }
