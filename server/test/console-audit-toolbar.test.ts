@@ -11,8 +11,31 @@ const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace
 const line = (head: string) => { const i = js.indexOf(head); expect(i, head).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n', i)); };
 const fn = (head: string) => { const i = js.indexOf(head); expect(i, head).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n}\n', i) + 2); };
 const tab = (head: string) => { const i = js.indexOf(head); expect(i, head).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n}\n', i)); };
+const auditMarkup = new Function('summary', `
+  ${['LOG_WINDOWS', 'LOG_HOURS', 'LOG_PATH', 'LOG_PROBLEMS', 'AU_WHAT'].map((key) => line('const ' + key + ' = ')).join('\n')}
+  const LOG_TABS = { calls: 'Calls' };
+  const api = async (url) => url.includes('/summary?') ? summary : { rows: [] };
+  const esc = (value) => String(value);
+  const auTools = () => '';
+  ${fn('async function auditList(')}
+  return auditList('calls');
+`);
 
 describe('console: Auditing toolbar', () => {
+  it('shows a plain Export action and only charts comparable time buckets', async () => {
+    const empty = { total: 0, problems: 0, denied: 0, countedFrom: null, bars: [], top: [] };
+    const one = { at: 1, total: 1, label: '10 PM' };
+    const second = { at: 2, total: 2, label: '11 PM' };
+    const emptyView = await auditMarkup(empty);
+    expect(emptyView.b).toContain('data-audit-export>Export</button>');
+    expect(emptyView.b).not.toMatch(/>Window<|Download one part|still counting|class="stats/);
+    const loneView = await auditMarkup({ ...empty, total: 1, countedFrom: 1, bars: [one, { ...second, total: 0 }] });
+    expect(loneView.b).toContain('class="stats');
+    expect(loneView.b).not.toContain('audit-log-bars');
+    const chart = await auditMarkup({ ...empty, total: 3, countedFrom: 1, bars: [one, second] });
+    expect(chart.b.match(/data-audit-bar=/g)).toHaveLength(2);
+  });
+
   it('builds one row: the search box with the chips, the segment, then Filters with the chip count', () => {
     const t = line('const auTools = ');
     expect(t).toContain('<div class="ltb">${chipSearch({ attrs: `id="${id}"`, label, value: F.q, chips, clear: \'data-au-clr\', more: `data-cs-filt="${more}"` })}${seg}${filterBtn(more, chips.length)}</div>');

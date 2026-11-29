@@ -2738,7 +2738,7 @@ const MU_PAGES = {
     const body = (lv.folders.length ? overline('Folders', lv.folders.length) + lv.folders.map((f) => one(f, false)).join('') : '')
       + (lv.files.length ? overline('Files', lv.files.length) + lv.files.map((f) => one(f, true)).join('') : '');
     return muPage('Vault', `${muVaultTabs('files')}<div class="mu-wide"><div class="card kd-card mu-vault">${muCrumbs(lv.path)}
-      ${body || muVaultEmpty(path)}${lv.truncated ? '<p class="meta mu-more">Showing the first 20,000 files.</p>' : ''}${lv.path && muCanWrite(lv.path) ? `<button type="button" class="btn sm self-start" id="muNw">${ic('plus')}New note</button>` : ''}</div></div>`,
+      ${body || muVaultEmpty(path)}${lv.truncated ? '<p class="meta mu-more">Showing the first 20,000 files.</p>' : ''}${lv.path && muCanWrite(lv.path) ? `<button type="button" class="btn sm self-start" id="muNw">${ic('plus')}New</button>` : ''}</div></div>`,
     () => { if ($('#muNw')) $('#muNw').onclick = (e) => vedNewNote(e.currentTarget, lv.path, (p) => muGo('edit', p)); },
     muVaultBack(lv.path));
   },
@@ -3958,7 +3958,7 @@ const LOG_TABS = { audit: 'Audit', calls: 'Calls', files: 'Files', alerts: 'Aler
 const ROUTES = {
   // Root tabs: Work, Security, Vault, Audit, and the rail's own screens.
   home: navRoot('Home'), topology: navRoot('Map'), usage: { parent: (a) => (a ? ['usage', ''] : null), label: (a) => (a === 'agents' ? 'Agents' : a === 'tasks' ? 'Tasks' : 'Usage') }, sessions: navRoot('Agents'), chats: navRoot('Chats'), feedback: navRoot('Feedback'), directives: navRoot('Directives'),
-  keys: navRoot('Keys'), pcs: navRoot('PCs'), req: navRoot('Requests'), shares: navRoot('Agent file transfers'), grant: navRoot('Agent access'), reset: navRoot('Delete hub data'),
+  keys: navRoot('Keys'), pcs: navRoot('PCs'), req: navRoot('Requests'), shares: navRoot('File transfers'), grant: navRoot('Agent access'), reset: navRoot('Delete hub data'),
   relays: navRoot('Relays'), db: navRoot('Database'), mods: navRoot('Modules'),
   vault: navRoot('Vault'), knowledge: navRoot('Knowledge'), vreaders: navRoot('Vault readers'), log: { parent: () => null, label: (a) => LOG_TABS[navArg0(a) || 'audit'] || 'Audit' },
   account: navRoot('Account'), shortcuts: navRoot('Shortcuts'),
@@ -4722,7 +4722,7 @@ const VIEWS = {
 
   async shortcuts() {
     // Grouped by what they do: the screens in the order of the rail (Work, Security, Vault, Audit), then the keys that work anywhere.
-    const G = [['Go to', [['G', 'Work (Home)'], ['M', 'Teams on Home'], ['S', 'Agents'], ['C', 'Chats'], ['K', 'Keys'], ['P', 'PCs'], ['R', 'Requests'], ['H', 'Agent file transfers'], ['O', 'Lockdown'], ['V', 'Vault'], ['L', 'Audit']]],
+    const G = [['Go to', [['G', 'Work (Home)'], ['M', 'Teams on Home'], ['S', 'Agents'], ['C', 'Chats'], ['K', 'Keys'], ['P', 'PCs'], ['R', 'Requests'], ['H', 'File transfers'], ['O', 'Lockdown'], ['V', 'Vault'], ['L', 'Audit']]],
       ['On any screen', [['Esc', 'Back'], ['T', 'Theme'], ['?', 'Shortcuts']]],
       ['In Directives and Feedback', [['J', 'Next directive or report'], ['K', 'Previous directive or report']]]];
     // Touch devices have no keyboard: they get a one-line note instead of the list (CSS, @media (hover: none)).
@@ -13287,7 +13287,7 @@ const RS_TABLE = {
   agents: ['Agents', 'sessions'], credentials: ['Keys', 'keys'], session_tokens: ['Logins', 'sessions'], agent_links: ['Agent links', 'sessions'], agent_notices: ['Notices to agents', 'sessions'],
   access_requests: ['Access requests', 'req'], temporary_grants: ['Temporary grants', 'req'], permission_policies: ['Key permissions', 'keys'], permission_rules: ['Permission rules', 'keys'], policy_versions: ['Permission history', 'keys'],
   machines: ['PCs', 'pcs'], machine_folders: ['Approved PC folders', 'pcs'], bridge_keys: ['Bridge pairings', 'pcs'], setup_keys: ['PC setup codes', 'pcs'],
-  shares: ['Agent file transfers', 'shares'], share_versions: ['Share versions', 'shares'], share_recipients: ['Share recipients', 'shares'], share_feedback: ['Share feedback', 'shares'], share_promotions: ['Share promotions', 'shares'], data_channels: ['Transfer channels', 'shares'],
+  shares: ['File transfers', 'shares'], share_versions: ['Share versions', 'shares'], share_recipients: ['Share recipients', 'shares'], share_feedback: ['Share feedback', 'shares'], share_promotions: ['Share promotions', 'shares'], data_channels: ['Transfer channels', 'shares'],
   files: ['Vault file index', 'vault'], file_revisions: ['File revisions', 'log', 'files'], file_conflicts: ['File conflicts', 'vault', 'conf'], write_intents: ['Pending writes'],
   system_settings: ['Settings (vault state or lockdown switches)', 'lock'],
   feedback_reports: ['Agent feedback reports', 'feedback'], feedback_entries: ['Feedback entries'], feedback_links: ['Feedback links'], feedback_calls: ['Feedback evidence'], feedback_history: ['Feedback history'], feedback_requests: ['Feedback retries'], feedback_hints: ['Feedback hints'],
@@ -13765,7 +13765,7 @@ const DEMO_PANELS = () => [
     ['Knowledge health', 'knowledge', 'health'], ['Entities', 'knowledge', 'entities'], ['Flags', 'knowledge', 'flags'], ['Jobs', 'knowledge', 'jobs'], ['Knowledge settings', 'knowledge', 'settings'],
   ]],
   ['Settings', 'Inspect the Watch Console’s collected key and the Tern-9 lockdown. In Users, Ellis Vale is the demo collaborator. Use the existing password reset to try Ellis’s board, Topology and Vault access.', [
-    ['Keys', 'keys'], ['PCs', 'pcs'], ['Users', 'users'], ['Requests', 'req'], ['Agent file transfers', 'shares'],
+    ['Keys', 'keys'], ['PCs', 'pcs'], ['Users', 'users'], ['Requests', 'req'], ['File transfers', 'shares'],
     ['Agent access', 'grant'], ['Lockdown', 'lock'], ['Delete hub data', 'reset'], ['Account', 'account'],
   ]],
   ['Audit', 'Trace an approval or file change to the person or agent who made it. Filter the calls, then compare file activity and alerts.', [
@@ -14752,6 +14752,7 @@ const LOG_WINDOWS = [['1h','1 h'],['24h','24 h'],['7d','7 d'],['30d','30 d'],['c
 const LOG_HOURS = { '1h':1, '24h':24, '7d':168, '30d':720 };
 const LOG_PATH = { calls:'/invocations', files:'/vault/activity', audit:'/audit' };
 const LOG_PROBLEMS = { calls:'Failures', files:'Deletes and outside changes', audit:'Security' };
+const LOG_EMPTY_PROBLEMS = { calls:'No call failures', files:'No deletions or outside changes', audit:'No security events' };
 /* An id in the audit lists by its name: an agent, a key, a console user. A console user this screen cannot name is "Admin". */
 function auName(id) {
   const k = K(id);
@@ -14875,15 +14876,15 @@ async function auditList(tab, args, legacy, legacyResult) {
     for (const [key,value] of Object.entries(patch)) if (value) state.set(key,value); else state.delete(key);
     openD('log',tab+'|'+state.toString(),true);
   };
-  const barMax = Math.max(1,...sums.bars.map((b) => b.total));
+  const bars = sums.bars.filter((bar) => bar.total > 0);
+  const barMax = Math.max(1,...bars.map((bar) => bar.total));
   const tops = sums.top.filter((group) => group.length);
   const cards = sums.unavailable ? '<p class="meta">'+esc(sums.unavailable)+'</p>' :
-    sums.countedFrom === null ? '<p class="meta">The hub is still counting this window.</p>' :
-    (sums.countedFrom > from ? '<p class="meta">Counts are available from '+esc(dt(sums.countedFrom))+'.</p>' : '') +
+    sums.countedFrom === null || !sums.total ? '' :
     '<div class="stats c3"><div class="stat"><span class="stat-v">'+sums.total.toLocaleString()+'</span><span class="stat-l">Records</span></div>'+
     '<div class="stat"><span class="stat-v">'+sums.problems.toLocaleString()+'</span><span class="stat-l">'+esc(LOG_PROBLEMS[tab])+'</span></div>'+
     (tab !== 'audit' ? '<div class="stat"><span class="stat-v">'+sums.denied.toLocaleString()+'</span><span class="stat-l">Denied in record</span></div>' : '')+'</div>'+
-    (sums.bars.length ? '<div class="audit-log-bars" aria-label="Records over time">'+sums.bars.map((bar,i) =>
+    (bars.length > 1 ? '<div class="audit-log-bars" aria-label="Records over time">'+bars.map((bar,i) =>
       '<button type="button" data-audit-bar="'+i+'" style="--audit-height:'+Math.max(6,Math.round(bar.total/barMax*100))+'%" title="'+esc(bar.label+' · '+bar.total)+'" aria-label="'+esc(bar.label+' · '+bar.total)+'"></button>').join('')+'</div>' : '')+
     (tops.length ? '<div class="audit-log-tops">'+tops.map((group) => '<div>'+group.map((x) =>
       '<button type="button" class="btn sm" data-audit-filter="'+esc(x.filter)+'" data-audit-value="'+esc(x.value)+'">'+esc(auditListLabel(tab,x.filter,x.value))+' · '+x.count.toLocaleString()+'</button>').join('')+'</div>').join('')+'</div>' : '');
@@ -14899,24 +14900,24 @@ async function auditList(tab, args, legacy, legacyResult) {
     try {
       const requestUrl = exportCursor ? exportUrl+'&cursor='+encodeURIComponent(exportCursor) : exportUrl;
       const response = await fetch(requestUrl,{ credentials:'same-origin' });
-      if (!response.ok) throw new Error('Could not export this part.');
+      if (!response.ok) throw new Error('Could not export records.');
+      const nextPart = response.headers.get('x-audit-next') || '';
       const url = URL.createObjectURL(await response.blob());
-      download(url,tab+'-part-'+exportPart+'.json');
+      download(url,tab+(exportPart > 1 || nextPart ? '-part-'+exportPart : '')+'.json');
       setTimeout(() => URL.revokeObjectURL(url),1_000);
-      exportCursor = response.headers.get('x-audit-next') || '';
-      const status = $('[data-audit-export-status]');
-      if (status) status.textContent = 'Part '+exportPart+' downloaded. '+(exportCursor ? 'More parts are available.' : 'Export complete.');
+      exportCursor = nextPart;
+      const status = button.closest('.audit-log-summary')?.querySelector('[data-audit-export-status]');
+      if (status) status.textContent = exportCursor ? 'Part '+exportPart+' downloaded.' : 'Export complete.';
       exportPart = exportCursor ? exportPart + 1 : 1;
-      button.textContent = 'Export part '+exportPart;
+      button.textContent = exportCursor ? 'Export part '+exportPart : 'Export';
     } finally {
       button.disabled = false;
     }
   };
-  const markup = '<section class="pcard audit-log-summary">'+overline('Window')+
+  const markup = '<section class="pcard audit-log-summary">'+
     '<div class="audit-log-tools"><div class="seg" role="group" aria-label="Time window">'+active+'</div>'+
-    '<button type="button" class="btn sm" data-audit-export aria-describedby="audit-export-help">Export part 1</button></div>'+
-    '<p class="meta" id="audit-export-help">Download one part at a time.</p><p class="meta" data-audit-export-status role="status"></p>'+cards+
-    (!sums.unavailable && sums.countedFrom !== null ? '<p class="meta">Hourly counts include raw records'+(tab === 'calls' ? ' and past denials now allowed' : '')+'.</p>' : '')+'</section>'+
+    '<button type="button" class="btn sm" data-audit-export>Export</button></div>'+
+    '<div class="meta" data-audit-export-status role="status"></div>'+cards+'</section>'+
     '<section class="pcard audit-log-results">'+auTools('alogQ','Search '+LOG_TABS[tab].toLowerCase(),{ q:filters.get('q') || '' },chips,modes,'alogMore')+
     '<div data-audit-rows class="aud-list"></div><div data-audit-more></div></section>';
   return { t:LOG_TABS[tab], b:markup, after() {
@@ -14943,7 +14944,8 @@ async function auditList(tab, args, legacy, legacyResult) {
     const draw = () => {
       body.innerHTML = results.length ? byDay(results.map((item,i) => ({ item,i })),(x) => x.item.to,({ item,i }) => item.count === 1 ? auditListRow(tab,item) :
         '<details class="audit-log-run" data-audit-run="'+i+'"><summary>'+auditListRow(tab,item)+'</summary><div data-audit-members></div></details>') :
-        none('log',last.searchedBackTo ? 'No matches in the part searched' : 'No records in this window');
+        none('log',last.searchedBackTo ? 'No matches in the part searched' :
+          (filters.get('problems') === '1' ? LOG_EMPTY_PROBLEMS[tab] : 'No records')+' in this time range');
       tipIcons(body);
       $$('[data-audit-run]',body).forEach((item) => item.ontoggle = () => run(() => openRun(Number(item.dataset.auditRun),item)));
       footer.innerHTML = (last.searchedBackTo ? '<p class="meta">Searched back to '+esc(dt(last.searchedBackTo))+'</p>' : '')+
@@ -14975,7 +14977,7 @@ async function auditList(tab, args, legacy, legacyResult) {
       relaunch(tab === 'files' && key === 'agent' && /^adm_/.test(value) ? { who:'admin' } : { [key]:value });
     });
     $$('[data-audit-bar]').forEach((b) => b.onclick = () => {
-      const item = sums.bars[Number(b.dataset.auditBar)], duration = to-from >= 7*864e5 ? 864e5 : 3600e3;
+      const item = bars[Number(b.dataset.auditBar)], duration = to-from >= 7*864e5 ? 864e5 : 3600e3;
       relaunch({ w:'custom',from:String(Math.max(item.at,from)),to:String(Math.min(item.at+duration-1,to)) });
     });
     $('[data-audit-export]').onclick = (e) => run(() => exportParts(e.currentTarget));
@@ -16136,11 +16138,11 @@ VIEWS.vault = async arg => {
     t: `${ic(state.file ? 'file' : 'vault')}<span class="bc2">${crumbs.join(ic('chev', 'sep'))}</span>`,
     a: (paused ? `<span class="chk n">${ic('lock')}Writes paused</span>` : '') +
       (!state.file && vaultShare() ? `<button type="button" class="btn sm only-d" id="vaShare">${ic('user')}Share</button>` : '') +
-      (folderActs ? `<button type="button" class="btn sm only-d" id="vaNew">${ic('plus')}New note</button><button type="button" class="btn sm only-d" id="vaUp">${ic('up')}Upload</button>` : '') +
+      (folderActs ? `<button type="button" class="btn sm only-d" id="vaNew">${ic('plus')}New</button><button type="button" class="btn sm only-d" id="vaUp">${ic('up')}Upload</button>` : '') +
       `<select class="sel" id="vaultAgent" aria-label="Agent"><option value="">Everyone</option>${S.agents.filter(a => a.status !== 'archived').map(a => `<option value="${esc(a.id)}"${a.id === state.agent ? ' selected' : ''}>${esc(a.label)}</option>`).join('')}</select>`
       + (vset ? `<button type="button" class="btn sm" id="vaSet" title="Vault settings">${ic('sl')}Settings</button>` : '')
       + (state.file && mayWrite ? `<button type="button" class="btn ic only-d" id="vaMore" aria-label="More actions for ${esc(title)}" aria-haspopup="dialog">${ic('more')}</button>` : ''),
-    pmenu: [!state.file && vaultShare() ? { label: 'Share', icon: 'user', fn: () => vaultShare()?.(vpRel(state.path), null, () => openD('vault', state, true)) } : null, folderActs ? { label: 'New note', icon: 'plus', fn: () => vedNewNote(null, state.path) } : null, folderActs ? { label: 'Upload', icon: 'up', fn: () => vedUpload(state.path) } : null,
+    pmenu: [!state.file && vaultShare() ? { label: 'Share', icon: 'user', fn: () => vaultShare()?.(vpRel(state.path), null, () => openD('vault', state, true)) } : null, folderActs ? { label: 'New', icon: 'plus', fn: () => vedNewNote(null, state.path) } : null, folderActs ? { label: 'Upload', icon: 'up', fn: () => vedUpload(state.path) } : null,
       vset ? { label: 'Vault settings', icon: 'sl', fn: () => openVaultSettings(null, vset) } : null],
     here: state.file ? { label: title, meta: fileMeta || 'File' } : undefined,
     dbar: state.file ? { title: state.tab === 'edit' ? `Editing ${title}` : title, menu: fileMenu } : undefined,
@@ -16211,8 +16213,8 @@ VIEWS.vault = async arg => {
 
 const vaHubNote = (set) => vnote(`<b>Nobody can write here; the hub replaces its pages.</b>${set && !set.mirror_enabled ? ' Writing is off in Settings.' : ''}`);
 /* ---------- People writing in the vault (docs/vault.md "People writing in the vault") ----------
-   New note and Upload on a folder, Edit on a .md or .txt file, Rename or move and Remove in its menu, Restore in History.
-   A member gets New note and Edit in the member console where a folder grant gives Write; nothing is offered in the
+   New and Upload on a folder, Edit on a .md or .txt file, Rename or move and Remove in its menu, Restore in History.
+   A member gets New and Edit in the member console where a folder grant gives Write; nothing is offered in the
    hub's folder 99 Conclave. */
 const VED_TEXT = /\.(md|txt)$/i, VED_MAX = 2 * 1024 * 1024;
 const VED_HUB = "99 Conclave is the hub's folder: nobody can write there.";
@@ -16494,7 +16496,7 @@ VIEWS.shares =async (tab = 'shares') => {
   if (tab === 'chans') {
     const C = (await api('/channels')).channels, tot = C.reduce((a, c) => a + (c.bytes_moved || 0), 0);
     return {
-      t: `${ic('link')}Agent file transfers <span class="n">${C.length}</span>`,
+      t: `${ic('link')}File transfers <span class="n">${C.length}</span>`,
       b: seg(C.length ? `<span class="meta ch-tot">${chBytes(tot)} moved</span>` : '') + `<div class="pcard">` + (C.map((c) => { const [title, full] = chTitle(c), purpose = chPurpose(c);
         return row({ lead: `<span class="av lg">${ic('dl')}</span>`,
           title: raw(`<span title="${esc(full)}">${esc(title)}</span>`),
@@ -16505,7 +16507,7 @@ VIEWS.shares =async (tab = 'shares') => {
   }
   const L = (await api('/shares')).shares;
   /* Each row answers who shared what with whom: author → recipients, then version and age. */
-  return { t: `${ic('link')}Agent file transfers <span class="n">${L.length}</span>`, b: seg() + `<div class="pcard">${L.map((s) => row({ lead: `<span class="av lg">${ic('link')}</span>`, title: s.name, meta: `${shFlow(s, s.author_label || 'Unknown')} · v${s.versions.length} · ${ago(s.updated_at)} ago`, trail: stPill(s.status), chev: true, attrs: { 'data-share': s.id } })).join('') || none('link', 'No shares')}</div>` };
+  return { t: `${ic('link')}File transfers <span class="n">${L.length}</span>`, b: seg() + `<div class="pcard">${L.map((s) => row({ lead: `<span class="av lg">${ic('link')}</span>`, title: s.name, meta: `${shFlow(s, s.author_label || 'Unknown')} · v${s.versions.length} · ${ago(s.updated_at)} ago`, trail: stPill(s.status), chev: true, attrs: { 'data-share': s.id } })).join('') || none('link', 'No shares')}</div>` };
 };
 /* Recipients are agent:, team: or room: targets; show names, never the raw ids. */
 const shWho = (rs) => (rs || []).map((r) => { const t = String(r), i = t.indexOf(':'), k = t.slice(0, i), id = t.slice(i + 1);

@@ -1445,6 +1445,9 @@ details.cf summary::-webkit-details-marker{display:none}
 .chk-row input{accent-color:var(--accent)}
 .dir-review .row{display:flex;flex-wrap:wrap;gap:var(--s2);justify-content:flex-end;margin-top:var(--s3)}
 /* Directives list (Work → Directives): rows with a tick box, folding scope groups, a bulk bar; side by side with the selected directive from 1024 px */
+#workspaceView[data-view=directives]>.db{gap:var(--stack)}
+#workspaceView[data-view=directives]>.db>.ltb{margin-bottom:0}
+#admRep:empty{display:none}
 .dl-chk{width:var(--icon);height:var(--icon);margin:0;accent-color:var(--accent);cursor:pointer}
 .dl-hit{display:grid;place-items:center;flex:none;width:44px;height:44px;margin-inline:-6px;cursor:pointer} /* 44 px tap target in the 32 px leading column */
 /* the list overline: Select all shown (lined up with the rows' tick boxes), the live count, Group by */
@@ -3146,7 +3149,6 @@ a.btn{text-decoration:none}
 }
 
 /* Admin settings and smaller gaps: reports from agents, older revisions, a team's history, the template rules editor */
-.adm-rep{margin-bottom:var(--s3)}
 .adm-older{margin-top:var(--s2)}
 .adm-foot{margin-top:var(--s3)}
 .adm-seg{margin-bottom:var(--s2)}
@@ -4053,6 +4055,10 @@ button.bp-sk-c:hover .stat-l{color:var(--text)}
 .ny-live{display:inline-flex;align-items:center;gap:var(--s2);font:var(--t-label);color:var(--muted);min-width:0;overflow-wrap:anywhere}
 .ny-live.ok{color:var(--ok)}
 .ny-live.bad{color:var(--bad)}
+#ovAlert .alert:has(.ny-live.bad),.lrow.ny-row:has(>.lrow-trail .ny-live.bad){flex-wrap:wrap}
+#ovAlert .alert:has(.ny-live.bad)>.alert-acts,.lrow.ny-row:has(>.lrow-trail .ny-live.bad)>.lrow-trail{flex:1 1 100%;min-width:0;justify-content:space-between;white-space:normal}
+.lrow.ny-row:has(>.lrow-trail .ny-live.bad)>.lrow-main{flex:1 1 calc(100% - var(--h-touch))}
+#ovAlert .alert:has(.ny-live.bad)>.alert-acts .btn,.lrow.ny-row:has(>.lrow-trail .ny-live.bad)>.lrow-trail .btn{flex:none;white-space:nowrap}
 .ny-grp-kids{margin-left:var(--s5);border-left:1px solid var(--line)}
 .ny-grp-row [data-nyq-disc][aria-expanded="true"] .i{transform:rotate(90deg)}
 

@@ -74,7 +74,7 @@ The build and hub startup check the core SQL files against the checked-in migrat
 
 A fresh hub starts at core schema 230. Modules manage their own tables and migration ledgers.
 
-Keep a coordinated backup of the database, vault, and blobs before upgrading. Restore with an app that supports the backup's schema. For a pre-230 backup, use the matching older release. The one-time schema 225 conversion script is available in the cutover commit (947f3594).
+Keep a coordinated backup of the database, vault, and blobs before upgrading. Restore with an app that supports the backup's schema. For a pre-230 backup, use the matching older release. The one-time schema 225 conversion script is available in the schema 230 transition commit (8b2d1ac).
 
 ### Trusting the LAN certificate
 

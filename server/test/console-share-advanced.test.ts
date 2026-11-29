@@ -1,5 +1,5 @@
 /**
- * Console wording and doors (public/app.js, index.html): Share on every vault folder, Settings > Agent file transfers,
+ * Console wording and doors (public/app.js, index.html): Share on every vault folder, Settings > File transfers,
  * Read and Write as the only right names, and the key page's Access, Tools and Rules under one Advanced tab.
  */
 import { describe, it, expect } from 'vitest';
@@ -15,9 +15,9 @@ describe('console doors and names', () => {
     expect(js.match(/!state\.file && vaultShare\(\) \?/g)?.length).toBe(2);
     expect(js).toContain("const sh = $('#vaShare')");
   });
-  it('calls Settings > Shares "Agent file transfers" and keeps the route', () => {
-    expect(html.match(/data-go="shares"[^>]*>(?:<svg[^>]*><use[^>]*\/><\/svg>)?Agent file transfers</g)?.length).toBe(2);
-    expect(js).toContain("navRoot('Agent file transfers')");
+  it('calls Settings > Shares "File transfers" and keeps the route', () => {
+    expect(html.match(/data-go="shares"[^>]*>(?:<svg[^>]*><use[^>]*\/><\/svg>)?File transfers</g)?.length).toBe(2);
+    expect(js).toContain("navRoot('File transfers')");
   });
   it('names the rights Read and Write only', () => {
     expect(js).not.toMatch(/Contribute/);
