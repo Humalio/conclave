@@ -3,7 +3,7 @@
  * waiting-on-you count (tmAttn) and a paused dot, marks the team on screen, folds what does not fit into a +N menu, is hidden on
  * phones where the More menu lists the pinned teams first, and redraws when a pin changes.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
 const js = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
@@ -13,7 +13,7 @@ const body = (name: string) => { const i = js.indexOf(`function ${name}(`); retu
 
 describe('the pinned teams bar', () => {
   it('sits right after the page title in the page app bar', () => {
-    expect(html).toMatch(/<h1 id="pageTitle">Work<\/h1>\s*<nav class="pinbar" id="pinBar" aria-label="Pinned teams" hidden><\/nav>/);
+    expect(html).toMatch(/<h1 id="pageTitle">Work<\/h1>\s*<nav class="pinbar" id="pinBar" aria-label="Pinned projects and teams" hidden><\/nav>/);
   });
   it('draws the pins in pin order with the waiting count, a paused dot and the current team marked', () => {
     const b = body('renderPinBar');
@@ -23,13 +23,38 @@ describe('the pinned teams bar', () => {
     expect(b).toContain('aria-current="page"');
     expect(b).toContain('data-team="${esc(t.id)}"'); // the shared [data-team] handler opens the team page
     expect(b).toContain('title="${esc(t.name)}'); // the full name on hover
-    expect(b).toContain('hidden = !L.length'); // no pins: no bar, no space
+    expect(b).toContain('hidden = !L.length && !P.length'); // no pins: no bar, no space
+  });
+  it('opens only teams in the selected project, by stable project ID', () => {
+    const S = { projectPins: ['p1', 'unknown'], teams: [
+      { id: 't1', project_id: 'p1', project_name: 'Shared name' },
+      { id: 't2', project_id: 'p2', project_name: 'Shared name' },
+    ] };
+    const projects = new Function('S', `${body('pinProjects')}\n}\nreturn pinProjects();`)(S);
+    expect(projects).toEqual([{ id: 'p1', name: 'Shared name', teams: [S.teams[0]] }]);
+    expect(body('renderPinBar')).toContain('data-pin-project-open');
+    expect(body('pinMoreMenu')).toContain('projectPinItem');
+    expect(body('openMore')).toContain('Pinned projects');
   });
   it('folds what does not fit into a +N menu', () => {
     const f = body('fitPinBar');
     expect(f).toContain("'+' + hid");
     expect(f).toContain('nav.scrollWidth > nav.clientWidth');
     expect(body('pinMoreMenu')).toContain("openD('team', t.id)");
+  });
+  it('styles only the unpin action red and unpins on selection', () => {
+    const project = { id: 'p1', teams: [{ id: 't1', name: 'Team' }] };
+    const anchor = {};
+    const openMenu = vi.fn();
+    const toggleProjectPin = vi.fn();
+    new Function('openMenu', 'tmAttn', 'toggleProjectPin', 'project', 'anchor',
+      `${body('pinProjectMenu')}\n}\npinProjectMenu(project, anchor);`,
+    )(openMenu, () => ({ asks: 0 }), toggleProjectPin, project, anchor);
+    const [[items, menuAnchor]] = openMenu.mock.calls;
+    expect(menuAnchor).toBe(anchor);
+    expect(items.filter((item: { bad?: boolean }) => item.bad).map((item: { label: string }) => item.label)).toEqual(['Unpin project']);
+    items.at(-1).fn();
+    expect(toggleProjectPin).toHaveBeenCalledWith('p1');
   });
   it('redraws when a pin changes and when the screen changes', () => {
     expect(body('tmRefreshPins')).toContain('renderPinBar()');

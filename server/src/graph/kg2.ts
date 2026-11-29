@@ -232,7 +232,7 @@ export class GraphExt {
     const t = this.g.teams.hubTask(teamId, {
       // The kind, never the note's name or path: team-visible titles stay safe when access or app caps change (0011). The ids stay in the description.
       title: `Review knowledge flag: ${flags[0]!.kind === 'stale' ? 'stale note' : 'contradiction'}`,
-      description: `Knowledge ${ids.length > 1 ? `flags ${ids.join(', ')} require` : `flag ${ids[0]} requires`} review. Use graph_stale to retrieve details within your current permissions; if no details are visible, ask the coordinator to assign an authorized worker. Update the affected note with file tools, then submit for independent review.${replaced.length ? ` This replaces ${replaced.join(', ')}, which can no longer be worked on.` : ''}`,
+      description: `Knowledge ${ids.length > 1 ? `flags ${ids.join(', ')} require` : `flag ${ids[0]} requires`} review. If graph_stale is available to you, use it to check the flags. If the tool or details are unavailable, ask the coordinator to assign an authorized worker. Update the affected note with file tools, then submit for independent review.${replaced.length ? ` This replaces ${replaced.join(', ')}, which can no longer be worked on.` : ''}`,
       assignee: this.lastWriter(flags[0]!.file_id),
     });
     if (t) for (const id of ids) this.db.prepare('UPDATE kg_flags SET task_id=? WHERE id=?').run(t.id, id);
@@ -289,7 +289,7 @@ export class GraphExt {
       const readsFlagged = this.canReadAgent(a, file.path), readsCause = !!cause && this.canReadAgent(a, cause.path);
       if (!readsFlagged && !readsCause) continue;
       // Durable notices may be delivered after revocation or under another app cap.
-      const body = `Knowledge flag ${flagId} needs attention. Use graph_stale for details available under your current permissions.`;
+      const body = `Knowledge flag ${flagId} needs attention. If graph_stale is available to you, use it to check the flag. Otherwise pass the flag ID to your coordinator for someone with graph access.`;
       this.g.keys.notify(a, 'knowledge_flag', body);
     }
     this.g.teams.wake();

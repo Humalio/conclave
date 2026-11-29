@@ -440,6 +440,8 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     // The chosen model is applied before the session is picked: a client that keeps the model in its session state (Hermes) cannot resume a session
     // begun on another model, so that run starts a new session and says so (the record of the run, and the log).
     const chosen = await applyChosenModel(ctx, agentId, client, folder, a.label);
+    // A relay can sign in while the hub is answering the model lookup. Keep the order queued so drain can hold it for that chat.
+    if (!wakeEnabled(home, bind) || runningAgents(home, ctx.hubKey).some((r) => r.agent_id === agentId)) return false;
     // It also keeps the providers and the rest of those settings, so a session that ran under other ones is not resumed either.
     const stamp = client.sessionStamp?.(folder) ?? null;
     let newModel = false, newSettings = false;

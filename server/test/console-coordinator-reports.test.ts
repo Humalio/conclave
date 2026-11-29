@@ -12,7 +12,7 @@ const view = js.slice(i, js.indexOf('\nVIEWS.tbuild', i));
 
 describe('console: Coordinator reports', () => {
   it('names the row in the Team popup, the breadcrumb and the demo guide', () => {
-    expect(js).toContain("title: 'Coordinator reports', meta: ");
+    expect(js).toContain("label: 'Coordinator reports', icon: 'note', fn: () => openD('tstatus', id)");
     expect(js).toContain("attrs: { 'data-tstatus': id } }");
     expect(js).toContain("tstatus: navUnder(teamUp, 'Coordinator reports')");
     expect(js).toContain("['Coordinator reports', 'tstatus']");

@@ -402,6 +402,8 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'PUT /api/teams/keyword': 'self',
   'GET /api/teams/organize': 'self',
   'PUT /api/teams/organize': 'self',
+  'GET /api/projects/pins': 'filtered',
+  'PUT /api/projects/pins': 'filtered',
   'GET /api/teams/pins': 'filtered',
   'PUT /api/teams/pins': 'filtered',
   'GET /api/telemetry': 'admin',
@@ -455,6 +457,7 @@ export const CONDITIONAL_ROUTES: ReadonlySet<string> = new Set(['GET /api/demo',
  */
 export const MEMBER_READY: ReadonlySet<string> = new Set([
   // Scoped reads: teams, tasks, decisions, the feed, conversations, the vault, graph entities and topology of granted projects
+  'GET /api/projects/pins', 'PUT /api/projects/pins',
   'GET /api/agents', 'GET /api/teams', 'GET /api/teams/pins', 'PUT /api/teams/pins', 'GET /api/teams/:id', 'GET /api/teams/:id/status', 'GET /api/teams/:id/tasks', 'GET /api/teams/:id/tasks/:taskId', 'GET /api/teams/:id/tasks/:taskId/questions',
   'GET /api/decisions', 'GET /api/decisions/:id', 'GET /api/decisions/:id/design', 'GET /api/decisions/:id/mockup/:n', 'GET /api/decisions/counts', 'GET /api/work/recent',
   'GET /api/conversations', 'GET /api/conversations/:roomId/messages', 'GET /api/messages/search', 'GET /api/conversations/:roomId/export',

@@ -1,5 +1,5 @@
 /**
- * Operator console, team page (docs/dashboard-ux.md, The team page's popups): Project ▾, Other teams ▾ and Team ▾ open popovers
+ * Operator console, team page (docs/dashboard-ux.md, The team page's popups): Project ▾ and Teams ▾ open popovers
  * in place of the side column's cards, and ⋯ holds only what starts the project over. The popup builders run from app.js with stubbed
  * helpers; the rest reads the source.
  */
@@ -17,13 +17,13 @@ type Row = { title?: string; meta?: string; trail?: string; attrs?: Record<strin
 /* prjPopH and the Other teams menu with the real link builders; each row prints as "[title|attributes]", each section row as
    "{label|link|figure}". */
 const built = (() => {
-  const src = `${line('const bpArg = ')}\n${line('const bpFiltStr = ')}\n${fn('function prjPopH(')}\n${line('const prjHasOthers = ')}\n${fn('function prjOthersH(')}\nreturn { prjPopH, prjHasOthers, prjOthersH };`;
+  const src = `${line('const bpArg = ')}\n${line('const bpFiltStr = ')}\n${fn('const bpWaits = ')}\n${fn('const bpWaitLine = ')}\n${fn('function prjPopH(')}\n${line('const prjHasOthers = ')}\n${fn('function prjOthersH(')}\nreturn { prjPopH, prjHasOthers, prjOthersH };`;
   const stubs: Record<string, unknown> = {
     row: (o: Row) => `[${o.title}${o.trail ? ' ' + o.trail : ''}|${Object.entries(o.attrs || {}).map(([k, v]) => `${k}=${v}`).join(' ')}]`,
     bpLine: (label: string, go: string, val: string) => `{${label}|${go}|${val}}`,
     bpOvRow: (c: { project: { id: string; name: string } }, go: (p: string) => Record<string, string>) => `[${c.project.name}|data-prj=${go(c.project.id)['data-prj']}]`,
     none: (_: string, label: string) => label, esc: (s: string) => s, ic: () => '', plural: (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`,
-    planDate: () => '15 Jan', bpTimeLeft: () => 'about 7 weeks', bpWaitLine: () => null, bpWaits: () => null, bpSecN: () => 0, bpGapN: () => 0,
+    planDate: () => '15 Jan', bpTimeLeft: () => 'about 7 weeks', bpSecN: () => 0, bpGapN: () => 0,
     bpItemArg: (p: string, k: string) => `${p}|${k}`, bpLabel: (s: string) => s, modFeatureOff: () => false, obSetupFolds: () => false, obSetupLine: () => '',
   };
   return new Function(...Object.keys(stubs), src)(...Object.values(stubs)) as {
@@ -34,12 +34,12 @@ const built = (() => {
 const popH = built.prjPopH;
 
 const part = (id: string, status = 'running') => ({ team: { id, name: id.toUpperCase(), status }, health: null });
-const summary = (over: Record<string, unknown> = {}) => ({ project: { id: 'prj_1', name: 'Orion' }, scope: 'part', contributing: 2, needs_me: {}, measures: { bars: {} }, ...over });
+const summary = (over: Record<string, unknown> = {}) => ({ project: { id: 'prj_1', name: 'Orion', status: 'active' }, scope: 'part', contributing: 2, needs_me: {}, measures: { bars: {} }, ...over });
 const whole = { next_milestone: { title: 'Public beta', target_at: 1 }, needs_me: { proposals: 2 }, parts: [part('tm_a'), part('tm_b'), part('tm_c', 'stopped')] };
 const T = { project_id: 'prj_1' };
 
 describe('the Project popup', () => {
-  const html = popH(T, 'tm_a', summary(), null, { whole });
+  const html = popH(T, 'tm_a', summary({ risks: { open: 1 } }), null, { whole });
 
   it('starts with the next milestone, then one row per section, then the folded rest', () => {
     expect(html.startsWith('<p class="meta">Next milestone · Public beta · 15 Jan · about 7 weeks</p>')).toBe(true);
@@ -56,7 +56,7 @@ describe('the Project popup', () => {
     expect(html).toContain('{Proposals|prj_1|prop|tm_a|all|2 open}');
     const solo = popH(T, 'tm_a', summary({ contributing: 1, scope: 'project', needs_me: { proposals: 0 } }), null, {});
     expect(solo).toContain('{Requirements|prj_1|2|tm_a|');
-    expect(solo).toContain('{Proposals|prj_1|prop|tm_a|None open}');
+    expect(solo).not.toContain('{Proposals|');
   });
 
   it('leads More sections with Papers and hypotheses in a research project', () => {
@@ -64,6 +64,17 @@ describe('the Project popup', () => {
     expect(research.indexOf('{Papers and hypotheses|prj_1|res|tm_a|')).toBeGreaterThan(research.indexOf('[More sections'));
     expect(research.indexOf('{Papers and hypotheses|')).toBeLessThan(research.indexOf('{Foundation|'));
     expect(html).not.toContain('Papers and hypotheses');
+  });
+
+  it('opens the project-wide proposals from Review without losing the originating team', () => {
+    const ny = { items: [{ kind: 'proposal', scope: { team_id: null } }, { kind: 'proposal', scope: { team_id: null } }], awareness: { items: [] } };
+    const project = popH(T, 'tm_a', summary(), ny, { whole });
+    expect(project).toContain('2 changes wait for you</span><button type="button" class="btn sm" data-bpv="prj_1|prop|tm_a|all">Review</button>');
+    const solo = popH(T, 'tm_a', summary({ contributing: 1 }), ny);
+    expect(solo).toContain('data-bpv="prj_1|prop|tm_a">Review</button>');
+    const mixed = popH(T, 'tm_a', summary(), { ...ny, items: [...ny.items, { kind: 'unclear' }] }, { whole });
+    expect(mixed).toContain('data-bpv="prj_1|needs|tm_a">Review</button>');
+    expect(fn('VIEWS.blueprint = async')).toContain("'data-bpv': go('prop', undefined, one ? '' : 'all')");
   });
 
   it('holds no Other teams row, and Ecosystem only for a project with a parent or children', () => {
@@ -80,6 +91,12 @@ describe('the Project popup', () => {
     expect(popH({ project_id: null }, 'tm_a', null)).toBe('This team has no project yet');
     expect(popH(T, 'tm_a', null)).toBe('The Blueprint could not be read');
   });
+
+  it('hides empty milestone and risk rows', () => {
+    const empty = popH(T, 'tm_a', summary({ risks: { open: 0 } }));
+    expect(empty).not.toMatch(/milestone planned|Next milestone|\{Risks\|/);
+    expect(html).toContain('{Risks|prj_1|5|tm_a||kind=risk&sel=open|1 open}');
+  });
 });
 
 describe('the Other teams menu', () => {
@@ -92,7 +109,6 @@ describe('the Other teams menu', () => {
     expect(prjHasOthers({ status: 'stopped' }, summary({ contributing: 1 }))).toBe(true);
     expect(prjHasOthers({ status: 'stopped' }, summary({ contributing: 0 }))).toBe(false);
     expect(prjHasOthers({ status: 'running' }, null)).toBe(false);
-    expect(team).toContain('const hasOthers = prjHasOthers(t, bps);');
   });
 
   it('lists the other teams that are not stopped, each opening its page', () => {
@@ -106,33 +122,38 @@ describe('the Other teams menu', () => {
   });
 });
 
-describe('the Project popup\'s foot', () => {
-  const acts = (role: string, s: unknown, w: unknown, leads: Record<string, string> = {}, accounts = false) => {
-    const S = { me: { role }, teams: ['tm_a', 'tm_b'].map((id) => ({ id, lead_id: leads[id] })) };
-    const f = new Function('S', 'projectPeople', 'openD', 'prjAskSheet', 'prjRefineSheet', 'prjExport', 'prjSettings', `${fn('function prjPopActs(')}\nreturn prjPopActs;`)(S, () => accounts ? {} : null);
-    return (f('tm_a', s, w) as ({ label: string } | null)[]).filter(Boolean).map((a) => a!.label);
+describe('project actions in the overflow', () => {
+  const acts = (role: string, s: unknown, leads: Record<string, string> = {}, accounts = false, secondStatus = 'running') => {
+    const S = { me: { role }, teams: ['tm_a', 'tm_b'].map((id) => ({ id, project_id: 'prj_1', status: id === 'tm_a' ? 'running' : secondStatus, lead_id: leads[id] })) };
+    const [briefings, overflow] = new Function('S', 'projectPeople', 'openD', 'prjAskSheet', 'prjRefineSheet', 'prjExport', 'prjSettings', `${fn('function prjPopActs(')}\n${fn('function prjBriefingActs(')}\nreturn [prjBriefingActs, prjPopActs];`)(S, () => accounts ? {} : null);
+    const labels = (items: ({ label: string } | null)[]) => items.flatMap((a) => a ? [a.label] : []);
+    return { briefings: labels(briefings('tm_a', s, () => null)), overflow: labels(overflow(s)) };
   };
 
   it('is the administrator\'s: ask, refine, invite, export, settings, and no New team', () => {
-    expect(acts('admin', summary(), whole, { tm_b: 'ag_1' })).toEqual(['Ask every team for a report', 'Refine with coordinators', 'Export', 'Project settings']);
-    expect(acts('admin', summary(), whole, { tm_b: 'ag_1' }, true)).toContain('Invite someone');
-    expect(acts('member', summary(), whole, { tm_b: 'ag_1' })).toEqual([]);
+    expect(acts('admin', summary(), { tm_a: 'ag_1', tm_b: 'ag_2' })).toEqual({ briefings: ['Ask all teams for reports', 'Refine requirements'], overflow: ['Export', 'Project settings'] });
+    expect(acts('admin', summary(), { tm_b: 'ag_1' }, true).overflow).toContain('Invite someone');
+    expect(acts('member', summary(), { tm_b: 'ag_1' })).toEqual({ briefings: [], overflow: [] });
   });
 
-  it('drops Refine without a coordinator, and both team actions in a one-team project', () => {
-    expect(acts('admin', summary(), whole)).toEqual(['Ask every team for a report', 'Export', 'Project settings']);
-    expect(acts('admin', summary({ contributing: 1 }), null, { tm_a: 'ag_1' })).toEqual(['Export', 'Project settings']);
+  it('shows all-team requests only for multiple running teams with coordinators', () => {
+    const leads = { tm_a: 'ag_1', tm_b: 'ag_2' };
+    expect(acts('admin', summary(), leads, false, 'paused').briefings).toEqual(['Refine requirements']);
+    expect(acts('admin', summary({ project: { id: 'prj_1', status: 'paused' } }), leads).briefings).toEqual(['Refine requirements']);
+    expect(acts('admin', summary({ contributing: 1 }), { tm_a: 'ag_1' }).briefings).toEqual(['Refine requirements']);
+    expect(acts('admin', summary(), { tm_b: 'ag_2' }, false, 'stopped').briefings).toEqual([]);
+    expect(acts('admin', summary()).briefings).toEqual([]);
   });
 });
 
 describe('a popup', () => {
-  const open = (acts: unknown[]) => {
+  const open = (acts: unknown[], body = 'BODY', footer = '') => {
     const log: string[] = [];
     let click: (e: unknown) => void = () => {}, opts: Record<string, unknown> = {};
     const sh = { addEventListener: (_: string, f: (e: unknown) => void) => { click = f; } };
     const teamPop = new Function('openSheet', 'closeSheet', 'ic', 'esc', `${fn('function teamPop(')}\nreturn teamPop;`)(
       (o: Record<string, unknown>) => { opts = o; return sh; }, () => log.push('close'), () => '', (s: string) => s);
-    teamPop('btn', 'Team', 'BODY', acts, () => log.push('row'));
+    teamPop('btn', 'Team', body, acts, () => log.push('row'), footer);
     return { log, opts, click };
   };
   const target = (hit: string, el: unknown) => ({ target: { closest: (q: string) => (q.startsWith(hit) ? el : null) } });
@@ -143,6 +164,21 @@ describe('a popup', () => {
     expect(opts.html).toContain('BODY');
     expect(opts.html).toContain('class="sheet-item bad" data-pa="1"');
     expect(fn('function openSheet(')).toContain("if (pop && scroll) sh.style.maxHeight = innerHeight - anchor.getBoundingClientRect().bottom - 16 + 'px';");
+  });
+
+  it('renders an actions-only menu without a content wrapper or separator', () => {
+    const seen: string[] = [];
+    const { opts, log, click } = open([{ label: 'Export', fn: (anchor: string) => seen.push(anchor) }], '');
+    expect(opts.html).toContain('class="sheet-list"');
+    expect(opts.html).not.toMatch(/tm-pop-b|tm-pop-acts/);
+    click(target('[data-pa]', { dataset: { pa: '0' } }));
+    expect(log).toEqual(['close']);
+    expect(seen).toEqual(['btn']);
+  });
+
+  it('renders Stop team between Settings and usage when the menu has a footer', () => {
+    const { opts } = open([{ label: 'Stop team…', bad: true, fn: () => {} }], 'Settings', 'Usage this week');
+    expect(opts.html).toMatch(/Settings[\s\S]*class="sheet-item bad"[\s\S]*Stop team…[\s\S]*Usage this week/);
   });
 
   it('closes on a row, and an action with a confirm runs on the second tap', () => {
@@ -160,14 +196,40 @@ describe('a popup', () => {
 });
 
 describe('the team page', () => {
-  it('has Project, Other teams when there are any, and Team in the header and, on a phone, in ⋯', () => {
-    expect(team).toContain("a: prim(true) + popBtn('project', 'Project') + (hasOthers ? popBtn('others', 'Other teams', 'team') : '') + popBtn('team', 'Team') + (over.length ? moreBtn() : ''),");
-    expect(team).toContain("hasOthers ? { label: 'Other teams', icon: 'team', phone: true, fn: () => openOthers($('#dbar [data-dbar-more]')) } : null");
-    expect(team).toContain('const popOpen = { project: openProject, others: openOthers, team: openTeam };');
+  it('has Project, Teams and Briefings in order in the header and in the phone overflow', () => {
+    expect(team).toContain("popBtn('project', 'Project') + popBtn('team', 'Teams', 'team') + popBtn('briefings', 'Briefings', 'note')");
+    expect(team).toContain("const switchTeam = prjHasOthers(t, bps) ? row(");
+    expect(team).toContain("if (r.matches('[data-team-others]')) openOthers(anchor);");
+    expect(team).toContain('const popOpen = { project: openProject, team: openTeam, briefings: openBriefings };');
     expect(team).toContain('popOpen[b.dataset.tmPop](b)');
     expect(team).toContain('aria-haspopup="dialog"');
     expect(team).toContain("{ label: 'Project', icon: 'graph', phone: true, fn: () => openProject($('#dbar [data-dbar-more]')) }");
-    expect(team).toContain("{ label: 'Team', icon: 'team', phone: true, fn: () => openTeam($('#dbar [data-dbar-more]')) }");
+    expect(team).toContain("{ label: 'Teams', icon: 'team', phone: true, fn: () => openTeam($('#dbar [data-dbar-more]')) }, { label: 'Briefings', icon: 'note', phone: true, fn: () => openBriefings($('#dbar [data-dbar-more]')) }, ...over");
+  });
+
+  it('keeps Project for navigation, project actions in the overflow and Chats in Teams', () => {
+    expect(team).not.toMatch(/hasProjectSettings|openSettings/);
+    expect(team).toContain("prjPopH(t, id, bps, bpRev, { whole, ov }), [], popRow);");
+    expect(team).toContain("const projectActions = prjPopActs(bps);");
+    expect(team).toContain("over.unshift(...projectActions,");
+    expect(team).toContain("title: 'Chats'");
+    expect(team).toContain("'data-tchats': id");
+  });
+
+  it('groups Briefings by intent and omits empty sections', () => {
+    const briefings = team.slice(team.indexOf('const openBriefings = '), team.indexOf('const popOpen = '));
+    const meeting = { label: 'Meeting brief', group: 'briefings' }, past = { label: 'Past meetings', group: 'briefings', section: 'read' };
+    const labels = (role: string, items: unknown[]) => {
+      const run = new Function('projectMenu', 'S', 'hasCoord', 't', 'id', 'bps', 'prjBriefingActs', 'teamPop', `${briefings}\nopenBriefings(null);`);
+      let result: string[] = [];
+      run(items, { me: { role } }, true, { status: 'running' }, 'tm_a', {}, () => [null],
+        (_: unknown, _title: string, _body: string, actions: { heading?: string; label?: string }[]) => { result = actions.map((a) => a.heading ?? a.label ?? ''); });
+      return result;
+    };
+    expect(labels('admin', [meeting, past, { label: 'Elsewhere' }])).toEqual(['Read', 'Coordinator reports', 'Past meetings', 'Request', 'Ask this team for a report', 'Meet', 'Meeting brief']);
+    expect(labels('member', [past])).toEqual(['Read', 'Coordinator reports', 'Past meetings']);
+    expect(labels('member', [])).toEqual(['Read', 'Coordinator reports']);
+    expect(team).toContain("projectMenu.filter((item) => item.group !== 'briefings')");
   });
 
   it('keeps Needs you and the board, with no Project or Team card', () => {
@@ -177,13 +239,18 @@ describe('the team page', () => {
     expect(css).not.toContain('.tm-grid{display:grid');
   });
 
-  it('puts the Team card\'s rows, the reports and the usage in the Team popup, with the team\'s actions at the foot', () => {
+  it('puts Stop team after Settings and above usage in the Teams popup', () => {
     const rows = team.slice(team.indexOf('const teamRows = '), team.indexOf('const again = async', team.indexOf('const teamRows = ')));
-    for (const l of ['Members', 'Directives', 'Chats', 'Decisions', 'Agents', 'Start on PCs', 'Settings', 'Coordinator reports']) expect(rows).toContain(`title: '${l}'`);
+    for (const l of ['Members', 'Directives', 'Chats', 'Decisions', 'Run members', 'Settings']) expect(rows).toContain(`title: '${l}'`);
     expect(rows).toContain('admTeamHistRow(t, id)');
-    expect(team).toContain('teamRows() + `${tmUseSec(WC?.teams[id], tUse)}`');
-    const acts = team.slice(team.indexOf('const teamActs = '), team.indexOf('const popRow = '));
-    const at = ["label: 'Start on its PCs'", "label: 'Ask for a report'", 'coMenuItem(t)', "label: 'Stop team…', icon: 'stop', bad: true, confirm: "].map((x) => acts.indexOf(x));
+    expect(rows).not.toMatch(/title: '(Agents|Start on PCs|Coordinator reports)'/);
+    expect(team).toContain("else if (r.matches('[data-team-runs]')) openRuns(anchor);");
+    expect(js).toContain("tses: navUnder((a) => ['members', navArg0(a)], 'Sessions')");
+    expect(team).toContain("teamPop(anchor, 'Teams', overline(t.name) + teamRows(), teamActs(),");
+    expect(team).toContain('}, tmUseSec(WC?.teams[id], tUse) + switchTeam);');
+    const acts = team.slice(team.indexOf('const teamActs = '), team.indexOf('const boardMenu = '));
+    expect(acts).toContain("S.me?.role === 'admin'");
+    const at = ["label: `Stop ${t.name}…`, icon: 'stop', bad: true, wrap: true, confirm: ", "label: 'Change the pause'"].map((x) => acts.indexOf(x));
     expect(at.every((n) => n > -1), String(at)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
   });

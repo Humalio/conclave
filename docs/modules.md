@@ -31,7 +31,7 @@ Declare the surfaces the installer uses in the manifest's `placements` object.
 | Placement | Installer call | Callback result |
 |---|---|---|
 | `sidebar: true` | `registerNav(entry)` | A declared nav entry. Set `sidebar: false` for a module without a sidebar or bottom-nav entry. |
-| `projectMenu: true` | `addProjectMenuItem(callback)` | One or more actions with `label`, optional `icon` and `fn(anchor)` for the project's More menu. |
+| `projectMenu: true` | `addProjectMenuItem(callback)` | Actions with `label`, `fn(anchor)`, and optional `icon`. On team pages, `group: 'briefings'` puts an action under Meet, or under Read with `section: 'read'`. Other project screens show it in More. |
 | `projectOverview: true` | `addProjectOverviewLine(callback)` | One or more rows with `label`, optional `detail` and an optional console `href`. |
 | `settings: true` | `addSettingsSection(callback)` | A `label` and `mount(element)` for a section under Settings → Modules. |
 

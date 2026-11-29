@@ -110,10 +110,11 @@ describe('console: Transfer members sheet', () => {
     expect(blk).toContain("openD('tco', t.id)");
     expect(blk).not.toMatch(/localStorage|sessionStorage|indexedDB/);
   });
-  it('the Team popup holds Transfer members…, and Open checkout only while one is open: Check out team is gone', () => {
-    expect(js).toContain("{ label: 'Transfer members…', icon: 'pc', fn: (a) => tfSheet(t, a) }");
+  it('Run members holds Transfer members and Open checkout when available', () => {
+    expect(js).toContain("title: 'Transfer members'");
+    expect(js).toContain("r.dataset.runCase === 'transfer') tfSheet(t, anchor)");
     expect(js).not.toContain("'Check out team'");
-    expect(js).toContain("const coMenuItem = (t) => (CO.team[t.id] || coHeld(t) ? { label: 'Open checkout'");
+    expect(js).toContain("checkoutOpen ? row({ lead: ic('pc'), title: 'Open checkout'");
   });
   it('the team page shows old agents with no PC once, with Remove after a confirm that lists them', () => {
     expect(js).toContain('${coTeamSlot(id)}${tfStaleSlot(id)}');

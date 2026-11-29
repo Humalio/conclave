@@ -39,6 +39,45 @@ beforeEach(async () => {
 afterEach(async () => { await app.close(); });
 
 describe('knowledge queue regression coverage', () => {
+  it('indexes a long section across jobs without losing or splitting text', async () => {
+    const source = '## Fact\n' + 'A long line with emoji 🌿 and quotes "text".\n'.repeat(1300) + 'Evidence at the end.';
+    await write('long.md', source);
+    const f = app.store.fileByPath('long.md')!;
+    const page = async () => {
+      const { item } = await next();
+      expect(item.input.sections).toHaveLength(1);
+      const section = item.input.sections[0];
+      const saved = app.graph.submit(curator.agentId, item.job_id, {});
+      expect(saved.job_state).toBe('done');
+      return section;
+    };
+    let rebuilt = '', offset = 0;
+    for (let i = 0; i < 10; i++) {
+      const s = await page();
+      expect(s.anchor).toBe('fact');
+      expect(s.offset).toBe(offset);
+      rebuilt += s.text;
+      const row = app.graph.sections(f.id)[0]!;
+      if (!s.next_offset) { expect(row.indexed_hash).toBe(row.hash); break; }
+      offset = s.next_offset;
+      expect(row.indexed_offset).toBe(offset);
+      expect(row.indexed_hash).not.toBe(row.hash);
+    }
+    expect(rebuilt).toBe(source);
+    expect((await next()).status).toBe('idle');
+  });
+
+  it('keeps a partial lease for corrected claims and retains previously accepted claims', async () => {
+    await write('facts.md', '## Fact\nFirst fact. Second fact.');
+    const { item } = await next();
+    const claim = (quote: string) => ({ subject: 'Thing', predicate: 'shows', object_text: quote, text: quote, anchor: 'fact', quote, confidence: 0.9 });
+    const partial = app.graph.submit(curator.agentId, item.job_id, { entities: [{ name: 'Thing' }], claims: [claim('First fact.'), claim('Wrong quote.')] });
+    expect(partial).toMatchObject({ verdict: 'partial', job_state: 'leased' });
+    expect((await next(other)).status).toBe('idle');
+    expect(app.graph.submit(curator.agentId, item.job_id, { claims: [claim('Second fact.')] })).toMatchObject({ verdict: 'accepted', job_state: 'done' });
+    expect(app.db.prepare('SELECT quote FROM kg_claims WHERE job_id=? ORDER BY quote').all(item.job_id)).toEqual([{ quote: 'First fact.' }, { quote: 'Second fact.' }]);
+  });
+
   it('a changed leased note keeps one owner, then queues only the remaining revision', async () => {
     await write('A.md', '## Fact\n\nOld fact.');
     const first = (await next()).item;

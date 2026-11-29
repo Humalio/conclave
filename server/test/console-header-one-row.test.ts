@@ -1,6 +1,6 @@
 /* The one-row page header (docs/design-guidelines.md, Page header): team and project screens and everything inside them put
    ‹, the crumbs, the title and the actions on one 56 px row; the workspace screens keep their own header; on phones the team
-   page has no button row under the app bar, its Pause and Chat are in the app bar's ⋯. */
+   page has no button row under the app bar, its team controls are in the app bar's ⋯. */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -64,12 +64,12 @@ describe('one-row page header', () => {
     expect(fnSrc('VIEWS.team = async')).toContain("<span class=\"tmeta\">${esc(`${plural(nMem, 'member')}${stalled ? ` · ${stalled} stalled` : ''}`)}</span>${blLink('team=' + id, t.counts?.backlog ?? S.teams.find((x) => x.id === id)?.counts?.backlog, 'tmeta tm-bl')}");
     expect(rule('.dh.one h2 .tmeta.tm-bl')).toBe('flex:none;overflow:visible');
     // fitHeader() run on a stand-in header, `need` being how many of the three stages it takes before the title's end fits. The
-    // header holds the Backlog link, the status pill, both or neither, and the Other teams button or not.
+    // header holds the Backlog link, the status pill, both or neither, and the Teams button or not.
     const stages = ['tight', 'tighter', 'tightest'];
-    const run = (need: number, link = true, { pill = false, others = false } = {}) => {
+    const run = (need: number, link = true, { pill = false, teams = false } = {}) => {
       const on = new Set<string>(stages);
       const end = { getBoundingClientRect: () => ({ right: stages.filter((c) => on.has(c)).length >= need ? 100 : 140 }), parentElement: { getBoundingClientRect: () => ({ right: 100 }) } };
-      const has: Record<string, unknown> = { '#dT .tm-bl': link ? end : null, '#dT .pill': pill ? end : null, '[data-tm-pop="others"]': others ? {} : null };
+      const has: Record<string, unknown> = { '#dT .tm-bl': link ? end : null, '#dT .pill': pill ? end : null, '[data-tm-pop="team"]': teams ? {} : null };
       const h = { hidden: false, classList: { add: (c: string) => on.add(c), remove: (...c: string[]) => c.forEach((x) => on.delete(x)), contains: (c: string) => c === 'one' }, querySelector: (sel: string) => has[sel] ?? null };
       new Function('$', '$$', `${fnSrc('function fitHeader(')}\n}\nfitHeader();`)(() => h, () => []);
       return [...on];
@@ -79,30 +79,30 @@ describe('one-row page header', () => {
     expect(run(2)).toEqual(['tight', 'tighter']);
     expect(run(3)).toEqual(stages);
     expect(run(2, false)).toEqual([]);
-    // Without the link, the status pill is kept clear only beside Other teams ▾.
+    // Without the link, the status pill is kept clear beside Teams.
     expect(run(2, false, { pill: true })).toEqual([]);
-    expect(run(2, false, { pill: true, others: true })).toEqual(['tight', 'tighter']);
+    expect(run(2, false, { pill: true, teams: true })).toEqual(['tight', 'tighter']);
     // tight: Start, Pause, Resume and Chat keep their icons (their text stays as the name), the title drops its icon and short meta;
     // tighter: the crumbs leave the back button alone.
     expect(rule('.dh.one.tight .dact>:is([data-ta],[data-room])')).toBe('width:28px;padding:0;gap:0;justify-content:center;font-size:0');
     expect(css).toContain('\n.dh.one.tight h2>svg,.dh.one.tight h2 .tmeta:not(.tm-bl),.dh.one.tighter .dcrumbs{display:none}\n');
-    // tightest: ‹ drops the origin's name, and Other teams ▾ shows the team icon in place of its words (its name stays).
+    // tightest: ‹ drops the origin's name, and Teams ▾ shows the team icon in place of its words (its name stays).
     expect(rule('.dh.one.tightest .dback-up span')).toBe('display:none');
-    expect(rule('.dh.one.tightest .dact>[data-tm-pop=others]')).toBe('gap:var(--s1);font-size:0');
+    expect(rule('.dh.one.tightest .dact>:is([data-tm-pop=team],[data-tm-pop=briefings])')).toBe('gap:var(--s1);font-size:0');
     expect(rule('.dact .tm-ic')).toBe('display:none');
     expect(rule('.dh.one.tightest .dact .tm-ic')).toBe('display:block');
   });
 
-  it('puts the team page\'s Pause and Chat in the phone app bar\'s ⋯, not in a button row, and keeps them out of the desktop ⋯', () => {
+  it('puts team controls in the phone overflow and shows them in the desktop header', () => {
     const team = fnSrc('VIEWS.team = async');
     expect(team).not.toContain('tm-acts');
     expect(css).not.toContain('.tm-acts');
     expect(team).toContain('menu: [...teamPhoneActs(), ');
     const acts = team.slice(team.indexOf('const teamPhoneActs'), team.indexOf('  };', team.indexOf('const teamPhoneActs')));
-    for (const l of ['Start', 'Pause', 'Resume', 'Chat']) expect(acts).toContain(`label: '${l}', `);
-    expect(acts.match(/phone: true/g)).toHaveLength(4);
+    for (const l of ['Start', 'Pause', 'Resume']) expect(acts).toContain(`label: '${l}', `);
+    expect(acts.match(/phone: true/g)).toHaveLength(3);
     expect(fnSrc('function openOverflow(')).toContain('DBAR_MENU.filter((m) => m && !m.phone)');
-    // Desktop still shows them as labelled header buttons, before Project ▾, Other teams ▾, Team ▾ and ⋯.
-    expect(team).toContain("a: prim(true) + popBtn('project', 'Project') + (hasOthers ? popBtn('others', 'Other teams', 'team') : '') + popBtn('team', 'Team') + (over.length ? moreBtn() : ''),");
+    expect(team).not.toContain("label: 'Chat',");
+    expect(team).not.toContain('data-room=');
   });
 });

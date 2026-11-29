@@ -107,6 +107,18 @@ describe('a pause with an end time', () => {
     expect(ev).toEqual([{ actor_kind: 'system' }]);
   });
 
+  it('does not wake a worker just to interrupt its declared future check-in', async () => {
+    const X = await team();
+    const t = (await X.C('task_create', { team_id: X.tid, title: 'Work on a schedule' })).structuredContent.task;
+    expect(err(await X.C('task_assign', { task_id: t.id, agent_id: X.w.id }))).toBeUndefined();
+    expect(err(await X.W('task_start', { task_id: t.id, until: Date.now() + HOUR }))).toBeUndefined();
+    app.teams.pause(X.tid, 'limit:tokens', sys);
+    app.teams.resume(X.tid, sys);
+    expect(notices(X.w.id, 'team_resumed')).toHaveLength(0);
+    expect(notices(X.w.id, 'team_resumed_note')).toHaveLength(1);
+    expect(notices(X.c.id, 'team_resumed')).toHaveLength(1);
+  });
+
   it('a coordinator is always woken on resume, whatever the tasks; another member without a task is only told', async () => {
     const X = await team();
     const t = (await X.C('task_create', { team_id: X.tid, title: 'unassigned' })).structuredContent.task; // open, nobody holds it

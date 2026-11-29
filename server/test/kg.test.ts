@@ -166,7 +166,10 @@ describe('K2: curator jobs, validation, context packs, budgets, incremental inde
     expect(sub.structuredContent.rejected.map((x: any) => x.item).sort()).toEqual(['claims[2]', 'claims[3]']);
     expect(sub.structuredContent.rejected.find((x: any) => x.item === 'claims[2]').error).toContain('exact substring');
     expect(sub.structuredContent.relations).toBe(1);
-    expect((await K.call('work_ack', { item_id: item.item_id })).isError).toBeFalsy();
+    expect(sub.structuredContent.job_state).toBe('leased');
+    // The rejected claims are unsupported. The curator completes the job without resubmitting them.
+    const done = await K.call('graph_job_submit', { job_id: item.job_id, payload: {} });
+    expect(done.structuredContent.job_state).toBe('done');
     expect((await wn(K)).status).toBe('idle');
 
     const q = await W.call('graph_query', { entity: 'Acme' });

@@ -1672,6 +1672,7 @@ button.av{cursor:pointer}
 .tl-topo .tog{height:var(--h-ctl)}
 .overline.tl-ov{min-height:28px;margin:var(--s4) 0 var(--s1)}
 .tl-ov .sp{flex:1}
+.tl-acts>.pinbtn{margin:0}
 .tl-acts{display:flex;align-items:center;gap:var(--s2);letter-spacing:0;text-transform:none}
 .tl-hint{font:var(--t-meta);color:var(--muted)}
 .tl-den{display:inline-flex;align-items:center;gap:var(--s1)}
@@ -2450,7 +2451,7 @@ b,strong{font-weight:600}
 .dact .tm-ic{display:none}
 .dh.one.tightest .dback-up{width:28px;padding:0;justify-content:center}
 .dh.one.tightest .dback-up span{display:none}
-.dh.one.tightest .dact>[data-tm-pop=others]{gap:var(--s1);font-size:0}
+.dh.one.tightest .dact>:is([data-tm-pop=team],[data-tm-pop=briefings]){gap:var(--s1);font-size:0}
 .dh.one.tightest .dact .tm-ic{display:block}
 .dh.one .tk-ht{flex-direction:row;align-items:baseline;gap:var(--s2);flex:0 1 auto}
 .dh.one .tk-h{display:block;flex:0 1 auto;min-width:4em;white-space:nowrap;text-overflow:ellipsis}
