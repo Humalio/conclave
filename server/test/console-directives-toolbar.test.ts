@@ -7,6 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { BROWSER, drawn } from './headless-browser.js';
 
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const css = readFileSync(join(process.cwd(), 'public', 'style.css'), 'utf8');
@@ -19,6 +20,31 @@ const H = new Function(`${line('const DIR_KIND_LABEL = ')}\n${line('const DIR_RE
 const view = (() => { const i = js.indexOf('VIEWS.directives = async'); return js.slice(i, js.indexOf('\n};\n', i)); })();
 
 describe('console: Work → Directives list toolbar', () => {
+  it.skipIf(!BROWSER)('uses one standard gap and gives empty suggestions no space', async () => {
+    const markup = `<div id="workspaceView" data-view="directives"><div class="db">
+      <div class="ltb"><button class="btn">Filters</button></div><div id="admRep"></div>
+      <div class="dl"><div class="dl-list"><div class="overline lov">Grouped by scope</div></div></div>
+    </div></div>`;
+    const layouts = await drawn<{ empty: number[]; hasSuggestions: number[]; scroll: number }>(
+      markup,
+      [360, 390, 907, 1440], `(d) => {
+        const box = (selector) => d.querySelector(selector).getBoundingClientRect();
+        const empty = [box('.dl').top - box('.ltb').bottom, box('#admRep').height];
+        d.querySelector('#admRep').innerHTML = '<div class="pcard adm-rep">Suggestions from agents</div>';
+        return {
+          empty,
+          hasSuggestions: [box('.adm-rep').top - box('.ltb').bottom, box('.dl').top - box('.adm-rep').bottom],
+          scroll: d.documentElement.scrollWidth - d.documentElement.clientWidth
+        };
+      }`,
+    );
+    for (const layout of layouts) {
+      expect(layout.empty).toEqual([12, 0]);
+      expect(layout.hasSuggestions).toEqual([12, 12]);
+      expect(layout.scroll).toBeLessThanOrEqual(0);
+    }
+  });
+
   it('shows the active filters as chips in the order category, scope, read state, tag; a default is never a chip', () => {
     expect(H.dirChips({ st: 'active', q: 'keys', g: 'cat' })).toEqual([]);
     const ch = H.dirChips({ c: 'tokens', sc: 'team', rd: 'new', t: 'relay' });
