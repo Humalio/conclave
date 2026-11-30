@@ -39,6 +39,11 @@ export { brokerAddress, askBroker } from './brokerclient.mjs';
 export const RENEW_MS = 5 * 60_000;
 /** The most one request line may be. */
 const MAX_LINE = 16 * 1024;
+// A session waits 15 s for its token (brokerclient.mjs): ending the run it replaces and asking for the new token both fit inside that.
+const REPLACE_REVOKE_MS = 3_000;
+const TOKEN_MS = 10_000;
+/** An answer that says nothing about the key: a hub that is starting, restarting, overloaded or behind a proxy that cannot reach it. */
+const passing = (status) => status >= 500 || status === 408 || status === 429;
 const MAX_ROLE_TEXT = 128 * 1024; // the longest role text taken from the hub for `conclave repair`
 
 /**
@@ -69,7 +74,7 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
   }
 
   /** Ends one run: revokes its token on the hub (after scanning its transcript) and forgets it. */
-  async function endRun(run, why = 'turn_ended', { revoke = true } = {}) {
+  async function endRun(run, why = 'turn_ended', { revoke = true, timeoutMs } = {}) {
     if (!runs.delete(run.pid)) return;
     run.unmark?.();
     let reason = why;
@@ -79,7 +84,7 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
       else if (!r.ok) log(`broker: the transcript of ${run.label} could not be scanned`);
     }
     run.sessionKey = null;
-    if (revoke) await request(run.hub, 'POST', '/connector/v1/turn-tokens/revoke', { body: { token: run.token, reason: reason === 'leak_found' ? 'leak_found' : 'turn_ended' }, headers: auth(run) }).catch((e) => log(`broker: the turn token of ${run.label} could not be revoked (${e.reason ?? e.message})`));
+    if (revoke) await request(run.hub, 'POST', '/connector/v1/turn-tokens/revoke', { body: { token: run.token, reason: reason === 'leak_found' ? 'leak_found' : 'turn_ended' }, headers: auth(run), timeoutMs }).catch((e) => log(`broker: the turn token of ${run.label} could not be revoked (${e.reason ?? e.message})`));
     run.token = null;
   }
 
@@ -103,7 +108,10 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
 
   async function turn(q) {
     if (typeof q.folder !== 'string' || !Number.isSafeInteger(q.pid) || q.pid <= 0) return { ok: false, reason: 'bad_request' };
+    // `ms` in the answer: how long opening the keys and the hub's answer took, for the session's line in connector.log.
+    const t0 = Date.now();
     let ctx = resolveContext(home, q.folder);
+    const ms = { keys: Date.now() - t0 };
     if (!ctx.ok) return { ok: false, reason: ctx.reason };
     const bound = ctx.binding;
     if (!launcherRuns.has(pathKey(ctx.folder)) && !folderApproved(home, ctx.folder, bound)) {
@@ -118,22 +126,25 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
     }
     const have = runs.get(q.pid);
     if (have && !q.fresh && have.folderKey === pathKey(ctx.folder)) return answer(have);
-    if (have) await endRun(have, 'turn_ended');
+    if (have) await endRun(have, 'turn_ended', { timeoutMs: REPLACE_REVOKE_MS });
     for (let attempt = 0; attempt < 2; attempt++) {
-      const r = await request(ctx.hub, 'POST', '/connector/v1/turn-tokens', { body: { session_key: ctx.sessionKey, run: fresh() }, headers: { Authorization: `Bearer ${ctx.appKey}` } }).catch((e) => ({ status: 0, reason: e.reason }));
+      const asked = Date.now();
+      const r = await request(ctx.hub, 'POST', '/connector/v1/turn-tokens', { body: { session_key: ctx.sessionKey, run: fresh() }, headers: { Authorization: `Bearer ${ctx.appKey}` }, timeoutMs: TOKEN_MS }).catch((e) => ({ status: 0, reason: e.reason }));
+      ms.token = Date.now() - asked;
       if (r.status === 200 && typeof r.json?.token === 'string') {
         const run = { pid: q.pid, folder: ctx.folder, folderKey: pathKey(ctx.folder), label: bound.agent, hubKey: ctx.hubKey, hub: ctx.hub, caPem: ctx.caPem, appKey: ctx.appKey, sessionKey: ctx.sessionKey, token: r.json.token, agentId: r.json.agent_id ?? null, agentLabel: r.json.label ?? null, expires_at: r.json.expires_at ?? null, transcript: null, startedAt: Date.now() };
         run.unmark = markRunning(home, ctx.hubKey, bound.agent, run.agentId, q.pid);
         runs.set(q.pid, run);
-        return answer(run);
+        return { ...answer(run), ms };
       }
-      if (r.status === 0) return { ok: false, reason: r.reason ?? 'hub_unreachable' };
+      if (r.status === 0) return { ok: false, reason: r.reason ?? 'hub_unreachable', ms };
+      if (passing(r.status)) return { ok: false, reason: 'hub_unreachable', ms };
       // The hub refused the key: the key file may have been rotated since this context was read; read it once more.
       const again = resolveContext(home, q.folder);
       if (attempt === 0 && again.ok && again.sessionKey !== ctx.sessionKey) { ctx = again; continue; }
-      return { ok: false, reason: 'login_refused' };
+      return { ok: false, reason: 'login_refused', ms };
     }
-    return { ok: false, reason: 'login_refused' };
+    return { ok: false, reason: 'login_refused', ms };
   }
   const answer = (run) => ({ ok: true, token: run.token, origin: run.hub.origin, ca_pem: run.caPem, agent_id: run.agentId, label: run.agentLabel, expires_at: run.expires_at });
 
@@ -147,7 +158,7 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
         if (!ctx.ok) return { ok: false, reason: ctx.reason };
         const r = await request(ctx.hub, 'POST', '/connector/v1/turn-tokens', { body: { session_key: ctx.sessionKey, run: fresh() }, headers: { Authorization: `Bearer ${ctx.appKey}` } }).catch((e) => ({ status: 0, reason: e.reason }));
         if (r.status === 0) return { ok: false, reason: r.reason ?? 'hub_unreachable' };
-        if (r.status !== 200 || typeof r.json?.token !== 'string') return { ok: false, reason: 'login_refused' };
+        if (r.status !== 200 || typeof r.json?.token !== 'string') return { ok: false, reason: passing(r.status) ? 'hub_unreachable' : 'login_refused' };
         await request(ctx.hub, 'POST', '/connector/v1/turn-tokens/revoke', { body: { token: r.json.token, reason: 'turn_ended' }, headers: { Authorization: `Bearer ${ctx.appKey}` } }).catch(() => {});
         return { ok: true };
       }

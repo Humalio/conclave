@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { REASONS, line } from './connector/reasons.mjs';
+import { REASONS, PLAIN, plain } from './connector/reasons.mjs';
 import { ORDER_REASONS } from './connector/orders.mjs';
 import { FAULTS, CHAT_FAULTS, WAKE_FAULTS, missingFaults, retryable, say } from './connector/faults.mjs';
 import { speakUp, WAITING } from './connector/mcpserver.mjs';
@@ -14,6 +14,10 @@ import { speakUp, WAITING } from './connector/mcpserver.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 const DOC = readFileSync(join(here, '..', '..', 'docs', 'connector.md'), 'utf8');
 const FIXES = new Set(['self', 'click', 'run', 'person', 'none']);
+const assertPlain = (s) => {
+  assert.match(s, /^[^.!?]+\.$/, `one sentence: ${s}`);
+  assert.doesNotMatch(s, /MCP|\/mcp|Reconnect\b|time(d)?[ -]?out|server|token|broker|Run:|conclave (check|setup|repair|service|migrate)|[`_]/, s);
+};
 
 describe('every reason has an entry, a plain sentence and a place in the docs', () => {
   test('no reason in reasons.mjs or orders.mjs is missing from faults.mjs, and no entry is left without a reason', () => {
@@ -50,10 +54,15 @@ describe('a chat that cannot sign in answers, and asks again where that can help
       assert.deepEqual(tools.map((t) => t.name), ['conclave_status']);
       const call = speakUp({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'conclave_status' } }, code);
       assert.equal(call.result.isError, true);
-      assert.ok(call.result.content[0].text.includes(line(code).slice(0, 40)));
+      assert.equal(call.result.content[0].text, plain(code));
       assert.equal(call.result.structuredContent.reason, code);
+      assertPlain(plain(code));
     });
   }
+  test('every sentence a chat can show is one sentence a person understands: nothing about commands, servers or timing', () => {
+    for (const s of Object.values(PLAIN)) assertPlain(s);
+    for (const c of ['connecting', 'connector_not_running', 'hub_unreachable']) assert.equal(plain(c), 'Conclave is reconnecting; try again in a minute.', c);
+  });
   test('the reasons the PC user clears with one click are the ones the session promises to recover from', () => {
     for (const c of WAITING) assert.ok(retryable(c), `${c} retries`);
     for (const c of Object.keys(CHAT_FAULTS)) if (CHAT_FAULTS[c].fix === 'click') assert.ok(retryable(c), `${c} retries`);

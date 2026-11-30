@@ -625,10 +625,14 @@ describe('checkpoint wording', () => {
 });
 
 describe('every option a row shows works', () => {
-  it('Later works on every row of the list, including a past-its-check-in or not-delivered row (its id says delivery, its source is the task queue)', async () => {
-    app.db.prepare('UPDATE tasks SET overdue_at=overdue_at-7200000 WHERE overdue_at IS NOT NULL').run(); // silent one more check-in period: the coordinator had it first
+  it('Later works on every row of the list, including an undelivered task', async () => {
+    const task = app.teams.create_task(who(coord), { team_id: one, title: 'Undelivered task for Later', operator_request: { source: 'test', start_now: true } });
+    app.teams.assign(who(coord), { task_id: task.id, agent_id: worker.id });
+    const { pickup_minutes, lease_minutes } = app.teams.team(one)!;
+    const openedAt = Date.now() - (2 * Math.max(pickup_minutes, lease_minutes) + 1) * 60_000;
+    app.db.prepare('UPDATE task_turns SET opened_at=?, seen_at=NULL, delivered_at=NULL WHERE task_id=? AND closed_at IS NULL').run(openedAt, task.id);
     const rows = (await needs(admin)).items as any[];
-    expect(rows.some((r) => r.kind === 'overdue' || r.kind === 'undelivered')).toBe(true);
+    expect(rows.some((r) => r.kind === 'undelivered' && (r.open.id === task.id || r.group?.some((entry: { id: string }) => entry.id === task.id)))).toBe(true);
     for (const r of rows) {
       const x = await call(admin, 'POST', '/needs-you/dismiss', { record: r.id, episode: r.source.version, kind: 'later', until: Date.now() + 3600_000 });
       expect([r.id, x.status, x.body?.message]).toEqual([r.id, 200, undefined]);

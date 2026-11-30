@@ -8,6 +8,14 @@ import type { Graph } from '../graph/graph.js';
 export function registerGraphAdmin(api: FastifyInstance, d: { db: Db; audit: Audit; graph: Graph }, actor: (req: FastifyRequest) => Actor): void {
   const { graph, audit } = d;
   api.get('/api/graph/health', async () => graph.health());
+  api.get('/api/graph/neighborhood', async (req) => {
+    const { entity } = z.object({ entity: z.string().min(1).max(100).optional() }).parse(req.query);
+    return graph.ext.entityNeighborhood(entity);
+  });
+  api.get('/api/graph/flags/:id/evidence', async (req) => {
+    const id = z.string().min(1).max(100).parse((req.params as { id: string }).id);
+    return { claims: graph.ext.flagEvidence(id) };
+  });
   api.get('/api/graph/budget', async () => ({ budgets: graph.ext.budgets() }));
   api.get('/api/graph/flags', async (req) => {
     const q = z.object({ status: z.enum(['open', 'fixed', 'dismissed']).optional(), kind: z.enum(['stale', 'contradiction']).optional(), limit: z.coerce.number().int().min(1).max(500).optional() }).parse(req.query);
@@ -15,11 +23,11 @@ export function registerGraphAdmin(api: FastifyInstance, d: { db: Db; audit: Aud
   });
   api.post('/api/graph/flags/:id/resolve', async (req) => {
     const id = z.string().max(100).parse((req.params as { id: string }).id);
-    const b = z.object({ status: z.enum(['fixed', 'dismissed']) }).parse(req.body);
+    const b = z.object({ status: z.enum(['fixed', 'dismissed']), related: z.array(z.string().min(1).max(100)).max(499).optional() }).parse(req.body);
     const a = actor(req);
-    const flag = graph.ext.resolveFlag(id, 'admin', b.status, { admin: true });
-    audit.event(a, 'graph.flag_resolve', { kind: 'graph', id }, b);
-    return { flag };
+    const flags = graph.ext.resolveConsoleFlags(id, b.related ?? [], b.status);
+    for (const flag of flags) audit.event(a, 'graph.flag_resolve', { kind: 'graph', id: flag.id }, { status: b.status });
+    return { flag: flags[0] };
   });
   api.get('/api/graph/jobs', async (req) => {
     const q = z.object({ state: z.enum(['queued', 'leased', 'done', 'parked']).optional(), type: z.string().max(40).optional(), limit: z.coerce.number().int().min(1).max(500).optional() }).parse(req.query);

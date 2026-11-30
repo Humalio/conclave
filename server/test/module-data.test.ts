@@ -116,7 +116,9 @@ describe('a module’s data without the module', () => {
   it('refuses a pre-baseline database without applying migrations', async () => {
     const dir = hubDir();
     await (await start(dir)).close();
-    read(dir, (db) => db.exec(`UPDATE schema_migrations SET version=225 WHERE module='';
+    // An older hub's ledger holds one core row below the baseline, and none of the migrations that came after it.
+    read(dir, (db) => db.exec(`DELETE FROM schema_migrations WHERE module='' AND version>230;
+      UPDATE schema_migrations SET version=225 WHERE module='';
       CREATE TABLE old_extension (id TEXT PRIMARY KEY);
       INSERT INTO old_extension VALUES ('record');`));
     await expect(refusal(dir)).resolves.toContain('predates the supported core schema 230');

@@ -460,8 +460,8 @@ export class NeedsYou {
   /**
    * One delivery model (migration 0153): nothing returns to open by itself, so the operator sees what waits on an agent that
    * has not reached it (not delivered and not seen, past the team's pickup_minutes) and started work past its check-in time
-   * (flagged overdue and still silent one more check-in period later, or the team has no coordinator: until then its coordinator
-   * has the task_overdue notice; still held). Each row says where delivery stands and offers Reassign (POST …/reassign, a sheet in the
+   * when the team has no other coordinator to notify. That coordinator receives the task_overdue notice, and the work
+   * stays with its holder. Each row says where delivery stands and offers Reassign (POST …/reassign, a sheet in the
    * console). Running teams only: a paused team's work waits by design.
    */
   private deliveryRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }) {
@@ -472,13 +472,12 @@ export class NeedsYou {
         u.seen_at, u.delivered_at, u.delivery_reason, t.pickup_minutes AS pickup, t.lease_minutes AS lease
       FROM task_turns u JOIN tasks k ON k.id=u.task_id JOIN teams t ON t.id=u.team_id
       WHERE u.closed_at IS NULL AND t.status='running'
-        AND ((k.status='in_progress' AND k.overdue_at IS NOT NULL
-            AND (k.overdue_at + t.lease_minutes*60000 <= ? OR NOT EXISTS (SELECT 1 FROM team_members c WHERE c.team_id=k.team_id AND c.role='coordinator' AND c.removed_at IS NULL)))
-          OR (u.seen_at IS NULL AND u.delivered_at IS NULL AND u.opened_at + t.pickup_minutes*60000 < ?))`).all(now, now) as unknown as W[];
+        AND ((k.status='in_progress' AND k.overdue_at IS NOT NULL)
+          OR (u.seen_at IS NULL AND u.delivered_at IS NULL AND u.opened_at + t.pickup_minutes*60000 < ?))`).all(now) as unknown as W[];
     // The order is the hub (moves work whose holder cannot be reached), then the coordinator (told at the pickup time), then the operator: an
     // undelivered task of a team with a coordinator reaches the operator one pickup period later, and "chat in use" (or waiting behind another
     // task) is not stuck, so it waits for twice the lease time (docs/specification.md, Delivery order).
-    const hasCoord = (teamId: string) => !!this.db.prepare("SELECT 1 FROM team_members WHERE team_id=? AND role='coordinator' AND removed_at IS NULL").get(teamId);
+    const hasCoord = this.db.prepare("SELECT 1 FROM team_members WHERE team_id=? AND role='coordinator' AND removed_at IS NULL AND agent_id IS NOT ? LIMIT 1");
     const span = (ms: number) => { const m = Math.max(1, Math.round(ms / 60000)); return m < 90 ? `${m} minute${m === 1 ? '' : 's'}` : `${Math.round(m / 6) / 10} hours`; };
     type Item = { k: W; overdue: boolean; who: string; state: string | null; why: ReturnType<typeof deliveryWhy> | null; cat: string; cause: string; canRe: boolean };
     const items: Item[] = [];
@@ -486,9 +485,10 @@ export class NeedsYou {
       // A member on standby keeps its held tasks and waiting reviews (docs/team-dynamics.md): no alert for them.
       if (this.d.teams.dynamics.state(k.team_id, k.holder)) continue;
       const overdue = k.status === 'in_progress' && k.overdue_at !== null, who = this.agentName(k.holder);
+      const coord = hasCoord.get(k.team_id, overdue ? k.holder : null);
+      if (overdue && coord) continue;
       const why = k.delivered_at || k.seen_at ? null : deliveryWhy(this.db, k.holder, k.id, now);
       const busy = !!why?.waiting_behind || k.delivery_reason === 'chat_in_use';
-      const coord = hasCoord(k.team_id);
       if (!overdue) {
         const patience = (coord ? 2 : 1) * k.pickup * 60000, calm = busy ? Math.max(patience, 2 * k.lease * 60000) : patience;
         if (now < k.opened_at + calm) continue;
@@ -500,8 +500,8 @@ export class NeedsYou {
       if (busy && !overdue) { cat = 'busy'; cause = `${who}'s chat has been busy for ${span(now - k.opened_at)}, and the work arrives when the chat is free.`; }
       else if (gone && this.d.teams.autoMoved(k.id)) { cat = 'moved'; cause = 'The hub already moved it once by itself and it did not arrive either.'; }
       else if (gone && !(k.phase === 'review' ? this.d.teams.reviewCandidate(k.team_id, k.holder, k.id) : this.d.teams.autoCandidate(k.team_id, k.holder))) { cat = 'nobody'; cause = `No other ${k.phase === 'review' ? 'reviewer' : role} in ${team} who takes moved tasks is online and free.`; }
-      else if (!coord) { cat = 'nocoord'; cause = `${team} has no coordinator to decide.`; }
-      else { cat = 'coord'; cause = `The coordinator hasn't acted for ${span(now - (overdue ? k.overdue_at! : k.opened_at + k.pickup * 60000))}.`; }
+      else if (!coord) { cat = 'nocoord'; cause = `${team} has no ${overdue && role === 'coordinator' ? 'other ' : ''}coordinator to decide.`; }
+      else { cat = 'coord'; cause = `The coordinator hasn't acted for ${span(now - (k.opened_at + k.pickup * 60000))}.`; }
       items.push({ k, overdue, who, state, why, cat, cause, canRe: REASSIGN_FROM.includes(k.status) });
     }
     // Rows of the same holder and the same reason fold into one row that reassigns them all.

@@ -36,7 +36,8 @@ describe('Setup timeline and agents', () => {
   it('names every step and gives one next action with who takes it', () => {
     for (const s of ['Added to the hub', 'Connector paired', 'Team request filed', 'Request approved', 'Keys collected on the PC', 'Agents connected']) expect(js).toContain(`'${s}'`);
     expect(js).toContain(`const CN_WHO = { you: 'You', pc_user: "The PC's user", agent: 'The agent' };`);
-    expect(js).toContain('<span class="cn-next">Next: ${esc(s.next.action)} · <b>${esc(CN_WHO[s.next.who] || s.next.who)}</b></span>');
+    expect(js).toContain('Next: ${esc(current.next.action)} · <b>${esc(CN_WHO[current.next.who] || current.next.who)}</b>');
+    expect(js).toContain('aria-current="step"');
     for (const s of ['done', 'waiting', 'failed', 'not_yet']) expect(css).toContain(`.cn-step.${s}`);
   });
   it('gives each agent one state', () => {
@@ -152,7 +153,7 @@ describe('Usage and messages', () => {
     expect(view('ses')).toContain("card('pulse', 'Usage · 30 days', cnUseH(use, 'pc')");
     expect(view('team')).toContain("S.me?.role === 'admin' ? api(tp + '/usage')");
     // The team page has no 30-day card: its week line opens the same figures in a dialog.
-    expect(view('team')).toContain('${tmUseSec(WC?.teams[id], tUse)}');
+    expect(view('team')).toContain('}, tmUseSec(WC?.teams[id], tUse) + switchTeam);'); // under the Teams popup's rows
     expect(view('team')).not.toContain("sec('Usage · 30 days'");
     expect(view('team')).toContain("tmUseSheet(tUse, t.members.map((m) => m.agent_id))");
     expect(fn('tmUseSheet')).toContain("openSheet({ title: 'Usage · 30 days', html: `<div class=\"kvc\" id=\"tmUse\">${cnUseH(u, 'agent', members)}</div><p class=\"hint\">${TM_USE_INFO}</p>` });");

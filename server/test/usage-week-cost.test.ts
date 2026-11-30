@@ -124,7 +124,7 @@ return { wcH, wcTip, wcHtml };`)(kTok, esc);
     expect(wcH({ shared: true, eur: 0, unpriced: false, tokens: { total: 5 } })).toBe('5 tokens this week');
   });
   it('the team page draws the Usage this week card when there is usage to show, as a button once the 30 days are read', () => {
-    expect(js).toContain('${tmUseSec(WC?.teams[id], tUse)}');
+    expect(js).toContain('tmUseSec(WC?.teams[id], tUse)');
     const i = js.indexOf('function tmUseSec('), body = js.slice(i, js.indexOf('\n}\n', i) + 3);
     const sec = new Function('wcHtml', 'wcInfo', 'sec', 'row', 'ic', 'raw', 'info', `${body}return tmUseSec;`)(
       (c?: { line: string }) => c?.line ?? '', () => 'how', (h: string, b: string, x: string) => `${h}|${b}|${x}`,

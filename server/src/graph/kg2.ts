@@ -26,6 +26,7 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}...` : s
 interface Built { body: Record<string, unknown>; content: string; files: string[]; tokens: number; extra: Record<string, unknown> }
 interface R { accepted: number; rejected: { item: string; error: string }[]; hadItems: boolean }
 type Row = Record<string, any>;
+const flagEvidenceKey = (value: string): string => JSON.stringify([...new Set(JSON.parse(value) as string[])].sort());
 
 export class GraphExt {
   constructor(private readonly g: Graph, private readonly audit?: Audit) {
@@ -883,10 +884,14 @@ export class GraphExt {
       const i = r.path.indexOf('/'), top = i < 0 ? '(root)' : r.path.slice(0, i);
       const e = byFolder[top] ?? (byFolder[top] = { notes: 0, current: 0 }); e.notes++; if (r.c === 'current') e.current++;
     }
+    const openFlags = this.db.prepare("SELECT id, kind, evidence_claims FROM kg_flags WHERE status='open'").all() as { id: string; kind: string; evidence_claims: string }[];
+    const contradictions = openFlags.filter((flag) => flag.kind === 'contradiction');
+    const openGroups = new Set(contradictions.map((flag) => { const key = flagEvidenceKey(flag.evidence_claims); return key === '[]' ? flag.id : key; }));
     return {
       ...base,
       coverage_pct: notes ? Math.round((cur / notes) * 1000) / 10 : 0, notes_current: cur, coverage_by_folder: byFolder,
-      stale_flags_open: one("SELECT COUNT(*) n FROM kg_flags WHERE status='open' AND kind='stale'"), contradictions_open: one("SELECT COUNT(*) n FROM kg_flags WHERE status='open' AND kind='contradiction'"),
+      stale_flags_open: openFlags.length - contradictions.length, contradictions_open: contradictions.length,
+      open_inconsistency_groups: openFlags.length - contradictions.length + openGroups.size,
       pending_jobs_by_type: group("SELECT type k, COUNT(*) n FROM kg_jobs WHERE state IN ('queued','leased') GROUP BY type"), parked_jobs: one("SELECT COUNT(*) n FROM kg_jobs WHERE state='parked'"),
       oldest_queued_age_ms: ((): number | null => { const o = (this.db.prepare("SELECT MIN(created_at) m FROM kg_jobs WHERE state='queued'").get() as { m: number | null }).m; return o ? now - o : null; })(),
       curator_spend_today: { used_tokens: used, cap_tokens: v?.tokens_cap ?? null, pct: v?.tokens_cap ? Math.round((used / v.tokens_cap) * 1000) / 10 : null, over_budget_blocks: this.g.budgetBlocked },
@@ -915,6 +920,54 @@ export class GraphExt {
     const like = `%${q.toLowerCase().replace(/[%_]/g, '')}%`;
     return (this.db.prepare("SELECT e.id,e.name,e.type,e.description,e.status,e.merged_into FROM kg_entities e WHERE lower(e.name) LIKE ? OR EXISTS (SELECT 1 FROM kg_aliases a WHERE a.entity_id=e.id AND a.alias LIKE ?) ORDER BY e.name LIMIT ?").all(like, like, Math.min(limit, 200)) as Row[])
       .map((e) => ({ ...e, aliases: (this.db.prepare('SELECT alias FROM kg_aliases WHERE entity_id=? LIMIT 20').all(e.id) as { alias: string }[]).map((x) => x.alias), claims: this.claimCount(e.id) }));
+  }
+
+  private consoleClaims(where: string, args: string[], limit: number): Row[] {
+    return (this.db.prepare(`SELECT c.id, c.text, c.quote, c.predicate, c.status, c.src_anchor AS anchor,
+      subject.id AS subject_id, subject.name AS subject_name, object.id AS object_id, object.name AS object_name,
+      c.object_text, f.path, c.src_rev=COALESCE(f.current_revision, '') AS current_source
+      FROM kg_claims c JOIN kg_entities subject ON subject.id=c.subject_id
+      LEFT JOIN kg_entities object ON object.id=c.object_id
+      LEFT JOIN files f ON f.id=c.src_file AND f.deleted_at IS NULL
+      WHERE ${where} ORDER BY c.recorded_at DESC, c.id LIMIT ?`).all(...args, limit) as Row[])
+      .map((claim) => ({ ...claim, path: claim.path ? this.g.vpath(claim.path) : null }));
+  }
+
+  /** Admin console only: a bounded neighborhood, with the claims that explain each connection. */
+  entityNeighborhood(id?: string): { entity: Row | null; claims: Row[] } {
+    const focus = id ?? (this.db.prepare(`SELECT nodes.id FROM (
+      SELECT subject_id AS id FROM kg_claims WHERE object_id<>subject_id AND status<>'invalidated'
+      UNION ALL SELECT object_id FROM kg_claims WHERE object_id<>subject_id AND status<>'invalidated'
+    ) nodes JOIN kg_entities e ON e.id=nodes.id AND e.status='active' GROUP BY nodes.id
+      ORDER BY COUNT(*) DESC, e.name, nodes.id LIMIT 1`).get() as { id: string } | undefined)?.id;
+    if (!focus) return { entity: null, claims: [] };
+    const entity = this.db.prepare('SELECT id,name,type,description FROM kg_entities WHERE id=?').get(focus) as Row | undefined;
+    if (!entity) throw err('not_found', 'No such entity.');
+    const connected = this.consoleClaims("c.status<>'invalidated' AND c.object_id<>c.subject_id AND (c.subject_id=? OR c.object_id=?)", [focus, focus], 60);
+    const recorded = this.consoleClaims("c.status<>'invalidated' AND c.subject_id=? AND (c.object_id IS NULL OR c.object_id=c.subject_id)", [focus], 20);
+    return { entity, claims: [...connected, ...recorded] };
+  }
+
+  flagEvidence(id: string): Row[] {
+    const flag = this.db.prepare('SELECT evidence_claims FROM kg_flags WHERE id=?').get(id) as { evidence_claims: string } | undefined;
+    if (!flag) throw err('not_found', 'No such flag.');
+    const ids = JSON.parse(flag.evidence_claims) as string[];
+    return ids.length ? this.consoleClaims('c.id IN (SELECT value FROM json_each(?))', [JSON.stringify(ids)], 40) : [];
+  }
+
+  resolveConsoleFlags(id: string, ids: string[], status: 'fixed' | 'dismissed'): Row[] {
+    return tx(this.db, () => {
+      const unique = [...new Set([id, ...ids])];
+      const find = this.db.prepare('SELECT kind, evidence_claims FROM kg_flags WHERE id=?');
+      const reference = find.get(id) as Row | undefined;
+      if (!reference) throw err('not_found', 'No such flag.');
+      const key = flagEvidenceKey(reference.evidence_claims);
+      if (unique.length > 1 && (reference.kind !== 'contradiction' || key === '[]' || unique.some((workId) => {
+        const row = find.get(workId) as Row | undefined;
+        return !row || row.kind !== reference.kind || flagEvidenceKey(row.evidence_claims) !== key;
+      }))) throw err('invalid_state', 'These inconsistencies no longer cite the same claims. Refresh to review them again.');
+      return unique.map((flagId) => this.resolveFlag(flagId, 'admin', status, { admin: true }));
+    });
   }
 }
 

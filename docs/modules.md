@@ -37,7 +37,13 @@ Declare the surfaces the installer uses in the manifest's `placements` object.
 
 Project callbacks receive `{ project, summary }`. The settings callback receives `{ modules }`. Callbacks can return a promise or return nothing to leave the surface empty. The console uses contributions only while the module is on. Declare every placement the installer calls. Undeclared placements are refused and callback failures appear in Modules. An API-only module can leave its screens and nav empty.
 
+A module with its own sidebar section can include an existing Settings tab ID in its section's tabs, then call `placeSettingsTab(tab, { home, customize })`. The tab and its detail screens keep their addresses and access checks. Only one section can claim a tab. Settings shows it again when the claiming module is off.
+
+Set `home: true` to open that tab from the section's sidebar entry. Pass a `customize` callback when moving the tab, or call `customizeSettingsTab(tab, customize)` to extend it in Settings. The callback gets the existing view and `{ screen, arg }`. It can add actions, content and event wiring, or return nothing to keep the original view. Preserve the base handlers for controls you keep. For tabs supplied by another module, declare that module as a dependency so its tab exists when you claim it.
+
 Use `registerPcCard({ load, card, surface })` for a machine card. Without a surface it appears on the PC details page. A module that provides another machine view can call `pcCards(pcId, surface)` to render cards registered for that view. Cards are loaded for the operator while their modules are on.
+
+For an interactive card on a PC tab, use `registerCard({ surface, load, card, mount })`. Core offers `pc.detail` for Access and `pc.compute` for Compute. The optional `mount(root, data, { reload })` callback runs after rendering. Bind controls inside `root` and call `reload()` after a change to refresh the current PC and keep its selected tab.
 
 A screen can specify `projectRoute: 'section'` in `registerScreen`. It receives `projectId|recordId` and opens at `#project/<projectId>/section/<recordId>`. For member screens declare `placements.memberProject` with the project part. A member API route declares scope `project_part` and maps that method and pattern under `contributes.memberRoutes`. The hub checks the project grant before calling the module; see [Member access](#member-access).
 

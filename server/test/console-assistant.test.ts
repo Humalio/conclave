@@ -142,9 +142,10 @@ describe('the role', () => {
     const status = await api('/assistant');
     expect(F.asstTopHtml(status)).toContain('No agent holds the Assistant role.');
     const agents = (await api('/agents')).agents;
-    const form = F.asstRoleHtml(status, agents);
+    const form = F.asstRoleHtml(status, agents.map((agent: { id: string }) => agent.id === holder.id ? { ...agent, project: 'Operations' } : agent));
     expect(form).toContain('data-asst-roleform="give"');
-    expect(form).toContain('<option value="' + holder.id + '">Head of Operations</option>');
+    expect(form).toContain('role="combobox"');
+    expect(form).toContain(`data-agent-choice="${holder.id}" data-agent-project="Operations">Head of Operations</button>`);
     expect(form).toContain('type="password"');
     expect(form).not.toContain('id="asCode"');
     expect(F.asstRoleHtml(status, agents, { twofa: true })).toContain('id="asCode"');
@@ -176,8 +177,8 @@ describe('the role', () => {
     expect(renew).not.toContain('id="asAgent"');
     // Moving offers every other agent, never the one that holds it.
     const move = F.asstRoleHtml(status, (await api('/agents')).agents, { form: 'move' });
-    expect(move).toContain(`value="${other.id}"`);
-    expect(move).not.toContain(`value="${holder.id}"`);
+    expect(move).toContain(`data-agent-choice="${other.id}"`);
+    expect(move).not.toContain(`data-agent-choice="${holder.id}"`);
   });
 });
 
@@ -190,7 +191,7 @@ describe('the role, for others and when a read fails', () => {
     expect(view).toContain('Only Sam renews it.');
     expect(view).not.toMatch(/>Renew<|>Move to another agent</);
     const again = F.asstRoleHtml(theirs, (await api('/agents')).agents, { form: 'give' });
-    expect(again).toContain(`value="${holder.id}"`);
+    expect(again).toContain(`data-agent-choice="${holder.id}"`);
     expect(again).toContain('>Give the role<');
   });
   it('when the agents cannot be read, the role view says why and keeps the way back', async () => {

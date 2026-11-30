@@ -324,6 +324,20 @@ describe('Settings: limits', () => {
     expect(r.body.limits.ops_per_write).toBe(50);
     expect((await ops(three)).status).toBe(200);
   });
+
+  it('lets a team part be set as high as a project: 10 000, and up to 20 000', async () => {
+    const put = (limits: Record<string, number | null>) => call('PUT', '/settings/blueprint', { limits });
+    expect((await put({ items_per_team: 10_000, items_per_project: 10_000 })).status).toBe(200);
+    const g = await get('/settings/blueprint');
+    expect(g.body.limits).toMatchObject({ items_per_team: 10_000, items_per_project: 10_000 });
+    expect(g.body.max).toMatchObject({ items_per_team: 20_000, items_per_project: 20_000 });
+    const fresh = new Blueprint(app.db);
+    loadBlueprintLimits(app.db, fresh);
+    expect(fresh.limits).toMatchObject({ itemsPerTeam: 10_000, itemsPerProject: 10_000 }); // survives a restart
+    expect((await put({ items_per_team: 20_000 })).status).toBe(200);
+    expect((await put({ items_per_team: 20_001 })).status).toBe(400);
+    expect((await put({ items_per_team: null, items_per_project: null })).body.limits).toMatchObject({ items_per_team: 300, items_per_project: 2000 });
+  });
 });
 
 describe('plain reading (docs/blueprint.md §2.7)', () => {

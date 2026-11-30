@@ -245,8 +245,10 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     wait_seconds: z.number().min(0).max(WORK_NEXT_MAX_WAIT_S).optional(),
     kinds: z.array(z.enum(['notice', 'review_requested', 'changes_requested', 'task_assigned', 'message', 'channel_offer', 'share_feedback', 'channel_event'])).min(1).max(8).optional()
       .describe('Only these kinds; the rest stay pending for your next call without it. The Codex wake of the bridge asks for review_requested only.'),
+    team_id: z.string().min(1).max(100).optional().describe('Deliver only work for this team.'),
+    task_tag: z.string().trim().min(1).max(80).optional().describe('Deliver only task items with this exact tag. Other items stay pending.'),
   }, true, async (ctx, a) => {
-    const r = await run(() => teams.workNext(who(ctx), Number(a.wait_seconds ?? WORK_NEXT_WAIT_S), a.kinds));
+    const r = await run(() => teams.workNext(who(ctx), Number(a.wait_seconds ?? WORK_NEXT_WAIT_S), a.kinds, { teamId: a.team_id, taskTag: a.task_tag }));
     if (r.status !== 'item') return { text: `${r.status}${r.note ? `: ${r.note}` : ''}`, data: { ...r } };
     const it = r.item as any;
     // A work item that delivers a task (assigned, review requested, changes requested) is a full read of that task.
