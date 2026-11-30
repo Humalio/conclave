@@ -87,8 +87,8 @@ const helpers = [line('const ic = '), line('const esc = '), line('const ago = ')
   line('const pill = '), line('const info = (text)'), line('const vnote = '), line('const twRow = '), line('const switchBtn = '), line('const flipSwitch = ')].join('\n');
 const members = [between('/* A member on standby (docs/team-dynamics.md) is greyed out', '/* The team\'s attention:'), between('const START_CODE = ', '/* The team\'s conversations')].join('\n');
 const names = 'dynNote,dynPickHtml, dynPreviewHtml, dynSheet, dynEditor, dynFormHtml, dynApply, dynDiff, dynMissing, dynChanges, memberRow, startLine, startMeta, startState, teamStartSheet';
-const con = new Function(...Object.keys(stubs), 'cxBar', 'canTell', 'tmgMovedSwitch', 'tmgMemMore', 'RUN_PROBLEM', 'fbSheet', `${helpers}\n${members.replace(block, '')}\n${block}\nreturn { ${names} };`)(
-  ...Object.values(stubs), () => '', () => true, () => '', () => '', {}, (o: any) => { (stubs as any).lastFb = o; }) as Record<string, any>;
+const con = new Function(...Object.keys(stubs), 'canTell', 'tmgMemMore', 'RUN_PROBLEM', 'fbSheet', `${helpers}\n${members.replace(block, '')}\n${block}\nreturn { ${names} };`)(
+  ...Object.values(stubs), () => true, () => '', {}, (o: any) => { (stubs as any).lastFb = o; }) as Record<string, any>;
 
 // ───── a project, a team ─────
 let n = 0;

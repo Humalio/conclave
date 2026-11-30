@@ -25,11 +25,9 @@ describe('Tell the agent', () => {
     expect(row).toMatch(/\$\{canTell\(\) \? `<button[^>]*data-tell="\$\{esc\(m\.agent_id\)\}"/);
     expect(row).toContain("${ic('chat')}");
     expect(row.indexOf('data-tell=')).toBeLessThan(row.indexOf('${tmgMemMore(m)}'));
-    // Order: Message, then Copy handoff, then More; without Message, Copy handoff sits right before More.
-    expect(row.indexOf('data-tell=')).toBeLessThan(row.indexOf('data-hand='));
-    expect(row.indexOf('data-hand=')).toBeLessThan(row.indexOf('${tmgMemMore(m)}'));
-    // Copy handoff stays desktop-only; Message shows at every width.
-    expect(row).toMatch(/class="btn ic sm only-d" data-hand=/);
+    expect(row).toContain('data-member-run=');
+    expect(row.indexOf('data-member-run=')).toBeLessThan(row.indexOf('data-tell='));
+    expect(row).not.toContain('data-hand=');
     expect(row).not.toMatch(/data-tell="[^"]*"[^>]*only-d|only-d" data-tell/);
   });
 
@@ -37,6 +35,14 @@ describe('Tell the agent', () => {
     const bind = block('function tmgBindMembers(', '\n}\n');
     // Message is the first item of the openMenu array, present only when canTell() holds.
     expect(bind).toMatch(/openMenu\(\[\s*canTell\(\) \? \{ label: 'Message'[^}]*tellAgent\(b\.dataset\.tmgMem\b[^\n]*?\}\)\s*\}\s*: null,/);
+  });
+
+  it('keeps task reassignment and team removal apart from where the member runs', () => {
+    const bind = block('function tmgBindMembers(', '\n}\n');
+    expect(bind).toContain("label: 'Work assignment'");
+    expect(bind).toContain('Accept reassigned tasks');
+    expect(bind).toContain("{ heading: 'Membership' }");
+    expect(bind).not.toContain('Copy handoff');
   });
 
   it('one global [data-tell] handler opens the sheet', () => {

@@ -84,7 +84,7 @@ const MANIFEST = z.looseObject({
   settings: z.record(z.string(), z.looseObject({ type: z.enum(['bool', 'number', 'string']), label: text })),
   tools: z.array(z.looseObject({ stage: z.enum(['files', 'work', 'extras']), register: fn })),
   routes: z.looseObject({ admin: fn.optional(), hub: fn.optional() }),
-  placements: z.strictObject({ sidebar: z.boolean().optional(), projectMenu: z.boolean().optional(), projectOverview: z.boolean().optional(), settings: z.boolean().optional(), memberProject: z.enum(COMPONENTS).optional() }).optional(),
+  placements: z.strictObject({ sidebar: z.boolean().optional(), projectMenu: z.boolean().optional(), projectOverview: z.boolean().optional(), memberRunLocation: z.boolean().optional(), settings: z.boolean().optional(), memberProject: z.enum(COMPONENTS).optional() }).optional(),
   cardSurfaces: z.strictObject({
     offers: z.array(z.string().regex(/^[a-z][a-z0-9.-]{0,59}$/)).optional(),
     uses: z.array(z.string().regex(/^[a-z][a-z0-9.-]{0,59}$/)).optional(),

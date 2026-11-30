@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { buildApp, type App } from '../src/app.js';
-import { testConfig } from './hub.js';
+import { ADMIN_USERNAME, testConfig } from './hub.js';
 
 const sys = { kind: 'system' as const, id: null };
 let app: App, base: string, appKey: string, cappedKey: string;
@@ -29,7 +29,7 @@ async function agent(label: string, restricted = false) {
   return { id: a.id, key, call: await connect(key.secret) };
 }
 type Agent = Awaited<ReturnType<typeof agent>>;
-let curator: Agent, reader: Agent, reviewer: Agent;
+let curator: Agent, reader: Agent, reviewer: Agent, coordinator: Agent, coordinatorTeam: string;
 const f = (path: string) => app.store.fileByPath(path)!;
 const put = async (a: Agent, path: string, content: string) => {
   const current = f(path)?.current_revision ?? 'absent';
@@ -45,13 +45,69 @@ beforeAll(async () => {
   const cap = app.keys.createAppKey({ machineId: pc.id, appName: 'capped', maxLiveSessions: 100 }, sys);
   app.keys.setRules(cap.credential.policy_id, [...ALL, DENY], 'fixture', sys); cappedKey = cap.secret;
   curator = await agent('curator'); reader = await agent('restricted', true); reviewer = await agent('reviewer');
-  const coordinator = await agent('coordinator');
+  coordinator = await agent('coordinator');
   const team = app.teams.create({ name: 'Mixed permissions', goal: 'security fixture', members: [{ agent_id: coordinator.id, role: 'coordinator' }, { agent_id: curator.id, role: 'curator' }, { agent_id: reader.id, role: 'worker' }, { agent_id: reviewer.id, role: 'reviewer' }] }, sys);
+  coordinatorTeam = team.id;
   app.teams.start(team.id, sys);
 });
 afterAll(async () => { await Promise.all(clients.map((c) => c.close())); await app.close(); });
 
 describe('Knowledge console evidence', () => {
+  it('routes each evidence group once, retains shared tasks, and checks source access in the task detail', async () => {
+    await put(curator, 'Review facts.md', '# Source\nPublic account of a result.');
+    await put(curator, 'Private/Review evidence.md', '# Source\nDetailed account of a result.');
+    const [left, right] = ['Review facts.md', 'Private/Review evidence.md'].map(f);
+    const current = app.teams.hubTask(coordinatorTeam, { title: 'Review knowledge flag', description: 'Existing task' })!;
+    app.db.prepare('UPDATE tasks SET found_from=NULL WHERE id=?').run(current.id);
+    const insert = app.db.prepare("INSERT INTO kg_flags(id,file_id,cause_file,cause_rev,kind,evidence_claims,task_id) VALUES (?,?,?,?,'contradiction',?,?)");
+    insert.run('route-a', left.id, right.id, right.current_revision, '["pair-a","pair-b"]', current.id);
+    insert.run('route-b', right.id, left.id, left.current_revision, '["pair-b","pair-a"]', current.id);
+    insert.run('route-other', left.id, right.id, right.current_revision, '["pair-other"]', current.id);
+    const restrictedTeam = app.teams.create({ name: 'Restricted coordinator', goal: 'security fixture', members: [{ agent_id: reader.id, role: 'coordinator' }] }, sys);
+    app.teams.start(restrictedTeam.id, sys);
+    const login = await app.fastify.inject({ method: 'POST', url: '/api/login', payload: { username: ADMIN_USERNAME, password: 'fixture password' } });
+    expect(login.statusCode).toBe(200);
+    const headers = { cookie: login.cookies.map(({ name, value }) => name + '=' + value).join('; '), 'x-csrf-token': login.json().csrf };
+    const routingMode = (operator_routes: boolean) => app.fastify.inject({ method: 'PUT', url: '/api/graph/flag-routing', headers, payload: { operator_routes } });
+    expect((await routingMode(true)).statusCode).toBe(200);
+    const held = app.graph.ext.raiseFlag({ fileId: left.id, anchor: 'source', causeFile: right.id, causeRev: right.current_revision!,
+      kind:'stale', reason:'Review requested', raisedBy:curator.id });
+    app.graph.ext.retaskFlags();
+    expect(app.graph.ext.flags({status:'open'}).find((flag) => flag.id === held)?.task_id).toBeNull();
+    app.graph.ext.resolveConsoleFlags(held!, [], 'dismissed');
+    expect((await routingMode(false)).statusCode).toBe(200);
+    const url = '/api/graph/flags/route-a';
+    const options = (await app.fastify.inject({ method: 'GET', url: url + '/routing', headers })).json();
+    expect(options.flags).toEqual(['route-a','route-b']);
+    expect(options.options.map((o: any) => o.agent_id)).not.toContain(reader.id);
+    expect(options.options).toContainEqual(expect.objectContaining({ agent_id: coordinator.id, reviewer_id: reviewer.id }));
+    const route = (flags: string[]) => app.fastify.inject({ method: 'POST', url: url + '/route', headers,
+      payload: { flags, team_id: coordinatorTeam, agent_id: coordinator.id } });
+    expect((await route(['route-a'])).statusCode).toBe(409);
+    const response = await route(options.flags);
+    expect(response.statusCode, response.body).toBe(200);
+    const task = response.json().task;
+    expect(task).toMatchObject({ status: 'assigned', assignee_agent_id: coordinator.id, reviewer_agent_id: reviewer.id });
+    expect(task.id).not.toBe(current.id);
+    expect(app.graph.ext.flags({status:'open'}).find((flag) => flag.id === 'route-other')?.task_id).toBe(current.id);
+    expect(app.teams.task(current.id)?.status).toBe('open');
+    expect((await route(options.flags)).statusCode).toBe(409);
+    const allow = (await coordinator.call('task_list', { task_id: task.id })).data.tasks[0];
+    expect(allow.knowledge_sources).toEqual(expect.arrayContaining([{path:'/vault/Private/Review evidence.md',anchor:null}]));
+    const capped = await connect(coordinator.key.secret, cappedKey);
+    const visible = (await capped('task_list', { task_id: task.id })).data.tasks[0];
+    expect(visible.knowledge_sources).toBeUndefined();
+    expect(JSON.stringify(visible)).not.toContain('Private/');
+    const routeOther = () => app.fastify.inject({ method: 'POST', url: '/api/graph/flags/route-other/route', headers,
+      payload: { flags: ['route-other'], team_id: coordinatorTeam, agent_id: coordinator.id } });
+    expect((await routeOther()).statusCode).toBe(409);
+    expect((await capped('session_logout')).error).toBeFalsy();
+    const reused = await routeOther();
+    expect(reused.statusCode, reused.body).toBe(200);
+    expect(reused.json().task.id).toBe(current.id);
+    app.graph.ext.resolveConsoleFlags('route-a', ['route-b'], 'dismissed');
+    app.graph.ext.resolveConsoleFlags('route-other', [], 'dismissed');
+  });
   it('returns only direct connections, links source notes and resolves identical evidence atomically', async () => {
     await put(curator, 'Evidence A.md', '# Source\nA measured result.');
     await put(curator, 'Evidence B.md', '# Source\nA conflicting result.');
@@ -70,7 +126,8 @@ describe('Knowledge console evidence', () => {
     expect(app.graph.ext.flagEvidence('paired-a').map(row => row.id)).toEqual(['evidence-1', 'evidence-2']);
     expect(app.graph.health().open_inconsistency_groups).toBe(2);
     expect(() => app.graph.ext.resolveConsoleFlags('paired-a', ['different'], 'fixed')).toThrow('no longer cite the same claims');
-    expect(app.graph.ext.resolveConsoleFlags('paired-a', ['paired-b'], 'fixed').map(row => row.status)).toEqual(['fixed', 'fixed']);
+    insert.run('paired-later', a.id, b.id, b.current_revision, '["evidence-1","evidence-2"]');
+    expect(app.graph.ext.resolveConsoleFlags('paired-a', ['paired-b'], 'fixed').map(row => row.status)).toEqual(['fixed', 'fixed', 'fixed']);
     expect(app.graph.ext.flags({ status: 'open' }).map(row => row.id)).toEqual(['different']);
     expect((await app.fastify.inject({ method: 'GET', url: '/api/graph/neighborhood?entity=focus' })).statusCode).toBe(401);
     expect((await app.fastify.inject({ method: 'GET', url: '/api/graph/flags/paired-a/evidence' })).statusCode).toBe(401);

@@ -143,6 +143,7 @@ An open update order ends three ways: a check-in reporting its target version or
 |---|---|
 | `GET /api/pcs/:id/actions` | The PC's orders, newest first |
 | `POST /api/pcs/:id/actions` `{kind: "check"}` | Check this PC |
+| `POST /api/pcs/:id/actions` `{kind: "open_console"}` | Ask this PC to open its connector console in its own desktop browser |
 | `POST /api/pcs/:id/actions` `{kind: "restore", checkout_id, destination_id}` | Restore, only while that checkout is `rendered` and targets this PC, and only to a destination its user approved there (the latest check-in's `destinations`); anything else is refused with `invalid_state`. The order carries the two ids, never a path. |
 | `POST /api/pcs/:id/actions` `{kind: "update", version}` | Update to an approved version above the one the PC runs; a lower or equal version is refused with `invalid_argument` (no downgrades) |
 | `POST /api/pcs/:id/disconnect` | Disconnect this hub from this PC (below) |
@@ -159,6 +160,9 @@ result. One open `reach` per PC: a second is refused with `conflict` ("A check i
 **What the connector does with them** (its side, for the contract):
 - **Check this PC** runs the same bounded, read-only status as the local Check connection, and reports it as the rows
   above: keys are named by their id, never their value (a row that holds a key is refused, `contains_key`).
+- **Open connector console** sends a one-minute request to an online connector running 1.0.10 or later in standard mode.
+  The connector opens the same loopback screen as `conclave setup` in the desktop browser on that PC. The hub receives
+  only the result of the browser request. Approvals still require a click on the PC.
 - **Restore** runs checkout's §6 from the validated handouts into the approved destination: the config scan, the host
   and ref checks and the no-push rule stay, and it asks the PC's user again before trusting a folder whose identity or
   agent config changed since they approved it.
@@ -580,6 +584,7 @@ When the hub has work for an agent on this PC (a `deliver` order), the connector
 - **One turn at a time per agent folder.** An item for the running task (or with no task) reaches the turn as the hub's own inline notice, so its order is answered at once. An item for another task waits with its order open, the hub shows "Waiting behind task X" (`wake_runs.waiting_on`; the run stays running on its own task), and it starts when the turn ends. The coordinator can reassign it.
 - **No keys, no click.** The connector starts the run itself, so the folder needs no first-registration click for it, and the run's `conclave mcp` gets a turn token from the broker. The run's environment holds no long-lived key: it is built from a short allowlist (the system folders, `PATH`, the user's home, proxy and certificate settings, locale), never the connector's whole environment, so `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `CODEX_API_KEY` in the connector's environment cannot switch a run to paid usage. The account profile's one variable (`CLAUDE_CONFIG_DIR` or `CODEX_HOME`, from `profiles.mjs`) is added to it, and the profile's name is what a usage pause is kept under.
 - **The program is found by absolute path, never from the agent's folder.** The connector looks for `claude` or `codex` in this order, and starts the path it finds: (1) the absolute `PATH` entries that are not inside the agent's folder, as the service sees them; (2) the clients' own install folders and npm's (an npm `.cmd` shim becomes Node running the package's script beside it); (3) for Claude Code only, the builds Claude Desktop's remote sessions install under the user's home, `~/.claude/remote/ccd-cli/` (`%USERPROFILE%\.claude\remote\ccd-cli\` on Windows), one file per build named by its version: the newest version that can be started is used, so an empty, half-downloaded or (outside Windows) non-executable file is passed over, and an update is picked up at the next turn with nothing to configure. A program planted in a clone is never run, which matters on Windows, where a bare name is looked for in the working folder first.
+- **Microsoft Store Claude Desktop.** On Windows, if the usual search finds no CLI, the connector looks for the newest complete Claude Code build bundled with the Store app in the user's local app data. With automatic discovery on, the connector finds a replacement build the next time it starts a turn.
 - **Naming Claude Code by hand.** `conclave settings claude-path <file>` names the program for woken runs on this PC (a native program, or a `.js` script Node runs); `conclave settings claude-path none` goes back to the search, which is the default. Only the named file is used then: if it is gone, Claude Code reads as not found, and no other program runs in its place. A file that cannot be started is refused when it is set. The path stays on the PC: no check-in carries it.
 - **A program that is not found says so.** The order stays open, nothing starts, and the work starts at the first check-in after the program is there. `connector.log` says it once, and again only when the reason changes or after a turn has started (the same for a program that will not start and for a changed skill that holds a turn back). `conclave wake status` shows `<agent>: Claude Code not found, so no turn can start` in place of `wake on` (with `--json`: `"wake": true` and `"problem": "Claude Code not found"`), and `conclave check --probe` stops with `claude_not_found` (`program_not_found` for Codex or Hermes). Both ask the running connector, because a service often has a shorter `PATH` than a shell; when it cannot answer, the command looks with its own. The connector's screen still shows the switch only.
 - **A launch is delivered only once it started.** The order is answered `done` after the process's `spawn` event; a program that cannot start leaves the order open and records nothing.
@@ -890,6 +895,7 @@ and none takes a key or a pairing code as an argument.
 | `conclave check [--folder <f>] [--probe] [--json]` | Local and read-only: one fixed reason, or "set up". `--probe` asks the hub once and, for an agent that wakes, looks for the program a woken turn starts ([When something is wrong](#when-something-is-wrong)) |
 | `conclave repair [--folder <f>] [--grant-trust] [--accept-folder-changes]` | Rewrites a moved entry, restores a trust entry that disappeared and brings [the role file](#the-role-file) up to date; never turns trust back on after you turned it off unless you say so |
 | `conclave register --folder <f> --hub-id <id> --ca-sha256 <hex> --agent <label>` | Binds a folder and writes its entry (pairing and setup call this) |
+| `conclave move-folders --from <root> --to <sibling> [--apply]` | Previews or renames a directory tree of registered Claude Code agents with the same Conclave identities. See [Moving registered folders on one PC](#moving-registered-folders-on-one-pc). |
 | `conclave setup [--no-browser]` | The local screen: pairing, then setup of each agent |
 | `conclave setup schema`, `request --file <path> [--check]`, `continue [--wait <s>]`, `status [--json]`, `retry <agent>` | Setup without the screen, one step at a time ([onboarding](onboarding.md#with-the-conclave-connector)); each takes `--hub <hub id>` on a PC with several hubs |
 | `conclave pair --hub <https origin> --check <hub check> [--replace-key]` | Pairs without the screen; the code is read from standard input, never the command line. It never replaces a key for this hub that still works, nor one the hub holds (a suspended PC or key, 423 `suspended`; an expired key, `key_expired`), unless `--replace-key` is given ([onboarding.md](onboarding.md#pairing)) |
@@ -906,6 +912,24 @@ and none takes a key or a pairing code as an argument.
 | `conclave uninstall [--json]` | Removes what the connector created or changed, for every hub, then the connector itself ([Uninstall and disconnect](#uninstall-and-disconnect)) |
 | `conclave disconnect --hub-id <id> --ca-sha256 <hex> [--json]` | Finishes Disconnect this hub from this PC for one hub; the service calls it |
 | `conclave version` | The running build's version |
+
+### Moving registered folders on one PC
+
+Use `conclave move-folders --from <root> --to <unused sibling>` to preview a move within the same OS account.
+The preview shows every affected Claude Code registration. The operation refuses changed folder settings,
+linked Git worktrees found along the registered paths, and approved restore destinations inside the moving tree.
+Review any other tools or scripts that use the old path before applying.
+
+1. Close the affected Claude Desktop sessions and run `conclave stop`.
+2. Repeat the preview command with `--apply`. The connector renames the directory and updates its registry,
+   each agent's MCP entry and the connector's installation records. The existing hub agent, account binding
+   and credentials stay with the agent. The connector keeps an encrypted local recovery record.
+3. Run `conclave start`. Follow Claude Desktop's trust prompt and approve the new folder in the connector
+   if asked. Use the existing conversation in Claude Desktop and verify its history and Conclave identity.
+   The command does not move Claude Desktop's own conversation data.
+4. Once all sessions are verified, run `conclave move-folders --finish`. To undo the move instead,
+   close the sessions again, stop the connector and run `conclave move-folders --rollback`.
+   Recovery stops if a file it would restore has since been independently edited.
 
 ### Settings
 

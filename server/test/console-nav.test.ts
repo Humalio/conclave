@@ -10,6 +10,17 @@ import { join } from 'node:path';
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const block = (name: string) => { const i = js.indexOf(`const ${name} = {\n`); expect(i, name).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n};\n', i)); };
 
+it('restores a registered module route with a hyphen and keeps its decoded argument', () => {
+  const start = js.indexOf('function restoreRoute()');
+  const render = new Function('location', 'VIEWS', 'BP_REDIRECT', 'ROUTE_OK', 'openD',
+    js.slice(start, js.indexOf('\n}', start) + 2) + '\nreturn restoreRoute();');
+  const type = 'workday-connections', arg = 'state=example&code=example';
+  const opened: unknown[] = [];
+  expect(render({ hash: '#' + type + '/' + encodeURIComponent(arg) }, { [type]: true }, {}, { [type]: (a: string) => a === arg },
+    (...args: unknown[]) => opened.push(args))).toBe(true);
+  expect(opened).toEqual([[type, arg, false, true]]);
+});
+
 /* Every screen the console can open: the VIEWS, MU_VIEWS and ADM_VIEWS literals plus every VIEWS.x / MU_VIEWS.x assignment. */
 const viewKeys = (() => {
   const keys = new Set<string>();
@@ -469,13 +480,29 @@ describe('trail rendering', () => {
   it('holds the header trail row in #viewHeader: ‹ and the crumbs above the title', () => {
     const html = readFileSync(join(process.cwd(), 'public', 'index.html'), 'utf8');
     expect(html).toMatch(/<div class="dh" id="viewHeader"><div class="trail" id="dTrail" hidden><button type="button" class="btn sm ic dback-up" id="dBack" aria-label="Back">[\s\S]*?<\/button><div class="dcrumbs" id="dCrumbs"><\/div><\/div><h2 id="dT"/);
-    expect(fnSrc('function setBack(')).toMatch(/\$\('#dTrail'\)\.hidden = !bk;[\s\S]*\$\('#dCrumbs'\)\.innerHTML = bk \? trailCrumbs\(trail, \{ tail: true \}\) : '';/);
+    expect(fnSrc('function setBack(')).toMatch(/\$\('#dTrail'\)\.hidden = !bk;[\s\S]*\$\('#dCrumbs'\)\.innerHTML = showCrumbs \? trailCrumbs\(trail, \{ tail: true \}\) : '';/);
+    expect(fnSrc('function setBack(')).toContain("const showCrumbs = bk && !(trail.here.type === 'user' && trail.crumbs.length === 1 && trail.crumbs[0].type === 'users');");
     // A crumb opens its route in place of the screen; a modified click is left to the browser.
     expect(js).toContain("const c = NAV_CUR && NAV_CUR.crumbs[+crb.dataset.crumb]; if (c) navGo(c.type, c.arg);");
     // No context-bar screen draws its own unlabelled Back any more.
     expect(js).not.toMatch(/data-ctx-back aria-label="Back(?: to PCs)?">/);
     const css = readFileSync(join(process.cwd(), 'public', 'style.css'), 'utf8');
     expect(css).toMatch(/@media \(max-width:767\.98px\)\{\.crumbs \.cr-more,\.crumbs \.more\{display:inline-flex\}\.crumbs \.cr-mid\{display:none\}\}/);
+  });
+});
+
+describe('Machine tab links', () => {
+  it('accepts a legacy PC link and the four PC tabs, with one canonical URL for This PC', () => {
+    const route = js.match(/pc: \(a\) => \{ const \[id, tab = 'overview', \.\.\.extra\][^\n]+?\}, ses:/)?.[0].replace(/, ses:$/, '');
+    expect(route).toBeDefined();
+    const declarations = ['RID', 'PC_TAB_OK', 'pcRouteArg'].map(name => js.split('\n').find(row => row.startsWith(`const ${name} = `))).join('\n');
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const { pc, pcRouteArg } = new Function(`${declarations}
+      return { ${route}, pcRouteArg };`)() as { pc: (arg: string) => boolean; pcRouteArg: (id: string, tab: string) => string };
+    for (const arg of ['pc-demo', 'pc-demo|overview', 'pc-demo|compute', 'pc-demo|connector', 'pc-demo|access']) expect(pc(arg), arg).toBe(true);
+    for (const arg of ['bad/id|compute', 'pc-demo|unknown', 'pc-demo|compute|access']) expect(pc(arg), arg).toBe(false);
+    expect(pcRouteArg('pc-demo', 'overview')).toBe('pc-demo');
+    expect(pcRouteArg('pc-demo', 'compute')).toBe('pc-demo|compute');
   });
 });
 

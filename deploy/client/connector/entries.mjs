@@ -10,8 +10,8 @@
  */
 import { join, isAbsolute, delimiter, dirname, sep, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { atomicWrite, readJson, WIN } from './paths.mjs';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { atomicWrite, pathKey, readJson, WIN } from './paths.mjs';
 
 import { clientFor } from './clients/index.mjs';
 import { readPathSetting } from './settings.mjs';
@@ -42,6 +42,9 @@ function startable(file, win) {
 
 /** A build's file name: its version first, then at most a platform or build tag and `.exe`; a download still under way is no build. */
 const BUILD = /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:-(?!(?:tmp|temp|part|partial|download)(?![A-Za-z0-9]))[A-Za-z0-9_]+)*(?:\.exe)?$/i;
+const STORE_VERSION = /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})$/;
+const STORE_BUILD = /^[a-f0-9]{8,64}$/i;
+const byLatest = (a, b) => b.v[0] - a.v[0] || b.v[1] - a.v[1] || b.v[2] - a.v[2] || b.at - a.at;
 
 /** The newest build that can be started in a folder holding one file per build, named by its version; null when there is none. */
 function newestBuild(dir, win) {
@@ -52,8 +55,37 @@ function newestBuild(dir, win) {
     const m = BUILD.exec(n), file = join(dir, n);
     if (m && startable(file, win)) builds.push({ file, v: [Number(m[1]), Number(m[2]), Number(m[3])], at: statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0 });
   }
-  builds.sort((a, b) => b.v[0] - a.v[0] || b.v[1] - a.v[1] || b.v[2] - a.v[2] || b.at - a.at);
+  builds.sort(byLatest);
   return builds[0]?.file ?? null;
+}
+
+/** The Microsoft Store desktop package keeps the CLI under <version>/<build id>/claude.exe. */
+function newestDesktopBuild(local, inside) {
+  if (!isAbsolute(local)) return null;
+  let localRoot;
+  try { localRoot = realpathSync.native(local); } catch { return null; }
+  const dir = join(localRoot, 'Claude-Data', 'anthropicpbc.claude_fnn82j28hfe8t', 'claude-code');
+  if (inside(dir)) return null;
+  const directories = (parent) => {
+    try { return readdirSync(parent, { withFileTypes: true }).filter((entry) => entry.isDirectory()); }
+    catch { return []; }
+  };
+  const builds = [];
+  for (const { name } of directories(dir)) {
+    const version = STORE_VERSION.exec(name);
+    if (!version) continue;
+    for (const build of directories(join(dir, name))) {
+      if (!STORE_BUILD.test(build.name)) continue;
+      const file = join(dir, name, build.name, 'claude.exe');
+      try {
+        const real = realpathSync.native(file);
+        if (pathKey(real, true) !== pathKey(file, true) || inside(dirname(real))) continue;
+        const info = statSync(real);
+        if (info.isFile() && info.size > 0) builds.push({ file: real, v: version.slice(1).map(Number), at: info.mtimeMs });
+      } catch { /* an update can remove a candidate while it is being scanned */ }
+    }
+  }
+  return builds.sort(byLatest)[0]?.file ?? null;
 }
 
 /**
@@ -61,8 +93,8 @@ function newestBuild(dir, win) {
  * on Windows a bare name is looked for in the working folder before PATH). Searches the absolute PATH entries that are not inside
  * `folder`, then the clients' own install folders. A native program is returned as `{file, prefix: []}`; an npm `.cmd` shim
  * is replaced by Node running the package's script beside it (a shim cannot be started without a shell). Last come the builds a
- * client's remote feature installs under the user's home (Claude Desktop's remote sessions put no `claude` anywhere else), the
- * newest version first. `override` is the file the PC user named (`conclave settings claude-path`): only that one is used, so a
+ * client's remote feature installs under the user's home, and on Windows the CLI bundled with the Store edition of
+ * Claude Desktop. `override` is the file the PC user named (`conclave settings claude-path`): only that one is used, so a
  * wrong one is "not found" rather than silently another program. Returns null when none.
  */
 export function clientProgram(provider, { env = process.env, win = WIN, folder = null, home = homedir(), exists = existsSync, override = null } = {}) {
@@ -89,7 +121,8 @@ export function clientProgram(provider, { env = process.env, win = WIN, folder =
     }
   }
   const dir = builds && join(home, ...builds);
-  const build = dir && !inside(dir) ? newestBuild(dir, win) : null;
+  const remoteBuild = dir && !inside(dir) ? newestBuild(dir, win) : null;
+  const build = remoteBuild ?? (win && name === 'claude' ? newestDesktopBuild(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), inside) : null);
   return build ? { file: build, prefix: [] } : null;
 }
 

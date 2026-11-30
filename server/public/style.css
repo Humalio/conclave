@@ -841,7 +841,6 @@ select.inp{width:auto;padding-right:var(--s8)}
 .tprog .sbar{flex:1}
 .mem-name{font:var(--t-title);text-align:left}
 .mem-name:hover{color:var(--accent)}
-.mem-moved{display:inline-flex;align-items:center;gap:var(--s2);margin-right:var(--s2);font:var(--t-meta);color:var(--muted);white-space:nowrap}
 .srch{position:relative;margin-bottom:var(--s3)}
 .srch svg{position:absolute;left:var(--s3);top:50%;transform:translateY(-50%);color:var(--faint);z-index:1;pointer-events:none}
 .srch .inp{width:100%;padding-left:calc(var(--s3) + var(--icon) + var(--s2))} /* icon column, then text: every search field */
@@ -1626,15 +1625,15 @@ rect[class^=ser-]{fill:var(--ser)}i[class^=ser-]{background:var(--ser)}
 .sec .overline:first-child{margin-top:0}
 .lrow-title .mem-name{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;font:inherit;color:inherit}
 .lrow-title .mem-name:hover{color:var(--accent)}
-/* Members list on a narrow phone: name and role wrap instead of being cut; the context bar (or why there is none) and Stalled go
-   under them. The row is indented to the name and the avatar hangs in that indent, so every wrapped line starts at the name.
+/* Members list on a narrow phone: name and role wrap instead of being cut; status pills go under them.
+   The row is indented to the name and the avatar hangs in that indent, so every wrapped line starts at the name.
    The empty ::after is the line break. */
 @media (max-width:559.98px){
   #memL>.lrow{flex-wrap:wrap;height:auto;min-height:56px;row-gap:0;padding-left:calc(32px + var(--s3))}
   #memL>.lrow>.lrow-lead{margin-left:calc(-32px - var(--s3))}
   #memL>.lrow::after{content:"";order:1;flex-basis:100%}
   #memL>.lrow .lrow-trail{display:contents}
-  #memL>.lrow .lrow-trail>:is(.cx-bar,.pill){order:2;margin-top:var(--s1)}
+  #memL>.lrow .lrow-trail>.pill{order:2;margin-top:var(--s1)}
   #memL>.lrow :is(.lrow-title,.mem-name,.lrow-meta){white-space:normal;overflow-wrap:anywhere}
 }
 .lrow.dropped{opacity:.55}
@@ -1819,6 +1818,11 @@ button.av{cursor:pointer}
 .kg-evidence blockquote,.kg-evidence p{margin:var(--s2) 0 0;color:var(--muted)}
 .kg-flag-evidence{display:grid;gap:var(--s2)}
 .kg-flag-evidence .kg-evidence{margin:0}
+.kg-case-review,.kg-case-route{display:grid;gap:var(--s2)}
+.kg-case-review h3,.kg-case-route p{margin:0}
+.kg-case-task{padding:var(--s2) var(--s3);border:1px solid var(--line);border-radius:var(--r-lg)}
+.kg-case-task>.btn,.kg-case-route>.btn{justify-self:start}
+.kg-case-task>.btn{margin-top:var(--s2)}
 @media (min-width:768px){
   .kg-graph-nodes{grid-template-columns:repeat(2,minmax(0,1fr))}
   .kg-graph-branch:last-child:nth-child(odd){grid-column:1/-1}
@@ -3856,7 +3860,18 @@ button.bp-sk-c:hover .stat-l{color:var(--text)}
 .cn-ver>span:first-of-type{flex:1 1 200px;min-width:0}
 .cn-ver-a{display:flex;gap:6px}
 .cn-checks,.cn-list{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-direction:column;gap:4px;font:var(--t-body);color:var(--text)}
-.cn-checks li{display:flex;gap:6px;align-items:flex-start;min-width:0;overflow-wrap:anywhere}
+.cn-check-result{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:var(--s2);margin:var(--s2) 0 var(--s3);padding:var(--s2) var(--s3);border:1px solid var(--line);border-radius:var(--r-md)}
+.cn-check-result[hidden]{display:none}
+.cn-check-result summary{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);min-height:var(--h-ctl);cursor:pointer;list-style:none}
+.cn-check-result summary::-webkit-details-marker{display:none}
+.cn-check-result summary>span{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s1) var(--s2)}
+.cn-check-result details[open] summary>.i{transform:rotate(180deg)}
+.cn-check-result .cn-checks{max-height:min(22rem,55vh);overflow-y:auto;margin:var(--s2) 0 0;padding-right:var(--s2)}
+.cn-checks li{display:flex;gap:var(--s2);align-items:flex-start;min-width:0;overflow-wrap:anywhere;padding:var(--s2) 0;border-top:1px solid var(--line)}
+.cn-checks li .meta{display:block;white-space:normal}
+.cn-old-setup summary{cursor:pointer;color:var(--muted)}
+.cn-old-setup .meta{margin-top:var(--s2);white-space:normal}
+.cn-old-setup p{margin:var(--s1) 0}
 .cn-checks li.ok>.i{color:var(--ok-t)}
 .cn-checks li.bad>.i{color:var(--bad-t)}
 .cn-list li{padding-left:12px;position:relative;overflow-wrap:anywhere}
@@ -4289,3 +4304,22 @@ code.as-k{font:var(--t-id)}
 .prep-team+.prep-team{margin-block-start:var(--s3)}
 @media(max-width:1150px){.prep-board{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){.prep-board{grid-template-columns:minmax(0,1fr)}}
+
+.tm-pop .tm-pop-action{padding-inline:var(--s2)}
+.tm-pop .sheet-list .sheet-group:first-child{margin-top:0;border-top:0;padding-top:var(--s2)}
+
+/* Move members: destination and roster stay in view together on wide screens. */
+@media(min-width:768px){.sheet.form.tf-sheet:not(.pop){width:min(820px,calc(100vw - 2 * var(--gutter)))}.tf-layout{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.tf-layout,.tf-panel{display:grid;align-content:start;min-width:0;gap:var(--s3)}
+.tf-panel{padding:var(--card-pad);border:1px solid var(--line);border-radius:var(--r-lg)}
+.tf-panel h3{margin:0;font:var(--t-title)}
+.tf-panel p,.tf .hint{margin:0;overflow-wrap:anywhere}
+.tf-tools{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}
+.tf-members{max-height:min(20rem,36dvh);overflow-y:auto;overscroll-behavior:contain}
+.tf-m[hidden],.tf-local[hidden],.tf-review[hidden]{display:none}
+.tf-m .co-chk{align-items:flex-start}
+.tf-m .co-chk .meta{display:block;white-space:normal;overflow-wrap:anywhere}
+.tf-local{display:flex;align-items:center;gap:var(--s2);padding-inline-start:var(--s4);font:var(--t-meta)}
+.tf-account-help summary{cursor:pointer;font:var(--t-label)}
+.tf-account-help p,.tf-account-help .tf-tools{margin-top:var(--s2)}
+.tf-review{overflow-wrap:anywhere}

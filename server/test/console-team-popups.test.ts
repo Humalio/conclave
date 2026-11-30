@@ -17,7 +17,7 @@ type Row = { title?: string; meta?: string; trail?: string; attrs?: Record<strin
 /* prjPopH and the Other teams menu with the real link builders; each row prints as "[title|attributes]", each section row as
    "{label|link|figure}". */
 const built = (() => {
-  const src = `${line('const bpArg = ')}\n${line('const bpFiltStr = ')}\n${fn('const bpWaits = ')}\n${fn('const bpWaitLine = ')}\n${fn('function prjPopH(')}\n${line('const prjHasOthers = ')}\n${fn('function prjOthersH(')}\nreturn { prjPopH, prjHasOthers, prjOthersH };`;
+  const src = `${line('const bpArg = ')}\n${line('const bpFiltStr = ')}\n${fn('function prjPopH(')}\n${line('const prjHasOthers = ')}\n${fn('function prjOthersH(')}\nreturn { prjPopH, prjHasOthers, prjOthersH };`;
   const stubs: Record<string, unknown> = {
     row: (o: Row) => `[${o.title}${o.trail ? ' ' + o.trail : ''}|${Object.entries(o.attrs || {}).map(([k, v]) => `${k}=${v}`).join(' ')}]`,
     bpLine: (label: string, go: string, val: string) => `{${label}|${go}|${val}}`,
@@ -27,7 +27,7 @@ const built = (() => {
     bpItemArg: (p: string, k: string) => `${p}|${k}`, bpLabel: (s: string) => s, modFeatureOff: () => false, obSetupFolds: () => false, obSetupLine: () => '',
   };
   return new Function(...Object.keys(stubs), src)(...Object.values(stubs)) as {
-    prjPopH: (t: unknown, id: string, s: unknown, ny?: unknown, o?: unknown) => string;
+    prjPopH: (t: unknown, id: string, s: unknown, o?: unknown) => string;
     prjHasOthers: (t: unknown, s: unknown) => boolean; prjOthersH: (id: string, whole: unknown) => string;
   };
 })();
@@ -39,11 +39,11 @@ const whole = { next_milestone: { title: 'Public beta', target_at: 1 }, needs_me
 const T = { project_id: 'prj_1' };
 
 describe('the Project popup', () => {
-  const html = popH(T, 'tm_a', summary({ risks: { open: 1 } }), null, { whole });
+  const html = popH(T, 'tm_a', summary({ risks: { open: 1 } }), { whole });
 
   it('starts with the next milestone, then one row per section, then the folded rest', () => {
     expect(html.startsWith('<p class="meta">Next milestone · Public beta · 15 Jan · about 7 weeks</p>')).toBe(true);
-    const order = ['{Requirements|', '{Acceptance|', '{Decisions|', '{Risks|', '{Coverage|', '{Proposals|', '[More sections', '{Foundation|', '{Milestones|', '{Appendix|', '{Meetings|', '{Designs|']
+    const order = ['{Requirements|', '{Acceptance|', '{Decisions|', '{Risks|', '{Coverage|', '{Proposals|', '[More sections', '{Foundation|', '{Milestones|', '{Appendix|', '{Meeting notes|', '{Designs|']
       .filter((x) => x !== '{Coverage|');
     const at = order.map((x) => html.indexOf(x));
     expect(at.every((n) => n > -1), String(at)).toBe(true);
@@ -54,26 +54,23 @@ describe('the Project popup', () => {
     expect(html).toContain('{Requirements|prj_1|2|tm_a|');
     expect(html).toContain('{Decisions|prj_1|3|tm_a|');
     expect(html).toContain('{Proposals|prj_1|prop|tm_a|all|2 open}');
-    const solo = popH(T, 'tm_a', summary({ contributing: 1, scope: 'project', needs_me: { proposals: 0 } }), null, {});
+    const solo = popH(T, 'tm_a', summary({ contributing: 1, scope: 'project', needs_me: { proposals: 0 } }));
     expect(solo).toContain('{Requirements|prj_1|2|tm_a|');
     expect(solo).not.toContain('{Proposals|');
   });
 
   it('leads More sections with Papers and hypotheses in a research project', () => {
-    const research = popH(T, 'tm_a', summary({ measures: { kind: 'research', bars: {} } }), null, { whole });
+    const research = popH(T, 'tm_a', summary({ measures: { kind: 'research', bars: {} } }), { whole });
     expect(research.indexOf('{Papers and hypotheses|prj_1|res|tm_a|')).toBeGreaterThan(research.indexOf('[More sections'));
     expect(research.indexOf('{Papers and hypotheses|')).toBeLessThan(research.indexOf('{Foundation|'));
     expect(html).not.toContain('Papers and hypotheses');
   });
 
-  it('opens the project-wide proposals from Review without losing the originating team', () => {
-    const ny = { items: [{ kind: 'proposal', scope: { team_id: null } }, { kind: 'proposal', scope: { team_id: null } }], awareness: { items: [] } };
-    const project = popH(T, 'tm_a', summary(), ny, { whole });
-    expect(project).toContain('2 changes wait for you</span><button type="button" class="btn sm" data-bpv="prj_1|prop|tm_a|all">Review</button>');
-    const solo = popH(T, 'tm_a', summary({ contributing: 1 }), ny);
-    expect(solo).toContain('data-bpv="prj_1|prop|tm_a">Review</button>');
-    const mixed = popH(T, 'tm_a', summary(), { ...ny, items: [...ny.items, { kind: 'unclear' }] }, { whole });
-    expect(mixed).toContain('data-bpv="prj_1|needs|tm_a">Review</button>');
+  it('keeps proposals navigation without duplicating the team Needs you queue', () => {
+    const project = popH(T, 'tm_a', summary(), { whole });
+    expect(project).toContain('{Proposals|prj_1|prop|tm_a|all|2 open}');
+    expect(project).not.toContain('wait for you');
+    expect(project).not.toContain('>Review</button>');
     expect(fn('VIEWS.blueprint = async')).toContain("'data-bpv': go('prop', undefined, one ? '' : 'all')");
   });
 
@@ -81,7 +78,7 @@ describe('the Project popup', () => {
     expect(html).not.toContain('Other teams');
     expect(html).not.toContain('data-team=');
     expect(html).not.toContain('Ecosystem');
-    const eco = popH(T, 'tm_a', summary({ project: { id: 'prj_1', name: 'Orion', parent: { id: 'prj_0', name: 'All' } } }), null, { whole, ov: { children: [{ project: { id: 'prj_2', name: 'Child' } }] } });
+    const eco = popH(T, 'tm_a', summary({ project: { id: 'prj_1', name: 'Orion', parent: { id: 'prj_0', name: 'All' } } }), { whole, ov: { children: [{ project: { id: 'prj_2', name: 'Child' } }] } });
     expect(eco).toContain('[Ecosystem|data-gtoggle=1]');
     expect(eco).toContain('[All|data-prj=prj_0]');
     expect(eco).toContain('[Child|data-prj=prj_2]');
@@ -209,7 +206,7 @@ describe('the team page', () => {
 
   it('keeps Project for navigation, project actions in the overflow and Chats in Teams', () => {
     expect(team).not.toMatch(/hasProjectSettings|openSettings/);
-    expect(team).toContain("prjPopH(t, id, bps, bpRev, { whole, ov }), [], popRow);");
+    expect(team).toContain("prjPopH(t, id, bps, { whole, ov }), [], popRow);");
     expect(team).toContain("const projectActions = prjPopActs(bps);");
     expect(team).toContain("over.unshift(...projectActions,");
     expect(team).toContain("title: 'Chats'");
@@ -226,9 +223,9 @@ describe('the team page', () => {
         (_: unknown, _title: string, _body: string, actions: { heading?: string; label?: string }[]) => { result = actions.map((a) => a.heading ?? a.label ?? ''); });
       return result;
     };
-    expect(labels('admin', [meeting, past, { label: 'Elsewhere' }])).toEqual(['Read', 'Coordinator reports', 'Past meetings', 'Request', 'Ask this team for a report', 'Meet', 'Meeting brief']);
-    expect(labels('member', [past])).toEqual(['Read', 'Coordinator reports', 'Past meetings']);
-    expect(labels('member', [])).toEqual(['Read', 'Coordinator reports']);
+    expect(labels('admin', [meeting, past, { label: 'Elsewhere' }])).toEqual(['Reports', 'Coordinator reports', 'Ask this team for a report', 'Meetings', 'Meeting brief', 'Past meetings']);
+    expect(labels('member', [past])).toEqual(['Reports', 'Coordinator reports', 'Meetings', 'Past meetings']);
+    expect(labels('member', [])).toEqual(['Reports', 'Coordinator reports']);
     expect(team).toContain("projectMenu.filter((item) => item.group !== 'briefings')");
   });
 
@@ -250,7 +247,7 @@ describe('the team page', () => {
     expect(team).toContain('}, tmUseSec(WC?.teams[id], tUse) + switchTeam);');
     const acts = team.slice(team.indexOf('const teamActs = '), team.indexOf('const boardMenu = '));
     expect(acts).toContain("S.me?.role === 'admin'");
-    const at = ["label: `Stop ${t.name}…`, icon: 'stop', bad: true, wrap: true, confirm: ", "label: 'Change the pause'"].map((x) => acts.indexOf(x));
+    const at = ["label: `Stop ${t.name}…`, detail: 'End the team and remove members’ team access', icon: 'stop', bad: true, confirm: ", "label: 'Change the pause'"].map((x) => acts.indexOf(x));
     expect(at.every((n) => n > -1), String(at)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
   });

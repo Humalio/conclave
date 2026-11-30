@@ -207,6 +207,31 @@ describe('connector versions', () => {
 });
 
 describe('PC actions', () => {
+  it('requests a local console only on an updated online connector, independently of checks', async () => {
+    const pc = await newPc('conn-console'), other = await newPc('conn-console-other');
+    const endpoint = `/pcs/${pc.id}/actions`;
+    const request = { kind: 'open_console' };
+    expect((await api('POST', endpoint, request)).status).toBe(409);
+    await cn('POST', '/check-in', pc.key, { ...report, version: '1.0.9', isolation: 'standard' });
+    expect((await api('POST', endpoint, request)).status).toBe(409);
+    await cn('POST', '/check-in', pc.key, { ...report, version: '1.0.10', isolation: 'standard' });
+    expect((await api('POST', endpoint, { ...request, url: 'https://example.test' })).status).toBe(400);
+    const launch = (await api('POST', endpoint, request)).body.action;
+    expect(launch).toMatchObject({ kind: 'open_console', state: 'queued' });
+    expect((await api('POST', endpoint, request)).status).toBe(409);
+    expect((await api('POST', endpoint, { kind: 'check' })).status).toBe(200);
+    expect((await cn('GET', '/orders', other.key)).body.orders).toEqual([]);
+    const orders = (await cn('GET', '/orders', pc.key)).body.orders;
+    expect(orders).toContainEqual({ id: launch.id, kind: 'check', payload: { operation: 'open_console', expires_at: String(launch.expires_at) } });
+    expect((await cn('POST', `/orders/${launch.id}/result`, pc.key, { state: 'done', result: { url: 'http://127.0.0.1/' } })).status).toBe(400);
+    expect((await cn('POST', `/orders/${launch.id}/result`, pc.key, { state: 'done' })).status).toBe(200);
+    const late = (await api('POST', endpoint, request)).body.action;
+    await cn('GET', '/orders', pc.key);
+    app.db.prepare('UPDATE pc_actions SET expires_at=? WHERE id=?').run(Date.now() - 1, late.id);
+    expect((await cn('GET', '/orders', pc.key)).body.orders).not.toContainEqual(expect.objectContaining({ id: late.id }));
+    app.connector.tick();
+    expect((await api('GET', endpoint)).body.actions).toContainEqual(expect.objectContaining({ id: late.id, kind: 'open_console', state: 'expired' }));
+  });
   it('Check this PC is stored, fetched once on the poll, and its bounded result is kept', async () => {
     const pc = await newPc('conn-check');
     const a = (await api('POST', `/pcs/${pc.id}/actions`, { kind: 'check' })).body.action;

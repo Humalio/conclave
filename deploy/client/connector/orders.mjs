@@ -99,6 +99,12 @@ export function validateOrder(o) {
   const p = o.payload ?? {};
   if (typeof p !== 'object' || Array.isArray(p) || p === null) return { ok: false, reason: 'invalid_order' };
   const keys = Object.keys(p);
+  if (o.kind === 'check' && p.operation === 'open_console') {
+    return keys.length === 2 && Object.hasOwn(p, 'operation') && Object.hasOwn(p, 'expires_at')
+      && typeof p.expires_at === 'string' && /^\d{13}$/.test(p.expires_at)
+      ? { ok: true, order: { id: o.id, kind: o.kind, payload: { operation: 'open_console', expires_at: p.expires_at } } }
+      : { ok: false, reason: 'invalid_order' };
+  }
   if (keys.some((k) => !Object.hasOwn(spec, k)) || Object.keys(spec).some((k) => !(k in p))) return { ok: false, reason: 'invalid_order' };
   for (const k of keys) {
     const v = p[k];

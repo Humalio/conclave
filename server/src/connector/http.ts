@@ -225,6 +225,10 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     const b = z.object({ state: z.enum(['done', 'failed']), result: z.unknown().optional() }).strict().parse(req.body ?? {});
     const id = (req.params as { id: string }).id;
     const kind = connector.orderKind(pc, id) ?? undefined;
+    if (kind === 'open_console' && b.state === 'done') {
+      z.null().optional().parse(b.result);
+      return connector.reportOrder(pc, id, 'done', null);
+    }
     if (kind === 'transfer_key') return connector.reportOrder(pc, id, b.state, TransferKeyResult.parse(b.result ?? {}));
     if (kind === 'pack') {
       if (b.state === 'failed') return connector.reportOrder(pc, id, 'failed', PackFailed.parse(b.result ?? {}));

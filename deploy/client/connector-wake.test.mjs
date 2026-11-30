@@ -4,7 +4,7 @@
 // temporary homes, no keys, nothing installed.
 import { test, describe, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, chmodSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { bindFolder } from './connector/registry.mjs';
@@ -983,6 +983,23 @@ describe('finding Claude Code', () => {
     assert.deepEqual(p.look({ env: { PATH: join(p.home, 'npm') }, win: true }), { file: process.execPath, prefix: [script] });
     const onPath = p.put(['bin', exe]);
     assert.deepEqual(p.look({ env: { PATH: join(p.home, 'bin') } }), { file: onPath, prefix: [] });
+  });
+
+  test('finds the newest complete Store build if Windows has no standalone Claude Code and follows updates', () => {
+    const p = pc();
+    const desktop = ['AppData', 'Local', 'Claude-Data', 'anthropicpbc.claude_fnn82j28hfe8t', 'claude-code'];
+    const installed = (version, hash, text = 'x') => p.put([...desktop, version, hash, 'claude.exe'], text);
+    const old = installed('2.1.99', 'aaaabbbb0000');
+    installed('2.1.105', 'aaaabbbb0000', '');
+    installed('9.9.9', 'partial-download');
+    assert.deepEqual(p.look({ win: true }), { file: realpathSync.native(old), prefix: [] });
+    const newest = installed('2.1.103', 'ccccdddd0000');
+    assert.deepEqual(p.look({ win: true }), { file: realpathSync.native(newest), prefix: [] });
+    assert.equal(p.look({ win: false }), null);
+    assert.equal(p.look({ win: true, folder: join(p.home, 'AppData') }), null);
+    const standalone = p.put(['.local', 'bin', 'claude.exe']);
+    assert.deepEqual(p.look({ win: true }), { file: standalone, prefix: [] });
+    assert.deepEqual(p.look({ win: true, override: old }), { file: old, prefix: [] });
   });
 
   test("the PC user's setting is the only one used, and a wrong one reads as not found", () => {

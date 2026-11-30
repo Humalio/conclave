@@ -113,7 +113,7 @@ export const GRAPH = defineModule({
   summary: 'The knowledge graph built from the vault: entities, claims, relations and summaries, and the tools that query it.',
   tables: ['kg_*'],
   tools: [{ stage: 'work', register: (k) => registerGraphTools(k.reg, { graph: k.deps.graph, vault: k.deps.vault, store: k.deps.store, teams: k.deps.teams, ToolError: k.ToolError }) }],
-  routes: { admin: ({ api, d, actor }) => registerGraphAdmin(api, { db: d.db, audit: d.audit, graph: d.graph }, actor) },
+  routes: { admin: ({ api, d, actor }) => registerGraphAdmin(api, { db: d.db, audit: d.audit, graph: d.graph, ...(d.ownerScope ? { ownerScope: d.ownerScope } : {}) }, actor) },
   console: { nav: [{ id: 'knowledge', label: 'Knowledge' }], screens: ['knowledge'] },
   instructions: [],
   migrations: ['0211_curator_wakes.sql'],

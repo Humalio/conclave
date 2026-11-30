@@ -286,7 +286,7 @@ Record any deliberate deviation here: what, where, and why.
 | Light theme segmented control (`[data-theme=light] .seg`) | The track gets a 1 px inset `--line` ring and the active segment is `--panel` (white) with an inset `--line-2` ring, not `--panel-3`. | In light, `--panel-3` on the track is about 3 % darker than the track, so the active choice could not be seen; this keeps the segment flat (a ring, not elevation). |
 | Needs you cards (`.ny-card`) | On the team page the cards sit inside the Needs you section card, and every card has its own `.pri` button. | Each card is one decision of its own, so it needs its own surface and its own main action; flattening them into rows made one item run into the next. The section card is only the frame that holds them. |
 | New session key (`.nk-grid`) | From 1024 px the form (560 px) sits beside a live summary of what the key gets (agent, end date, PC binding, template rules); below it the summary follows the form. | The summary answers what the key will be allowed to do before it exists. |
-| A team's Members list (`#memL>.lrow`) | Under 560 px, a width outside the three breakpoints, a member row grows past 56 px: the name and role wrap in full, and the context bar and **Stalled** go on lines under them, in line with the name. | A member must be recognisable by their whole name. On a narrow phone one line leaves no room for it beside the context bar and the badge; from 560 px it fits. |
+| A team's Members list (`#memL>.lrow`) | Under 560 px, a member row can grow past 56 px so the name and role wrap in full. Status pills go beneath them, aligned with the name. | Keep the full member name visible alongside the member actions. |
 | A member on standby in a Members list, dark theme only (`.lrow.mem-sb .av`) | The avatar is greyed and faded, so its initials are below the 4.5:1 text contrast (about 2.4:1). The light theme greys it without fading it and passes. | The grey is only a cue that the member is not working. The member's name and the **Standby** pill beside it carry the meaning, and both stay at 4.5:1 or more. |
 
 ## Screen guidance
@@ -331,7 +331,7 @@ Explain the selected project or team mode in terms of who can act, what they can
 
 ### Team page popups
 
-Use **Project** for project sections and **Teams** for team sections and switching to another team in the project. **Members** shows people and roles, with **Sessions** for runtime details. **Run members** offers a one-time check-in on current PCs or a transfer to a different PC or agent app. Put operator project actions in the header’s **⋯** menu. Keep context visible and return focus to the control that opened the popup.
+Use **Project** for project sections and **Teams** for team sections and switching to another team in the project. **Members** shows people and roles. Use **Run location** on a member to see their PC and app, move them, or switch back from a temporary runtime. The member’s overflow holds work assignment and membership. **Run members** offers a one-time check-in on current PCs and moves for several members. Put operator project actions in the header’s **⋯** menu. Keep context visible and return focus to the control that opened the popup.
 
 ### Feedback
 

@@ -24,6 +24,8 @@ export const ONLINE_MS = 90_000;
 /** A fetched order with no result this long after it was fetched expires, so it never blocks its kind for good. */
 export const FETCHED_TTL_MS = 24 * 60 * 60_000;
 export const ORDER_TTL_MS = 24 * 3600_000;
+const OPEN_CONSOLE_TTL_MS = 60_000;
+const OPEN_CONSOLE_VERSION = '1.0.10';
 export const DISCONNECT_TTL_MS = 7 * 86400_000;
 export const VERSION_RE = /^\d+\.\d+\.\d+(-[a-z0-9.]+)?$/;
 const RECEIPT_RE = /^ah_dsc_([a-z2-7]{12})_([a-z2-7]{32})$/;
@@ -38,7 +40,7 @@ export const pcProfileOf = (a: { profile?: unknown; profile_hidden?: unknown } |
   typeof a?.profile === 'string' && a.profile ? { name: a.profile } : a?.profile_hidden === true ? { hidden: true } : null;
 /** At most this many versions wait for approval because PCs reported them. */
 export const MAX_PENDING_REPORTED = 5;
-export const ACTION_KINDS = ['check', 'restore', 'update'] as const;
+export const ACTION_KINDS = ['check', 'restore', 'update', 'open_console'] as const;
 /**
  * Notices that need a turn of their agent: only these make a delivery order. Everything else is shown at the next turn and
  * starts none: a directive change, a pause, a question asked or answered that the coordinator only hears about
@@ -181,6 +183,7 @@ export interface UsageRow { agent_id: string; client: string; model: string; inp
 const bool = (v: number | null) => (v === null ? null : v === 1);
 const toInt = (v: boolean | null | undefined) => (v === undefined || v === null ? null : v ? 1 : 0);
 const parse = <T>(s: string | null, d: T): T => { if (s === null) return d; try { return JSON.parse(s) as T; } catch { return d; } };
+const pcActionKind = (kind: string, operation?: string) => kind === 'check' && operation === 'open_console' ? 'open_console' : kind;
 const cmpVersion = (a: string, b: string) => {
   const pa = a.split('-')[0]!.split('.').map(Number), pb = b.split('-')[0]!.split('.').map(Number);
   for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i]! - pb[i]!;
@@ -733,7 +736,7 @@ export class Connector {
     const held = this.disconnected(machineId) ? 'disconnected' as const : this.keys.machine(machineId)?.status === 'suspended' ? 'suspended' as const : null;
     if (!r) {
       return { online: false, status: held ?? 'never' as const, first_check_in_at: null, last_check_in_at: null, version: null, platform: null, node: null, git: null, clients: [],
-        auto_update: null, remote_cleanup: null, remove_connector_with_last_hub: null, usage_opt_in: null, hardware_opt_in: null, destinations: null, isolation: null, key_store: null, legacy_leftovers: null, legacy_leftover_kinds: null, hermes_models: [], version_status: null, update_available: null, update_needed: false, run_problems: this.runProblems(machineId) };
+        auto_update: null, remote_cleanup: null, remove_connector_with_last_hub: null, usage_opt_in: null, hardware_opt_in: null, destinations: null, isolation: null, key_store: null, legacy_leftovers: null, legacy_leftover_kinds: null, hermes_models: [], version_status: null, update_available: null, update_needed: false, can_open_console: false, run_problems: this.runProblems(machineId) };
     }
     const online = !held && this.now() - r.last_check_in_at < ONLINE_MS;
     const vs = r.version ? (this.db.prepare('SELECT status FROM connector_versions WHERE version=?').get(r.version) as { status: string } | undefined)?.status ?? null : null;
@@ -744,6 +747,8 @@ export class Connector {
       auto_update: bool(r.auto_update), remote_cleanup: bool(r.remote_cleanup), remove_connector_with_last_hub: bool(r.remove_with_last_hub), usage_opt_in: bool(r.usage_opt_in), hardware_opt_in: bool(r.hardware_opt_in),
       destinations: parse(r.destinations, null as { id: string; label: string }[] | null), isolation: r.isolation, key_store: r.key_store, legacy_leftovers: bool(r.legacy_leftovers), legacy_leftover_kinds: parse(r.legacy_leftover_kinds, null as string[] | null), hermes_models: parse(r.hermes_models, [] as string[]),
       version_status: vs, update_available: newer.length ? newer[newer.length - 1]! : null, update_needed: vs === 'retired' || newer.length > 0,
+      can_open_console: Boolean(online && r.isolation === 'standard' && r.version && cmpVersion(r.version, OPEN_CONSOLE_VERSION) >= 0
+        && !this.measureOnly(machineId) && !this.isLocked(machineId)),
       // Woken runs on this PC that could not go on, in fixed words (Hermes: model credentials missing or invalid, rate limited).
       run_problems: this.runProblems(machineId),
     };
@@ -825,10 +830,15 @@ export class Connector {
   // ───── PC actions ─────
   private view(a: ActionRow) {
     const { receipt_key_id: _k, receipt_verifier: _v, payload, result, agent_id: _a, order_reason: _r, release_at: _l, handed_at: _h, ...rest } = a;
-    return { ...rest, payload: parse(payload, {}), result: parse(result, null) };
+    const body = parse(payload, {} as { operation?: string });
+    const kind = pcActionKind(a.kind, body.operation);
+    return { ...rest, kind, payload: body, result: parse(result, null) };
   }
   private expire(): void {
     const now = this.now();
+    this.db.prepare(`UPDATE pc_actions SET state='expired', finished_at=?, result=? WHERE kind='check'
+      AND json_extract(payload,'$.operation')='open_console' AND state IN ('queued','fetched') AND expires_at<=?`)
+      .run(now, JSON.stringify({ reason: 'The PC did not confirm the browser launch in time.' }), now);
     // A restore is a long order: it does not expire by the clock while its checkout is rendered or restoring, and it ends when the checkout does.
     this.db.prepare(`UPDATE pc_actions SET state='expired', finished_at=?, result=? WHERE kind='restore' AND state IN ('queued','fetched')
       AND COALESCE((SELECT status FROM checkouts WHERE id=json_extract(pc_actions.payload,'$.checkout_id')),'') NOT IN ('rendered','restoring')`)
@@ -926,7 +936,16 @@ export class Connector {
       payload = { version: b.version };
     }
     const id = `pca_${randomToken(10)}`, now = this.now();
-    const openOnes = this.db.prepare("SELECT id, payload FROM pc_actions WHERE machine_id=? AND kind=? AND state IN ('queued','fetched')").all(machineId, b.kind) as { id: string; payload: string }[];
+    const console = b.kind === 'open_console';
+    const orderKind = console ? 'check' : b.kind;
+    const expires = now + (console ? OPEN_CONSOLE_TTL_MS : ORDER_TTL_MS);
+    if (console) {
+      if (!this.status(machineId).can_open_console) throw fail('invalid_state', 'Opening the console requires an online, updated desktop connector with access enabled.');
+      payload = { operation: 'open_console', expires_at: String(expires) };
+    }
+    // Console launches share the existing check transport but have independent queueing and expiry.
+    const openOnes = this.db.prepare(`SELECT id, payload FROM pc_actions WHERE machine_id=? AND kind=? AND state IN ('queued','fetched')
+      AND (kind<>'check' OR COALESCE(json_extract(payload,'$.operation'),'')=?)`).all(machineId, orderKind, console ? 'open_console' : '') as { id: string; payload: string }[];
     if (b.kind === 'update' && openOnes.length) {
       // A newer version replaces an older open order; the same or a newer target stays, and the refusal says which and how to cancel it.
       const targets = openOnes.map((o) => ({ id: o.id, version: parse(o.payload, {} as { version?: string }).version ?? null }));
@@ -937,7 +956,7 @@ export class Connector {
         this.audit.event(actor, 'pc.action_replace', { kind: 'pc', id: machineId }, { action: t.id, kind: 'update', replaced_by: id, target: t.version });
       }
     } else if (openOnes.length) throw fail('conflict', 'This PC already has an open order of that kind. Cancel it on the page of the PC to send another.');
-    this.db.prepare("INSERT INTO pc_actions(id,machine_id,kind,state,payload,created_at,created_by,expires_at) VALUES (?,?,?,'queued',?,?,?,?)").run(id, machineId, b.kind, JSON.stringify(payload), now, who(actor), now + ORDER_TTL_MS);
+    this.db.prepare("INSERT INTO pc_actions(id,machine_id,kind,state,payload,created_at,created_by,expires_at) VALUES (?,?,?,'queued',?,?,?,?)").run(id, machineId, orderKind, JSON.stringify(payload), now, who(actor), expires);
     this.audit.event(actor, 'pc.action_create', { kind: 'pc', id: machineId }, { action: id, kind: b.kind, ...payload });
     this.streams.signal(machineId);
     return this.view(this.db.prepare('SELECT * FROM pc_actions WHERE id=?').get(id) as unknown as ActionRow);
@@ -973,7 +992,9 @@ export class Connector {
       // The queued orders (a held one waits for its release_at), then the fetched ones whose result has not come: they are handed out again
       // every REHAND_MS, so an order lost in a crash on the PC is never lost for good. The connector skips what it already handled.
       const rows = this.db.prepare(`SELECT * FROM pc_actions WHERE machine_id=? AND kind<>'disconnect' AND ((state='queued' AND expires_at>? AND COALESCE(release_at,0)<=?)
-        OR (state='fetched' AND COALESCE(handed_at, fetched_at, 0)<=? AND (kind IN ('restore','release','pack') OR fetched_at>?))) AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY created_at`).all(machineId, now, now, now - REHAND_MS, now - FETCHED_TTL_MS, ...kinds) as unknown as ActionRow[];
+        OR (state='fetched' AND COALESCE(handed_at, fetched_at, 0)<=? AND (kind IN ('restore','release','pack') OR fetched_at>?)))
+        AND (kind<>'check' OR COALESCE(json_extract(payload,'$.operation'),'')<>'open_console' OR expires_at>?)
+        AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY created_at`).all(machineId, now, now, now - REHAND_MS, now - FETCHED_TTL_MS, now, ...kinds) as unknown as ActionRow[];
       const out = rows.filter((r) => !this.standbyHolds(r));
       for (const r of out) this.db.prepare("UPDATE pc_actions SET state='fetched', fetched_at=COALESCE(fetched_at,?), handed_at=? WHERE id=?").run(now, now, r.id);
       // `assistant` is the hub's own mark: a connector refuses a payload key it does not know. An agent's message goes after the
@@ -1101,7 +1122,8 @@ export class Connector {
   }
   /** The kind of one order of this PC, by id (never limited to its newest orders). */
   orderKind(machineId: string, id: string): string | null {
-    return (this.db.prepare('SELECT kind FROM pc_actions WHERE id=? AND machine_id=?').get(id, machineId) as { kind: string } | undefined)?.kind ?? null;
+    const row = this.db.prepare('SELECT kind, payload FROM pc_actions WHERE id=? AND machine_id=?').get(id, machineId) as { kind: string; payload: string } | undefined;
+    return row ? pcActionKind(row.kind, parse(row.payload, {} as { operation?: string }).operation) : null;
   }
   /** An order's payload, for its own PC only (a pack's result is checked against the chunks it names). */
   orderPayload(machineId: string, id: string): Record<string, unknown> {
@@ -1363,7 +1385,8 @@ export class Connector {
       const p = parse(a.payload, { checkout_id: '' });
       try { if (p.checkout_id) this.onRestored?.(p.checkout_id, machineId); } catch { /* a wake that cannot be sent leaves the resume to a person */ }
     }
-    this.audit.event({ kind: 'system', id: null }, 'pc.action_report', { kind: 'pc', id: machineId }, { action: id, kind: a.kind, state });
+    this.audit.event({ kind: 'system', id: null }, 'pc.action_report', { kind: 'pc', id: machineId },
+      { action: id, kind: pcActionKind(a.kind, parse(a.payload, {} as { operation?: string }).operation), state });
     return { ok: true };
   }
 

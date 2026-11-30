@@ -10,11 +10,12 @@ import { join } from 'node:path';
 
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const blk = js.slice(js.indexOf('// ==== Transfer members ===='), js.indexOf('/* The team page: a Checkout card while one is open'));
-const pure = new Function('plural', `${blk.slice(blk.indexOf('const TF_APPS'), blk.indexOf('const tfAccounts'))}; return { tfCheck, tfPcs, tfAppOf };`);
-const { tfCheck, tfPcs, tfAppOf } = pure((n: number, w: string) => `${n} ${n === 1 ? w : w + 's'}`) as {
+const pure = new Function('plural', `${blk.slice(blk.indexOf('const TF_APPS'), blk.indexOf('function tfFormHtml'))}; return { tfCheck, tfPcs, tfAppOf, tfSameDestination };`);
+const { tfCheck, tfPcs, tfAppOf, tfSameDestination } = pure((n: number, w: string) => `${n} ${n === 1 ? w : w + 's'}`) as {
   tfCheck: (o: unknown, ticked: string[], modes?: Record<string, string>, repo?: boolean, app?: string | null) => { ok: boolean; coord: string[] | null; mixed: string | null; src: string | null; whole: boolean; stays: string; repo: string | null; codex: string | null };
   tfPcs: (o: unknown, srcId?: string | null) => [string, string][];
   tfAppOf: (o: unknown, ticked: string[]) => string | null;
+  tfSameDestination: (members: unknown[], pc: string | undefined, app: string, profile: string) => unknown[];
 };
 const A = { id: 'a', name: 'pc-a', online: true }, B = { id: 'b', name: 'pc-b', online: false };
 const o = { only_coordinator: 'lead', source: A, members: [{ agent_id: 'lead', label: 'Lead', role: 'coordinator', provider: 'claude_code', blocked: null, pc: A }, { agent_id: 'd1', label: 'Dev 1', role: 'worker', provider: 'codex', blocked: null, pc: A },
@@ -78,37 +79,50 @@ describe('console: Transfer members sheet', () => {
     expect(tfCheck(lost, ['d1'])).toMatchObject({ ok: true, src: null, stays: 'Work not yet merged stays on the PC it runs on now, which the hub doesn’t know.' });
     // No PC is its PC: the list marks none "this PC" and keeps the hub's order.
     expect(tfPcs({ pcs: [{ ...B, same_pc: false }, { ...A, same_pc: true }] }, null)).toEqual([['b', 'pc-b · offline'], ['a', 'pc-a']]);
-    expect(blk).toContain('if (k.src) fillPcs(k.src); else if (ticked().length && !k.mixed) fillPcs(null);');
+    expect(blk).toContain("member ? current?.pc?.id || ''");
     expect(tfCheck(lost, ['lead', 'd1'])).toMatchObject({ ok: false, mixed: 'Transfer the members of one PC at a time: Lead on pc-a; Dev 1 on an unknown PC.' });
-    expect(blk).toContain("${m.pc ? (m.pc.name ? ` · on ${esc(m.pc.name)}` : '') : ' · PC unknown'}");
+    expect(blk).toContain("m.pc?.name || 'Unknown PC'");
   });
   it('lists the members\' PC first and marked, and an offline one marked', () => {
     const pcs = { pcs: [{ ...B, same_pc: false }, { ...A, same_pc: true }] };
-    expect(tfPcs(pcs)).toEqual([['a', 'pc-a · this PC'], ['b', 'pc-b · offline']]);
-    expect(tfPcs(pcs, 'b')).toEqual([['b', 'pc-b · this PC · offline'], ['a', 'pc-a']]);
+    expect(tfPcs(pcs)).toEqual([['a', 'pc-a · current connector'], ['b', 'pc-b · offline']]);
+    expect(tfPcs(pcs, 'b')).toEqual([['b', 'pc-b · current connector · offline'], ['a', 'pc-a']]);
   });
   it('the App follows what the ticked members use now', () => {
     expect(tfAppOf(o, ['d1'])).toBe('codex');
     expect(tfAppOf(o, ['lead'])).toBe('claude_code');
     expect(tfAppOf(o, ['lead', 'd1'])).toBe(null);
   });
+  it('treats a separately paired OS account as a different connector, even with the same app defaults', () => {
+    const member = {...o.members[0], pc: {...A, name: 'same computer'}};
+    expect(tfSameDestination([member], 'a', 'claude_code', '')).toEqual([member]);
+    expect(tfSameDestination([member], 'a', 'claude_code', 'work')).toEqual([]);
+    expect(tfSameDestination([member], 'b', 'claude_code', '')).toEqual([]);
+    expect(tfSameDestination([{...member, pc: null}], undefined, 'claude_code', '')).toEqual([]);
+  });
   it('sends the repo as the hub takes it back: url and branch only', () => {
     expect(blk).toContain('{ repo: { url: o.repo.url, branch: o.repo.branch } }');
   });
-  it('has the rows: Soul only or Soul and data (greyed with the hub reason), To PC, App, the account, the repo, and one confirm naming who, where and with what', () => {
-    expect(blk).toContain('>Soul only</button>');
-    expect(blk).toContain('data-mode="soul_data"${m.data ? ` disabled title="${esc(m.data)}"` : \'\'}>Soul and data</button>');
+  it('shows what moves, destination, app and account before asking for confirmation', () => {
+    expect(blk).toContain('Select all eligible');
+    expect(blk).toContain('data-tf-local=');
     expect(blk).toContain('mode: modeOf(id)');
-    expect(blk).toContain("${withData ? ', data too' : ''}");
-    expect(blk).toContain('Pick another coordinator first, or tick every member on its PC too.');
-    expect(blk).toContain("selField('tfPc', 'To PC'");
+    expect(blk).toContain('Leave a coordinator here, or move every member on this connector together.');
+    expect(blk).toContain("selField('tfPc', 'Destination connector'");
     expect(blk).toContain("selField('tfApp', 'App', TF_APPS");
-    expect(blk).toContain("[['', 'Default account']");
+    expect(blk).toContain("[['', 'Default app account']");
     expect(blk).toContain('into the new folder');
-    expect(blk).toContain("modes[id] || 'soul'");
-    expect(blk).toContain('arm($(\'#tfGo\', sh), go, `Transfer ${names} to ${pc()?.name} with');
+    expect(blk).toContain('New session keys will be issued.');
+    expect(blk).toContain("button.textContent = 'Confirm move'");
+    expect(blk).toContain('pair Conclave Connector as a new PC');
     expect(blk).toContain("openD('tco', t.id)");
     expect(blk).not.toMatch(/localStorage|sessionStorage|indexedDB/);
+  });
+  it('uses the same transfer flow with just the selected member and offers a manual handoff there', () => {
+    expect(blk).toContain('!memberId || m.agent_id === memberId');
+    expect(blk).toContain("memberId ? ' checked hidden' : ''");
+    expect(blk).toContain('Copy handoff instructions');
+    expect(js).toContain('tfSheet(t, null, member)');
   });
   it('Run members holds Transfer members and Open checkout when available', () => {
     expect(js).toContain("title: 'Transfer members'");

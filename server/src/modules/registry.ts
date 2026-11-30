@@ -117,6 +117,7 @@ export interface InFlight { label: string; count: number }
 export interface ConsolePlacements {
   sidebar?: boolean;
   projectMenu?: boolean;
+  memberRunLocation?: boolean;
   projectOverview?: boolean;
   settings?: boolean;
   memberProject?: import('../admin/operatorAccounts.js').Component;

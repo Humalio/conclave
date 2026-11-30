@@ -20,7 +20,7 @@ import http from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { readKeyFile } from './keyfile.mjs';
 import { pair, PAIR_LINES } from './pairing.mjs';
 import { advance, agentRows, retryAgent, pending, AGENT_STATES, SUSPENDED_LINE } from './onboard.mjs';
@@ -66,14 +66,15 @@ export const sentFromScreen = (headers, hosts) => {
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 
 // Type is 11, 12, 13 and 16 px in weights 400, 500 and 600; space is on a 4 px grid; chips have 3 px corners (docs/design-guidelines.md).
-const CSS = `:root{--bg:#f7f7f5;--panel:#fff;--text:#1d1d1b;--muted:#6b6b66;--line:#e3e2dd;--accent:#3b5bdb;--ok:#2b8a3e;--warn:#b35c00;--bad:#c92a2a;--warn-bg:#fff4e6;--bad-bg:#fff0f0}
-@media (prefers-color-scheme:dark){:root{--bg:#161615;--panel:#1f1f1d;--text:#ecebe6;--muted:#a3a29b;--line:#34332f;--accent:#91a7ff;--ok:#69db7c;--warn:#ffa94d;--bad:#ff8787;--warn-bg:#2a2218;--bad-bg:#2b1b1b}}
+const CSS = `:root{color-scheme:light;--bg:#f4f5f8;--panel:#fff;--text:#1b2233;--muted:#566177;--line:#dce1ea;--accent:#9b3422;--accent-ink:#fff;--accent-soft:#fae4dd;--ok:#176745;--warn:#8b5510;--bad:#aa2837;--warn-bg:#fbf4e7;--bad-bg:#fff0f0}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#101217;--panel:#191d27;--text:#edf0f7;--muted:#a8b2c7;--line:#343b4c;--accent:#ff977e;--accent-ink:#271511;--accent-soft:#3c292b;--ok:#7ddcb3;--warn:#ffd08c;--bad:#ff9da7;--warn-bg:#2b241f;--bad-bg:#321f27}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:400 13px/20px system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:760px;margin:0 auto;padding:24px 16px}h1{font:600 16px/24px system-ui,-apple-system,"Segoe UI",sans-serif;margin:0 0 8px}h2{font:600 13px/20px system-ui;margin:0 0 8px}h3{font:600 13px/20px system-ui;margin:16px 0 4px}
 p{margin:8px 0}.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:12px 0}.muted{color:var(--muted);font-size:12px;line-height:16px}
 .card.needs{border-color:var(--warn);background:var(--warn-bg)}.card.needs h2{color:var(--warn)}
 label{display:block;margin:8px 0 4px;font-weight:500}input[type=text],input[type=url],select{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}
-button{font:500 13px/20px system-ui;padding:4px 12px;border-radius:6px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer}button.pri{background:var(--accent);border-color:var(--accent);color:#fff}button.quiet{color:var(--muted)}
+button{font:600 13px/20px system-ui;min-height:36px;padding:4px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer}button.pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}button.quiet{color:var(--muted)}
+a{color:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row.between{justify-content:space-between}.grow{flex:1 1 auto;min-width:0}
 .status{display:flex;gap:4px 16px;flex-wrap:wrap;align-items:center;justify-content:space-between}.status .l{display:flex;gap:4px 16px;flex-wrap:wrap}
 .chip{display:inline-block;font-size:11px;line-height:16px;font-weight:500;padding:0 8px;border-radius:3px;border:1px solid currentColor;white-space:nowrap}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
@@ -85,13 +86,48 @@ details>summary::before{content:"\\25B8";color:var(--muted);width:12px}details[o
 .team>summary{padding:0}.team .counts{margin-left:auto}.agentrow{border-top:1px solid var(--line);padding:4px 0}.agentrow:first-of-type{border-top:0}
 .panel{margin:4px 0 8px 20px}.set{border-top:1px solid var(--line)}.set:first-of-type{border-top:0}.set>summary .sum{color:var(--muted);margin-left:auto;text-align:right}
 code,pre{font:12px/16px ui-monospace,Consolas,monospace}pre{white-space:pre-wrap;word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;margin:4px 0}
-.msg{border:1px solid var(--line);border-radius:6px;padding:8px 12px;margin:12px 0;background:var(--panel)}.msg.bad{border-color:var(--bad);background:var(--bad-bg)}`;
+.msg{border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:12px 0;background:var(--panel)}.msg.bad{border-color:var(--bad);background:var(--bad-bg)}
+main:has(.connector-shell){max-width:1184px;padding:32px 28px}
+.connector-head{display:flex;align-items:center;gap:12px;padding-bottom:20px;margin-bottom:20px;border-bottom:1px solid var(--line)}
+.connector-mark{width:44px;height:44px;display:grid;place-items:center;flex:none;border-radius:12px;background:var(--accent-soft);color:var(--accent);font:700 22px/1 system-ui}
+.connector-head h1{font:650 24px/30px system-ui;margin:0;letter-spacing:-.025em}
+.connector-head .muted{margin:2px 0 0}
+.connector-grid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);grid-template-areas:"work connection" "work settings";grid-template-rows:auto 1fr;align-items:start;gap:8px 24px}
+.connector-work{grid-area:work}.connector-connection{grid-area:connection}.connector-settings{grid-area:settings}
+.connector-grid>section,.connector-grid>aside{min-width:0}
+.connector-grid h2{font:650 15px/20px system-ui;margin:0 0 8px}
+.connector-grid .card{padding:16px;border-radius:12px;margin:0 0 12px;min-width:0}
+.connector-grid .card.needs{border-color:var(--line)}
+.connector-grid .card.needs h2{color:var(--text)}
+.connector-grid .need .path{color:var(--muted);overflow-wrap:anywhere;word-break:normal}
+.connector-grid .team .counts{gap:4px}
+.connector-grid .team .panel{margin:12px 0 0}
+.connector-grid .status .l{display:grid;gap:8px;overflow-wrap:anywhere}
+.connector-grid .status{align-items:flex-start;display:grid}
+.connector-settings .set>summary{min-height:42px}
+.connector-settings .panel{margin-left:0}
+.connector-settings .panel .row{margin-bottom:8px}
+@media(max-width:760px){main:has(.connector-shell){padding:20px 16px}.connector-grid{grid-template-columns:1fr;grid-template-areas:"connection" "work" "settings";grid-template-rows:auto;gap:16px}}
+@media(max-width:420px){.connector-head h1{font-size:20px}.connector-grid .card{padding:12px}.connector-grid .team .counts{margin-left:0}}`;
 const COPY = `document.addEventListener('click',e=>{const b=e.target.closest('[data-copy]');if(!b)return;navigator.clipboard.writeText(document.getElementById(b.dataset.copy).textContent).then(()=>{b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1500)})})`;
 
 /** Reloads the page every `s` seconds while something waits, but never under someone typing: it skips while a field has focus or holds text the person changed. */
 const REFRESH = (s) => `setTimeout(function t(){var a=document.activeElement,d=!!a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);[].forEach.call(document.querySelectorAll('input,textarea'),function(i){if(i.type!=='hidden'&&i.value!==i.defaultValue)d=true});if(d)setTimeout(t,${s * 1000});else location.replace('/?r=1')},${s * 1000})`;
 function page(title, body, { refresh = 0 } = {}) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head><body><main>${body}</main><script>${COPY}</script>${refresh ? `<script data-refresh="${refresh}">${REFRESH(refresh)}</script>` : ''}</body></html>`;
+}
+/** Shared paired-console layout. Status and approval controls remain on the PC. */
+export function consolePage({ status, needs, teams, settings, message = '', refresh = 0 }) {
+  return page('Conclave connector', `<div class="connector-shell">
+    <header class="connector-head"><span class="connector-mark" aria-hidden="true">C</span>
+      <div><h1>Conclave on this PC</h1><p class="muted">Manage local approvals and the agents that run here.</p></div>
+    </header>${message}
+    <div class="connector-grid">
+      <aside class="connector-connection" aria-label="Connection"><h2>Connection</h2>${status}</aside>
+      <section class="connector-work" aria-label="Approvals and teams">${needs}<h2>Teams</h2>${teams}</section>
+      <section class="connector-settings" aria-label="Settings"><h2>Settings</h2>${settings}</section>
+    </div>
+  </div>`, { refresh });
 }
 let copyId = 0;
 const copyBox = (text) => { const id = `c${++copyId}`; return `<pre id="${id}">${esc(text)}</pre><button type="button" data-copy="${id}">Copy</button>`; };
@@ -329,14 +365,16 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
       const teams = [], reach = new Map(), busyTeams = [];
       let i = 0;
       for (const [k, s] of hubs) { const t = await teamHtml(home, k, s, opts, i++ === 0, wake, level); teams.push(t.html); reach.set(k, t.reachable); busyTeams.push(t.busy); }
-      let html = `<h1>Conclave on this PC</h1>${msg ? `<div class="msg ${msg.bad ? 'bad' : ''}">${esc(msg.text)}</div>` : ''}`;
-      html += statusHtml(home, hubs, reach, idleMs);
-      html += needsHtml(pendingList(home), origins);
-      html += teams.join('');
-      html += settingsHtml(home, hubs, hubs[0]?.[0]);
       const p = pendingList(home);
       const busy = p.folders.length > 0 || p.pickups.length > 0 || busyTeams.some(Boolean);
-      return send(res, 200, page('Conclave setup', html, { refresh: busy && !msg ? 5 : 0 }), {});
+      return send(res, 200, consolePage({
+        message: msg ? `<div class="msg ${msg.bad ? 'bad' : ''}">${esc(msg.text)}</div>` : '',
+        status: statusHtml(home, hubs, reach, idleMs),
+        needs: needsHtml(p, origins),
+        teams: teams.join(''),
+        settings: settingsHtml(home, hubs, hubs[0]?.[0]),
+        refresh: busy && !msg ? 5 : 0,
+      }));
     }
     if (req.method !== 'POST') return send(res, 404, page('Not found', '<p>Nothing here.</p>'));
     const f = await body(req);
@@ -415,4 +453,47 @@ export function openBrowser(url, win = WIN) {
     child.unref();
     return true;
   } catch { return false; }
+}
+
+/** Opens only the screen URL created on this PC. Never sends the one-time address back to the hub. */
+export function createConsoleOpener(home, { claudeJson, start = startScreen, launch = openDesktopBrowser } = {}) {
+  let screen, opening = false, closed = false;
+  return {
+    async open() {
+      if (closed || opening) return { ok: false, reason: 'A console launch is already in progress.' };
+      opening = true;
+      let candidate;
+      try {
+        candidate = await start(home, { claudeJson });
+        if (closed || !await launch(candidate.url) || closed) {
+          candidate.close();
+          return { ok: false, reason: 'No desktop browser accepted the launch on this PC.' };
+        }
+        screen?.close();
+        screen = candidate;
+        candidate.closed.then(() => { if (screen === candidate) screen = null; });
+        return { ok: true };
+      } catch {
+        candidate?.close();
+        return { ok: false, reason: 'The connector could not open its local console.' };
+      } finally { opening = false; }
+    },
+    close() { closed = true; screen?.close(); screen = null; },
+  };
+}
+
+function openDesktopBrowser(url) {
+  const root = process.env.SystemRoot;
+  const windows = WIN && root && isAbsolute(root);
+  const desktop = process.env.DISPLAY || process.env.WAYLAND_DISPLAY;
+  const command = windows ? join(root, 'System32', 'rundll32.exe') : process.platform === 'darwin' ? '/usr/bin/open'
+    : process.platform === 'linux' && desktop ? '/usr/bin/xdg-open' : null;
+  if (!command) return false;
+  const args = windows ? ['url.dll,FileProtocolHandler', url] : [url];
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+    const timer = setTimeout(() => { child.unref(); resolve(child.pid !== undefined); }, 2000);
+    child.once('error', () => { clearTimeout(timer); resolve(false); });
+    child.once('exit', (code) => { clearTimeout(timer); resolve(code === 0); });
+  });
 }

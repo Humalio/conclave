@@ -14,7 +14,8 @@ import { bindFolder, resolveFolder } from './connector/registry.mjs';
 import { wakeEnabled } from './connector/wake.mjs';
 import { startBroker, askBroker } from './connector/broker.mjs';
 import { line as reasonLine, REASONS } from './connector/reasons.mjs';
-import { startScreen, ago, teamCounts, needsHtml, statusHtml } from './connector/screen.mjs';
+import { startScreen, createConsoleOpener, ago, teamCounts, needsHtml, statusHtml } from './connector/screen.mjs';
+import { validateOrder } from './connector/orders.mjs';
 import { canonicalFolder, folderIdentity, pathKey } from './connector/paths.mjs';
 import { writeMarker } from './connector/isolation.mjs';
 
@@ -29,6 +30,24 @@ const keys = (home, hubId = 'hub-scr', origin = 'https://127.0.0.1:9') => { cons
 const folderOf = (home, name = 'agent') => { const f = join(home, name); mkdirSync(f, { recursive: true }); return canonicalFolder(f); };
 const bind = (c, over = {}) => ({ agent: 'dev-1', hub_id: 'hub-scr', identity: folderIdentity(c), ...over });
 const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+
+test('opening the connector hands the one-time loopback link only to its local browser', async () => {
+  const home = mk();
+  let url;
+  const opener = createConsoleOpener(home, { launch: async (target) => { url = target; return true; } });
+  try {
+    assert.deepEqual(await opener.open(), { ok: true });
+    assert.equal(new URL(url).hostname, '127.0.0.1');
+    assert.equal((await fetch(url, { redirect: 'manual' })).status, 303);
+    assert.equal((await fetch(url, { redirect: 'manual' })).status, 403);
+  } finally { opener.close(); }
+  const noDesktop = createConsoleOpener(home, { launch: async () => false });
+  assert.equal((await noDesktop.open()).ok, false);
+  noDesktop.close();
+  const order = { id: 'pca_console', kind: 'check', payload: { operation: 'open_console', expires_at: String(Date.now() + 60_000) } };
+  assert.deepEqual(validateOrder(order), { ok: true, order });
+  assert.equal(validateOrder({ ...order, payload: { ...order.payload, url: 'http://example.test' } }).ok, false);
+});
 
 describe('what a request records', () => {
   test('program, time and the registered settings hash are stored, and a changed folder is flagged', () => {

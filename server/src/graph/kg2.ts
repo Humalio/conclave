@@ -8,7 +8,8 @@ import { NOT_ALLOWED } from '../policy/engine.js';
 import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
 import type { Who } from '../teams/teams.js';
-import type { Audit } from '../audit/audit.js';
+import type { Actor, Audit } from '../audit/audit.js';
+import type { OwnerScope } from '../policy/ownerScope.js';
 import { KeyError } from '../keys/keys.js';
 import { randomToken, sha256Hex } from '../util/crypto.js';
 import { estTokens, norm, parse, type Parsed } from './parse.js';
@@ -212,19 +213,27 @@ export class GraphExt {
     const id = nid('flg');
     this.db.prepare('INSERT INTO kg_flags(id,file_id,anchor,cause_file,cause_rev,kind,reason,evidence_claims,status,created_at,file_rev,raised_by,job_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(id, f.fileId, f.anchor, f.causeFile, f.causeRev, f.kind, f.reason, JSON.stringify(f.evidence ?? []), 'open', Date.now(), file.current_revision, f.raisedBy, f.jobId ?? null);
-    this.notifyFlag(id, f.fileId, f.causeFile, f.kind, f.reason);
-    const shared = this.pairTask({ id, file_id: f.fileId, cause_file: f.causeFile, kind: f.kind });
+    const manual = this.operatorRoutesFlags();
+    if (!manual) this.notifyFlag(id, f.fileId, f.causeFile, f.kind, f.reason);
+    const shared = this.pairTask({ id, file_id: f.fileId, cause_file: f.causeFile, kind: f.kind, evidence_claims: JSON.stringify(f.evidence ?? []) }, manual);
     if (shared) { this.db.prepare('UPDATE kg_flags SET task_id=? WHERE id=?').run(shared, id); return id; }
+    if (manual) return id;
     const team = this.knowledgeTeam(f.raisedBy === 'hub' ? f.teamAgent : f.raisedBy);
     if (team) this.flagTask(team, [{ id, file_id: f.fileId, kind: f.kind }], []);
     return id;
   }
 
   /** The live task that open flags of this kind between the same two notes share (for a contradiction, in either direction). */
-  private pairTask(f: Row): string | null {
-    return (this.db.prepare(`SELECT f.task_id FROM kg_flags f JOIN tasks tk ON tk.id=f.task_id JOIN teams tm ON tm.id=tk.team_id
+  private pairTask(f: Row, routedOnly = false): string | null {
+    const candidates = this.db.prepare(`SELECT f.task_id,f.evidence_claims,
+      EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=tk.id AND e.tool='knowledge_route') AS routed
+      FROM kg_flags f JOIN tasks tk ON tk.id=f.task_id JOIN teams tm ON tm.id=tk.team_id
       WHERE f.id<>? AND f.status='open' AND f.kind=? AND ((f.file_id=? AND f.cause_file=?) OR (?='contradiction' AND f.file_id=? AND f.cause_file=?)) AND ${LIVE_TASK}
-      ORDER BY f.created_at, f.id LIMIT 1`).get(f.id, f.kind, f.file_id, f.cause_file, f.kind, f.cause_file, f.file_id) as { task_id: string } | undefined)?.task_id ?? null;
+      ORDER BY routed DESC, f.created_at, f.id`).all(f.id, f.kind, f.file_id, f.cause_file, f.kind, f.cause_file, f.file_id) as
+      { task_id: string; evidence_claims: string; routed: number }[];
+    const key = flagEvidenceKey(f.evidence_claims);
+    return candidates.find((candidate) => candidate.routed ? f.kind === 'contradiction' && key !== '[]'
+      && flagEvidenceKey(candidate.evidence_claims) === key : !routedOnly)?.task_id ?? null;
   }
 
   /** Raise one review task in the team for these flags (same kind; the first one's note names the assignee). `replaced`: their earlier tasks. */
@@ -244,8 +253,11 @@ export class GraphExt {
    * ended, or never existed joins the live task of its pair, or gets a new one with the pair's other such flags.
    */
   retaskFlags(): void {
+    if (this.operatorRoutesFlags()) return;
     const waiting = this.db.prepare(`SELECT f.* FROM kg_flags f LEFT JOIN tasks tk ON tk.id=f.task_id LEFT JOIN teams tm ON tm.id=tk.team_id
-      WHERE f.status='open' AND (tk.id IS NULL OR NOT (${LIVE_TASK})) ORDER BY f.created_at, f.id`).all() as Row[];
+      WHERE f.status='open' AND (tk.id IS NULL OR NOT (${LIVE_TASK}))
+        AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=f.task_id AND e.tool='knowledge_route')
+      ORDER BY f.created_at, f.id`).all() as Row[];
     const done = new Set<string>();
     for (const flag of waiting) {
       // One flag's failure never holds back the others, or the hub's other upkeep.
@@ -268,6 +280,7 @@ export class GraphExt {
       } catch (e) { console.error('knowledge flag task failed', flag.id, e); }
     }
   }
+  operatorRoutesFlags(): boolean { return this.g.setting<boolean>('kg.operator_routes_flags', false) === true; }
 
   /** A running team with a curator who can read these notes: the preferred agent's while it is one, else the oldest team's. */
   private curatorTeam(paths: string[], prefer: string | null): string | null {
@@ -301,6 +314,134 @@ export class GraphExt {
     if (o.status) { w.push('status=?'); a.push(o.status); }
     if (o.kind) { w.push('kind=?'); a.push(o.kind); }
     return (this.db.prepare(`SELECT * FROM kg_flags ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY created_at DESC LIMIT ?`).all(...a, Math.min(o.limit ?? 200, 500)) as Row[]).map((r) => this.flagView(r));
+  }
+  consoleFlags(query: { status?: string; kind?: string; limit?: number }): Row[] {
+    const flags = this.flags(query);
+    const reviews = new Map<string, Row | null>();
+    for (const { task_id } of flags) if (task_id && !reviews.has(task_id)) reviews.set(task_id, this.reviewTask(task_id));
+    return flags.map((flag) => ({ ...flag, review: reviews.get(flag.task_id) ?? null }));
+  }
+  private reviewTask(id: string): Row | null {
+    return (this.db.prepare(`SELECT k.id,k.status,k.team_id,t.name AS team,t.status AS team_status,p.name AS project,
+      k.assignee_agent_id,k.reviewer_agent_id,a.label AS assignee,r.label AS reviewer,
+      (SELECT group_concat(c.label, ', ') FROM team_members m JOIN agents c ON c.id=m.agent_id
+        WHERE m.team_id=t.id AND m.removed_at IS NULL AND m.role='coordinator' AND c.status='active') AS coordinator
+      FROM tasks k JOIN teams t ON t.id=k.team_id LEFT JOIN projects p ON p.id=t.project_id
+      LEFT JOIN agents a ON a.id=k.assignee_agent_id LEFT JOIN agents r ON r.id=k.reviewer_agent_id WHERE k.id=?`).get(id) as Row | undefined) ?? null;
+  }
+  private openFlagGroup(id: string): Row[] {
+    const row = this.db.prepare("SELECT * FROM kg_flags WHERE id=? AND status='open'").get(id) as Row | undefined;
+    if (!row) throw err('invalid_state', 'This inconsistency is no longer open. Refresh the queue.');
+    const key = flagEvidenceKey(row.evidence_claims);
+    if (row.kind !== 'contradiction' || key === '[]') return [row];
+    return (this.db.prepare("SELECT * FROM kg_flags WHERE kind='contradiction' AND status='open' ORDER BY created_at,id").all() as Row[])
+      .filter((flag) => flagEvidenceKey(flag.evidence_claims) === key);
+  }
+  private reviewSourceRefs(flags: Row[]): { file: string; anchor: string | null }[] {
+    const refs = new Map<string, { file: string; anchor: string | null }>();
+    const add = (file: string, anchor: string | null) => refs.set(JSON.stringify([file, anchor]), { file, anchor });
+    const ids = new Set<string>();
+    for (const flag of flags) {
+      add(flag.file_id, flag.anchor);
+      if (flag.cause_file && flag.cause_file !== flag.file_id) add(flag.cause_file, null);
+      for (const id of JSON.parse(flag.evidence_claims) as string[]) ids.add(id);
+    }
+    for (const claim of this.db.prepare('SELECT src_file,src_anchor FROM kg_claims WHERE id IN (SELECT value FROM json_each(?))')
+      .all(JSON.stringify([...ids])) as { src_file: string; src_anchor: string | null }[]) add(claim.src_file, claim.src_anchor);
+    return [...refs.values()];
+  }
+  /** Source pointers are checked against the current caller's grants, never copied into team-visible text. */
+  reviewTaskSources(taskId: string, who: Pick<Who, 'rules' | 'cap'>): { path: string; anchor: string | null }[] {
+    const out = new Map<string, { path: string; anchor: string | null }>();
+    for (const flag of this.db.prepare('SELECT * FROM kg_flags WHERE task_id=?').all(taskId) as Row[]) {
+      const notes = this.reviewSourceRefs([flag]).map((ref) => {
+        const file = this.g.fileById(ref.file);
+        return file && !file.deleted_at && this.g.canRead(who, file.path) ? { path: this.g.vpath(file.path), anchor: ref.anchor } : null;
+      });
+      if (notes.some((note) => !note)) continue;
+      for (const note of notes) if (note) out.set(JSON.stringify(note), note);
+    }
+    return [...out.values()].slice(0, 40);
+  }
+  private reviewRoutes(flags: Row[], ownerScope?: OwnerScope) {
+    const files = [...new Set(this.reviewSourceRefs(flags).map((ref) => ref.file))].map((id) => this.g.fileById(id));
+    if (!files.length || files.some((file) => !file || file.deleted_at)) return [];
+    const paths = files.flatMap((file) => file ? [file.path] : []);
+    const members = this.db.prepare(`SELECT t.id AS team_id,t.name AS team,p.name AS project,p.key AS project_key,
+      a.id AS agent_id,a.label,m.role,m.credential_id,t.coordinator_reviews FROM teams t JOIN team_members m ON m.team_id=t.id
+      JOIN agents a ON a.id=m.agent_id LEFT JOIN projects p ON p.id=t.project_id
+      WHERE t.status='running' AND m.removed_at IS NULL AND a.status='active'
+      AND m.role IN ('coordinator','reviewer') ORDER BY t.name,t.id,a.label,a.id`).all() as Row[];
+    const readable = members.filter((member) => {
+      const credential = this.g.keys.credential(member.credential_id);
+      if (!credential || this.g.keys.effectiveStatus(credential) !== 'active'
+        || this.g.teams.isAway(member.team_id, member.agent_id) || this.g.teams.delegatedTo(member.agent_id)) return false;
+      const now = Date.now();
+      const sessionApps = this.db.prepare(`SELECT DISTINCT a.id FROM session_tokens s JOIN credentials a ON a.id=s.app_credential_id
+        WHERE s.session_credential_id=? AND s.revoked_at IS NULL AND s.suspended_at IS NULL
+          AND s.expires_at>? AND a.status='active' AND (a.expires_at IS NULL OR a.expires_at>?)`)
+        .all(credential.id, now, now) as { id: string }[];
+      const apps = sessionApps.length ? sessionApps : this.db.prepare(`SELECT id FROM credentials WHERE kind='app_key'
+        AND (? IS NULL OR machine_id=?) AND status='active' AND (expires_at IS NULL OR expires_at>?)`)
+        .all(credential.bound_machine_id, credential.bound_machine_id, now) as { id: string }[];
+      const caps = apps.length ? apps.map((app) => this.g.keys.rulesFor(app.id)) : [[]];
+      const rules = this.g.keys.rulesFor(credential.id);
+      return caps.every((appRules) => {
+        const who = { rules, cap: ownerScope?.cap(member.agent_id, appRules) ?? appRules };
+        return paths.every((path) => this.g.canRead(who, path));
+      });
+    });
+    return readable.filter((member) => member.role === 'coordinator').map((member) => {
+      const reviewer = readable.find((other) => other.team_id === member.team_id && other.role === 'reviewer')
+        ?? (member.coordinator_reviews ? readable.find((other) => other.team_id === member.team_id && other.agent_id !== member.agent_id) : undefined);
+      const names = [member.project, member.project_key].filter(Boolean).map((name) => String(name).toLowerCase());
+      return { team_id: member.team_id, team: member.team, project: member.project, agent_id: member.agent_id, coordinator: member.label,
+        reviewer_id: reviewer?.agent_id ?? null, reviewer: reviewer?.label ?? null,
+        project_match: paths.every((path) => path.split('/').slice(0, -1).some((part) => names.includes(part.toLowerCase()))) };
+    }).filter((route) => route.reviewer_id !== null).sort((a, b) => Number(b.project_match) - Number(a.project_match));
+  }
+  flagReviewOptions(id: string, ownerScope?: OwnerScope) {
+    const flags = this.openFlagGroup(id);
+    const active = [...new Set<string>(flags.map((flag) => flag.task_id).filter(Boolean))].flatMap((taskId) => {
+      const task = this.g.teams.task(taskId);
+      const team = task?.team_id ? this.g.teams.team(task.team_id) : null;
+      return task && team && ['running','paused'].includes(team.status) && !['cancelled','discarded','done'].includes(task.status)
+        && !this.g.teams.unstartedFinding(task) ? [task.id] : [];
+    });
+    return { options: active.length ? [] : this.reviewRoutes(flags, ownerScope), active, flags: flags.map((flag) => flag.id as string) };
+  }
+  routeConsoleFlags(id: string, input: { flags: string[]; teamId: string; agentId: string }, actor: Actor, ownerScope?: OwnerScope) {
+    if (actor.kind !== 'admin') throw err('denied', 'Only the operator can route a review.');
+    return tx(this.db, () => {
+      const { options, active, flags } = this.flagReviewOptions(id, ownerScope);
+      if (flags.length !== input.flags.length || flags.some((flag) => !input.flags.includes(flag))) {
+        throw err('conflict', 'This group changed. Reopen it before routing.');
+      }
+      if (active.length) throw err('invalid_state', 'This inconsistency already has work underway. Open its task to manage the handoff.');
+      const route = options.find((option) => option.team_id === input.teamId && option.agent_id === input.agentId);
+      if (!route) throw err('invalid_state', 'Choose a team with a coordinator and an independent reviewer who can read the source notes.');
+      const prior = [...new Set<string>(this.openFlagGroup(id).map((flag) => flag.task_id).filter(Boolean))];
+      const task = prior.flatMap((taskId) => {
+        const candidate = this.g.teams.task(taskId);
+        if (!candidate || candidate.team_id !== route.team_id || !this.g.teams.unstartedFinding(candidate)) return [];
+        const linked = this.db.prepare("SELECT id FROM kg_flags WHERE task_id=? AND status='open'").all(taskId) as { id: string }[];
+        return linked.every((item) => flags.includes(item.id)) ? [candidate] : [];
+      })[0];
+      const description = 'Triage this Vault inconsistency. Open this task with task_list and read its knowledge_sources. '
+        + 'Compare the original sections and check whether the claims describe different dates or scopes. '
+        + 'If a note needs correcting, assign the task to a worker who can update it and name an independent reviewer. '
+        + 'If the sources agree, send the evidence to a reviewer or the operator to dismiss the flag. Keep the decision in the task history.';
+      const result = task ? this.g.teams.routeFinding(task.id, route.agent_id, route.reviewer_id, description, actor)
+        : this.g.teams.hubTask(route.team_id, { title: 'Review Vault inconsistency', description, assignee: route.agent_id, reviewer: route.reviewer_id, routedBy: actor });
+      if (!result || result.assignee_agent_id !== route.agent_id) throw err('invalid_state', 'That coordinator is no longer available.');
+      this.db.prepare("UPDATE kg_flags SET task_id=? WHERE status='open' AND id IN (SELECT value FROM json_each(?))").run(result.id, JSON.stringify(flags));
+      for (const old of prior) {
+        if (old !== result.id && !this.db.prepare("SELECT 1 FROM kg_flags WHERE task_id=? AND status='open'").get(old) && this.g.teams.task(old)) {
+          this.g.teams.discardUnstartedFinding(old, 'The inconsistency was routed to task ' + result.id + '.', actor);
+        }
+      }
+      return { task: this.reviewTask(result.id), flags, replaced: prior.filter((old) => old !== result.id) };
+    });
   }
   private flagView(r: Row): Row {
     const f = this.g.fileById(r.file_id), c = this.g.fileById(r.cause_file);
@@ -955,7 +1096,7 @@ export class GraphExt {
     return ids.length ? this.consoleClaims('c.id IN (SELECT value FROM json_each(?))', [JSON.stringify(ids)], 40) : [];
   }
 
-  resolveConsoleFlags(id: string, ids: string[], status: 'fixed' | 'dismissed'): Row[] {
+  resolveConsoleFlags(id: string, ids: string[], status: 'fixed' | 'dismissed', actor?: Actor): Row[] {
     return tx(this.db, () => {
       const unique = [...new Set([id, ...ids])];
       const find = this.db.prepare('SELECT kind, evidence_claims FROM kg_flags WHERE id=?');
@@ -966,7 +1107,16 @@ export class GraphExt {
         const row = find.get(workId) as Row | undefined;
         return !row || row.kind !== reference.kind || flagEvidenceKey(row.evidence_claims) !== key;
       }))) throw err('invalid_state', 'These inconsistencies no longer cite the same claims. Refresh to review them again.');
-      return unique.map((flagId) => this.resolveFlag(flagId, 'admin', status, { admin: true }));
+      const resolved = this.openFlagGroup(id).map((flag) => this.resolveFlag(flag.id, 'admin', status, { admin: true }));
+      if (actor?.kind === 'admin') {
+        const tasks = new Set<string>(resolved.map((flag) => flag.task_id).filter(Boolean));
+        for (const task of tasks) {
+          if (!this.db.prepare("SELECT 1 FROM kg_flags WHERE task_id=? AND status='open'").get(task) && this.g.teams.task(task)) {
+            this.g.teams.discardUnstartedFinding(task, 'The operator marked its Vault inconsistency ' + status + '.', actor);
+          }
+        }
+      }
+      return resolved;
     });
   }
 }

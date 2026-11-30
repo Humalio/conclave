@@ -47,7 +47,7 @@ export const BLOCK_ASK_HINT = 'If this waits for the operator, ask with `team_as
 
 /** messageBudget: charges one message to the sender's hourly limit and throws when it is spent (team_complete posts into the team room). */
 
-export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCtor, opts: { notePath?: (p: string) => string; messageBudget?: (credId: string) => void; decisions?: Decisions; checkoutSteps?: (teamId: string, agentId: string) => string | null; feedback?: TaskFeedback; attachments?: TaskAttachments; localFiles?: LocalTaskFiles } = {}): void {
+export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCtor, opts: { notePath?: (p: string) => string; messageBudget?: (credId: string) => void; decisions?: Decisions; checkoutSteps?: (teamId: string, agentId: string) => string | null; feedback?: TaskFeedback; attachments?: TaskAttachments; localFiles?: LocalTaskFiles; knowledgeSources?: (taskId: string, who: Who) => { path: string; anchor: string | null }[] } = {}): void {
   const who = (ctx: any): Who => { const s = ctx.session; return { agentId: s.agent.id, credId: s.cred.id, tokenHash: s.tokenHash, rules: s.rules, cap: s.cap }; };
   // ───── task attachments (docs/specification.md, Tasks "Attachments") ─────
   const att = opts.attachments;
@@ -391,8 +391,10 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     const from = new Map(full ? r.tasks.map((t) => [t.id, fromOf(ctx, t.id)] as const) : []);
     // Attachments in full: names, sizes, types, version and who added them, for those who may open them; a count for the rest.
     const files = new Map(full ? r.tasks.map((t) => [t.id, attachLines(t, who(ctx).agentId)] as const) : []);
-    const fullLine = (t: TaskRow) => line(t) + (files.get(t.id)?.text ?? '') + fromText(from.get(t.id) ?? []);
-    return { text: r.tasks.length ? r.tasks.map(full ? fullLine : line).join('\n') + more : 'No tasks.', data: { tasks: r.tasks.map((t) => (full ? { ...view(t), ...turnOf(t), ...(files.get(t.id)?.data ?? {}), ...(from.get(t.id)?.length ? { from_feedback: from.get(t.id) } : {}) } : brief(t))), next_cursor: r.next_cursor, total: r.total } };
+    const sources = a.task_id && r.tasks.some((task) => task.id === a.task_id) ? opts.knowledgeSources?.(a.task_id, who(ctx)) ?? [] : [];
+    const fullLine = (t: TaskRow) => line(t) + (files.get(t.id)?.text ?? '') + fromText(from.get(t.id) ?? [])
+      + (sources.length ? '\n  Vault source references (L2 data): ' + JSON.stringify(sources) : '');
+    return { text: r.tasks.length ? r.tasks.map(full ? fullLine : line).join('\n') + more : 'No tasks.', data: { tasks: r.tasks.map((t) => (full ? { ...view(t), ...turnOf(t), ...(files.get(t.id)?.data ?? {}), ...(from.get(t.id)?.length ? { from_feedback: from.get(t.id) } : {}), ...(sources.length ? { knowledge_sources: sources } : {}) } : brief(t))), next_cursor: r.next_cursor, total: r.total } };
   });
   reg('task_assign', 'Coordinator: open -> assigned to a worker; optionally name the reviewer (must not be the assignee). Also reassigns a task still waiting on or started by its worker (assigned, changes_requested, in_progress) to another worker: the previous one is told to stop. Nothing returns to open by itself: queued work has no deadline and stays assigned until the worker starts it or you reassign it. The result names the hand-off (handoff); it holds the wake line to pass to whoever runs that worker.', {
     task_id: taskId, agent_id: z.string().max(100), reviewer: z.string().max(100).optional(),
