@@ -75,6 +75,8 @@ export interface OptionalModulePorts {
   skills?: SkillsPort;
   ideaAttach?: IdeaAttachHook;
   services?: Readonly<Record<string, unknown>>;
+  /** Factories for services whose permissions or records depend on the consuming module. */
+  scopedServices?: Readonly<Record<string, (consumer: ModuleId) => unknown>>;
 }
 
 export interface OptionalModuleKit {
@@ -86,7 +88,7 @@ export interface OptionalModuleKit {
 
 export function optionalModulePorts(kit: Omit<OptionalModuleKit, 'requireService'>): OptionalModulePorts {
   const ports: OptionalModulePorts = {};
-  const published = new Map<ModuleId, Readonly<Record<string, unknown>>>();
+  const published = new Map<ModuleId, Pick<OptionalModulePorts, 'services' | 'scopedServices'>>();
   const pending = new Map(kit.modules.all.map((module) => [module.id, module]));
   while (pending.size) {
     for (const id of pending.keys()) if (!kit.modules.module(id)) pending.delete(id);
@@ -101,16 +103,22 @@ export function optionalModulePorts(kit: Omit<OptionalModuleKit, 'requireService
     pending.delete(next.id);
     try {
       if (!next.setup) continue;
-      const { services, ...corePorts } = next.setup({
+      const { services, scopedServices, ...corePorts } = next.setup({
         ...kit,
         requireService<T>(provider: ModuleId, name: string): T {
           if (!next.dependsOn.includes(provider)) throw new Error(`Undeclared service dependency: ${provider}.`);
           const available = published.get(provider);
-          if (!available || !Object.hasOwn(available, name)) throw new Error(`Required service is unavailable: ${provider}/${name}.`);
-          return available[name] as T;
+          if (available?.scopedServices && Object.hasOwn(available.scopedServices, name)) {
+            return available.scopedServices[name]!(next.id) as T;
+          }
+          if (available?.services && Object.hasOwn(available.services, name)) return available.services[name] as T;
+          throw new Error(`Required service is unavailable: ${provider}/${name}.`);
         },
       });
-      if (services) published.set(next.id, services);
+      if (scopedServices && services && Object.keys(scopedServices).some((name) => Object.hasOwn(services, name))) {
+        throw new Error('A service name cannot be both shared and scoped.');
+      }
+      if (services || scopedServices) published.set(next.id, { services, scopedServices });
       Object.assign(ports, corePorts);
     } catch (error) {
       if (!kit.modules.sources.has(next.id)) throw error;

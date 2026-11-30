@@ -16,6 +16,8 @@ Each module is a subdirectory with an `index.mjs` or `index.js` entry. Export a 
 
 Publish named services from `setup`. Dependents list the provider in `dependsOn` and call `requireService(provider, name)` during setup. The hub starts providers first and refuses modules with missing requirements.
 
+Use `scopedServices` when a service acts on behalf of its consumer. Each named factory receives the consuming module's ID from the hub, and returns a port for that caller. A provider can use this ID to attribute writes and check module switches at call time. Modules are trusted code running in the hub process.
+
 List every owned table and each SQL filename in order in the manifest. Put SQL in `migrations/`, starting at `0001_name.sql`. The hub applies it in the module’s namespace before starting the module.
 
 Declare screen and navigation IDs in the manifest. The hub serves optional `console.js` and `console.css` under `/modules/<id>/` for modules advertised in `/api/me`. Export a console installer that uses the scoped `window.conclave` interface for screens, navigation, shared components and API calls. Match `window.conclave.moduleApi`.
@@ -43,7 +45,7 @@ Set `home: true` to open that tab from the section's sidebar entry. Pass a `cust
 
 Use `registerPcCard({ load, card, surface })` for a machine card. Without a surface it appears on the PC details page. A module that provides another machine view can call `pcCards(pcId, surface)` to render cards registered for that view. Cards are loaded for the operator while their modules are on.
 
-For an interactive card on a PC tab, use `registerCard({ surface, load, card, mount })`. Core offers `pc.detail` for Access and `pc.compute` for Compute. The optional `mount(root, data, { reload })` callback runs after rendering. Bind controls inside `root` and call `reload()` after a change to refresh the current PC and keep its selected tab.
+For an interactive card on a PC tab, use `registerCard({ surface, load, card, mount })`. Core offers `pc.overview` for This PC, `pc.detail` for Access and `pc.compute` for Compute. The optional `mount(root, data, { reload })` callback runs after rendering. Bind controls inside `root` and call `reload()` after a change to refresh the current PC and keep its selected tab.
 
 A screen can specify `projectRoute: 'section'` in `registerScreen`. It receives `projectId|recordId` and opens at `#project/<projectId>/section/<recordId>`. For member screens declare `placements.memberProject` with the project part. A member API route declares scope `project_part` and maps that method and pattern under `contributes.memberRoutes`. The hub checks the project grant before calling the module; see [Member access](#member-access).
 
@@ -59,7 +61,7 @@ The hub decides what a console member reaches before any module code runs.
 
 An external member's grant opens the same module routes as any member's. The [denial matrix](../server/test/module-member-denials.test.ts) runs these refusals on every module project route the hub has loaded. It needs the account provider, so it runs in a [module test run](#testing-installed-modules) that includes it.
 
-Declare card slots in `cardSurfaces.offers` and contributions in `cardSurfaces.uses`. A contribution calls `registerCard({ surface, load, card })`. The surface owner calls `renderCards(surface, recordId)` with the ID of the record on its page. Core offers `pc.detail`. The folder loader refuses contributions to surfaces with no provider.
+Declare card slots in `cardSurfaces.offers` and contributions in `cardSurfaces.uses`. A contribution calls `registerCard({ surface, load, card })`. The surface owner calls `renderCards(surface, recordId)` with the ID of the record on its page. The folder loader refuses contributions to surfaces with no provider.
 
 ## Account provider
 

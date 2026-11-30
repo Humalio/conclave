@@ -1232,6 +1232,31 @@ describe('the worker checks in and answers orders on the pinned poll', { skip: O
     for (const secret of ['sess-private-1', 'sess-other-hub', 'agent-2', 'secret agent folder']) assert.ok(!sent.includes(secret), `${secret} never leaves the PC`);
   });
 
+  test('new token events are sent before the next hourly sweep', async () => {
+    const home = freshHome();
+    writeFileSync(sessionsPath(home), JSON.stringify({ version: 1, sessions: {
+      'codex:sess-usage': { client: 'codex', session_id: 'sess-usage', agent_id: 'agent-1', hub_id: 'hub-svc', ca_sha256: caFingerprint(pki.ca), folder: home },
+    } }));
+    const addTurn = (output) => recordUsageEvent(home, { client: 'codex', sessionId: 'sess-usage', model: 'gpt-5', output });
+    addTurn(10);
+    seen.usage.length = 0;
+    const ac = new AbortController();
+    const done = runWorker({ home, signal: ac.signal, log: () => {}, claudeJson: join(home, 'claude.json'), deps: {
+      noBridge: true, intervalMs: 50, usageMinIntervalMs: 0, exec: () => ({ status: 1, stdout: '', stderr: '' }),
+    } });
+    const waitForUsage = async (count) => {
+      const deadline = Date.now() + 10_000;
+      while (seen.usage.length < count && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+      assert.equal(seen.usage.length, count);
+    };
+    try {
+      await waitForUsage(1);
+      addTurn(20);
+      await waitForUsage(2);
+      assert.deepEqual(seen.usage.map((report) => report.rows[0].output_tokens), [10, 30]);
+    } finally { ac.abort(); await done; }
+  });
+
   test('with updates on, an update order runs the update and the worker stops to restart on it', async () => {
     const home = freshHome();
     const asked = [];
