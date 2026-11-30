@@ -1514,24 +1514,49 @@ export class Teams {
     return this.task(id)!;
   }
   /** A hub finding can open within the team’s capacity and always requires independent review. */
-  hubTask(teamId: string, a: { title: string; description: string; assignee?: string | null; reviewer?: string | null }): TaskRow | null {
+  hubTask(teamId: string, a: { title: string; description: string; assignee?: string | null; reviewer?: string | null; routedBy?: Actor }): TaskRow | null {
     const team = this.team(teamId);
     if (!team || team.status === 'done' || team.status === 'stopped') return null;
-    const reviewer = a.reviewer ?? this.members(teamId).find((m) => m.role === 'reviewer' && m.away_reason !== 'standby')?.agent_id ?? null;
+    const reviewer = a.reviewer === undefined ? this.members(teamId).find((m) => m.role === 'reviewer' && m.away_reason !== 'standby')?.agent_id ?? null : a.reviewer;
     const ar = a.assignee ? this.roleOf(teamId, a.assignee) : null;
     const assignee = a.assignee && ar && ar !== 'reviewer' && ar !== 'stakeholder' && a.assignee !== reviewer && !this.dynamics.state(teamId, a.assignee) ? a.assignee : null;
     const id = newId.task(), now = Date.now();
-    const state = !this.findingCapacity(teamId) ? 'backlog' : assignee ? 'assigned' : 'open';
+    const state = !a.routedBy && !this.findingCapacity(teamId) ? 'backlog' : assignee ? 'assigned' : 'open';
     tx(this.db, () => {
       this.db.prepare('INSERT INTO tasks(id,team_id,title,description,status,claimable,assignee_agent_id,reviewer_agent_id,lease_expires_at,created_by_agent,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
         .run(id, teamId, a.title.slice(0, 200), a.description.slice(0, 4000), state, assignee ? 0 : 1, state === 'assigned' ? assignee : null, reviewer, null, null, now, now); // queued: no deadline (§8.2)
       this.db.prepare("UPDATE tasks SET found_from='hub', prep_stage=?, prep_assignee=? WHERE id=?").run(state === 'backlog' ? 'ready' : null, state === 'backlog' ? assignee : null, id);
-      this.event(id, null, state, this.sys, 'knowledge_flag', state === 'assigned' ? assignee : null);
+      this.event(id, null, state, a.routedBy ?? this.sys, a.routedBy ? 'knowledge_route' : 'knowledge_flag', state === 'assigned' ? assignee : null);
       if (assignee && state === 'assigned') this.turns.handOff({ id, title: a.title.slice(0, 200), team_id: teamId, status: 'assigned' }, team, assignee, this.sys, { now });
     });
     if (state === 'backlog') this.notifyMembers(teamId, 'task_preparation', 'A hub finding waits at Ready in Preparation: ' + l2(a.title), ['coordinator'], { task: id, state: 'backlog' });
     if (state === 'open') this.notifyMembers(teamId, 'task_open', `A claimable task is open: ${l2(a.title)} (${id}). Workers: use task_claim if you are free.`, ['worker'], { task: id, state: 'open' });
     return this.task(id);
+  }
+  /** Reuse an untouched finding when the operator chooses its coordinator. */
+  routeFinding(taskId: string, assignee: string, reviewer: string | null, description: string, actor: Actor): TaskRow {
+    const { t, team } = this.mustTask(taskId);
+    if (!isAdmin(actor) || !this.unstartedFinding(t) || team.status !== 'running'
+      || this.roleOf(team.id, assignee) !== 'coordinator' || this.isAway(team.id, assignee)
+      || (reviewer && (reviewer === assignee || !this.canReview(team, reviewer)))) {
+      throw err('invalid_state', 'The review task or its team changed. Refresh and try again.');
+    }
+    return tx(this.db, () => {
+      this.db.prepare('UPDATE tasks SET description=?,claimable=0,postponed_at=NULL WHERE id=?').run(description, t.id);
+      this.moveAssigned(t, team, assignee, reviewer, actor, 'knowledge_route');
+      return this.task(t.id)!;
+    });
+  }
+  unstartedFinding(t: TaskRow): boolean {
+    if (t.assignee_agent_id || t.started_at || (t.status !== 'open' && t.status !== 'backlog')) return false;
+    // Older Knowledge tasks predate the origin marker. Their creation event still identifies them.
+    return t.found_from === 'hub' || !!this.db.prepare("SELECT 1 FROM task_events WHERE task_id=? AND from_status IS NULL AND tool='knowledge_flag'").get(t.id);
+  }
+  discardUnstartedFinding(taskId: string, note: string, actor: Actor): void {
+    const { t, team } = this.mustTask(taskId);
+    if (!isAdmin(actor) || !this.unstartedFinding(t)) return;
+    if (t.status === 'open') this.adminDemote(team.id, t.id, note, actor);
+    this.adminDiscard(team.id, t.id, note, actor);
   }
   // ───── away members (a one-agent checkout, docs/checkout.md §9 F1) ─────
   private awayNow(m: MemberRow, now = Date.now()): boolean { return (m.away_until ?? 0) > now; }

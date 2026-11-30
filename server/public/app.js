@@ -1321,7 +1321,7 @@ function tfCheck(o, ticked, modes = {}, repo = true, app = null) {
   const coord = !whole && coordsMove && o.members.some((m) => !ticked.includes(m.agent_id) && onSrc(m)) ? coords : null;
   // Soul only members leave their unmerged work behind; Soul and data members bring it (§2.2), named so the confirm says who.
   const T = o.members.filter((m) => ticked.includes(m.agent_id)), D = T.filter((m) => modes[m.agent_id] === 'soul_data'), S = T.length - D.length;
-  const and = (L) => (L.length > 1 ? `${L.slice(0, -1).join(', ')} and ${L[L.length - 1]}` : L[0] || '');
+  const and = (L) => L.length > 2 ? plural(L.length, 'member') : L.join(' and ');
   // A member whose PC is unknown is never said to be on the team's PC: its work stays wherever it runs now.
   const stays = [S ? (src.name ? `Work not yet merged on ${src.name} stays there.` : 'Work not yet merged stays on the PC it runs on now, which the hub doesn’t know.') : '', D.length ? `${and(D.map((m) => m.label))}${D.length > 1 ? ' bring their' : '’s'} unmerged branches, work in progress and memory${D.length > 1 ? '' : ' come along'}; nothing is pushed.` : '',
     pauses ? 'The team pauses until they resume.' : ''].filter(Boolean).join(' ');
@@ -1335,74 +1335,185 @@ function tfCheck(o, ticked, modes = {}, repo = true, app = null) {
 }
 /* The app the ticked members use now, when they all use the same one: the App field's default. */
 const tfAppOf = (o, ticked) => { const P = [...new Set(o.members.filter((m) => ticked.includes(m.agent_id)).map((m) => m.provider))]; return P.length === 1 ? P[0] : null; };
-/* The PCs, the one the members run on first and marked "this PC", an offline one marked. */
+/* The PCs, the one the members run on first and marked "current connector", an offline one marked. */
 const tfPcs = (o, srcId) => { const cur = (p) => (srcId === undefined ? !!p.same_pc : p.id === srcId);
-  return [...o.pcs].sort((a, b) => Number(cur(b)) - Number(cur(a))).map((p) => [p.id, `${p.name}${cur(p) ? ' · this PC' : ''}${p.online === false ? ' · offline' : ''}`]); };
-const tfAccounts = (p) => [['', 'Default account'], ...((p?.profiles) || []).map((n) => [n, n])];
-function tfFormHtml(t, o) {
-  const nCoord = o.members.filter((m) => m.role === 'coordinator').length;
-  const rows = o.members.map((m) => `<div class="tf-m"><label class="co-chk"><input type="checkbox" data-tf-m="${esc(m.agent_id)}"${m.blocked ? ' disabled' : ''}><span><b>${esc(m.label)}</b> <span class="meta">${esc(cap(m.role))} · ${esc((TF_APPS.find(([k]) => k === m.provider) || [, m.provider])[1])}${m.profile ? ` · ${esc(m.profile)}` : ''}${m.pc ? (m.pc.name ? ` · on ${esc(m.pc.name)}` : '') : ' · PC unknown'}</span></span></label>
-      ${m.blocked ? `<p class="hint">${esc(m.blocked)}</p>` : `<div class="seg" role="group" aria-label="What moves"><button type="button" class="on" aria-pressed="true" data-tf-mode="${esc(m.agent_id)}" data-mode="soul">Soul only</button><button type="button" aria-pressed="false" data-tf-mode="${esc(m.agent_id)}" data-mode="soul_data"${m.data ? ` disabled title="${esc(m.data)}"` : ''}>Soul and data</button></div>${m.data ? `<p class="hint">${esc(m.data)}</p>` : ''}`}
-      ${m.role === 'coordinator' || m.agent_id === o.only_coordinator ? `<p class="hint err" data-tf-coord="${esc(m.agent_id)}" hidden>${nCoord > 1 ? 'Leave one coordinator unticked, or tick every member on their PC too.' : 'Pick another coordinator first, or tick every member on its PC too.'}</p>` : ''}</div>`).join('');
-  const pcs = tfPcs(o, o.source?.id), first = o.pcs.find((p) => p.id === pcs[0]?.[0]);
+  return [...o.pcs].sort((a, b) => Number(cur(b)) - Number(cur(a))).map((p) => [p.id, `${p.name}${cur(p) ? ' · current connector' : ''}${p.enrolled === false ? ' · needs enrolment' : p.online === false ? ' · offline' : ''}`]); };
+const tfAccounts = (p) => [['', 'Default app account'], ...((p?.profiles) || []).map((n) => [n, n])];
+const tfAppLabel = (app) => TF_APPS.find(([value]) => value === app)?.[1] || app;
+const tfSameDestination = (selected, pc, app, profile) => pc ? selected.filter((m) =>
+  m.pc?.id === pc && (m.provider || 'claude_code') === app && (m.profile || '') === profile) : [];
+const tfSourceOptions = (members) => [...new Map(members.map(m => [m.pc?.id || '', m.pc?.name || 'Unknown PC'])).entries()];
+function tfFormHtml(o, memberId, from) {
+  const shown = o.members.filter(m => !memberId || m.agent_id === memberId), sources = tfSourceOptions(shown);
+  const rows = shown.map(m => `<div class="tf-m" data-tf-source="${esc(m.pc?.id || '')}">
+    <label class="co-chk"><input type="checkbox" data-tf-m="${esc(m.agent_id)}"${memberId ? ' checked hidden' : ''}${m.blocked ? ' disabled' : ''}>
+      <span><b>${esc(m.label)}</b><span class="meta">${esc(cap(m.role))} · ${esc(tfAppLabel(m.provider))} · ${esc(m.profile || 'Default or unreported app account')}${memberId && m.pc?.name ? ' · ' + esc(m.pc.name) : ''}</span></span>
+    </label>
+    ${m.blocked ? `<p class="hint">${esc(m.blocked)}</p>` : `<label class="tf-local"><input type="checkbox" data-tf-local="${esc(m.agent_id)}"${m.data ? ' disabled' : ''}>Include local work
+      ${m.data ? info(m.data) : ''}</label>`}
+  </div>`).join('');
+  const pcs = tfPcs(o, from || null);
   return `<div class="sheet-form tf" id="tfForm">
-    <p class="dlg-p">The ticked members keep their names, tasks and history. Each gets a new key and an empty folder on the PC you pick; nothing is asked of them first.</p>
-    ${overline('Members', o.members.length)}${rows}
-    ${pcs.length ? selField('tfPc', 'To PC', pcs, pcs[0][0]) : vnote('No paired PC yet. Add the PC with the connector first (Add PC).')}
-    <div class="dlg-row">${selField('tfApp', 'App', TF_APPS, tfAppOf(o, o.members.map((m) => m.agent_id)) || 'claude_code')}${selField('tfAcct', 'Account', tfAccounts(first), '')}</div>
-    ${o.repo ? `<label class="co-chk"><input type="checkbox" id="tfRepo" checked><span>Clone <b>${esc(o.repo.url)}</b> on <b>${esc(o.repo.branch)}</b> into the new folder</span></label>` : ''}
-    <p class="hint err" id="tfMixed" role="alert" hidden></p>
-    <p class="hint" id="tfStays"></p>
+    <div class="tf-layout">
+      <section class="tf-panel" aria-label="${memberId ? 'Current setup' : 'Members to move'}">
+        <h3>${memberId ? 'Current setup' : 'Members to move'}</h3>
+        ${memberId ? rows : `${sources.length > 1 ? selField('tfSource', 'Move from', sources, from) : `<p class="meta">${esc(sources[0]?.[1] || 'No members')}</p>`}
+          <div class="tf-tools"><button type="button" class="btn sm" id="tfSelectAll">Select all eligible</button><button type="button" class="btn ghost sm" id="tfClear">Clear</button><span class="meta" id="tfCount" aria-live="polite"></span></div>
+          <div class="tf-members">${rows}</div>
+          <div class="tf-tools"><button type="button" class="btn sm" id="tfInclude">Include local work for selected</button></div>`}
+        ${memberId ? '<button type="button" class="btn sm" id="tfGroup" hidden>Choose members to move together</button><button type="button" class="btn ghost sm" id="tfHandoff">Copy handoff instructions</button>' : ''}
+      </section>
+      <section class="tf-panel" aria-label="Destination"><h3>Destination</h3>
+        ${selField('tfPc', 'Destination connector', [['', 'Choose a destination'], ...pcs], '')}
+        <div class="dlg-row">${selField('tfApp', 'App', TF_APPS, 'claude_code')}${selField('tfAcct', 'App account', tfAccounts(), '')}</div>
+        <details class="tf-account-help"><summary>Using a different account?</summary>
+          <p>For a different Windows account on the same computer, sign in to that account and pair Conclave Connector as a new PC with a distinct name. Approve a restore folder there, then choose that connector above.</p>
+          <p>For another Claude or Codex login under the same Windows account, open Conclave Connector → Settings → Account profiles. Bind the new profile to the team or agent on that connector, or pick a profile already listed above.</p>
+          <div class="tf-tools"><button type="button" class="btn sm" id="tfAddPc">Add a PC</button><button type="button" class="btn sm" id="tfReloadPc">Refresh destinations</button></div>
+        </details>
+        ${o.repo ? `<label class="co-chk"><input type="checkbox" id="tfRepo" checked><span>Clone the team repository into the new folder <span class="meta">${esc(o.repo.branch)}</span></span></label>` : ''}
+      </section>
+    </div>
+    <p class="hint err" id="tfMixed" role="status" hidden></p>
+    <p class="hint" id="tfStays" hidden></p>
+    <div class="tf-review dlg-step" id="tfConfirm" role="status" hidden></div>
     <span class="err" id="tfErr" role="alert"></span>
-    <div class="sheet-acts"><button type="button" class="btn lg" data-sheet-close>Cancel</button><button type="button" class="btn pri lg" id="tfGo" disabled>${ic('pc')}Transfer</button></div></div>`;
+    <div class="sheet-acts"><button type="button" class="btn lg" data-sheet-close>Cancel</button><button type="button" class="btn pri lg" id="tfGo" disabled>Review move</button></div></div>`;
 }
-async function tfSheet(t, anchor) {
-  const sh = openSheet({ title: `Transfer members of ${t.name}`, anchor, cls: 'form tf-sheet', html: '<div id="tfBody"></div>' });
+async function tfSheet(t, _anchor, member, fromPc) {
+  let submitting = false;
+  const sh = openSheet({ title: member ? `Move ${member.label || member.agent_id}` : `Transfer members of ${t.name}`, cls: 'form tf-sheet', guard: () => submitting, html: '<div id="tfBody" role="status">Loading destinations…</div>' });
   const body = $('#tfBody', sh);
   const o = await api(`/teams/${encodeURIComponent(t.id)}/transfer`).catch((e) => { body.innerHTML = vnote(esc(e?.message || 'Could not load the members.')); return null; }); if (!o) return;
-  body.innerHTML = tfFormHtml(t, o);
+  if (!sh.isConnected) return;
+  body.removeAttribute('role');
+  if (member && !o.members.some((m) => m.agent_id === member.agent_id)) { body.textContent = 'This agent is no longer on the team.'; return; }
+  const current = member ? o.members.find(m => m.agent_id === member.agent_id) : null;
+  const sources = tfSourceOptions(o.members);
+  const preferred = member ? current?.pc?.id || '' : fromPc ?? o.source?.id ?? '';
+  let from = sources.some(([id]) => id === preferred) ? preferred : sources[0]?.[0] ?? '';
+  body.innerHTML = tfFormHtml(o, member?.agent_id, from);
+  const handoff = $('#tfHandoff', sh), group = $('#tfGroup', sh);
+  if (handoff) handoff.onclick = () => run(() => tmgCopyHandoff(t.id, member.agent_id));
+  if (group) group.onclick = () => tfSheet(t, null, null, from);
   const err = (m) => { $('#tfErr', sh).textContent = m || ''; };
-  const ticked = () => $$('[data-tf-m]', sh).filter((x) => x.checked).map((x) => x.dataset.tfM);
-  const pc = () => o.pcs.find((p) => p.id === $('#tfPc', sh)?.value);
-  // The PC list follows the ticked members' own PC (marked and first); the App follows their app until it is picked by hand.
-  let srcNow = o.source?.id, appByHand = false;
-  // What moves per member: Soul only unless Soul and data is picked (§2.2: its branches, work in progress and memory too).
-  const modes = {};
-  const modeOf = (id) => modes[id] || 'soul';
-  const fillPcs = (srcId) => { const sel = $('#tfPc', sh); if (!sel || srcId === srcNow) return; srcNow = srcId; const v = sel.value;
-    sel.innerHTML = tfPcs(o, srcId).map(([id, l]) => `<option value="${esc(id)}">${esc(l)}</option>`).join(''); sel.value = v; };
+  const boxes = $$('[data-tf-m]', sh), local = new Map($$('[data-tf-local]', sh).map(x => [x.dataset.tfLocal, x]));
+  const choices = () => boxes.filter(box => !box.disabled && box.closest('.tf-m').dataset.tfSource === from);
+  const ticked = () => choices().filter(box => box.checked).map(box => box.dataset.tfM);
+  const modeOf = (id) => local.get(id)?.checked ? 'soul_data' : 'soul';
+  const pcField = $('#tfPc', sh), appField = $('#tfApp', sh), accountField = $('#tfAcct', sh);
+  const pc = () => o.pcs.find(p => p.id === pcField.value);
+  const optionHtml = (items) => items.map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('');
+  const fillAccounts = (value = '') => {
+    accountField.innerHTML = optionHtml(tfAccounts(pc()));
+    accountField.value = tfAccounts(pc()).some(([name]) => name === value) ? value : '';
+  };
+  const fillPcs = () => {
+    const value = pcField.value;
+    pcField.innerHTML = optionHtml([['', 'Choose a destination'], ...tfPcs(o, from || null)]);
+    pcField.value = o.pcs.some(p => p.id === value) ? value : '';
+    fillAccounts(accountField.value);
+  };
+  let appByHand = false, confirming = false;
+  const button = $('#tfGo', sh), confirm = $('#tfConfirm', sh), help = $('.tf-account-help', sh);
+  const showError = (reason) => { const status = $('#tfMixed', sh); status.hidden = !reason; status.textContent = reason || ''; };
   const sync = () => {
-    const a = tfAppOf(o, ticked()); if (!appByHand && a) $('#tfApp', sh).value = a;
-    const k = tfCheck(o, ticked(), modes, $('#tfRepo', sh) ? $('#tfRepo', sh).checked : true, $('#tfApp', sh).value);
-    // The ticked members' PC first and marked; with only members whose PC is unknown, none is marked (null, not the team's PC).
-    if (k.src) fillPcs(k.src); else if (ticked().length && !k.mixed) fillPcs(null);
-    $('#tfGo', sh).disabled = !k.ok || !pc();
-    $$('[data-tf-coord]', sh).forEach((c) => { c.hidden = !k.coord || !ticked().includes(c.dataset.tfCoord); });
-    const mx = $('#tfMixed', sh); mx.hidden = !k.mixed && !k.repo && !k.codex; mx.textContent = k.mixed || k.repo || k.codex || '';
-    $('#tfStays', sh).textContent = ticked().length && !k.mixed ? k.stays : '';
-    // One confirm, naming the members, the PC and the app; a change of ticks starts it over from its own label.
-    const g = $('#tfGo', sh); clearTimeout(g._t); g.classList.remove('armed'); g.innerHTML = `${ic('pc')}Transfer`;
-    const names = o.members.filter((m) => ticked().includes(m.agent_id)).map((m) => m.label).join(', ');
-    const withData = ticked().some((id) => modeOf(id) === 'soul_data');
-    arm($('#tfGo', sh), go, `Transfer ${names} to ${pc()?.name} with ${(TF_APPS.find(([v]) => v === $('#tfApp', sh).value) || [])[1]}${withData ? ', data too' : ''}`);
+    const picked = ticked(), selected = o.members.filter(m => picked.includes(m.agent_id)), automaticApp = tfAppOf(o, picked);
+    if (!appByHand && automaticApp && [...appField.options].some(option => option.value === automaticApp)) appField.value = automaticApp;
+    const modes = Object.fromEntries(picked.map(id => [id, modeOf(id)]));
+    const k = tfCheck(o, picked, modes, $('#tfRepo', sh)?.checked ?? true, appField.value);
+    const destination = pc(), matching = tfSameDestination(selected, destination?.id, appField.value, accountField.value);
+    for (const box of boxes) {
+      const row = box.closest('.tf-m'), flag = local.get(box.dataset.tfM);
+      row.hidden = !member && row.dataset.tfSource !== from;
+      if (flag) flag.closest('label').hidden = !member && !box.checked;
+    }
+    const count = $('#tfCount', sh), selectAll = $('#tfSelectAll', sh), clear = $('#tfClear', sh), include = $('#tfInclude', sh);
+    if (count) count.textContent = `${picked.length} of ${choices().length} eligible selected`;
+    if (selectAll) selectAll.disabled = !choices().length || picked.length === choices().length;
+    if (clear) clear.disabled = !picked.length;
+    const availableLocal = picked.map(id => local.get(id)).filter(flag => flag && !flag.disabled);
+    if (include) {
+      const all = availableLocal.length && availableLocal.every(flag => flag.checked);
+      include.disabled = !availableLocal.length;
+      include.textContent = all ? 'Leave local work for selected' : 'Include local work for eligible selected';
+    }
+    if (group) group.hidden = !k.coord;
+    if (matching.length && !destination?.profiles?.length) help.open = true;
+    showError(k.mixed || k.repo || k.codex || (k.coord ? 'Leave a coordinator here, or move every member on this connector together.'
+      : destination?.enrolled === false ? 'Re-enrol this destination connector before moving.'
+      : matching.length ? `${plural(matching.length, 'selected member')} already ${matching.length === 1 ? 'uses' : 'use'} this connector and app account. Choose a different destination or account.` : ''));
+    const stays = $('#tfStays', sh);
+    stays.textContent = picked.length && !k.mixed ? k.stays : '';
+    stays.hidden = !stays.textContent;
+    confirming = false;
+    confirm.hidden = true;
+    button.textContent = picked.length === 1 ? 'Review move' : `Review move${picked.length ? ' · ' + picked.length : ''}`;
+    button.disabled = submitting || !k.ok || !destination || destination.enrolled === false || !!matching.length;
+    err('');
   };
   const go = () => run(async () => {
-    err('');
-    const app = $('#tfApp', sh).value, profile = $('#tfAcct', sh).value || null;
-    const b = { machine_id: pc().id, members: ticked().map((id) => ({ agent_id: id, mode: modeOf(id), provider: app, profile })), ...(o.repo && $('#tfRepo', sh)?.checked ? { repo: { url: o.repo.url, branch: o.repo.branch } } : {}) };
-    try { await post(`/teams/${encodeURIComponent(t.id)}/transfer`, b); } catch (e) { err(e?.message || 'Something went wrong. Try again.'); return; }
-    toast(`Transferring ${plural(b.members.length, 'member')} to ${pc().name}`); closeSheet(); await refresh(); openD('tco', t.id);
+    if (submitting) return;
+    if (!confirming) {
+      const picked = ticked(), localCount = picked.filter(id => modeOf(id) === 'soul_data').length;
+      confirm.textContent = `${plural(picked.length, 'member')} to ${pc().name} · ${tfAppLabel(appField.value)} · ${accountField.selectedOptions[0].textContent}. ${plural(localCount, 'member')} bringing local work. New session keys will be issued.`;
+      confirm.hidden = false;
+      confirming = true;
+      button.textContent = 'Confirm move';
+      confirm.scrollIntoView({block:'nearest'});
+      return;
+    }
+    const destination = pc();
+    const b = { machine_id: destination.id, members: ticked().map(id => ({
+      agent_id: id, mode: modeOf(id), provider: appField.value, profile: accountField.value || null
+    })), ...(o.repo && $('#tfRepo', sh)?.checked ? { repo: { url: o.repo.url, branch: o.repo.branch } } : {}) };
+    submitting = true;
+    const layout = $('.tf-layout', sh);
+    layout.inert = true;
+    button.disabled = true;
+    button.textContent = 'Starting move…';
+    try { await post(`/teams/${encodeURIComponent(t.id)}/transfer`, b); }
+    catch (e) {
+      submitting = false;
+      if (sh.isConnected) { layout.inert = false; sync(); err(e?.message || 'Could not start the move. Try again.'); }
+      return;
+    }
+    submitting = false;
+    toast(`Moving ${plural(b.members.length, 'member')} to ${destination.name}`);
+    if (sh.isConnected) { closeSheet(); await refresh(); openD('tco', t.id); }
   });
-  $$('[data-tf-m]', sh).forEach((x) => x.addEventListener('change', sync));
-  $$('[data-tf-mode]', sh).forEach((x) => x.addEventListener('click', () => {
-    modes[x.dataset.tfMode] = x.dataset.mode;
-    $$(`[data-tf-mode="${CSS.escape(x.dataset.tfMode)}"]`, sh).forEach((y) => { const on = y === x; y.classList.toggle('on', on); y.setAttribute('aria-pressed', String(on)); });
+  const switchSelection = (checked) => { for (const box of choices()) box.checked = checked; sync(); };
+  const selectAll = $('#tfSelectAll', sh), clear = $('#tfClear', sh), include = $('#tfInclude', sh), sourceField = $('#tfSource', sh);
+  if (selectAll) selectAll.onclick = () => switchSelection(true);
+  if (clear) clear.onclick = () => switchSelection(false);
+  if (include) include.onclick = () => {
+    const targets = ticked().map(id => local.get(id)).filter(flag => flag && !flag.disabled);
+    const enable = targets.some(flag => !flag.checked);
+    for (const flag of targets) flag.checked = enable;
     sync();
-  }));
-  $('#tfApp', sh)?.addEventListener('change', () => { appByHand = true; sync(); });
-  $('#tfRepo', sh)?.addEventListener('change', sync);
-  $('#tfPc', sh)?.addEventListener('change', () => { $('#tfAcct', sh).innerHTML = tfAccounts(pc()).map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join(''); sync(); });
+  };
+  if (sourceField) sourceField.onchange = () => {
+    for (const box of boxes) box.checked = false;
+    from = sourceField.value;
+    fillPcs(); sync();
+  };
+  boxes.forEach(box => box.onchange = sync);
+  local.forEach(flag => flag.onchange = sync);
+  const repo = $('#tfRepo', sh); if (repo) repo.onchange = sync;
+  appField.onchange = () => { appByHand = true; accountField.value = ''; sync(); };
+  accountField.onchange = sync;
+  pcField.onchange = () => { fillAccounts(); sync(); };
+  button.onclick = go;
+  $('#tfAddPc', sh).onclick = () => obAddPc();
+  $('#tfReloadPc', sh).onclick = () => run(async () => {
+    const latest = await api(`/teams/${encodeURIComponent(t.id)}/transfer`);
+    if (!sh.isConnected) return;
+    o.pcs = latest.pcs;
+    fillPcs(); sync();
+    toast('Destinations refreshed');
+  });
   sync();
+  (member ? pcField : selectAll || sourceField || pcField).focus({preventScroll:true});
 }
 /* The team page's line for agents left over from earlier moves (§2.1): "N old agents with no PC: Remove", once, above its members. */
 async function tfStaleFill(t) {
@@ -1500,14 +1611,15 @@ async function readersView() {
   };
 }
 
-async function vrAddSheet() {
+async function vrAddSheet({ pc = '', folder = '' } = {}) {
   const OWN = await ownUsers(), pcs = (S.pcs || []).filter((p) => p.status === 'active');
   const sh = openSheet({ title: 'Add a vault reader', html: `<div class="sheet-form">
     <p class="hint">Keep a read-only copy of selected Vault folders on a PC.</p>
     <label class="fld"><span class="vlabel">Name</span><input class="inp" id="vrName" maxlength="80" autocomplete="off" aria-label="Name"></label>
-    <label class="fld"><span class="vlabel">PC</span><select class="sel" id="vrPc" aria-label="PC">${pcs.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label>
+    <label class="fld"><span class="vlabel">PC</span><select class="sel" id="vrPc" aria-label="PC">${pcs.map((p) => `<option value="${esc(p.id)}"${p.id === pc ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
     ${ownField('vrOwn', OWN, S.me?.id || '')}${vrScopeFields(null)}
     <div class="sheet-acts"><button type="button" class="btn lg" data-sheet-close>Cancel</button><button type="button" class="btn pri lg" id="vrGo">Add reader</button></div></div>` });
+  if (folder) $('#vrAllow', sh).value = folder.replace(/\/$/, '') + '/**';
   $('#vrGo', sh).onclick = () => run(async () => {
     const scope = vrScope($('#vrAllow', sh).value, $('#vrDeny', sh).value);
     if (!$('#vrName', sh).value.trim()) return toast('Give the reader a name', true);
@@ -1604,7 +1716,7 @@ function relaySheet(r) {
 
 /* Vault → Knowledge. Keep public hash routes stable when changing the displayed tab names. */
 const KG_TABS = [['health', 'Overview'], ['entities', 'Entities'], ['coverage', 'Coverage'], ['flags', 'Inconsistencies'], ['jobs', 'Processing'], ['settings', 'Settings']];
-const KG_F = { q: '', flag: 'open', kind: '', job: 'queued' };
+const KG_F = { q: '', flag: 'open', kind: '', review: '', job: 'queued' };
 const KG_JOB = [['queued', 'Queued'], ['leased', 'Working'], ['parked', 'Parked'], ['done', 'Done']];
 const KG_JOBTYPE = { index_note: 'Index note', impact_check: 'Impact check', verify_sample: 'Verify sample', entity_merge: 'Merge entities', refresh_summary: 'Refresh summary', summarize_community: 'Summarize community' };
 const KG_KIND = { stale: ['Stale', 'warn'], contradiction: ['Contradiction', 'bad'] };
@@ -1626,16 +1738,20 @@ async function knowledgeView(arg) {
   const counts = { flags: h.open_inconsistency_groups ?? (h.stale_flags_open || 0) + (h.contradictions_open || 0), jobs: (q.queued || 0) + (q.leased || 0) + (q.parked || 0) };
   const tabs = `<nav class="tabs kg-tabs" role="tablist" aria-label="Knowledge sections">${KG_TABS.map(([k, l]) => `<button type="button" role="tab" aria-selected="${k === tab}" class="${k === tab ? 'on' : ''}" data-kg-tab="${k}">${l}${counts[k] ? `<span class="cnt">${counts[k]}</span>` : ''}</button>`).join('')}</nav>`;
   const body = tab === 'health' ? await kgOverview(h, entity) : await ({ entities: kgEntities, coverage: kgCoverage, flags: kgFlags, jobs: kgJobs, settings: kgSettings })[tab](h);
-  const canRefresh = h.notes > 0 || h.claims > 0 || h.communities > 0;
+  const canRecompute = tab === 'health' && (h.notes > 0 || h.claims > 0 || h.communities > 0);
+  const canReload = tab === 'jobs' || tab === 'flags';
   const doRefresh = () => run(async () => { const r = await post('/graph/refresh'); toast(`Refreshed: ${r.communities} ${r.communities === 1 ? 'community' : 'communities'}`); kgReopen(tab); });
   return {
     t: `${ic('graph')}Knowledge`,
-    a: canRefresh ? `<button type="button" class="btn sm" id="kgRefresh" title="Recompute communities and folder summaries">${ic('rot')}Refresh</button>` : '',
-    pmenu: canRefresh ? [{ label: 'Refresh communities', icon: 'rot', confirm: 'Tap again to refresh', fn: doRefresh }] : [],
+    a: canRecompute ? `<button type="button" class="btn sm" id="kgRefresh">${ic('rot')}Recompute summaries</button>`
+      : canReload ? `<button type="button" class="btn sm" id="kgReload">${ic('rot')}Refresh queue</button>` : '',
+    pmenu: canRecompute ? [{ label: 'Recompute summaries', icon: 'rot', confirm: 'Tap again to recompute', fn: doRefresh }]
+      : canReload ? [{ label: 'Refresh queue', icon: 'rot', fn: () => kgReopen(tab) }] : [],
     b: tabs + body.b,
     after() {
       $$('[data-kg-tab]').forEach((x) => (x.onclick = () => kgReopen(x.dataset.kgTab)));
-      const rb = $('#kgRefresh'); if (rb) arm(rb, doRefresh, 'Refresh now');
+      const rb = $('#kgRefresh'); if (rb) arm(rb, doRefresh, 'Recompute now');
+      const reload = $('#kgReload'); if (reload) reload.onclick = () => kgReopen(tab);
       body.after && body.after();
     },
   };
@@ -1745,6 +1861,15 @@ async function kgEntities() {
   };
 }
 
+const kgReviewTasks = (group) => [...new Map(group.flatMap((f) => f.review ? [[f.review.id, f.review]] : [])).values()];
+const kgTaskActive = (task) => ['running', 'paused'].includes(task.team_status)
+  && (task.assignee || !['open', 'backlog'].includes(task.status))
+  && !['done', 'cancelled', 'discarded'].includes(task.status);
+const kgCaseState = (group) => kgReviewTasks(group).some(kgTaskActive) ? 'routed' : 'unrouted';
+const kgReviewStage = (task) => task.team_status === 'paused' ? 'Team paused' : ({
+  assigned: 'Waiting to start', in_progress: 'In progress', in_review: 'In review',
+})[task.status] || tkStatus(task.status);
+
 async function kgFlags() {
   const flags = (await api('/graph/flags?' + new URLSearchParams({ status: KG_F.flag, limit: '500', ...(KG_F.kind ? { kind: KG_F.kind } : {}) }))).flags;
   const groups = new Map();
@@ -1754,23 +1879,29 @@ async function kgFlags() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(flag);
   }
-  const L = [...groups.values()];
+  const all = [...groups.values()];
+  const L = KG_F.flag === 'open' && KG_F.review ? all.filter((group) => kgCaseState(group) === KG_F.review) : all;
   const seg = [['open', 'Open'], ['fixed', 'Fixed'], ['dismissed', 'Dismissed']];
   const rowH = (group, index) => {
     const f = group[0], notes = [...new Set(group.flatMap((flag) => [flag.path, flag.cause_path]).filter(Boolean))];
+    const tasks = kgReviewTasks(group), active = tasks.find(kgTaskActive), task = active ?? tasks[0];
+    const context = task ? [task.project, task.team, active && (task.status === 'in_review' ? task.reviewer : task.assignee)].filter(Boolean) : [];
+    const status = f.status === 'open' ? (active ? kgReviewStage(active) : 'Needs routing') : cap(f.status);
     return row({ lead: `<span class="av lg">${ic(f.kind === 'contradiction' ? 'warn' : 'clock')}</span>`,
       title: notes.map(path => path.split('/').pop()).join(' ↔ ') || 'Source note unavailable',
-      meta: f.kind === 'contradiction' ? 'Contradiction' : f.reason || 'Source changed',
-      trail: `<time>${ago(f.resolved_at || f.created_at)}</time>`, chev: true, attrs: { 'data-kg-flag': index } });
+      meta: [f.kind === 'contradiction' ? 'Contradiction' : 'Source changed', ...context].join(' · '),
+      trail: pill(status, f.status === 'open' && !active ? 'warn' : 'idle'), chev: true, attrs: { 'data-kg-flag': index } });
   };
   return {
-    b: vtools(`<div class="seg" id="kgFS" role="group" aria-label="Status">${seg.map(([k, l]) => `<button type="button" data-v="${k}" class="${KG_F.flag === k ? 'on' : ''}">${l}</button>`).join('')}</div>${filterBtn('kgFK', KG_F.kind ? 1 : 0)}`) +
-      `<div class="pcard">${L.length ? L.map(rowH).join('') + (flags.length === 500 ? '<p class="meta">Showing the latest 500 records. Use Filters to narrow.</p>' : '') : none('check', `No ${KG_F.flag} inconsistencies`)}</div>`,
+    b: vtools(`<div class="seg" id="kgFS" role="group" aria-label="Status">${seg.map(([k, l]) => `<button type="button" data-v="${k}" class="${KG_F.flag === k ? 'on' : ''}">${l}</button>`).join('')}</div>${filterBtn('kgFK', Number(!!KG_F.kind) + Number(KG_F.flag === 'open' && !!KG_F.review))}`) +
+      `<div class="pcard">${L.length ? L.map(rowH).join('') + (flags.length === 500 ? '<p class="meta">Showing the latest 500 records. Use Filters to narrow.</p>' : '') : none('check', KG_F.review && KG_F.flag === 'open' ? 'No inconsistencies match these filters' : `No ${KG_F.flag} inconsistencies`)}</div>`,
     after() {
       $$('#kgFS button').forEach((x) => (x.onclick = () => { KG_F.flag = x.dataset.v; kgReopen('flags'); }));
       $('#kgFK').onclick = (e) => {
-        const sh = openSheet({ title: 'Filter flags', anchor: e.currentTarget, html: `<div class="sheet-form">${selField('kgKind', 'Kind', [['', 'All kinds'], ['stale', 'Stale'], ['contradiction', 'Contradiction']], KG_F.kind)}</div>` });
+        const workflow = KG_F.flag === 'open' ? selField('kgReview', 'Review', [['', 'All open'], ['unrouted', 'Needs routing'], ['routed', 'Routed']], KG_F.review) : '';
+        const sh = openSheet({ title: 'Filter inconsistencies', anchor: e.currentTarget, html: `<div class="sheet-form">${selField('kgKind', 'Kind', [['', 'All kinds'], ['stale', 'Stale'], ['contradiction', 'Contradiction']], KG_F.kind)}${workflow}</div>` });
         $('#kgKind', sh).onchange = () => { KG_F.kind = $('#kgKind', sh).value; kgReopen('flags'); };
+        if (workflow) $('#kgReview', sh).onchange = () => { KG_F.review = $('#kgReview', sh).value; kgReopen('flags'); };
       };
       $$('[data-kg-flag]').forEach((x) => (x.onclick = () => run(() => kgFlagSheet(L[Number(x.dataset.kgFlag)], x))));
     },
@@ -1780,15 +1911,49 @@ async function kgFlags() {
 async function kgFlagSheet(group, anchor) {
   const f = group?.[0];
   if (!f) return;
-  const { claims } = await api(`/graph/flags/${encodeURIComponent(f.id)}/evidence`);
+  const open = f.status === 'open', path = '/graph/flags/' + encodeURIComponent(f.id);
+  const [{ claims }, routing] = await Promise.all([api(path + '/evidence'), open ? api(path + '/routing') : null]);
   if (!anchor.isConnected) return;
-  const open = f.status === 'open';
+  const tasks = kgReviewTasks(group);
+  const options = routing?.options ?? [];
+  const taskRows = tasks.map((task) => `<div class="kg-case-task">${kv('Team', esc([task.project, task.team].filter(Boolean).join(' · ')))}
+    ${kv('Status', esc(kgReviewStage(task)))}${kv('Coordinator', esc(task.coordinator || 'No coordinator'))}
+    ${kv('Assigned to', esc(task.assignee || 'Unassigned'))}${kv('Reviewer', esc(task.reviewer || 'No reviewer'))}
+    <button class="btn sm" type="button" data-task="${esc(task.team_id + '|' + task.id)}">Open task</button></div>`).join('');
+  const routeForm = !open || routing.active.length ? '' : options.length
+    ? `<form id="kgRoute" class="kg-case-route">${selField('kgCoordinator', 'Coordinator', [['', 'Choose coordinator'],
+      ...options.map((option, i) => [String(i), [option.project, option.team, option.coordinator].filter(Boolean).join(' · ')])], '')}
+      <p class="meta" id="kgRouteReviewer" hidden></p><button class="btn pri sm" type="submit" disabled>Send for triage</button></form>`
+    : '<p class="meta">No team has both a coordinator and an independent reviewer who can read all source notes.</p>';
   const sh = openSheet({ title: KG_KIND[f.kind]?.[0] || cap(f.kind), anchor, cls: 'form', html: `<div class="sheet-form kg-sheet">
     ${claims.length ? `<div class="kg-flag-evidence">${claims.map(kgClaimEvidence).join('')}</div>` : f.reason ? `<p class="kg-reason">${esc(f.reason)}</p>` : ''}
     <div>${claims.length ? '' : kv('Note', f.path ? vaultFileLink(f.path) : 'Source note unavailable')}${!claims.length && f.cause_path ? kv('Caused by', vaultFileLink(f.cause_path)) : ''}${kv('Raised', esc(dt(f.created_at)) + (f.raised_by ? ' · ' + esc(f.raised_by === 'hub' ? 'hub' : agLabel(f.raised_by)) : ''))}
-    ${f.task_id ? kv('Task', esc(f.task_id), { id: true }) : ''}${open ? '' : kv(cap(f.status), esc(dt(f.resolved_at)) + (f.decided_by ? ' · ' + esc(f.decided_by === 'admin' ? 'you' : agLabel(f.decided_by)) : ''))}</div>
-    ${open ? `<div class="sheet-acts"><button type="button" class="btn lg" id="kgDis">${ic('ban')}Dismiss</button><button type="button" class="btn pri lg" id="kgFix">${ic('check')}Mark fixed</button></div>` : ''}</div>` });
+    ${open ? '' : kv(cap(f.status), esc(dt(f.resolved_at)) + (f.decided_by ? ' · ' + esc(f.decided_by === 'admin' ? 'you' : agLabel(f.decided_by)) : ''))}</div>
+    ${taskRows || routeForm ? '<section class="kg-case-review"><h3>Review work</h3>' + taskRows + routeForm + '</section>' : ''}
+    ${open ? `<div class="sheet-acts"><button type="button" class="btn lg" id="kgDis">${ic('ban')}Dismiss</button><button type="button" class="btn lg" id="kgFix">${ic('check')}Mark fixed</button></div>` : ''}</div>` });
   if (!open) return;
+  const form = $('#kgRoute', sh);
+  if (form) {
+    const select = $('#kgCoordinator', form), reviewer = $('#kgRouteReviewer', form), send = $('button', form);
+    select.onchange = () => {
+      const option = select.value === '' ? null : options[Number(select.value)];
+      reviewer.hidden = !option;
+      reviewer.textContent = option?.reviewer ? 'Reviewer · ' + option.reviewer : 'An independent reviewer still needs to be named.';
+      send.disabled = !option;
+    };
+    form.onsubmit = (ev) => {
+      ev.preventDefault();
+      const option = select.value === '' ? null : options[Number(select.value)];
+      if (!option || send.disabled) return;
+      send.disabled = true;
+      run(async () => {
+        try {
+          await post(path + '/route', { flags: routing.flags, team_id: option.team_id, agent_id: option.agent_id });
+          closeSheet(); toast('Sent to ' + option.coordinator); kgReopen('flags');
+        } finally { send.disabled = false; }
+      });
+    };
+  }
   const resolve = (status) => run(async () => { await post('/graph/flags/' + encodeURIComponent(f.id) + '/resolve', { status, related: group.slice(1).map(flag => flag.id) }); closeSheet(); toast(status === 'fixed' ? 'Marked fixed' : 'Dismissed'); kgReopen('flags'); });
   arm($('#kgDis', sh), () => resolve('dismissed'), 'Dismiss flag');
   $('#kgFix', sh).onclick = () => resolve('fixed');
@@ -1808,7 +1973,8 @@ async function kgJobs(h) {
   const rowH = (j) => row({ lead: `<span class="av lg">${ic(j.type === 'impact_check' ? 'bolt' : j.type === 'index_note' ? 'note' : 'graph')}</span>`,
     title: raw(`<span title="${esc(j.path || j.scope_ref || '')}">${esc(j.path ? j.path.split('/').pop() : KG_JOBTYPE[j.type] || j.type)}</span>`),
     meta: [j.path ? (j.type === 'index_note' && j.state === 'queued' ? 'Pending indexing' : KG_JOBTYPE[j.type] || j.type) : '', j.path ? folder(j.path) : '', cap(j.tier), 'priority ' + j.priority, j.attempts ? `${j.attempts} ${j.attempts === 1 ? 'try' : 'tries'}` : '', j.tokens_est ? kTok(j.tokens_est) + ' tokens' : ''].filter(Boolean).join(' · '),
-    trail: `${j.state === 'parked' ? pill('Parked', 'bad') : ''}<span>${when(j)}</span>` });
+    trail: `${j.state === 'parked' ? pill('Parked', 'bad') : ''}<span>${when(j)}</span>`,
+    ...(j.path ? { href: routeOf('vault', { tab: 'contents', path: j.path, file: true }), chev: true } : {}) });
   const empty = { queued: 'No queued jobs', leased: 'No job is being worked on', parked: 'No parked jobs', done: 'No finished jobs' }[KG_F.job];
   return {
     b: vtools(`<div class="seg" id="kgJS" role="group" aria-label="State">${KG_JOB.map(([k, l]) => `<button type="button" data-v="${k}" class="${KG_F.job === k ? 'on' : ''}">${l}${k === 'done' ? '' : ` <span class="tabn">${q[k] || 0}</span>`}</button>`).join('')}</div>${KG_F.job === 'parked' ? info('A job that failed three times is parked and not retried. Its note is indexed again on its next change.') : ''}`) +
@@ -1826,13 +1992,20 @@ async function kgSettings(h) {
       trail: b.tokens_cap ? kgMeter(kgPct(b.used_tokens, b.tokens_cap), kgBudgetName(b) + ' budget') : '', chev: true, attrs: { 'data-kg-bud': i } }); };
   const tiers = h.tier_map || [], prio = h.priority_folders || [];
   return {
-    b: `<div class="pcard"><div class="ohd">${overline('Token budgets', B.length)}${info('Caps on estimated input tokens delivered to curators. Ordinary jobs may use 80 % of a cap; impact checks the rest.')}<button type="button" class="btn sm" id="kgBudAdd">${ic('plus')}Add budget</button></div>
+    b: `<div class="pcard">${row({ title: 'Choose a coordinator before creating a review task',
+        meta: 'New inconsistencies wait in the review queue until you route them.',
+        trail: switchBtn('Choose a coordinator before creating a review task', h.operator_routes_flags, 'id="kgManualRoute"') })}</div>` +
+      `<div class="pcard"><div class="ohd">${overline('Token budgets', B.length)}${info('Caps on estimated input tokens delivered to curators. Ordinary jobs may use 80 % of a cap; impact checks the rest.')}<button type="button" class="btn sm" id="kgBudAdd">${ic('plus')}Add budget</button></div>
         ${main.map(budRow).join('')}${ses.length ? overline('Sessions', ses.length) + ses.map(budRow).join('') : ''}</div>` +
       `<div class="pcard"><div class="ohd">${overline('Curator model rules')}${info('Curators handle routine work by default. A model rule can also allow advanced tasks, such as checking possible contradictions.')}<button type="button" class="btn sm" id="kgTadd">${ic('plus')}Add rule</button></div>
         ${tiers.map((t) => row({ one: true, title: raw(`<span class="kg-id">${esc(t.model_label_pattern)}</span>`), trail: `${tagH(t.tier === 'strong' ? 'Routine and advanced' : 'Routine only', 'txt')}<button type="button" class="btn sm ghost" data-kg-untier="${esc(t.model_label_pattern)}">Remove</button>` })).join('') || none('bot', 'All curator models can handle routine work', false)}</div>` +
       `<div class="pcard"><div class="ohd">${overline('Priority folders', prio.length)}${info('Notes in these folders are indexed first.')}<button type="button" class="btn sm" id="kgPadd">${ic('plus')}Add folder</button></div>
         ${prio.map((f) => row({ one: true, lead: `<span class="av lg">${ic('vault')}</span>`, title: kgShowFolder(f), trail: `<button type="button" class="btn sm ghost" data-kg-unprio="${esc(f)}">Remove</button>` })).join('') || none('vault', 'No priority folders')}</div>`,
     after() {
+      $('#kgManualRoute').onclick = () => run(async () => {
+        await api('/graph/flag-routing', 'PUT', { operator_routes: !h.operator_routes_flags });
+        toast('Review routing updated'); kgReopen('settings');
+      });
       const putPrio = (folders, msg) => run(async () => { await api('/graph/priority-folders', 'PUT', { folders }); toast(msg); kgReopen('settings'); });
       $$('[data-kg-bud]').forEach((x) => (x.onclick = () => kgBudgetSheet(B[+x.dataset.kgBud], x)));
       $('#kgBudAdd').onclick = (e) => kgBudgetSheet(null, e.currentTarget);
@@ -1959,6 +2132,7 @@ async function openD(type, arg, replace, reset = false, origin) {
     else if (request === viewRequest && e.status !== 401) toast(e.message, true, replace ? null : { label: 'Retry', fn: () => openD(asked[0], asked[1], false, reset, origin) }); if (!r) return; }
   finally { clearTimeout(busyT); if (request === viewRequest) { viewLoading = false; setBusy(false); } }
   if (request !== viewRequest) return;
+  if (type === 'pc' && r.pcRoute) arg = r.pcRoute;
   if ($('#workspaceView').hidden) lastFocus = document.activeElement;
   // Up from an item to a Blueprint screen (its section crumb, Back): the screen opens at the item's row, not at the top.
   const fromItem = DR.type === 'bp' && type === 'blueprint' ? String(DR.arg) : null;
@@ -2117,7 +2291,7 @@ function pwWire(username) {
 const settingsTabMoves = new Map();
 const moduleScreens = new Map(), moduleSections = new Map(), moduleScripts = new Set(), moduleNavOwners = new Map();
 const projectRoutes = new Map();
-const consolePlacements = { projectMenu: [], projectOverview: [], settings: [] };
+const consolePlacements = { projectMenu: [], projectOverview: [], settings: [], memberRunLocation: [] };
 const moduleConsoleProblems = new Map();
 function moduleConsoleProblem(id, message) {
   moduleConsoleProblems.set(id, message);
@@ -2214,6 +2388,10 @@ window.conclave = Object.freeze({
       addProjectOverviewLine: (contribution) => {
         if (module.placements?.projectOverview !== true) throw new Error('Undeclared projectOverview placement.');
         consolePlacements.projectOverview.push({ id, contribution });
+      },
+      addMemberRunLocation: (contribution) => {
+        if (module.placements?.memberRunLocation !== true) throw new Error('Undeclared memberRunLocation placement.');
+        consolePlacements.memberRunLocation.push({ id, contribution });
       },
       addSettingsSection: (contribution) => {
         if (module.placements?.settings !== true) throw new Error('Undeclared settings placement.');
@@ -3369,19 +3547,78 @@ function tmgWarn(w) {
 }
 /* "Takes tasks moved from others": the hub may move a task or a review that did not reach someone else to this member. */
 const tmgMoved = (m) => S.me?.role === 'admin' && m.takes_moved !== undefined;
-const tmgMovedSwitch = (m) => (tmgMoved(m) ? `<span class="mem-moved only-d" title="Takes tasks moved from others: the hub may give it a task or a review that did not reach someone else"><span>Takes moved tasks</span>${switchBtn(`${m.label || m.agent_id} takes tasks moved from others`, m.takes_moved, `data-moved="${esc(m.agent_id)}"`)}</span>` : '');
+async function tmgCopyHandoff(teamId, agentId) {
+  const { messages } = await api(tmgTp(teamId) + '/handoff');
+  const match = messages.find((m) => m.agent_id === agentId);
+  if (match) copy(match.text);
+  else toast('No handoff instructions are available.', true);
+}
+async function tmgRunLocation(t, member) {
+  let timer;
+  const sh = openSheet({ title: `Run location · ${member.label || member.agent_id}`, cls: 'form',
+    html: '<div class="sheet-form" id="memberRunLocation"><p role="status">Loading run location…</p></div>',
+    onClose: () => clearTimeout(timer) });
+  const body = $('#memberRunLocation', sh);
+  const draw = async (initial) => {
+    const [transfer, extras] = await Promise.all([
+      api(tmgTp(t.id) + '/transfer').catch(() => null),
+      placed('memberRunLocation', { team: t, member, reload: () => tmgRunLocation(t, member) }),
+    ]);
+    if (!sh.isConnected) return;
+    const source = transfer?.members.find((entry) => entry.agent_id === member.agent_id);
+    const current = extras.find((entry) => entry.current);
+    const provider = TF_APPS.find(([key]) => key === source?.provider)?.[1] || source?.provider;
+    const status = current?.current ?? (source
+      ? [source.pc?.name || 'PC unknown', provider, source.pc?.online === false ? 'Offline' : ''].filter(Boolean).join(' · ')
+      : transfer ? 'This agent is no longer on the team' : 'Could not load the current PC');
+    const checkout = transfer?.checkout_open ?? (!!CO.team[t.id] || coHeld(t));
+    const runningOrPaused = ['running', 'paused'].includes(transfer?.team_status ?? t.status);
+    const canMove = !!source && !source.blocked && !checkout && runningOrPaused && !extras.some((entry) => entry.busy);
+    const actions = [
+      ...(checkout ? [{ key: 'progress', label: 'View move progress', fn: () => { closeSheet(); return openD('tco', t.id); } }]
+        : canMove ? [{ key: 'move', label: 'Move to another PC, app or account', icon: 'swap', fn: () => tfSheet(t, null, member) }] : []),
+      ...extras.flatMap((entry) => entry.actions ?? []).filter((action) => !action.changesLocation || (source && !source.blocked && !checkout)),
+      ...(!canMove && source && !current ? [{ key: 'handoff', label: 'Copy handoff instructions', icon: 'copy', fn: () => tmgCopyHandoff(t.id, member.agent_id) }] : []),
+    ];
+    const note = checkout ? 'A checkout is in progress.' : current ? '' : source?.blocked || (source && !runningOrPaused ? 'Only running or paused teams can move agents.' : '');
+    const html = `<div role="status">${row({ as: 'div', title: 'Current location', meta: status })}</div>
+      ${note ? vnote(esc(note)) : ''}
+      ${actions.map((action) => row({ lead: ic(action.icon || 'pc'), title: action.label, meta: action.detail, chev: true,
+        attrs: { 'data-member-run-action': action.key } })).join('')}
+      ${extras.flatMap((entry) => entry.notes ?? []).map((message) => vnote(esc(message))).join('')}`;
+    const focused = document.activeElement?.dataset.memberRunAction;
+    if (htmlIf(body, html) && focused) {
+      const next = $$('[data-member-run-action]', body).find((b) => b.dataset.memberRunAction === focused);
+      (next || $('[data-sheet-close]', sh))?.focus({ preventScroll: true });
+    }
+    body.onclick = (event) => {
+      const button = event.target.closest('[data-member-run-action]');
+      if (button) run(() => actions.find((action) => action.key === button.dataset.memberRunAction)?.fn(button));
+    };
+    if (initial) ($('[data-member-run-action]', body) || $('[data-sheet-close]', sh))?.focus({ preventScroll: true });
+    if (extras.length || checkout) timer = setTimeout(() => draw(false), 5000);
+  };
+  await draw(true);
+}
 function tmgBindMembers(t, redraw) {
   const tp = tmgTp(t.id), add = $('#tmgAdd');
   if (add) add.onclick = (e) => tmgAddMember(t, e.currentTarget);
-  // A refused change turns the tapped switch back: the redraw would find the same HTML and leave it flipped.
-  const setMoved = (m, on, sw) => run(async () => { await api(`${tp}/members/${encodeURIComponent(m.agent_id)}`, 'PATCH', { takes_moved: on }).catch((e) => { if (sw) flipSwitch(sw); throw e; }); toast(`${m.label || m.agent_id} ${on ? 'takes' : 'no longer takes'} moved tasks`); await redraw?.(); });
-  $$('[data-moved]').forEach((b) => (b.onclick = () => { const m = t.members.find((x) => x.agent_id === b.dataset.moved); if (m) setMoved(m, flipSwitch(b), b); }));
+  $$('[data-member-run]').forEach((button) => {
+    const member = t.members.find((entry) => entry.agent_id === button.dataset.memberRun);
+    if (member) button.onclick = () => run(() => tmgRunLocation(t, member));
+  });
   $$('[data-tmg-mem]').forEach((b) => (b.onclick = () => {
     const m = t.members.find((x) => x.agent_id === b.dataset.tmgMem), label = m?.label || b.dataset.tmgMem;
-    // Copy handoff is also a row button on desktop; on phones it lives only here, so the row's meta line keeps its room.
     openMenu([canTell() ? { label: 'Message', icon: 'chat', fn: () => tellAgent(b.dataset.tmgMem, { anchor: b }) } : null,
-      m && tmgMoved(m) ? { label: m.takes_moved ? 'Stop giving it moved tasks' : 'Let it take moved tasks', icon: 'swap', fn: () => setMoved(m, !m.takes_moved) } : null,
-      { label: 'Copy handoff', icon: 'copy', fn: () => run(async () => { const h = await api(`${tp}/handoff`); const x = h.messages.find((y) => y.agent_id === b.dataset.tmgMem); if (x) copy(x.text); }) },
+      m && canTell() && matchMedia('(max-width: 767.98px)').matches ? { label: 'Run location', icon: 'pc', fn: () => run(() => tmgRunLocation(t, m)) } : null,
+      m && tmgMoved(m) ? { label: 'Work assignment', icon: 'swap', fn: () => fbSheet({ title: `Work assignment · ${label}`, label: 'Save',
+        fields: `<label class="co-chk"><input type="checkbox" id="memberReassignment"${m.takes_moved ? ' checked' : ''}><span>Accept reassigned tasks</span></label>
+          <p class="hint">Allow this agent to take over another agent’s work.</p>`,
+        onGo: async (sh) => {
+          await api(`${tp}/members/${encodeURIComponent(m.agent_id)}`, 'PATCH', { takes_moved: $('#memberReassignment', sh).checked });
+          await redraw?.();
+        } }) } : null,
+      { heading: 'Membership' },
       { label: 'Remove from team', icon: 'x', bad: true, fn: () => fbSheet({ title: `Remove ${label}?`, anchor: b, label: 'Remove member', tone: 'bad',
       fields: '<p class="hint">Its tasks reopen. The agent and its key stay.</p>',
       onGo: async () => { await api(`${tp}/members/${encodeURIComponent(b.dataset.tmgMem)}`, 'DELETE'); toast(`Removed ${label}`); await refresh(); await openD('members', t.id, true); } }) }], b);
@@ -3956,7 +4193,9 @@ function routeOf(type, arg) {
   const section = moduleScreens.get(type)?.projectRoute;
   if (section && typeof arg === 'string') {
     const [project, item, ...extra] = arg.split('|');
-    if (RID.test(project) && RID.test(item) && !extra.length) return '#project/' + encodeURIComponent(project) + '/' + section + '/' + encodeURIComponent(item);
+    if (RID.test(project) && (item === undefined || RID.test(item)) && !extra.length) {
+      return '#project/' + encodeURIComponent(project) + '/' + section + (item ? '/' + encodeURIComponent(item) : '');
+    }
   }
   return '#' + type + (arg === undefined || arg === null || arg === '' ? '' : '/' + encodeURIComponent(typeof arg === 'object' ? JSON.stringify(arg) : String(arg)));
 }
@@ -3971,11 +4210,13 @@ const hashHolds = ([type, arg]) => { try { return decodeURIComponent(location.ha
 const RID = /^[a-z]+[_-][A-Za-z0-9_-]+$/;
 /* The tabs of #tdirs/<team>|<tab> (and of #tdir/<team>|<id>|<tab>, so Back returns to the tab a directive was opened from). */
 const TDIR_TAB_OK = ['team', 'members', 'hub'];
+const PC_TAB_OK = ['overview', 'connector', 'compute', 'access'];
+const pcRouteArg = (id, tab) => tab === 'overview' ? id : `${id}|${tab}`;
 const ROUTE_OK = {
   usage: (a) => ['', 'agents', 'tasks'].includes(a),
   sessions: (a) => !a || a.split('&').every((x) => /^l=1$/.test(x) || /^g=(project|team)$/.test(x) || /^[ptrcq]=[^&|]{1,600}$/.test(x)),
   chats: (a) => !a || a.split('&').every((x) => /^m=1$/.test(x) || /^k=(direct|group)$/.test(x) || /^[ptq]=[^&|]{1,600}$/.test(x)),
-  key: (a) => RID.test(a.split('|')[0]), pc: (a) => RID.test(a), ses: (a) => RID.test(a.split('|')[0]),
+  key: (a) => RID.test(a.split('|')[0]), pc: (a) => { const [id, tab = 'overview', ...extra] = a.split('|'); return RID.test(id) && PC_TAB_OK.includes(tab) && !extra.length; }, ses: (a) => RID.test(a.split('|')[0]),
   team: (a) => RID.test(a), tstatus: (a) => RID.test(a), goal: (a) => RID.test(a), ob: (a) => RID.test(a),
   tasks: (a) => { const [i, f = '', g = '', h = '', ...x] = a.split('|'); return RID.test(i) && /^[a-z]*$/.test(f) && /^[a-z0-9._-]{0,24}$/.test(g) && /^[^&]{0,600}$/.test(h) && !x.length; },
   prep: (a) => !a || a.length <= 1400,
@@ -3984,7 +4225,7 @@ const ROUTE_OK = {
   plan: (a) => { const [i, k = 'req', f = ''] = a.split('|'); return RID.test(i) && ['req', 'ms', 'sum'].includes(k) && (/^[a-z]*$/.test(f) || BP_KEY.test(f)); }, room: (a) => RID.test(a), share: (a) => RID.test(a), app: (a) => !a || RID.test(a),
   task: (a) => { const p = a.split('|'); return p.length === 2 && p.every((x) => RID.test(x)); },
   relays: (a) => !a, db: (a) => !a, mods: (a) => !a,
-  needs: (a) => !a || a.split('&').every((x) => /^s=(aw|later)$/.test(x) || (/^(team|project)=/.test(x) && RID.test(x.slice(x.indexOf('=') + 1)))),
+  needs: (a) => !a || a.split('&').every((x) => x === 'shared=1' || /^s=(aw|later)$/.test(x) || (/^(team|project)=/.test(x) && RID.test(x.slice(x.indexOf('=') + 1)))),
   feedback: (a) => ['', 'new', 'open', 'closed'].includes(a), fbr: (a) => RID.test(a),
   directive: (a) => { const [i, k] = dirAgSplit(a); return RID.test(i) && dirAgOk(k); }, directives: (a) => !!dirArgs(a), teams: (a) => !!tmArgs(a) || !!tmTopo(a), home: tmArgs, topology: (a) => { const t = tzArg(a); return !t.f || TM_FOCUS.test(t.f); },
   dec: (a) => RID.test(a),
@@ -4040,7 +4281,7 @@ const LOG_TABS = { audit: 'Audit', calls: 'Calls', files: 'Files', alerts: 'Aler
 const ROUTES = {
   // Root tabs: Work, Security, Vault, Audit, and the rail's own screens.
   home: navRoot('Home'), topology: navRoot('Map'), usage: { parent: (a) => (a ? ['usage', ''] : null), label: (a) => (a === 'agents' ? 'Agents' : a === 'tasks' ? 'Tasks' : 'Usage') }, sessions: navRoot('Agents'), chats: navRoot('Chats'), feedback: navRoot('Feedback'), directives: navRoot('Directives'),
-  keys: navRoot('Keys'), pcs: navRoot('PCs'), req: navRoot('Requests'), shares: navRoot('File transfers'), grant: navRoot('Agent access'), reset: navRoot('Delete hub data'),
+  keys: navRoot('Keys'), pcs: navRoot('PCs'), req: navRoot('Requests'), shares: navRoot('File transfers'), grant: navRoot('Agent access'), reset: navUnder(() => ['db'], 'Delete hub data'),
   relays: navRoot('Relays'), db: navRoot('Database'), mods: navRoot('Modules'),
   vault: navRoot('Vault'), knowledge: navRoot('Knowledge'), vreaders: navRoot('Vault readers'), log: { parent: () => null, label: (a) => LOG_TABS[navArg0(a) || 'audit'] || 'Audit' },
   account: navRoot('Account'), shortcuts: navRoot('Shortcuts'),
@@ -4069,7 +4310,7 @@ const ROUTES = {
   // Lists under their tab.
   ses: { parent: () => ['sessions'], label: (a) => AG(navArg0(a))?.label || 'Agent' },
   key: { parent: () => ['keys'], label: (a) => { const k = K(navArg0(a)); return k ? keyName(k) : 'Key'; } },
-  pc: { parent: () => ['pcs'], label: (a) => PC(a)?.name || 'PC' },
+  pc: { parent: () => ['pcs'], label: (a) => PC(navArg0(a))?.name || 'PC' },
   new: navUnder(() => ['keys'], 'New key'), app: navUnder(() => ['keys'], 'New app key'),
   share: navUnder(() => ['shares'], 'Share'), room: navUnder(() => ['chats'], 'Chat'), fbr: navUnder(() => ['feedback'], 'Feedback'),
   directive: navUnder(() => ['directives'], 'Directive'),
@@ -4213,12 +4454,14 @@ const cleanVault = (s) => ({
   anchor: typeof s.anchor === 'string' && s.anchor.length <= 200 ? s.anchor : '',
 });
 function projectRouteAt(hash) {
-  const encoded = /^#project\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(hash);
+  const encoded = /^#project\/([^/]+)\/([^/]+)(?:\/([^/]+))?$/.exec(hash);
   if (!encoded) return null;
   try {
-    const [, project, section, item] = encoded.map(decodeURIComponent);
-    const type = projectRoutes.get(section);
-    return type && RID.test(project) && RID.test(item) ? {type,arg:project+'|'+item} : null;
+    const [, rawProject, rawSection, rawItem] = encoded;
+    const project = decodeURIComponent(rawProject), section = decodeURIComponent(rawSection);
+    const item = rawItem ? decodeURIComponent(rawItem) : '';
+    const type = projectRoutes.get(section), arg = item ? project + '|' + item : project;
+    return type && RID.test(project) && (!item || RID.test(item)) && ROUTE_OK[type]?.(arg) ? {type,arg} : null;
   } catch { return null; }
 }
 
@@ -4226,7 +4469,7 @@ function restoreRoute() {
   const home = () => { $('#overview').dataset.mode = 'home'; TM_UI.reorder = false; closeD(); };
   // No hash is the page as first opened: Back from the first view returns to the overview.
   if (!location.hash || location.hash === '#') { if (!$('#workspaceView').hidden) home(); else navOn('home'); return true; }
-  const m = /^#([a-z]+)(?:\/(.*))?$/.exec(location.hash); if (!m) return false;
+  const m = /^#([a-z][a-z0-9-]*)(?:\/(.*))?$/.exec(location.hash); if (!m) return false;
   let type = m[1], arg;
   try { arg = m[2] === undefined ? undefined : decodeURIComponent(m[2]); } catch { arg = undefined; }
   if (arg && arg[0] === '{') { try { arg = JSON.parse(arg); } catch { arg = undefined; } }
@@ -4288,7 +4531,7 @@ function closeD() {
   lastFocus && lastFocus.focus && lastFocus.isConnected && lastFocus.focus({ preventScroll: true });
   lastFocus = null;
 }
-const TAB_BAR = { relays: '#securityBar', db: '#securityBar', mods: '#securityBar', knowledge: '#vaultBar', vreaders: '#vaultBar', keys: '#securityBar', pcs: '#securityBar', req: '#securityBar', shares: '#securityBar', grant: '#securityBar', reset: '#securityBar', sessions: '#agentsBar', topology: '#agentsBar', usage: '#agentsBar', chats: '#agentsBar', feedback: '#agentsBar', log: '#auditBar' };
+const TAB_BAR = { relays: '#securityBar', db: '#securityBar', mods: '#securityBar', knowledge: '#vaultBar', vreaders: '#vaultBar', keys: '#securityBar', pcs: '#securityBar', req: '#securityBar', shares: '#securityBar', grant: '#securityBar', reset: '#securityBar', sessions: '#agentsBar', topology: '#agentsBar', usage: '#agentsBar', chats: '#agentsBar', feedback: '#agentsBar', prep: '#agentsBar', log: '#auditBar' };
 const clearBarActions = () => $$('.ws-act').forEach((x) => x.remove());
 const SECTION_BARS = { security: '#securityBar', agents: '#agentsBar', vault: '#vaultBar', log: '#auditBar' };
 /* The section tab bar a screen shows (navOn's rule): its area's, except inside a team, which has none. */
@@ -4358,7 +4601,7 @@ const AREA_TITLE = { agents: 'Work', vault: 'Vault', security: 'Settings', log: 
 function navOn(t, arg, ctx = false) {
   const securityTab = settingsTabOf(t);
   // Home is Work's first tab: the overview (no screen open) and #home both light it, and so do the team screens, which hang under Home.
-  const agentTab = moduleScreens.get(t)?.tab ?? { home: 'home', monitoring: 'home', sessions: 'sessions', ses: 'sessions', topology: 'topology', usage: 'usage', team: 'home', tasks: 'home', members: 'home', tsettings: 'home', rules: 'home', tbuild: 'home', chats: 'chats', room: 'chats', feedback: 'feedback', fbr: 'feedback', dec: 'home', decisions: 'home', directives: 'directives', directive: 'directives', ob: 'home', backlog: 'home', work: 'home', needs: 'home' }[t || 'home'];
+  const agentTab = moduleScreens.get(t)?.tab ?? { home: 'home', monitoring: 'home', sessions: 'sessions', ses: 'sessions', topology: 'topology', usage: 'usage', team: 'home', tasks: 'home', members: 'home', tsettings: 'home', rules: 'home', tbuild: 'home', chats: 'chats', room: 'chats', feedback: 'feedback', fbr: 'feedback', dec: 'home', decisions: 'home', directives: 'directives', directive: 'directives', ob: 'home', prep: 'prep', backlog: 'prep', work: 'home', needs: 'home' }[t || 'home'];
   const area = t ? areaOf(t) : 'agents';
   const highlight = (button, active) => {
     button.classList.toggle('on', active);
@@ -6582,8 +6825,21 @@ VIEWS.ses = async (arg) => {
     },
   };
   const v = await V[tab]();
+  const canRunLocation = S.me?.role === 'admin' && groups.length > 0;
+  const runLocation = async (anchor) => {
+    const open = async (group) => {
+      const { team } = await api('/teams/' + encodeURIComponent(group.id));
+      const member = team.members.find((entry) => entry.agent_id === id);
+      if (!member) return toast('This agent is no longer a member of that team.', true);
+      return tmgRunLocation(team, member);
+    };
+    if (groups.length === 1) return open(groups[0]);
+    const sheet = openSheet({ title: 'Choose a team', anchor, html: '<div class="sheet-list">' +
+      groups.map((group, i) => row({title: group.name, chev: true, attrs: {'data-ag-run-team': i}})).join('') + '</div>' });
+    $$('[data-ag-run-team]', sheet).forEach(button => button.onclick = () => { closeSheet(); run(() => open(groups[Number(button.dataset.agRunTeam)])); });
+  };
   const pcName = d.logins[0]?.pc?.name, headTxt = [pcName, a.model_label, groups.length ? groups.map((g) => g.name).join(', ') : '', a.project].filter(Boolean).map(esc).join(' · ');
-  const head = `<div class="ag-head"><p class="meta ag-hd">${pill(d.live ? 'Live' : 'Idle', d.live ? 'ok' : 'idle')}${headTxt ? ' ' + headTxt : ''}</p><div class="ag-hb">${canTell() ? `<button type="button" class="btn sm" id="agTellBtn">${ic('chat')}Tell</button>` : ''}${cx ? `<button type="button" class="btn sm" id="agReset">${ic('rot')}Reset</button>` : ''}</div></div>`;
+  const head = `<div class="ag-head"><p class="meta ag-hd">${pill(d.live ? 'Live' : 'Idle', d.live ? 'ok' : 'idle')}${headTxt ? ' ' + headTxt : ''}</p><div class="ag-hb">${canRunLocation ? `<button type="button" class="btn sm" id="agRunLocation">${ic('pc')}Run location</button>` : ''}${canTell() ? `<button type="button" class="btn sm" id="agTellBtn">${ic('chat')}Tell</button>` : ''}${cx ? `<button type="button" class="btn sm" id="agReset">${ic('rot')}Reset</button>` : ''}</div></div>`;
   return {
     ...v, bar, a: v.a || moreBtn(),
     here: { label: a.label, meta: [d.live ? 'live' : 'idle', lc || a.last_seen_at ? 'seen ' + ago(lc ? lc.at : a.last_seen_at) : 'never seen'].filter(Boolean).join(' · ') },
@@ -6596,6 +6852,7 @@ VIEWS.ses = async (arg) => {
       on('#sRoleGo', () => run(async () => { await api('/agents/' + u, 'PATCH', { role: $('#sRole').value.trim() || null, role_detail: $('#sRoleDetail').value.trim() || null }); toast('Saved. The agent is told with its next call.'); await refresh(); re(); }));
       on('[data-inbox-all]', (e) => { const b = e.currentTarget, box = $('#agInbox'), all = box.classList.toggle('all'); b.setAttribute('aria-expanded', String(all)); b.textContent = all ? 'Show fewer' : `Show all ${d.notices.length}`; });
       on('#sModelBtn', (e) => modelSheet(e.currentTarget));
+      on('#agRunLocation', (e) => run(() => runLocation(e.currentTarget)));
       const cl = $('#sClient'); if (cl) cl.onchange = () => run(async () => { await api('/agents/' + u + '/client', 'PUT', { client: cl.value }); toast(`Client set to ${obClient(cl.value)}. On its PC, run conclave setup retry ${a.label} to rebuild the folder.`); });
       on('#sRoleEdit', () => { $('#sRoleView').hidden = true; $('#sRoleForm').hidden = false; $('#sRole').focus(); });
       on('#sRoleCancel', () => { $('#sRoleView').hidden = false; $('#sRoleForm').hidden = true; });
@@ -6777,7 +7034,27 @@ const CN_STEP = { added: 'Added to the hub', paired: 'Connector paired', app_key
 const CN_STEP_SHORT = { added: 'Added', paired: 'Paired', app_key: 'App key', request_filed: 'Requested', approved: 'Approved', keys_collected: 'Keys collected', agents_connected: 'Agents online' };
 const CN_STEP_IC = { done: 'check', waiting: 'clock', failed: 'x', not_yet: 'more' };
 const CN_STEP_STATUS = { done: 'Done', waiting: 'Waiting', failed: 'Failed', not_yet: 'Pending' };
-const CN_ACT = { check: 'Check this PC', restore: 'Restore', update: 'Update', disconnect: 'Disconnect', reach: 'Check machines' };
+const CN_ACT = { check: 'Check this PC', open_console: 'Open connector console', restore: 'Restore', update: 'Update', disconnect: 'Disconnect', reach: 'Check machines' };
+const pcCheckDismissed = (pc, result) => {
+  try { return localStorage.getItem('pc-check-result:' + pc) === result; } catch { return false; }
+};
+function pcCheckResult(id, result) {
+  const checks = result?.result?.checks;
+  if (!checks?.length) return '';
+  const failed = checks.filter((check) => !check.ok);
+  const summary = failed.length ? `${failed.length} need attention · ${checks.length - failed.length} passed` : `${checks.length} passed`;
+  const previous = $('#pcCheckResultDetails');
+  const expanded = previous?.dataset.resultId === result.id && previous.open;
+  return `<div class="cn-check-result" id="pcCheckResult"${pcCheckDismissed(id, result.id) ? ' hidden' : ''}>
+    <details id="pcCheckResultDetails" data-result-id="${esc(result.id)}"${expanded ? ' open' : ''}>
+      <summary><span>${ic(failed.length ? 'warn' : 'check')}<strong>Check result</strong><span class="meta">${esc(summary)}</span></span>${ic('down')}</summary>
+      <ul class="cn-checks">${[...failed, ...checks.filter((check) => check.ok)].map((c) => `<li class="${c.ok ? 'ok' : 'bad'}">
+        ${ic(c.ok ? 'check' : 'x')}<div><b>${esc(c.name)}</b>${c.detail ? `<span class="meta">${esc(c.detail)}</span>` : ''}</div>
+      </li>`).join('')}</ul>
+    </details>
+    <button type="button" class="btn sm ghost cn-check-dismiss" id="pcCheckDismiss" aria-label="Dismiss check result" title="Dismiss check result">${ic('x')}</button>
+  </div>`;
+}
 const CN_AST = { queued: ['Waiting for the PC', 'idle'], fetched: ['Taken by the PC', 'info'], done: ['Done', 'ok'], failed: ['Failed', 'bad'], expired: ['Expired', 'idle'] };
 const CN_VER = { pending: ['Waiting for approval', 'warn'], approved: ['Approved', 'ok'], refused: ['Refused', 'bad'], retired: ['Retired', 'idle'] };
 /* What Disconnect removes and keeps; the hub answers the same lists once it runs. */
@@ -6867,8 +7144,8 @@ function tmUseSheet(u, members) {
   openSheet({ title: 'Usage · 30 days', html: `<div class="kvc" id="tmUse">${cnUseH(u, 'agent', members)}</div><p class="hint">${TM_USE_INFO}</p>` });
 }
 
-const pcDetailTabs = new Map();
-VIEWS.pc = async (id) => {
+VIEWS.pc = async (arg) => {
+  const [id, requestedTab = 'overview'] = String(arg).split('|');
   const p = PC(id); if (!p) throw new Error('PC not found');
   const adm = S.me?.role === 'admin';
   const [obR, tl, acR, use, alR, modCards, computeCards, overviewCards] = await Promise.all([api('/onboarding').catch(() => null), api(`/pcs/${encodeURIComponent(id)}/setup-timeline`).catch(() => null),
@@ -6883,7 +7160,10 @@ VIEWS.pc = async (id) => {
   const openK = new Set(A.filter((a) => a.state === 'queued' || a.state === 'fetched').map((a) => a.kind));
   const dscOpen = !!dsc && CN_DSC_OPEN.includes(dsc.state) && !dsc.finished_at && !dsc.ended_at, dscGone = !!dsc && !dsc.ended_at;
   const on = p.status === 'active', canRm = adm && (!on || dscGone), apps = pcApps(p), ag = p.agents || [], tm = pcTeams(p), br = p.bridge || {}, folders = p.folders || [];
-  const re = async () => { await refresh(); openD('pc', id, true); };
+  const re = async () => {
+    await refresh();
+    if (DR.type === 'pc' && navArg0(DR.arg) === id) openD('pc', DR.arg, true);
+  };
   const doSus = () => run(async () => { await post(`/pcs/${p.id}/${on ? 'suspend' : 'reactivate'}`); toast(on ? 'Access suspended' : 'Access resumed'); re(); });
   const doAct = (kind, extra = {}) => run(async () => { await post(`/pcs/${p.id}/actions`, { kind, ...extra }); toast(kind === 'check' ? 'Check sent to the PC' : kind === 'restore' ? 'Restore sent to the PC' : 'Update sent to the PC'); re(); });
   const doVer = (v, how) => run(async () => { await post(`/connector/versions/${encodeURIComponent(v)}/${how}`); toast(how === 'approve' ? `${v} approved` : `${v} refused`); re(); });
@@ -6900,7 +7180,7 @@ VIEWS.pc = async (id) => {
     ${kv('Status', `${pill(on ? 'Active' : dscGone ? 'Disconnected' : 'Access suspended', on ? 'ok' : 'bad')}<span class="kv-sub"> · ${seen}</span>`)}
     ${kv('Description', p.description ? `<span title="${esc(p.description)}">${esc(p.description)}</span>` : '<span class="kv-sub">None</span>')}
     ${obE || obAll.length ? kv('Onboarding', `${obPcH(p)}${obE?.status === 'unused' ? `<button type="button" class="btn ghost sm" id="pcCodeX" title="The prompt's code stops working; Re-enrol PC makes a new one">Revoke code</button>` : ''}`) : ''}
-    ${br.os || br.version ? kv('System', esc([br.os, br.version && (cn.status !== 'never' ? null : 'bridge ' + br.version)].filter(Boolean).join(' · '))) : ''}
+    ${br.os || (br.version && cn.status === 'never') ? kv('System', esc([br.os, br.version && cn.status === 'never' ? 'bridge ' + br.version : null].filter(Boolean).join(' · '))) : ''}
     ${kv('Added', dt(p.created_at))}</div>`;
   const tA = tl?.agents || [], inTl = new Set(tA.map((a) => a.agent_id).filter(Boolean));
   const agAll = [...tA, ...ag.filter((a) => !inTl.has(a.id)).map((a) => ({ agent_id: a.id, label: a.label, team_id: null, state: 'connected', connected_at: a.connected_at, last_active_at: a.last_active_at ?? a.last_at, pc_reported: null }))];
@@ -6913,14 +7193,23 @@ VIEWS.pc = async (id) => {
     ${agAll.length > AGN ? row({ one: true, title: `Show all ${agAll.length} agents`, group: true, expanded: false, attrs: { 'data-more': 'pcAg' } }) : ''}</div></div>`;
   // What the connector reported; every value reads Unknown until it does.
   const verRow = cn.version && cn.version_status === 'pending' && adm ? `<div class="cn-ver">${ic('warn')}<span>Connector <b class="mono">${esc(cn.version)}</b> waits for your approval. Approve each version once.</span><span class="cn-ver-a"><button type="button" class="btn sm" data-ver="refuse" data-v="${esc(cn.version)}">Refuse</button><button type="button" class="btn sm ok" data-ver="approve" data-v="${esc(cn.version)}">${ic('check')}Approve</button></span></div>` : '';
-  const cnCard = `<div class="pcard kvc kd-card" id="pcConn">${kd('Connector', info("What this PC's connector last reported. Each value reads Unknown until it reports it."))}
+  const launch = A.find((a) => a.kind === 'open_console');
+  const launching = launch?.state === 'queued' || launch?.state === 'fetched';
+  const consoleNote = launching ? 'Waiting for the PC to respond.' : launch?.state === 'done'
+    ? 'Browser launch requested on this PC.' : launch?.result?.reason || '';
+  const consoleHint = cn.can_open_console ? consoleNote
+    : !cn.online ? 'The connector must be online.' : 'Requires an updated desktop connector with access enabled.';
+  const consoleButton = adm ? `<button type="button" class="btn sm" id="pcOpenConsole"${cn.can_open_console && !launching ? '' : ' disabled'}${consoleHint ? ' aria-describedby="pcConsoleNote"' : ''}>${ic('pc')}Open connector console</button>` : '';
+  const cnCard = `<div class="pcard kvc kd-card" id="pcConn">${kd('Connector', consoleButton + info("The connector console opens in the browser on this PC. Each value reads Unknown until it reports it."))}
+    ${adm && consoleHint ? `<p class="meta" id="pcConsoleNote" role="status">${esc(consoleHint)}</p>` : ''}
     ${kv('Status', cnStatusH(cn))}
     ${kv('Connector', cn.version ? `${cnV(cn.version)}${cn.version_status ? ' ' + pill(...CN_VER[cn.version_status]) : ''}${cn.update_available ? `<span class="kv-sub"> · ${esc(cn.update_available)} approved</span>` : ''}` : CN_UNK)}
     ${kv('Node', cnV(cn.node))}${kv('git', cnV(cn.git))}
     ${kv('Clients', cn.clients?.length ? cn.clients.map((c) => `${esc(clientLabels(true)[c.client] || c.client)} ${cnV(c.version)}`).join(' · ') : CN_UNK)}
     ${(cn.run_problems || []).some((x) => x.problem === 'claude_signed_out') ? kv('Claude Code sign-in', `${pill('Not signed in', 'bad')}<span class="kv-sub"> · woken turns wait · ${esc(RUN_PROBLEM.claude_signed_out[2])}</span>`) : ''}
     ${kv('Auto-update', cnSw(cn.auto_update))}${kv('Remote cleanup', cnSw(cn.remote_cleanup))}
-    ${kv('Old setup', cn.legacy_leftovers === true ? `${pill('Left on this PC', 'warn')}${leftoverText(cn.legacy_leftover_kinds) ? `<span class="kv-sub"> · ${esc(leftoverText(cn.legacy_leftover_kinds))}</span>` : ''}<span class="kv-sub"> · on that PC, <span class="mono">conclave check</span> says what is left and how to clear it</span>` : cn.legacy_leftovers === false ? 'Cleared' : CN_UNK)}
+    ${kv('Old setup', cn.legacy_leftovers === true ? `<details class="cn-old-setup"><summary>${pill('Left on this PC', 'warn')} <span>Details</span></summary>
+      <div class="meta">${leftoverText(cn.legacy_leftover_kinds) ? `<p>${esc(leftoverText(cn.legacy_leftover_kinds))}</p>` : ''}<p>For cleanup steps, run <code>conclave check</code> on this PC.</p></div></details>` : cn.legacy_leftovers === false ? 'Cleared' : CN_UNK)}
     ${kv('Isolation', cn.isolation ? `${esc(CN_ISO[cn.isolation] || cn.isolation)}<span class="kv-sub"> · ${esc(CN_KEYSTORE[cn.key_store] || 'key store unknown')}</span>` : CN_UNK)}${verRow}</div>`;
   const tlCard = tl?.steps.some((step) => step.state !== 'done')
     ? `<div class="pcard kd-card cn-setup">${kd('Setup')}${cnTimeline(tl.steps)}</div>` : '';
@@ -6928,7 +7217,7 @@ VIEWS.pc = async (id) => {
   const lastChk = A.find((a) => a.kind === 'check'), doneChk = A.find((a) => a.kind === 'check' && a.state === 'done'), rc = p.restore_checkout, rcTeam = rc ? S.teams.find((t) => t.id === rc.team_id)?.name || 'a team' : '';
   // Restore goes only to a destination the PC's user approved there; the connector reports them by id and label.
   const dests = cn.destinations || [];
-  const chkRows = doneChk?.result?.checks?.length ? `<ul class="cn-checks">${doneChk.result.checks.map((c) => `<li class="${c.ok ? 'ok' : 'bad'}">${ic(c.ok ? 'check' : 'x')}<span><b>${esc(c.name)}</b>${c.detail ? ` · ${esc(c.detail)}` : ''}</span></li>`).join('')}</ul>` : '';
+  const chkRows = pcCheckResult(id, doneChk);
   const openUpd = A.find((a) => a.kind === 'update' && (a.state === 'queued' || a.state === 'fetched'));
   const stH = (a) => pill(...(CN_AST[a.state] || [cap(a.state), 'idle']));
   const acCard = `<div class="pcard kd-card">${kd('Actions', info("The hub stores each action; the PC's connector fetches it on its next call and reports back."))}
@@ -6950,9 +7239,10 @@ VIEWS.pc = async (id) => {
     ${dsc.state === 'cleanup_pending' ? '<p class="hint">The connector took the cleanup and is removing this hub from the PC.</p>' : ''}
     ${dsc.left?.length ? `${overline('Left on the PC')}<ul class="cn-list">${dsc.left.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>` : '';
   // Usage, admin only, priced at API list prices; Unknown until the PC's user turns reports on.
-  const useCard = use ? `<div class="pcard kvc kd-card" id="pcUse">${kd('Usage · 30 days', '<span class="meta">at API list prices</span>')}
+  const useCard = use ? `<div class="pcard kvc kd-card" id="pcUse">${kd('Usage · 30 days')}
     ${use.opted_in !== true ? `<p class="hint">${use.opted_in === false ? "Unknown: the PC's user has turned usage reports off." : 'Unknown: the connector has not reported usage.'}</p>`
-      : `${kv('Input tokens', cnNum(use.total.input_tokens))}${kv('Output tokens', cnNum(use.total.output_tokens))}${kv('Turns', use.total.turns === null ? CN_UNK : cnNum(use.total.turns))}${kv('Cost', cnCost(use.total.cost_usd))}`}</div>` : '';
+      : `${kv('Input tokens', cnNum(use.total.input_tokens))}${kv('Output tokens', cnNum(use.total.output_tokens))}
+        ${use.total.turns == null ? '' : kv('Turns', cnNum(use.total.turns))}${use.total.cost_usd == null ? '' : kv('Cost', cnCost(use.total.cost_usd))}`}</div>` : '';
   const appCard = `<div class="pcard kd-card">${kd(`App keys${apps.length ? ` · ${apps.length}` : ''}`, `<button type="button" class="btn sm" id="pcApp" title="Create an app key for ${esc(p.name)}">${ic('plus')}Add app key</button>`)}
     ${apps.map((a) => row({ lead: ic('app'), title: a.app_name || a.label, meta: raw(`<span class="tid">${esc(midTrunc(a.masked_key, 22))}</span> · ${esc(stOf(a)[1].toLowerCase())}${a.live_logins ? ` · ${a.live_logins} live` : ''} · ${a.last_used_at ? 'used ' + ago(a.last_used_at) + ' ago' : 'never used'}`), trail: '<span class="kd-go only-d">Open key</span>', chev: true, attrs: { 'data-key': a.id, 'aria-label': `Open app key ${a.app_name || a.label}` } })).join('')}</div>`;
   const tmCard = !tm.length ? '' : `<div class="pcard kd-card">${kd(`Teams · ${tm.length}`)}
@@ -6966,18 +7256,20 @@ VIEWS.pc = async (id) => {
     ${[...folders].sort((a, b) => (b.status === 'proposed') - (a.status === 'proposed')).map((f) => { const m = fi[f.status] || fi.proposed;
       return f.status === 'proposed' ? fdAsk(p.id, f.path, f.proposed_at ? `Proposed ${ago(f.proposed_at)} ago` : 'Proposed')
         : row({ one: true, lead: `<span class="fi-${m[1]}" title="${m[2]}">${ic(m[0])}</span>`, title: raw(`<span class="mono" title="${esc(f.path)}">${esc(midTrunc(f.path, 40))}</span>`), trail: `<span>${m[2]}</span>` }); }).join('')}</div>` : '';
-  const dangerCard = `<div class="pcard kd-card kd-danger only-d">${kd('Danger zone')}
-    ${dz('rot', 'Re-enrol PC', 'New code and app key. With the connector, the agents\' keys are handed over; else they are revoked now.', '<button type="button" class="btn sm" id="pcReEnrol">Re-enrol PC</button>')}
+  const connectorAccessCard = `<div class="pcard kd-card kvc">${kd('Connector access')}
+    ${dz('rot', 'Re-enrol PC', 'Replace the pairing code and app key. A connected PC receives replacement agent keys. Otherwise, its current agent keys are revoked immediately.', '<button type="button" class="btn sm" id="pcReEnrol">Re-enrol PC</button>')}</div>`;
+  const dangerCard = dscOpen && !canRm ? '' : `<div class="pcard kd-card kd-danger only-d">${kd('Danger zone')}
     ${dscOpen ? '' : dz('out', 'Disconnect this hub from this PC', 'Revokes its access now; its connector then removes this hub from the PC. Repositories and chats stay.', '<button type="button" class="btn sm" id="pcDisc">Disconnect</button>')}
     ${canRm ? dz('trash', 'Remove PC', 'Takes this PC off the hub, after a backup. The audit trail, and every agent that wrote anything, stay.', '<button type="button" class="btn sm bad" id="pcRemove">Remove PC…</button>') : ''}</div>
-    <p class="hint only-m kd-hint">Re-enrol PC${canRm ? ', Disconnect and Remove PC are' : ' and Disconnect are'} in ⋯.</p>`;
+    <p class="hint only-m kd-hint">${canRm ? 'Disconnect and Remove PC are' : 'Disconnect is'} in ⋯.</p>`;
   const tabs = [
     ['overview', 'This PC', tlCard + idCard + overviewCards.html + agCard + tmCard + useCard],
-    ['connector', 'Connector', cnCard + dscCard + acCard + obCard],
+    ['connector', 'Connector', cnCard + dscCard + acCard + obCard + connectorAccessCard],
     ...(computeCards.html ? [['compute', 'Compute', computeCards.html]] : []),
-    ['access', 'Access', fdCard + appCard + modCards.html + dangerCard],
+    ['access', 'Access', fdCard + appCard + (on && modOn('vault') ? `<div class="pcard kd-card">${kd('Vault readers',
+      '<button type="button" class="btn sm" id="pcReader">Add vault reader</button>')}</div>` : '') + modCards.html + dangerCard],
   ];
-  const active = S.pcFd?.scroll && fdCard ? 'access' : pcDetailTabs.get(id);
+  const active = S.pcFd?.scroll && fdCard ? 'access' : requestedTab;
   const tab = tabs.some(([key]) => key === active) ? active : 'overview';
   const tabBar = `<div id="pcDetailTabs" class="seg pc-detail-tabs" role="tablist" aria-label="Machine details">${tabs.map(([key, label]) =>
     `<button type="button" id="pc-tab-${key}" role="tab" data-pc-tab="${key}" aria-controls="pc-panel-${key}" aria-selected="${key === tab}" tabindex="${key === tab ? 0 : -1}" class="${key === tab ? 'on' : ''}">${label}</button>`).join('')}</div>`;
@@ -6986,9 +7278,9 @@ VIEWS.pc = async (id) => {
     t: `${ic('pc')}<span class="mono">${esc(p.name)}</span>`,
     bar: `<h2 id="ctxTitle"><span class="dot lg ${on ? (neverSeen ? 'idle' : 'ok') : 'bad'}" title="${on ? (neverSeen ? 'Never seen' : 'Active') : 'Suspended'}"></span><span class="ctx-name mono">${esc(p.name)}</span></h2><span class="meta ctx-meta">${esc(p.description || '')}</span>`,
     here: { label: p.name, meta: `${on ? 'Active' : 'Suspended'} · ${seen}` },
+    pcRoute: pcRouteArg(id, tab),
     dbar: { title: p.name, dot: on ? (neverSeen ? 'idle' : 'ok') : 'bad',
       menu: [{ label: 'Rename PC', icon: 'edit', fn: () => doRename() }, { label: 'Add app key', icon: 'plus', fn: () => openD('app', p.id) }, on ? { label: 'New session key', icon: 'key', fn: () => openD('new', p.id) } : null, 
-        { label: 'Re-enrol PC', icon: 'rot', bad: true, confirm: 'Tap again: replaces this PC\'s keys', fn: () => run(() => obReEnrol(p)) },
         on ? { label: 'Suspend access', icon: 'pause', bad: true, confirm: 'Tap again: logins from it refused', fn: doSus } : dscGone ? null : { label: 'Resume access', icon: 'play', fn: doSus },
         dscOpen ? null : { label: 'Disconnect this hub', icon: 'out', bad: true, fn: () => pcDisconnectSheet(p, cn, re) },
         canRm ? { label: 'Remove PC…', icon: 'trash', bad: true, fn: () => run(() => pcRemoveSheet(p)) } : null] },
@@ -6996,7 +7288,12 @@ VIEWS.pc = async (id) => {
     after() {
       const buttons = $$('#pcDetailTabs [role=tab]');
       const select = (selected) => {
-        pcDetailTabs.set(id, selected.dataset.pcTab);
+        const next = pcRouteArg(id, selected.dataset.pcTab);
+        if (DR.arg !== next) {
+          navHere('pc', next, navSeen('pc', DR.arg));
+          DR.arg = next;
+          setRoute('pc', next, true);
+        }
         for (const button of buttons) {
           const on = button === selected;
           button.classList.toggle('on', on);
@@ -7018,9 +7315,24 @@ VIEWS.pc = async (id) => {
       if (S.pcFd?.scroll && $('#pcFolders')) { S.pcFd.scroll = false; requestAnimationFrame(() => { const c = $('#pcFolders'); if (!c) return; c.scrollIntoView({ block: 'nearest', behavior: RM() ? 'auto' : 'smooth' }); c.focus({ preventScroll: true }); }); }
       $('#pcRename').onclick = (e) => doRename(e.currentTarget);
       $('#pcApp').onclick = () => openD('app', p.id);
+      if ($('#pcReader')) $('#pcReader').onclick = () => run(() => vrAddSheet({ pc: p.id }));
       if ($('#pcKey')) $('#pcKey').onclick = () => openD('new', p.id);
       if ($('#pcSus')) { if (on) arm($('#pcSus'), doSus, 'Yes, suspend'); else $('#pcSus').onclick = doSus; }
       if ($('#pcCheck')) $('#pcCheck').onclick = () => doAct('check');
+      if ($('#pcCheckDismiss')) $('#pcCheckDismiss').onclick = () => {
+        try { localStorage.setItem('pc-check-result:' + id, doneChk.id); } catch { /* hide this visit even without storage */ }
+        $('#pcCheckResult').hidden = true;
+        $('#pcCheck')?.focus();
+      };
+      if ($('#pcOpenConsole')) $('#pcOpenConsole').onclick = () => run(async () => {
+        const button = $('#pcOpenConsole');
+        button.disabled = true;
+        try {
+          await post(`/pcs/${encodeURIComponent(id)}/actions`, { kind: 'open_console' });
+          toast(`Opening the connector console on ${p.name}`);
+          await re();
+        } finally { if (button.isConnected) button.disabled = false; }
+      });
       if ($('#pcRestore')) arm($('#pcRestore'), () => doAct('restore', { checkout_id: rc.id, destination_id: $('#pcDest')?.value || dests[0]?.id }), 'Yes, restore');
       if ($('#pcUpdate')) arm($('#pcUpdate'), () => doAct('update', { version: cn.update_available }), `Yes, update to ${cn.update_available}`);
       if ($('#pcUpdCancel')) $('#pcUpdCancel').onclick = () => run(async () => { await post(`/pcs/${p.id}/actions/${openUpd.id}/cancel`, {}); toast('Update order cancelled'); re(); });
@@ -7312,7 +7624,7 @@ async function invMemberAct(id) {
 }
 async function obReEnrol(p) {
   const r = await post(`/pcs/${p.id}/re-enrol`);
-  await refresh(); if (DR.type === 'pc') await openD('pc', p.id, true);
+  await refresh(); if (DR.type === 'pc' && navArg0(DR.arg) === p.id) await openD('pc', DR.arg, true);
   obPromptSheet(r, `New prompt for ${r.pc.name}`);
   toast(r.handover ? 'Old app key revoked. The agents\' keys stay valid and are handed over once the PC is paired again' : r.reopened?.length ? `Old keys revoked; ${plural(r.reopened.length, 'pickup')} reopened` : 'Old keys revoked');
 }
@@ -8551,13 +8863,15 @@ async function reassignSheet(teamId, taskId, anchor, all = null) {
   const t = (await api('/teams/' + encodeURIComponent(teamId))).team, k = (t.board || []).find((x) => x.id === taskId);
   const L = (t.members || []).filter((m) => ['worker', 'coordinator'].includes(m.role) && m.agent_id !== k?.assignee);
   if (!L.length) return toast('No other worker in this team can take it', true);
-  fbSheet({ title: 'Reassign task', anchor, label: 'Reassign',
-    fields: `<p class="meta">${esc(k?.title || taskId)}${k?.assignee ? ` · now with ${esc(AG(k.assignee) || k.assignee)}` : ''}</p><label class="fld"><span class="vlabel">To</span><select class="inp" id="raTo">${L.map((m) => `<option value="${esc(m.agent_id)}">${esc(m.label || m.agent_id)}${m.role === 'coordinator' ? ' (coordinator)' : ''}</option>`).join('')}</select></label><p class="meta">The current worker is told to stop. The new one gets the task and its wake line.</p>`,
+  const assigning = k?.status === 'open' && !k.assignee;
+  fbSheet({ title: assigning ? 'Assign task' : 'Reassign task', anchor, label: assigning ? 'Assign' : 'Reassign',
+    fields: `<p class="meta">${esc(k?.title || taskId)}${k?.assignee ? ` · now with ${esc(AG(k.assignee) || k.assignee)}` : ''}</p><label class="fld"><span class="vlabel">To</span><select class="inp" id="raTo">${L.map((m) => `<option value="${esc(m.agent_id)}">${esc(m.label || m.agent_id)}${m.role === 'coordinator' ? ' (coordinator)' : ''}</option>`).join('')}</select></label><p class="meta">${assigning ? 'The new assignee receives this task.' : 'The current worker is told to stop. The new one gets the task and its wake line.'}</p>`,
     onGo: async (sh) => {
       const to = $('#raTo', sh).value, ids = all && all.length > 1 ? all : [taskId];
       let failed = 0;
       for (const id of ids) { try { await post(`/teams/${encodeURIComponent(teamId)}/tasks/${encodeURIComponent(id)}/reassign`, { agent_id: to }); } catch (e) { failed++; if (ids.length === 1) throw e; } }
-      toast(ids.length === 1 ? 'Reassigned' : failed ? `Reassigned ${ids.length - failed} of ${ids.length}` : `Reassigned ${ids.length} tasks`, failed > 0); await refresh();
+      toast(ids.length === 1 ? (assigning ? 'Assigned' : 'Reassigned') : failed ? `Reassigned ${ids.length - failed} of ${ids.length}` : `Reassigned ${ids.length} tasks`, failed > 0); await refresh();
+      if (DR.type === 'task' && DR.arg === teamId + '|' + taskId) reopen();
     } });
 }
 document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-reassign]'); if (!b) return; e.preventDefault(); e.stopPropagation(); const [tm, id, all] = b.dataset.reassign.split('|'); run(() => reassignSheet(tm, id, b, all ? all.split(',') : null)); }, true);
@@ -8970,21 +9284,11 @@ const bpOwn = (it) => (it?.project_level ? 'Project' : '');
 const bpHealth = (h) => (h ? `<span class="bp-health${h.stale ? ' stale' : ''}">${bpSt(h.health)}<span class="meta">${esc(h.key)} · ${h.age_days ? `${h.age_days} d ago` : 'today'}${h.stale ? ' · stale' : ''}</span>${h.escalate ? pill('Escalation', 'warn') : ''}</span>` : '<span class="meta">No status report yet</span>');
 const bpPaperMeta = (p) => [p.target_at ? planDate(p.target_at) : '', `${p.supported} of ${p.total} claims supported`, p.holding?.length ? `${p.holding.length} holding it back` : ''].filter(Boolean).join(' · ');
 const bpReady = (p) => pill(p.ready ? 'Ready' : 'Not ready', p.ready ? 'ok' : 'warn');
-/* What waits on a Blueprint for this viewer (docs/blueprint.md §9): the rows Blueprint Review lists. The team page's Project popup and the Review
-   screen both read this one query and count with bpWaits, so the popup's number is the screen's list. One contributing team: the whole project. */
-const bpReviewTeam = (contributing, team) => ((contributing ?? 0) <= 1 ? '' : team);
+/* What waits on a Blueprint for this viewer. Blueprint Review groups these rows by scope. */
 const bpReviewQ = (pid, team) => `${NY_Q}&project=${encodeURIComponent(pid)}&review=1${bpPart(team) ? '&team=' + encodeURIComponent(team) + '&shared=1' : ''}`;
 const bpWaits = (ny, team = '') => {
   const inPart = (r) => team !== 'project' || !r.scope.team_id, N = ny.items.filter(inPart);
   return { N, A: ny.awareness.items.filter(inPart), pr: N.filter((r) => r.kind === 'proposal').length };
-};
-/* The popup's line: what that list holds, worded as what it is, and the screen that shows it (null: nothing to say). */
-const bpWaitLine = (w, failN = 0, openProps = 0) => {
-  if (!w) return { text: 'Could not check what waits for you', tab: 'needs', btn: 'Review' };
-  const pr = w.pr, other = w.N.length - pr, aw = w.A.length + failN, cl = w.A.filter((r) => r.kind === 'claim_not_supported').length;
-  if (pr || other) return { text: pr && other ? `${plural(pr, 'change')} and ${plural(other, 'item')} wait for you` : pr ? `${plural(pr, 'change')} ${pr === 1 ? 'waits' : 'wait'} for you` : `${plural(other, 'item')} ${other === 1 ? 'needs' : 'need'} you`, tab: other ? 'needs' : 'prop', btn: 'Review' };
-  if (aw) return { text: aw === failN ? `${plural(failN, 'acceptance criterion', 'acceptance criteria')} failing` : aw === cl ? `${plural(cl, 'claim')} not supported` : `${plural(aw, 'item')} for awareness`, tab: 'needs', btn: 'View' };
-  return openProps ? { text: `${plural(openProps, 'proposal')} open`, tab: 'prop', btn: 'Open' } : null;
 };
 /* One row of the Project popup's list: the part's name, a bar where something is measured, and its figure. */
 const bpLine = (label, go, val, bar = null, attr = 'data-bpv', o = {}) => `<button type="button" class="lrow one bp-li" ${attr}="${esc(go)}" title="${esc(o.title || `Open ${label}`)}">`
@@ -8993,11 +9297,11 @@ const bpLine = (label, go, val, bar = null, attr = 'data-bpv', o = {}) => `<butt
   + `<span class="lrow-trail"><span class="bp-li-v${o.cls ? ' ' + o.cls : ''}">${esc(val)}</span>${ic('chev', 'chev')}</span></button>`;
 /* "Medium / High"; an unset likelihood or impact is left out, not shown as a dash. */
 const bpRiskMeta = (r) => (r.likelihood && r.impact ? `${cap(r.likelihood)} / ${cap(r.impact)}` : r.impact ? `${cap(r.impact)} impact` : r.likelihood ? `${cap(r.likelihood)} likelihood` : 'Not rated');
-/* The team page's Project popup (docs/blueprint.md §9, docs/dashboard-ux.md, The team page's popups): the next milestone, one
-   line for what waits for the operator, then a 44 px row per part of the Blueprint, each opening its section for this team. The
+/* The team page's Project popup (docs/blueprint.md §9, docs/dashboard-ux.md, The team page's popups): the next milestone,
+   then a 44 px row per part of the Blueprint, each opening its section for this team. The
    other parts fold under More sections; Ecosystem shows only when it holds something. whole is the project's summary without a
    team (its next milestone, its proposals), ov an ecosystem's overview. */
-function prjPopH(t, id, s, ny = null, { whole = null, ov = null } = {}) {
+function prjPopH(t, id, s, { whole = null, ov = null } = {}) {
   if (!s) return none('graph', t.project_id ? 'The Blueprint could not be read' : 'This team has no project yet');
   // Every link names the team, a one-team project's too, so the screen it opens and its Back stay with the team.
   const pid = s.project.id, to = (tab) => bpArg(pid, tab, id), n = s.needs_me || {}, b = s.measures?.bars || {}, one = (s.contributing ?? 0) <= 1;
@@ -9009,10 +9313,7 @@ function prjPopH(t, id, s, ny = null, { whole = null, ov = null } = {}) {
   // The milestone and the proposals are the whole project's; a one-team project's own summary already is that.
   const w = whole || (s.scope === 'project' ? s : null), ms = (w || s).next_milestone, open = w?.needs_me?.proposals ?? (one ? n.proposals : undefined);
   const next = !s.project.ecosystem && ms ? `<p class="meta">${esc(['Next milestone', ms.title, ms.target_at ? planDate(ms.target_at) : '', ms.target_at ? bpTimeLeft(ms.target_at) : ''].filter(Boolean).join(' · '))}</p>` : '';
-  // Needs you counts proposals by their review route. The project-wide list also includes proposals owned by another team.
-  const wl = bpWaitLine(ny && bpWaits(ny), n.failing_acs || 0, n.proposals || 0);
   const proposals = bpArg(pid, 'prop', id, one ? '' : 'all');
-  const wait = wl ? `<div class="tk-act"><span>${esc(wl.text)}</span><button type="button" class="btn sm" data-bpv="${esc(wl.tab === 'prop' ? proposals : to(wl.tab))}">${esc(wl.btn)}</button></div>` : '';
   const list = (rows) => `<div class="bp-list">${rows.join('')}</div>`;
   const fold = (title, trail, body) => row({ one: true, title, trail, group: true, attrs: { 'data-gtoggle': '1' } }) + `<div hidden>${body}</div>`;
   const decisions = bpLine('Decisions', to('3'), sn(3));
@@ -9034,7 +9335,7 @@ function prjPopH(t, id, s, ny = null, { whole = null, ov = null } = {}) {
   // A research project's workspace has no row among the sections above, so it leads the folded ones.
   const rest = [...(s.measures?.kind === 'research' ? [bpLine('Papers and hypotheses', to('res'), '')] : []), bpLine('Foundation', to('1'), ''),
     bpLine('Milestones', x('milestones').total ? list_('4', 'milestone', 'live') : to('4'), frac('milestones'), bar('milestones')),
-    bpLine('Appendix', to('6'), sn(6)), ...(modFeatureOff('blueprint', 'meetingNotes') ? [] : [bpLine('Meetings', bpArg(pid, 'mtg', id), '')])];
+    bpLine('Appendix', to('6'), sn(6)), ...(modFeatureOff('blueprint', 'meetingNotes') ? [] : [bpLine('Meeting notes', bpArg(pid, 'mtg', id), '')])];
   // The setup is one row here in every state (docs/onboarding.md#setup-progress); the team page then shows no Setup card.
   if (obSetupFolds(t.setup, s)) rest.push(obSetupLine(t.setup, t.project_id));
   // Questions (§9): the row says what blocks work when something does, else how many questions are open.
@@ -9044,7 +9345,7 @@ function prjPopH(t, id, s, ny = null, { whole = null, ov = null } = {}) {
   const blocked = qn?.blocking ? `<span class="meta warn-t">${qn.blocking} ${qn.blocking === 1 ? 'item blocks' : 'items block'} work</span>` : '';
   const eco = [...(s.project.parent ? [row({ lead: ic('proj'), title: s.project.parent.name, meta: 'This project is part of it', chev: true, attrs: { 'data-prj': s.project.parent.id } })] : []),
     ...(ov?.children || []).map((c) => bpOvRow(c, (p) => ({ 'data-prj': p })))];
-  return next + wait + list(main) + fold('More sections', blocked, list(rest))
+  return next + list(main) + fold('More sections', blocked, list(rest))
     + (eco.length ? fold('Ecosystem', '', eco.join('')) : '');
 }
 /* The team page's Other teams menu: there only while another team, not stopped, works on the project. contributing counts the
@@ -9113,8 +9414,8 @@ function prjBriefingActs(id, s, anchor) {
   const proj = s.project, done = () => openD('team', id, true);
   const led = S.teams.filter((t) => t.project_id === proj.id && t.lead_id);
   const canRefine = (t) => ['running', 'paused'].includes(t.status) && led.some((x) => x.id === t.id);
-  return [proj.status === 'active' && led.filter((t) => t.status === 'running').length > 1 ? { label: 'Ask all teams for reports', icon: 'note', fn: () => prjAskSheet(proj, anchor(), done) } : null,
-    led.some(canRefine) ? { label: 'Refine requirements', icon: 'graph', fn: () => run(async () => {
+  return [proj.status === 'active' && led.filter((t) => t.status === 'running').length > 1 ? { label: 'Ask all teams for reports', detail: 'Request a project-wide update', icon: 'note', fn: () => prjAskSheet(proj, anchor(), done) } : null,
+    led.some(canRefine) ? { label: 'Refine requirements', detail: 'Work with a project coordinator', icon: 'graph', fn: () => run(async () => {
       const whole = await api(bpP(proj.id) + '/summary');
       const parts = (whole.parts || []).filter((p) => canRefine(p.team));
       if (!parts.length) { toast('No project team has a coordinator.', true); return; }
@@ -9140,13 +9441,15 @@ function teamAskSheet(t, tp, anchor, done) {
 function teamPop(anchor, title, body, acts = [], onRow = () => {}, footer = '') {
   const L = acts.filter(Boolean);
   const sh = openSheet({ title, anchor, cls: 'tm-pop', scroll: true, html: (body ? `<div class="tm-pop-b">${body}</div>` : '')
-    + (L.length ? `<div class="sheet-list${body ? ' tm-pop-acts' : ''}">${L.map((m, i) => m.heading ? `<div class="overline sheet-group">${esc(m.heading)}</div>` : `<button type="button" class="sheet-item${m.bad ? ' bad' : ''}${m.wrap ? ' wrap' : ''}" data-pa="${i}">${ic(m.icon || 'more')}<span>${esc(m.label)}</span></button>`).join('')}</div>` : '')
+    + (L.length ? `<div class="sheet-list${body ? ' tm-pop-acts' : ''}">${L.map((m, i) => m.heading ? `<div class="overline sheet-group">${esc(m.heading)}</div>`
+      : m.detail ? row({lead:ic(m.icon || 'more'),title:m.label,meta:m.detail,chev:!m.bad,attrs:{'data-pa':i},cls:'tm-pop-action' + (m.bad ? ' bad-t' : '')})
+      : `<button type="button" class="sheet-item${m.bad ? ' bad' : ''}${m.wrap ? ' wrap' : ''}" data-pa="${i}">${ic(m.icon || 'more')}<span>${esc(m.label)}</span></button>`).join('')}</div>` : '')
     + (footer ? `<div class="tm-pop-b">${footer}</div>` : '') });
   sh.addEventListener('click', (e) => {
     const a = e.target.closest('[data-pa]');
     if (a) {
       const m = L[+a.dataset.pa];
-      if (m.confirm && !a.classList.contains('armed')) { a.classList.add('armed'); a.querySelector('span').textContent = m.confirm; return; }
+      if (m.confirm && !a.classList.contains('armed')) { a.classList.add('armed'); (a.querySelector('.lrow-title') || a.querySelector('span')).textContent = m.confirm; return; }
       closeSheet(); m.fn(anchor); return;
     }
     const r = e.target.closest('.lrow:not([data-gtoggle]),[data-bpv]');
@@ -9945,7 +10248,7 @@ VIEWS.blueprint = async (arg) => {
   }
   // Every section is its own screen, under "Blueprint · <project>" (ROUTES.blueprint); Back goes to the team page, whose Project
   // popup is the index.
-  const secLabel = tab === 'res' ? 'Papers and hypotheses' : tab === 'prop' ? (every && !one ? 'Proposals across teams' : 'Proposals') : tab === 'needs' ? 'Needs you' : tab === 'dropped' ? 'Dropped' : tab === 'mtg' ? 'Meetings' : tab === 'cov' ? 'Coverage' : tab === 'q' ? 'Questions' : tab === 'des' ? 'Designs' : bpSent(bpTabName(tab, kind));
+  const secLabel = tab === 'res' ? 'Papers and hypotheses' : tab === 'prop' ? (every && !one ? 'Proposals across teams' : 'Proposals') : tab === 'needs' ? 'Needs you' : tab === 'dropped' ? 'Dropped' : tab === 'mtg' ? 'Meeting notes' : tab === 'cov' ? 'Coverage' : tab === 'q' ? 'Questions' : tab === 'des' ? 'Designs' : bpSent(bpTabName(tab, kind));
   navName(pid, proj.name);
   // The app bar keeps only ⋯: Ask for a report is its first row at every width, then Export and Start over (desktop and tablet).
   const wide = !matchMedia('(max-width: 767.98px)').matches;
@@ -10710,7 +11013,7 @@ const blArgOf = (a) => Object.fromEntries(String(a || '').split('&').map((x) => 
 const blArg = (f) => [f.l === 'postponed' ? 'l=postponed' : '', f.p ? 'p=' + f.p : '', f.team ? 'team=' + f.team : '', f.t ? 't=' + f.t : '', f.q ? 'q=' + encodeURIComponent(f.q) : '', f.from === 'needs' ? 'from=needs' : ''].filter(Boolean).join('&');
 /* "Backlog · n" in a team or project header (docs/dashboard-ux.md): the active backlog in the scope of the list it opens
    (SPEC-BLUEPRINT-05), hidden at 0. */
-const blLink = (arg, n, cls = '', sep = '') => (n ? `${sep}<a href="#prep/${esc(arg)}" class="bl-link${cls ? ' ' + cls : ''}" data-bl-open="${esc(arg)}">Preparation · ${n} ready</a>` : '');
+const blLink = (arg, n, cls = '', sep = '') => `${sep}<a href="#prep/${esc(arg)}" class="bl-link${cls ? ' ' + cls : ''}" data-bl-open="${esc(arg)}">Preparation${n ? ` · ${n} ready` : ''}</a>`;
 document.addEventListener('click', async (e) => { if (!e.target.closest?.('[data-mu-ny-retry]')) return; await muLoadCommon(); await muDraw(false); });
 document.addEventListener('click', (e) => { if (e.target.closest?.('[data-mu-retry]')) muDraw(false); });
 document.addEventListener('click', (e) => { const n = e.target.closest?.('[data-ny-go]'); if (n && VIEWS.needs) { e.preventDefault(); openD('needs', n.dataset.nyGo); } });
@@ -11776,10 +12079,12 @@ function taskRow(k, main, t, id, nm) {
 /* A member on standby (docs/team-dynamics.md) is greyed out and marked; while it still writes its handout it is only marked.
    The mark stands where the context bar was: a member that is not woken has none to watch, and a phone keeps the name. */
 const memberStandby = (m) => (!m.standby ? '' : m.standby_stopping ? pill('Going on standby', 'warn') : `<span class="pill idle mem-sb-pill">${ic('pause')}Standby</span>`);
-const memberRow = (m, nm, cx) => row({ cls: m.standby && !m.standby_stopping ? 'mem-sb' : '', lead: `<span class="av lg">${esc(initials(m.label || m.agent_id || '?'))}${m.standby && !m.standby_stopping ? '' : `<i class="st ${m.stalled || m.standby ? 'warn' : 'on'}"></i>`}</span>`,
+const memberRow = (m, nm) => row({ cls: m.standby && !m.standby_stopping ? 'mem-sb' : '', lead: `<span class="av lg">${esc(initials(m.label || m.agent_id || '?'))}${m.standby && !m.standby_stopping ? '' : `<i class="st ${m.stalled || m.standby ? 'warn' : 'on'}"></i>`}</span>`,
   title: raw(`<button type="button" class="mem-name" data-ses="${esc(m.agent_id)}">${esc(m.label || m.agent_id)}</button>`),
   meta: `${cap(m.role)}${m.recruited_by ? ` · recruited by ${nm(m.recruited_by)}` : ''} · ${m.standby_stopping ? 'writing its handout, at most 10 minutes' : m.standby ? `on standby · active ${ago(m.last_activity_at)} ago` : `active ${ago(m.last_activity_at)} ago`}${m.pending_items ? ` · ${m.pending_items} pending` : ''}`,
-  trail: `${m.standby ? memberStandby(m) : cxBar(cx?.[m.agent_id], { quiet: true })}${m.stalled && !m.standby ? pill('Stalled', 'warn') : ''}${tmgMovedSwitch(m)}${canTell() ? `<button type="button" class="btn ic sm" data-tell="${esc(m.agent_id)}" aria-label="Message ${esc(m.label || m.agent_id)}" title="Message" aria-haspopup="dialog">${ic('chat')}</button>` : ''}<button type="button" class="btn ic sm only-d" data-hand="${esc(m.agent_id)}" aria-label="Copy handoff for ${esc(m.label || m.agent_id)}" title="Copy handoff">${ic('copy')}</button>${tmgMemMore(m)}` });
+  trail: `${memberStandby(m)}${m.stalled && !m.standby ? pill('Stalled', 'warn') : ''}
+    ${canTell() ? `<button type="button" class="btn sm" data-member-run="${esc(m.agent_id)}" aria-label="Run location for ${esc(m.label || m.agent_id)}" title="Run location" aria-haspopup="dialog">${ic('pc')}<span class="only-d">Run location</span></button>` : ''}
+    ${canTell() ? `<button type="button" class="btn ic sm" data-tell="${esc(m.agent_id)}" aria-label="Message ${esc(m.label || m.agent_id)}" title="Message" aria-haspopup="dialog">${ic('chat')}</button>` : ''}${tmgMemMore(m)}` });
 /* The team's attention: Needs you first (the operator's decisions here), then For awareness (problems, then plan items). */
 /* A proposed folder where it is decided (docs/design-guidelines.md, Folder to decide): the path in full, a line under it, Approve and Reject. One click
    each, sent by the global click handler (fdDecide). The PC is named in data-fd-pc, never data-pc, which opens it. */
@@ -11813,12 +12118,14 @@ const waitingOpen = (w) => `data-pc="${esc(w.pc_id)}"${w.kind === 'folders' ? ' 
 /* The agent page's line: a folders line is only the way to the PC, as the folder rows under it say what waits (and a phone has no room for both). */
 const waitingRows = (list) => (list || []).map((w) => kv('Waiting for you', `${w.kind === 'folders' ? '' : `${esc(waitingText(w))} `}<a href="#" ${waitingOpen(w)} class="mono">Open ${esc(w.pc_name)}</a>`) + waitingFolders(w)).join('');
 const teamRulesNot = (s) => (s?.rules_not_applied || []).length ? `<section class="pcard fb-sec" id="tmRulesNot" role="status">${overline('Rules')}${row({ lead: planGlyph('unclear', ic('info'), 'Not applied'), title: 'Not applied: ' + s.rules_not_applied.map(esc).join(', '), meta: 'The request asked for these rules; the approval did not tick them. Add one in Work → Directives to apply it.' })}</section>` : '';
+const attentionOrder = (item) => item.pinned ? 0 : ['proposal', 'unclear'].includes(item.kind) ? 1 : 2;
+const teamNeedsFilter = (team, project) => ({team, ...(project ? {project, shared: '1'} : {})});
 function teamAttention(t, id, nm, bps, ny) {
   // Needs you: the team's entrance to the operator's list (GET /needs-you?team=), resolved from its rows. Everything else
   // here asks no decision of the operator: For awareness, with the hub's own rows (stalls, missed milestones) dismissable.
   const who = (k) => esc(k.assignee ? nm(k.assignee) : 'Unassigned');
   const task = (k, glyph, meta) => row({ lead: glyph, title: planTitle(k.title), meta: raw(meta), chev: true, attrs: { 'data-task': `${id}|${k.id}` } });
-  const need = nyCards(ny?.items || []); // the expanded rows, folded as on the Needs you screen
+  const need = nyCards([...(ny?.items || [])].sort((a,b) => attentionOrder(a) - attentionOrder(b)));
   const awareness = ny?.awareness?.items || [];
   const items = [
     ...awareness.map((r) => awRow(r)),
@@ -11831,7 +12138,7 @@ function teamAttention(t, id, nm, bps, ny) {
   const SHOW = 5, capped = (L, box, fl = '') => `<div data-ny-box="${box}"${fl}>${L.slice(0, SHOW).join('')}${L.length > SHOW ? row({ group: true, one: true, title: `Show all ${L.length}`, attrs: { 'data-gtoggle': '1' } }) + `<div hidden>${L.slice(SHOW).join('')}</div>` : ''}</div>`;
   // The card's header links to the Needs you screen filtered to this team ("See all"), and to its Later segment when this
   // viewer set rows aside; both only once the Needs you screen exists (VIEWS.needs).
-  const nyQ = 'team=' + encodeURIComponent(id), later = ny?.later?.total ?? 0;
+  const nyQ = nyArg(teamNeedsFilter(id, t.project_id)), later = ny?.later?.total ?? 0;
   const laterA = later ? `<a href="#needs/s=later&${esc(nyQ)}" data-ny-go="s=later&${esc(nyQ)}">Later · ${later}</a>` : '';
   const links = (L) => (VIEWS.needs && L ? `<span class="sec-links">${L}</span>` : '');
   // Nothing waiting: no Needs you card, For awareness takes its place, and the Later link moves to its header. A list that
@@ -12368,15 +12675,15 @@ const teamDirMeta = (d) => {
 VIEWS.team = async (id) => {
   // The project's summary starts with the team when the list already knows the project; otherwise it follows.
   const tp = '/teams/' + encodeURIComponent(id), pid0 = S.teams.find((x) => x.id === id)?.project_id, summary = (p) => api(`${bpP(p)}/summary?team=${encodeURIComponent(id)}&shared=1`).catch(() => null);
-  // The Project popup's line reads what Blueprint Review lists, with the team scope that screen uses (bpReviewTeam).
-  const withReview = (sp) => sp.then((s) => (s ? Promise.all([s, nyRead(bpReviewQ(s.project.id, bpReviewTeam(s.contributing, id))).catch(() => null)]) : [null, null]));
+  const readNeeds = (project) => nyRead(NY_Q + '&' + nyArg(teamNeedsFilter(id, project))).catch(() => null);
   await wcLoad();
-  const [t, tdir, cv, bps0, nyT, tUse] = await Promise.all([api(tp).then((r) => withDecisions({ ...r.team, setup: r.setup || null })), api(tp + '/directives').catch(() => null), api('/conversations').catch(() => null), pid0 ? withReview(summary(pid0)) : [null, null],
-    nyRead(`${NY_Q}&team=${encodeURIComponent(id)}`).catch(() => null), S.me?.role === 'admin' ? api(tp + '/usage').catch(() => null) : null]), nm = teamNm(t);
+  const [t, tdir, cv, bps0, initialNeeds, tUse] = await Promise.all([api(tp).then((r) => withDecisions({ ...r.team, setup: r.setup || null })), api(tp + '/directives').catch(() => null), api('/conversations').catch(() => null), pid0 ? summary(pid0) : null,
+    pid0 ? readNeeds(pid0) : null, S.me?.role === 'admin' ? api(tp + '/usage').catch(() => null) : null]), nm = teamNm(t);
+  const nyT = pid0 === t.project_id && pid0 ? initialNeeds : await readNeeds(t.project_id);
   // Start team's state per member (admin only): which PCs ran their check-in turn.
   const tTurns = S.me?.role === 'admin' && ['running', 'paused'].includes(t.status) ? await api(tp + '/start-turns').catch(() => null) : null;
   const tStart = startState(tTurns, t);
-  const [bps, bpRev] = pid0 ? bps0 : t.project_id ? await withReview(summary(t.project_id)) : [null, null];
+  const bps = pid0 && pid0 === t.project_id ? bps0 : t.project_id ? await summary(t.project_id) : null;
   // An open start over puts Cancel and Submit replan in ⋯, where Start project over… is otherwise.
   const rps = S.me?.role === 'admin' && bps ? await api(bpP(bps.project.id) + '/replans').catch(() => null) : null;
 
@@ -12420,7 +12727,7 @@ VIEWS.team = async (id) => {
   const again = async () => { await refresh(); openD('team', id, true); };
   const hasCoord = t.members.some((m) => m.role === 'coordinator');
   const teamActs = () => S.me?.role === 'admin' ? [
-    ['draft', 'running', 'paused'].includes(t.status) ? { label: `Stop ${t.name}…`, icon: 'stop', bad: true, wrap: true, confirm: 'Tap again to stop the team', fn: stopTeam } : null,
+    ['draft', 'running', 'paused'].includes(t.status) ? { label: `Stop ${t.name}…`, detail: 'End the team and remove members’ team access', icon: 'stop', bad: true, confirm: 'Tap again to stop the team', fn: stopTeam } : null,
     t.status === 'paused' && ['admin', 'coordinator'].includes(t.paused_reason) ? { label: 'Change the pause', icon: 'clock', fn: () => teamPauseSheet(t, tp, again) } : null,
   ] : [];
   // The desktop board's ⋯, beside New task: each item only for who may use it, and no button when there is none.
@@ -12442,11 +12749,11 @@ VIEWS.team = async (id) => {
       const P = bpP(bps.project.id);
       [whole, ov] = await Promise.all([(bps.contributing ?? 0) > 1 ? api(P + '/summary').catch(() => null) : null, bps.project.ecosystem ? api(P + '/overview').catch(() => null) : null]);
     }
-    teamPop(anchor, bps ? bps.project.name : 'Project', prjPopH(t, id, bps, bpRev, { whole, ov }), [], popRow);
+    teamPop(anchor, bps ? bps.project.name : 'Project', prjPopH(t, id, bps, { whole, ov }), [], popRow);
   });
   const openRuns = (anchor) => teamPop(anchor, 'Run members',
     (tStart ? row({ lead: ic('play'), title: 'Check in on current PCs', meta: raw(`Run one turn per member · ${startMeta(tStart)}`), chev: true, attrs: { 'data-run-case': 'checkin' } }) : '')
-      + (canTransfer ? row({ lead: ic('swap'), title: 'Transfer members', meta: 'Move selected members to another PC or agent app', chev: true, attrs: { 'data-run-case': 'transfer' } }) : '')
+      + (canTransfer ? row({ lead: ic('swap'), title: 'Transfer members', meta: 'Choose a destination connector, app and account', chev: true, attrs: { 'data-run-case': 'transfer' } }) : '')
       + (checkoutOpen ? row({ lead: ic('pc'), title: 'Open checkout', meta: 'See progress or cancel checkout', chev: true, attrs: { 'data-run-case': 'checkout' } }) : ''),
     [], (r) => {
       if (r.dataset.runCase === 'checkin') startSheet(anchor);
@@ -12476,13 +12783,12 @@ VIEWS.team = async (id) => {
     const meetingItems = projectMenu.filter((item) => item.group === 'briefings');
     const section = (heading, actions) => actions.length ? [{ heading }, ...actions] : [];
     const requests = [
-      S.me?.role === 'admin' && hasCoord && ['running', 'paused'].includes(t.status) ? { label: 'Ask this team for a report', icon: 'note', fn: (a) => teamAskSheet(t, tp, a, again) } : null,
+      S.me?.role === 'admin' && hasCoord && ['running', 'paused'].includes(t.status) ? { label: 'Ask this team for a report', detail: 'Request an update from its coordinator', icon: 'note', fn: (a) => teamAskSheet(t, tp, a, again) } : null,
       ...prjBriefingActs(id, bps, () => anchor),
     ].filter(Boolean);
     teamPop(anchor, 'Briefings', '', [
-      ...section('Read', [{ label: 'Coordinator reports', icon: 'note', fn: () => openD('tstatus', id) }, ...meetingItems.filter((item) => item.section === 'read')]),
-      ...section('Request', requests),
-      ...section('Meet', meetingItems.filter((item) => item.section !== 'read')),
+      ...section('Reports', [{ label: 'Coordinator reports', detail: 'Read reports already submitted', icon: 'note', fn: () => openD('tstatus', id) }, ...requests]),
+      ...section('Meetings', meetingItems.map(item => ({...item, detail: item.detail || (item.section === 'read' ? 'Upcoming and past meetings' : 'Prepare a project meeting')}))),
     ]);
   };
   const popOpen = { project: openProject, team: openTeam, briefings: openBriefings };
@@ -12499,7 +12805,7 @@ VIEWS.team = async (id) => {
     fn: () => run(async () => { const w = await api(bpP(pid) + '/summary'); prjStartOverSheet({ pid, parts: w.parts || [], anchor: dots(), done: again }); }) });
   const recruits = (pendingRec.length ? sec('Recruit requests', `<div class="rq-list">${pendingRec.map((q) => `<div class="rq" data-rq="${esc(q.id)}"><div><b>${esc(q.label)}</b> <span class="tag">${esc(q.role)}</span><small>${esc(q.purpose)} · asked by ${esc(nm(q.requested_by))}, ${ago(q.created_at)} ago</small></div><div class="row"><button class="btn ok sm" data-rq-ok="${esc(q.id)}">${ic('check')}Approve</button><button class="btn sm" data-rq-no="${esc(q.id)}">${ic('x')}Deny</button></div><div class="rq-out"></div></div>`).join('')}</div>`) : '');
   return {
-    t: `${ic('team')}<span class="ellip">${esc(t.name)}</span>${coHeld(t) ? pill('Paused for checkout', 'warn') : pill(teamStatusText(t), TEAM_TONE[t.status] || 'idle')}<span class="tmeta">${esc(`${plural(nMem, 'member')}${stalled ? ` · ${stalled} stalled` : ''}`)}</span>${blLink('team=' + id, t.counts?.backlog ?? S.teams.find((x) => x.id === id)?.counts?.backlog, 'tmeta tm-bl')}`,
+    t: `${ic('team')}<span class="ellip">${esc(t.name)}</span>${coHeld(t) ? pill('Paused for checkout', 'warn') : pill(teamStatusText(t), TEAM_TONE[t.status] || 'idle')}<span class="tmeta">${esc(`${plural(nMem, 'member')}${stalled ? ` · ${stalled} stalled` : ''}`)}</span>${blLink('team=' + id, null, 'tmeta tm-bl')}`,
     a: prim(true) + popBtn('project', 'Project') + popBtn('team', 'Teams', 'team') + popBtn('briefings', 'Briefings', 'note') + (over.length ? moreBtn() : ''),
     // Under Home with the list filters (ROUTES.team); opened from an agent, Back names that agent (navTrail).
     here: { label: t.name, meta: `${teamStatusText(t)} · ${plural(nMem, 'member')}` },
@@ -12594,10 +12900,7 @@ VIEWS.members = async (teamId) => {
   const tp = '/teams/' + encodeURIComponent(teamId), t = (await api(tp)).team;
   if (DR.type !== 'members' || DR.arg !== teamId) { egoReset(); TG_S.focus = { kind: 'team', id: teamId }; }
   S.convs = (await api('/conversations').catch(() => ({ conversations: S.convs }))).conversations;
-  // Context bars (admins only): fetched with the page and again on each redraw, so a long turn shows its growth.
-  const ctxOf = () => (S.me?.role === 'admin' ? api(tp + '/context').then((r) => r.agents).catch(() => null) : Promise.resolve(null));
-  let cx = await ctxOf();
-  const list = (T) => T.members.length ? T.members.map((m) => memberRow(m, teamNm(T), cx)).join('') : none('team', 'No members');
+  const list = (T) => T.members.length ? T.members.map((m) => memberRow(m, teamNm(T))).join('') : none('team', 'No members');
   return {
     t: `${ic('team')}<span class="ellip">${esc(t.name)} · Members</span>`,
     here: { label: 'Members', meta: plural(t.members.length, 'member') },
@@ -12607,9 +12910,9 @@ VIEWS.members = async (teamId) => {
       + `<section class="sec tm-graph"><div class="bh"><h4>Connections${info('Agents of the team and what they connect to: team hubs, messages, group chats and links. Rest on an agent or focus it with Tab to see its connections; click to pin. Outside agents show faded.')}</h4><span class="tg-lg only-d">${TG_LEGEND}</span><button class="btn sm ml-auto" data-go="topology" data-arg="${esc('team:' + teamId)}" title="Open this graph in Work → Topology, with the time window and layers">${ic('graph')}<span class="only-d">Open in Topology</span><span class="only-m">Topology</span></button></div>`
       + `<div class="tg-wrap"><div class="pcard tg-card"><div id="agentGraph" class="agent-graph"></div></div><aside id="topoFeed" class="tg-feed only-d" aria-label="Recent activity of the team"></aside></div><div class="pcard only-m" id="tgRank"></div></section>`,
     after() {
-      const bind = (T = t) => { tmgBindMembers(T, () => MEM_DRAW?.()); $$('[data-hand]', $('#memL')).forEach((b) => (b.onclick = () => run(async () => { const h = await api(`${tp}/handoff`); const m = h.messages.find((x) => x.agent_id === b.dataset.hand); if (m) copy(m.text); }))); };
+      const bind = (T = t) => tmgBindMembers(T, () => MEM_DRAW?.());
       bind();
-      MEM_DRAW = async () => { const [T, c2] = await Promise.all([api(tp).then((r) => r.team), ctxOf()]); cx = c2; const L = $('#memL'); if (!L || DR.type !== 'members' || DR.arg !== teamId) return; if (htmlIf(L, list(T))) bind(T); };
+      MEM_DRAW = async () => { const { team: T } = await api(tp); const L = $('#memL'); if (!L || DR.type !== 'members' || DR.arg !== teamId) return; htmlIf(L, list(T)); bind(T); };
       egoPanelBind($('#topoFeed')); egoPanelBind($('#tgRank'));
       renderAgentGraph();
     },
@@ -13120,9 +13423,11 @@ VIEWS.task = async (arg) => {
   const askBtn = (aid) => (canAsk(aid) ? `<button type="button" class="btn sm ghost" data-tq="${esc(aid)}" title="Message ${esc(nm(aid))} about this task" aria-label="Message ${esc(nm(aid))} about this task">${ic('chat')}</button>` : '');
   // People: who does the work and who reviews it, then the dates.
   const person = (aid, what) => {
+    const assign = what === 'Assignee' && k.status === 'open' && !aid && S.me?.role === 'admin'
+      ? `<button type="button" class="btn sm" data-reassign="${esc(teamId + '|' + k.id)}">Assign</button>` : '';
     const r = t.members.find((m) => m.agent_id === aid)?.role;
     return aid ? row({ as: 'div', lead: `<span class="av lg">${esc(initials(nm(aid)))}</span>`, title: raw(who(aid)), meta: [what, r && cap(r) !== what && cap(r)].filter(Boolean).join(' · '), trail: (what === 'Assignee' ? cxBar(kcx, { quiet: true }) : '') + askBtn(aid) })
-      : row({ as: 'div', cls: 'tk-none', lead: `<span class="av lg tk-nav">${ic('user')}</span>`, title: what === 'Assignee' ? 'Not assigned' : 'No reviewer', meta: what });
+      : row({ as: 'div', cls: 'tk-none', lead: `<span class="av lg tk-nav">${ic('user')}</span>`, title: what === 'Assignee' ? 'Not assigned' : 'No reviewer', meta: what, trail: assign });
   };
   // A cancelled or discarded task's share is dropped by the hub: the row goes (its attachments, if any, still show above).
   const share = k.share_id && !['cancelled', 'discarded'].includes(k.status) ? kv('Attached share', `<button class="btn sm" data-share="${esc(k.share_id)}">${ic('link')}Open${k.share_version ? ' v' + k.share_version : ''}</button>`) : '';
@@ -13888,7 +14193,7 @@ VIEWS.db = async () => {
   return {
     t: `${ic('file')}Database`,
     // From 1024 px: health and actions on the top line, then Space beside the rules and the history. Narrower, one column in this order.
-    b: `<div class="dbh"><div class="dbh-top">${answer}${actions}</div><div class="dbh-cols"><div class="dbh-col">${space}</div><div class="dbh-col">${rulesCard}${history}</div></div></div>`,
+    b: `<div class="dbh"><div class="dbh-top">${answer}${actions}</div><div class="dbh-cols"><div class="dbh-col">${space}</div><div class="dbh-col">${rulesCard}${history}</div></div>${dbDanger()}</div>`,
     after() {
       const byKey = (k) => rules.find((r) => r.key === k);
       const toggle = (btn, sel, closed) => { btn.onclick = () => { const on = btn.getAttribute('aria-expanded') !== 'true'; $$(sel).forEach((x) => { x.hidden = !on; }); btn.setAttribute('aria-expanded', String(on)); btn.textContent = on ? 'Show less' : closed; }; };
@@ -14553,9 +14858,9 @@ function nyBacklogCard(L, arg = '') {
     [`<button type="button" class="btn pri" data-go="backlog"${arg ? ` data-arg="${esc(arg)}"` : ''}>Open Preparation</button>`]);
 }
 const nyArgOf = (a) => Object.fromEntries(String(a || '').split('&').filter(Boolean).map((x) => [x.slice(0, x.indexOf('=')), x.slice(x.indexOf('=') + 1)]));
-const nyArg = (f) => ['team', 'project', 's'].filter((k) => f[k]).map((k) => `${k}=${f[k]}`).join('&');
+const nyArg = (f) => ['team', 'project', 's', 'shared'].filter((k) => f[k]).map((k) => `${k}=${encodeURIComponent(f[k])}`).join('&');
 VIEWS.needs = async (arg) => {
-  const f = nyArgOf(arg), seg = f.s === 'aw' || f.s === 'later' ? f.s : 'ny', fq = (f.team ? '&team=' + encodeURIComponent(f.team) : '') + (f.project ? '&project=' + encodeURIComponent(f.project) : '');
+  const f = nyArgOf(arg), seg = f.s === 'aw' || f.s === 'later' ? f.s : 'ny', fq = (f.team ? '&team=' + encodeURIComponent(f.team) : '') + (f.project ? '&project=' + encodeURIComponent(f.project) : '') + (f.shared === '1' ? '&shared=1' : '');
   // The backlog links keep the entrance's scope (blQs: team, project); Back from there returns here (from=needs).
   const bs = { p: f.project, team: f.team }, blTo = (l) => blArg({ l, ...bs, from: f.team || f.project ? 'needs' : '' });
   const [nd, pp, pr] = await Promise.all([nyRead(NY_Q + fq).catch(() => null), api('/tasks/backlog' + blQs({ l: 'postponed', ...bs })).catch(() => null), api('/projects').catch(() => ({ projects: [] }))]);
@@ -14573,7 +14878,7 @@ VIEWS.needs = async (arg) => {
     + `<select class="sel ny-team" id="nyTeam" aria-label="Team"><option value="">All teams</option>${teams.map((t) => `<option value="${esc(t.id)}"${t.id === f.team ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select>`);
   const list = seg === 'aw' ? A.map((r) => awCard(r)).join('') || none('check', 'Nothing for awareness', true)
     : seg === 'later' ? LT.map((r) => laterRow(r)).join('') || none('clock', 'Nothing set aside', true)
-    : nyCards(rest).join('') + (bl.length ? nyBacklogCard(bl, blTo('')) : '') || none('check', 'Nothing waits for you', true);
+    : nyCards(f.shared === '1' ? [...rest].sort((a,b) => attentionOrder(a) - attentionOrder(b)) : rest).join('') + (bl.length ? nyBacklogCard(bl, blTo('')) : '') || none('check', 'Nothing waits for you', true);
   const foot = `<div class="ny-foot"><button type="button" class="btn ghost sm" data-go="log" data-arg="alerts">${ic('warn')}All alerts · ${S.alerts.length}</button>`
     + (pp ? `<button type="button" class="btn ghost sm" data-go="backlog" data-arg="${esc(blTo('postponed'))}">${ic('note')}Postponed backlog tasks · ${pp.postponed_total ?? pp.total ?? 0}</button>` : '') + '</div>';
   return {
@@ -14583,8 +14888,8 @@ VIEWS.needs = async (arg) => {
     b: tools + `<section class="ny-list" data-ny-box="screen" data-ny-filter="${esc(fq.replace(/^&/, ''))}">${list}${foot}</section>`,
     after() {
       $$('#nySeg button').forEach((b) => (b.onclick = () => openD('needs', nyArg({ ...f, s: b.dataset.v === 'ny' ? '' : b.dataset.v }), true)));
-      $('#nyTeam').onchange = (e) => openD('needs', nyArg({ ...f, team: e.target.value, project: '' }), true);
-      $('#nyProject').onchange = (e) => openD('needs', nyArg({ ...f, project: e.target.value, team: '' }), true);
+      $('#nyTeam').onchange = (e) => openD('needs', nyArg({ ...f, team: e.target.value, project: '', shared: '' }), true);
+      $('#nyProject').onchange = (e) => openD('needs', nyArg({ ...f, project: e.target.value, team: '', shared: '' }), true);
     },
   };
 };
@@ -15203,14 +15508,14 @@ async function auditList(tab, args, legacy, legacyResult) {
       const status = button.closest('.audit-log-summary')?.querySelector('[data-audit-export-status]');
       if (status) status.textContent = exportCursor ? 'Part '+exportPart+' downloaded.' : 'Export complete.';
       exportPart = exportCursor ? exportPart + 1 : 1;
-      button.textContent = exportCursor ? 'Export part '+exportPart : 'Export';
+      button.textContent = exportCursor ? 'Export part '+exportPart : 'Export filtered records';
     } finally {
       button.disabled = false;
     }
   };
   const markup = '<section class="pcard audit-log-summary">'+
     '<div class="audit-log-tools"><div class="seg" role="group" aria-label="Time window">'+active+'</div>'+
-    '<button type="button" class="btn sm" data-audit-export>Export</button></div>'+
+    '<button type="button" class="btn sm" data-audit-export>Export filtered records</button></div>'+
     '<div class="meta" data-audit-export-status role="status"></div>'+cards+'</section>'+
     '<section class="pcard audit-log-results">'+auTools('alogQ','Search '+LOG_TABS[tab].toLowerCase(),{ q:filters.get('q') || '' },chips,modes,'alogMore')+
     '<div data-audit-rows class="aud-list"></div><div data-audit-more></div></section>';
@@ -15616,9 +15921,8 @@ async function liftAll() {
   await setAll(false);
   undo('Lifted ' + items.length, () => setAll(true));
 }
-/* Reset is not a Security tab (one click from wiping the hub): it sits here, at the end of the emergency page, as a danger zone
-   for admins. The reset page itself still asks which parts, then the password. */
-const lkDanger = () => (S.me?.role !== 'admin' ? '' : `<div class="pcard kd-card kd-danger lk-danger">${kd('Danger zone')}
+/* Data deletion is a Database maintenance action. The reset screen still requires scope, preview and reauthentication. */
+const dbDanger = () => (S.me?.role !== 'admin' ? '' : `<div class="pcard kd-card kd-danger lk-danger">${kd('Danger zone')}
   ${dz('rot', 'Delete hub data', "Deletes the parts of the hub's data you pick, or all of it. You choose the parts next; nothing is removed until you confirm with your password.", `<button type="button" class="btn bad sm" data-go="reset">${ic('rot')}Delete hub data…</button>`)}</div>`);
 VIEWS.lock = async () => {
   const l = S.lock || { writes_disabled: false, vaults: [], agents: [], pcs: [], teams: [] };
@@ -15642,7 +15946,7 @@ VIEWS.lock = async () => {
     b: `<div class="lk-status${active.length ? ' on' : ''}" role="status">${ic(active.length ? 'lock' : 'check')}<span>${esc(status)}</span></div>
       <div class="pcard">${switchRow('writes', '', l.writes_disabled, 'pause', 'Pause all writes', l.writes_disabled ? 'Locked' : 'Every agent, every app')}${switchRow('vault', al, l.vaults.includes(al), 'vault', 'Freeze vault', l.vaults.includes(al) ? 'Locked' : 'No changes to ' + al)}</div>` +
       vtools(`<div class="srch">${ic('search')}<input class="inp" id="lkQ" type="search" placeholder="Find agent, PC or team" aria-label="Filter" value="${esc(LK_Q)}"></div>`) +
-      list('Agents', 'agent', agents, l.agents) + list('PCs', 'pc', pcs, l.pcs) + list('Teams', 'team', teams, l.teams) + '<div id="lkNone" hidden></div>' + lkDanger(),
+      list('Agents', 'agent', agents, l.agents) + list('PCs', 'pc', pcs, l.pcs) + list('Teams', 'team', teams, l.teams) + '<div id="lkNone" hidden></div>',
     after() {
       // A search hides the rows that do not match, then each list with no match left; each list's overline says "2 of 8",
       // and a search that matches nothing says so with Clear search.
@@ -16432,14 +16736,14 @@ try { mdMode = localStorage.getItem('ah-md-mode') === 'source' ? 'source' : 'pre
 
 VIEWS.vault = async arg => {
   const state = vaultState(arg);
+  if (state.tab === 'conf') return VIEWS.vaultConflicts();
   const parts = state.path.split('/').filter(Boolean);
   const folders = parts.slice(0, state.file ? -1 : undefined).map((_, i) => '/' + parts.slice(0, i + 1).join('/'));
   const activityQuery = new URLSearchParams({ path: state.path, limit: '200', writes: '1', ...(state.file ? { exact: '1' } : {}), ...(state.agent ? { agent: state.agent } : {}) });
-  const [levels, activity, preview, conflicts, vset, etext, people] = await Promise.all([
+  const [levels, activity, preview, vset, etext, people] = await Promise.all([
     Promise.all(folders.map(treeLevel)),
     api('/vault/activity?' + activityQuery),
     state.file && state.tab === 'contents' ? api(vaultPreviewUrl(state.path, state.anchor)) : null,
-    state.tab === 'conf' ? VIEWS.vaultConflicts() : null,
     api('/settings/vault').then((r) => r.settings, () => null),
     state.file && state.tab === 'edit' ? vedReq(vedTextUrl(state.path)) : null,
     // Who else reaches the folder: people, worked out by the hub with the rule it checks a grant with.
@@ -16487,7 +16791,7 @@ VIEWS.vault = async arg => {
       : emptyRoot ? vaultEmpty('vault', 'Vault is empty', mayWrite ? `<div class="vault-empty-actions">${writeButtons(true)}</div>` : '')
       : none('vault', 'Empty folder');
   };
-  const panel = state.tab === 'edit' && state.file ? vedEditorH(state.path, etext) : state.tab === 'conf' ? conflicts.b : state.tab === 'act' ? vaultTimeline(events, state, mayWrite)
+  const panel = state.tab === 'edit' && state.file ? vedEditorH(state.path, etext) : state.tab === 'act' ? vaultTimeline(events, state, mayWrite)
     : state.tab === 'access' ? entry ? vaultAccess(entry, state, people, eff) : none('file', 'Not found') : hubNote + contents();
   const crumbs = folders.map((path, i) => i === folders.length - 1 && !state.file
     ? `<b>${esc(i ? parts[i] : title)}</b>` : `<button data-vault-path="${esc(path)}">${esc(i ? parts[i] : 'Vault root')}</button>`);
@@ -16497,7 +16801,7 @@ VIEWS.vault = async arg => {
   // Root · … · the folder you are in (a file's crumbs end at its folder; its name is in the detail bar). The "…" opens the whole path.
   const crumbsM = crumbsH(seg.map((g, i) => (i === seg.length - 1 && !state.file ? { label: g.name, cur: true } : { label: g.name, attrs: { 'data-vault-path': g.path } })), { label: 'Path', more: { 'data-vcrumbs': '' } });
   const agentName = state.agent ? agLabel(state.agent) : 'Everyone';
-  const bar = state.tab === 'conf' ? '' : `<div class="vbar only-m">${crumbsM}${state.file && (state.tab === 'contents' || state.tab === 'edit') ? '' : `<button type="button" class="btn${state.agent ? ' on' : ''}" id="vaAgentBtn" aria-haspopup="dialog">${ic('sl')}<span class="vbar-l">${esc(agentName)}</span></button>`}</div>`;
+  const bar = `<div class="vbar only-m">${crumbsM}${state.file && (state.tab === 'contents' || state.tab === 'edit') ? '' : `<button type="button" class="btn${state.agent ? ' on' : ''}" id="vaAgentBtn" aria-haspopup="dialog">${ic('sl')}<span class="vbar-l">${esc(agentName)}</span></button>`}</div>`;
   lastVault = state;
   const fileMenu = state.file ? [
     state.tab !== 'contents' ? { label: 'Preview', icon: 'eye', fn: () => openD('vault', { ...state, tab: 'contents' }, true) } : null,
@@ -16508,16 +16812,20 @@ VIEWS.vault = async arg => {
     mayWrite ? { label: 'Remove', icon: 'trash', bad: true, fn: () => run(() => vedRemove(null, state.path)) } : null,
   ] : [];
   const folderActs = !state.file && state.tab === 'contents' && mayWrite;
+  const mirror = !state.file && state.tab === 'contents' && S.me?.role === 'admin';
+  const mirrorFolder = () => run(() => vrAddSheet({ folder: state.path }));
   const fileMeta = [entry && !preview ? fmtB(entry.size) : preview ? fmtB(preview.size) : '', touchedBy ? 'touched by ' + touchedBy : ''].filter(Boolean).join(' · ');
   return {
     t: `${ic(state.file ? 'file' : 'vault')}<span class="bc2">${crumbs.join(ic('chev', 'sep'))}</span>`,
     a: (paused ? `<span class="chk n">${ic('lock')}Writes paused</span>` : '') +
-      (!state.file && vaultShare() ? `<button type="button" class="btn sm only-d" id="vaShare">${ic('user')}Share</button>` : '') +
+      (!state.file && vaultShare() ? `<button type="button" class="btn sm only-d" id="vaShare">${ic('user')}Grant folder access</button>` : '') +
       (folderActs && !emptyRoot ? writeButtons() : '') +
-      `<select class="sel" id="vaultAgent" aria-label="Agent"><option value="">Everyone</option>${S.agents.filter(a => a.status !== 'archived').map(a => `<option value="${esc(a.id)}"${a.id === state.agent ? ' selected' : ''}>${esc(a.label)}</option>`).join('')}</select>`
+      (mirror ? '<button type="button" class="btn sm only-d" id="vaMirror">Mirror this folder</button>' : '') +
+      `<select class="sel" id="vaultAgent" aria-label="Show access for"><option value="">Everyone</option>${S.agents.filter(a => a.status !== 'archived').map(a => `<option value="${esc(a.id)}"${a.id === state.agent ? ' selected' : ''}>${esc(a.label)}</option>`).join('')}</select>`
       + (vset ? `<button type="button" class="btn sm" id="vaSet" title="Vault settings">${ic('sl')}Settings</button>` : '')
       + (state.file && mayWrite ? `<button type="button" class="btn ic only-d" id="vaMore" aria-label="More actions for ${esc(title)}" aria-haspopup="dialog">${ic('more')}</button>` : ''),
-    pmenu: [!state.file && vaultShare() ? { label: 'Share', icon: 'user', fn: () => vaultShare()?.(vpRel(state.path), null, () => openD('vault', state, true)) } : null, folderActs ? { label: 'New', icon: 'plus', fn: () => vedNewNote(null, state.path) } : null, folderActs ? { label: 'Upload', icon: 'up', fn: () => vedUpload(state.path) } : null,
+    pmenu: [!state.file && vaultShare() ? { label: 'Grant folder access', icon: 'user', fn: () => vaultShare()?.(vpRel(state.path), null, () => openD('vault', state, true)) } : null,
+      mirror ? { label: 'Mirror this folder', icon: 'vault', fn: mirrorFolder } : null, folderActs ? { label: 'New', icon: 'plus', fn: () => vedNewNote(null, state.path) } : null, folderActs ? { label: 'Upload', icon: 'up', fn: () => vedUpload(state.path) } : null,
       vset ? { label: 'Vault settings', icon: 'sl', fn: () => openVaultSettings(null, vset) } : null],
     here: state.file ? { label: title, meta: fileMeta || 'File' } : undefined,
     dbar: state.file ? { title: state.tab === 'edit' ? `Editing ${title}` : title, menu: fileMenu } : undefined,
@@ -16552,9 +16860,10 @@ VIEWS.vault = async arg => {
       const vs = $('#vaSet'); if (vs) vs.onclick = (e) => openVaultSettings(e.currentTarget, vset);
       $$('[data-va-user]').forEach((b) => (b.onclick = () => openD('user', b.dataset.vaUser)));
       const vacc = $('#vaAcc'); if (vacc) vacc.onclick = (e) => { const b = e.target.closest('[data-vlevel]'); if (!b || b.disabled || b.classList.contains('on')) return; run(() => vaSwitch(b.closest('.va-sw'), b.dataset.vlevel, state)); };
+      const mirrorButton = $('#vaMirror'); if (mirrorButton) mirrorButton.onclick = mirrorFolder;
       const sh = $('#vaShare'); if (sh) sh.onclick = () => run(() => vaultShare()?.(vpRel(state.path), sh, () => openD('vault', state, true)));
       const ap = $('#vaAddP'); if (ap) ap.onclick = () => run(() => vaultShare()?.(vpRel(state.path), ap, () => openD('vault', state, true)));
-      const pickAgent = (id) => openD('vault', { ...state, agent: id, tab: state.tab === 'contents' ? 'access' : state.tab }, true);
+      const pickAgent = (id) => openD('vault', { ...state, agent: id }, true);
       $('#vaultAgent').onchange = e => pickAgent(e.target.value);
       const ab = $('#vaAgentBtn');
       if (ab) ab.onclick = () => {
@@ -16574,7 +16883,6 @@ VIEWS.vault = async arg => {
         const anyShown = items.some(item => !item.hidden);
         $('#vaultNoMatches').hidden = anyShown; $('.vault-items').hidden = !anyShown;
       };
-      conflicts?.after();
       const vn = $('#vaNew'); if (vn) vn.onclick = (e) => vedNewNote(e.currentTarget, state.path);
       const vu = $('#vaUp'); if (vu) vu.onclick = () => vedUpload(state.path);
       // Desktop: the file's write actions hang from the header, as the phone bar's menu holds them.
@@ -16810,6 +17118,8 @@ const CF_ROLE = { current: 'Current', base: "Writer's base", original: 'Original
 VIEWS.vaultConflicts = async () => {
     const C = (await api('/vault/conflicts')).conflicts;
     return {
+      t: `${ic('warn')}Vault-wide conflicts`,
+      dbar: { title: 'Vault-wide conflicts' },
       b: C.map((c) => {
         const segs = kgRel(c.path).split('/'), name = segs.pop(), facts = [segs.join(' / ') || 'Vault root', CF_SRC[c.source] || c.source, c.agent_label || ''].filter(Boolean).join(' · ');
         return `<div class="pcard cf"><div class="cf-hd"><span class="cf-name" title="${esc(c.path)}">${esc(name)}</span><span class="meta">${esc(ago(c.created_at))} ago</span></div>

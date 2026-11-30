@@ -163,6 +163,7 @@ export function wireRefusal(broker, wake) {
  * interval, the update, the disconnect, the usage interval (`usageMs`) and the exec for tests.
  */
 export async function runWorker({ home, signal, log = logTo(home), claudeJson, deps = {} }) {
+  let localConsole;
   // One worker per installation: run/worker.json names it (process id and start time). A second one stops at once, so
   // two workers never check in, run orders or write state side by side.
   // Only while the connector is installed here (its manifest is there): a folder an uninstall emptied gets no file back.
@@ -298,6 +299,19 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         const outcome=measured.has(hubKey) ? {state:'failed',result:{status:'refused'}} : await containers.work(hubKey,payload,section.hub_id);
         await result(hubKey,hub,auth,raw.id,outcome.state,outcome.result);
       } else if (kind !== 'update' && measured.has(hubKey)) await result(hubKey, hub, auth, raw.id, 'failed', { reason: ORDER_REASONS.measure_only });
+      else if (kind === 'check' && payload.operation === 'open_console') {
+        const now = Date.now(), expires = Number(payload.expires_at);
+        let opened = { ok: false, reason: 'The request to open the console expired.' };
+        if (isHardened(home)) opened = { ok: false, reason: 'The isolated connector has no desktop session.' };
+        else if (expires > now && expires - now <= 120_000) {
+          if (!localConsole) {
+            const { createConsoleOpener } = await import('./screen.mjs');
+            localConsole = createConsoleOpener(home, { claudeJson });
+          }
+          opened = await localConsole.open();
+        }
+        await result(hubKey, hub, auth, raw.id, opened.ok ? 'done' : 'failed', opened.ok ? null : { reason: opened.reason });
+      }
       else if (kind === 'check') await result(hubKey, hub, auth, raw.id, 'done', { checks: await checkRows(home, section, claudeJson) });
       else if (kind === 'reach') {
         // Hardware's check of machines on this network (reach.mjs): fixed ports and method, local addresses only, typed results only.
@@ -708,6 +722,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   clearInterval(sampling);
   clearInterval(watchdog);
   clearTimeout(upTimer);
+  localConsole?.close();
   await broker?.close().catch(() => {});
   process.off('exit', lock.release); lock.release();
   if (noHubs) log('no hub is left on this PC; the worker stops');

@@ -748,7 +748,11 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
       restoreNow: d.connector ? (id, who) => d.connector!.restoreIfOneDestination(id, who) : undefined,
       pcOnline: d.connector ? (m) => { const s = d.connector!.status(m); return s.last_check_in_at === null ? null : s.online; } : undefined,
       pcName: (m) => keys.machine(m)?.name ?? null,
-      pcs: () => keys.machines().filter((m) => m.status === 'active').map((m) => ({ id: m.id, name: m.name })),
+      pcs: () => {
+        const enrolled = d.onboarding.pcKeyMachines();
+        return keys.machines().filter((m) => m.status === 'active')
+          .map((m) => ({ id: m.id, name: m.name, enrolled: enrolled.has(m.id) }));
+      },
       pcProfiles: d.connector ? (m) => d.connector!.profilesOf(m) : undefined,
       agentProfile: d.connector ? (a) => { const p = d.connector!.agentProfile(a); return p && 'name' in p ? p.name : null; } : undefined,
       agentProvider: (a) => { const c = keys.agent(a)?.client; return c === 'codex' ? 'codex' : c === 'hermes' ? 'hermes' : 'claude_code'; },

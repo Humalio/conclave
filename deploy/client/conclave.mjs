@@ -166,6 +166,23 @@ if (cmd === 'mcp') {
   const f = flags(rest, ['--folder', '--hub-id', '--ca-sha256', '--agent'], []);
   if (!f.folder || !f['hub-id'] || !f['ca-sha256'] || !f.agent) usage('register needs --folder, --hub-id, --ca-sha256 and --agent');
   try { const r = registerFolder(home, resolve(f.folder), { hubId: f['hub-id'], caSha256: f['ca-sha256'], agent: f.agent, claudeJson }); process.stdout.write(`registered ${r.folder}\n`); } catch (e) { process.stderr.write(`conclave: ${e.message}\n`); process.exit(1); }
+} else if (cmd === 'move-folders') {
+  const f = flags(rest, ['--from', '--to'], ['--apply', '--finish', '--rollback']);
+  const selected = ['apply', 'finish', 'rollback'].filter((action) => f[action]);
+  const action = selected[0] ?? 'preview';
+  const needsPaths = action === 'preview' || action === 'apply';
+  if (f._.length || selected.length > 1 || (needsPaths ? (!f.from || !f.to) : (f.from || f.to))) {
+    usage('move-folders --from <root> --to <sibling> [--apply] | move-folders --finish | move-folders --rollback');
+  }
+  try {
+    const { runFolderMove } = await import('./connector/move-folders.mjs');
+    const moves = runFolderMove(home, { action, from: f.from, to: f.to });
+    for (const move of moves) process.stdout.write(`${move.agent}: ${move.from} -> ${move.to}\n`);
+    if (action === 'preview') process.stdout.write('Preview only. Close affected sessions and stop Conclave before applying.\n');
+    if (action === 'apply') process.stdout.write('Folders moved. Verify each agent and its Claude Desktop history before running move-folders --finish.\n');
+    if (action === 'rollback') process.stdout.write('Original folders and connector files restored.\n');
+    if (action === 'finish') process.stdout.write('Folder move finalized.\n');
+  } catch (e) { process.stderr.write(`conclave: ${e.message}\n`); process.exitCode = 1; }
 } else if (cmd === 'sync') {
   // Vault sync (docs/vault-sync.md, "The connector side"): a read-only mirror of a reader's scope. The code comes on stdin.
   const o = await import('./connector/syncops.mjs');

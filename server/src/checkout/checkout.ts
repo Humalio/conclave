@@ -387,6 +387,10 @@ export class Checkouts {
     if (!members.length) throw err('invalid_state', 'The team has no members to move.');
     const id = tx(this.db, () => {
       this.startGuards(teamId);
+      for (const member of members) {
+        const blocked = this.transferCredentialBlocker(member.credential_id);
+        if (blocked) throw err('invalid_state', blocked);
+      }
       // A delegated member runs elsewhere for its delegate: take it back first (F1).
       const away = this.delegations({ teamId });
       if (away.length) {
@@ -441,7 +445,10 @@ export class Checkouts {
       const label = this.keys.agent(m.agent_id)?.label ?? m.agent_id;
       if (seen.has(m.agent_id)) throw err('invalid_argument', `${label} is named twice.`);
       seen.add(m.agent_id);
-      if (!members.some((x) => x.agent_id === m.agent_id)) throw err('invalid_argument', `${label} is not a member of team "${t.name}".`, { agent: m.agent_id });
+      const current = members.find((x) => x.agent_id === m.agent_id);
+      if (!current) throw err('invalid_argument', `${label} is not a member of team "${t.name}".`, { agent: m.agent_id });
+      const blocked = this.transferCredentialBlocker(current.credential_id);
+      if (blocked) throw err('checkout_conflict', `${label}: ${blocked}`, { agent: m.agent_id });
       if (m.mode !== 'soul' && m.mode !== 'soul_data') throw err('invalid_argument', 'members[].mode: soul or soul_data');
       if (m.provider !== 'claude_code' && m.provider !== 'codex') throw err('invalid_argument', 'members[].provider: claude_code or codex');
       if (m.profile !== null && !PROFILE_RE.test(m.profile)) throw err('invalid_argument', 'members[].profile: an account profile name (letters, digits, space, _ and -, at most 40)');
@@ -485,6 +492,11 @@ export class Checkouts {
     this.teams.wake();
     this.changed(id);
     return this.view(id);
+  }
+  transferCredentialBlocker(credentialId: string): string | null {
+    return this.keys.credential(credentialId)?.succession
+      ? 'Return the agent from its temporary runtime or finish its current move first.'
+      : null;
   }
   /** The members a transfer moves (§3), in the order they were ticked. */
   transferMembers(checkoutId: string): TransferMember[] {
@@ -537,6 +549,8 @@ export class Checkouts {
       const mineOpen = this.openForAgent(agentId);
       if (mineOpen) throw err('checkout_open', `${a.label} already has an open checkout (${mineOpen.id}, ${mineOpen.status}).`, { checkout_id: mineOpen.id });
       const m = this.teams.members(t.id).find((x) => x.agent_id === agentId)!;
+      const blocked = this.transferCredentialBlocker(m.credential_id);
+      if (blocked) throw err('invalid_state', blocked);
       const bound = this.keys.credential(m.credential_id)?.bound_machine_id ?? null;
       const id = `cko_${randomToken(10)}`, now = this.now();
       this.db.prepare("INSERT INTO checkouts(id,team_id,status,source_machine_id,requested_by,created_at,updated_at,expires_at,scope,agent_id,delegate_user_id,delegate_render) VALUES (?,?,'collecting',?,?,?,?,?,'agent',?,?,?)")

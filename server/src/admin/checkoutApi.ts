@@ -23,7 +23,7 @@ export interface CheckoutApiDeps {
    *  profile names a PC reported, the profile an agent runs on now, and the old agents with no PC. */
   pcOnline?: (machineId: string) => boolean | null;
   pcName?: (machineId: string) => string | null;
-  pcs?: () => { id: string; name: string }[];
+  pcs?: () => { id: string; name: string; enrolled: boolean }[];
   pcProfiles?: (machineId: string) => string[];
   agentProfile?: (agentId: string) => string | null;
   agentProvider?: (agentId: string) => 'claude_code' | 'codex' | 'hermes';
@@ -66,9 +66,11 @@ export function registerCheckoutApi(api: FastifyInstance, d: CheckoutApiDeps, ac
     const delegated = new Map(co.delegations({ teamId }).map((x) => [x.agent_id, x]));
     const coords = members.filter((m) => m.role === 'coordinator');
     return {
+      checkout_open: !!co.openFor(teamId),
+      team_status: teams.mustTeam(teamId).status,
       members: members.map((m) => {
         const dl = delegated.get(m.agent_id), open = co.openForAgent(m.agent_id);
-        const blocked = dl ? `With ${co.personLabel(dl.delegate_user_id)} until taken back` : open ? 'In another checkout' : null;
+        const blocked = dl ? `With ${co.personLabel(dl.delegate_user_id)} until taken back` : open ? 'In another checkout' : co.transferCredentialBlocker(m.credential_id);
         const pc = co.memberMachine(teamId, m.agent_id);
         // Why Soul and data is greyed for this member (§2.2): its PC unknown or offline, or its connector too old; the target is
         // checked at Transfer. A member whose key is tied to no PC moves Soul only: its data is on a PC the hub cannot name.
@@ -78,7 +80,7 @@ export function registerCheckoutApi(api: FastifyInstance, d: CheckoutApiDeps, ac
       }),
       only_coordinator: coords.length === 1 ? coords[0]!.agent_id : null,
       source: src ? { id: src, name: d.pcName?.(src) ?? null, online: d.pcOnline?.(src) ?? null } : null,
-      pcs: (d.pcs?.() ?? []).map((p) => ({ id: p.id, name: p.name, online: d.pcOnline?.(p.id) ?? null, same_pc: p.id === src, profiles: d.pcProfiles?.(p.id) ?? [] })),
+      pcs: (d.pcs?.() ?? []).map((p) => ({ ...p, online: d.pcOnline?.(p.id) ?? null, same_pc: p.id === src, profiles: d.pcProfiles?.(p.id) ?? [] })),
       // Only what the POST takes back: a repo with no known branch is not offered (the operator names one in a later transfer).
       repo: ((r) => (r && r.branch ? { url: r.url, branch: r.branch } : null))(co.latestRepo(teamId)),
     };
@@ -98,7 +100,10 @@ export function registerCheckoutApi(api: FastifyInstance, d: CheckoutApiDeps, ac
     // The same PC changes the app or the account; the same app and account there would move nothing (§2.1).
     if (same) {
       const still = members.filter((m) => (d.agentProvider?.(m.agent_id) ?? 'claude_code') === m.provider && (d.agentProfile?.(m.agent_id) ?? null) === m.profile);
-      if (still.length) throw new KeyError('same_place', `${still.map((m) => d.label?.(m.agent_id) ?? m.agent_id).join(', ')} already ${still.length === 1 ? 'runs' : 'run'} on this PC with that app and account. Pick another app, account or PC.`, { agents: still.map((m) => m.agent_id) });
+      if (still.length) {
+        const subject = still.length === 1 ? 'One selected member already uses' : `${still.length} selected members already use`;
+        throw new KeyError('same_place', `${subject} this connector and app account. For another Windows user, pair their connector as a separate PC.`, { agents: still.map((m) => m.agent_id) });
+      }
     }
     // Soul and data (§2.2): the members' PC must be online now and both connectors new enough to pack and unpack.
     if (members.some((m) => m.mode === 'soul_data')) {

@@ -844,6 +844,7 @@ Known: ${known.id} – operator guidance (L0): ${known.guidance}`; extra = { ...
     },
   } : undefined;
   registerTeamTools(reg, deps.teams, ToolError, { notePath: (p: string) => vault.normalise(p).path, messageBudget: charge, decisions: deps.decisions, feedback: taskFeedback, attachments: deps.attachments, localFiles,
+    knowledgeSources: (taskId, who) => modules.isOn('graph') ? deps.graph.ext.reviewTaskSources(taskId, who) : [],
     checkoutSteps: deps.checkouts ? (teamId, agentId) => { const c = deps.checkouts!.openFor(teamId); if (c?.mode === 'transfer') return deps.checkouts!.transferLine(c, agentId); return c ? `Checkout ${c.id} is ${c.status}: the administrator is moving this team. Call checkout_status. ${RECONNECT_HINT}\nCheckpoint steps (L0):\n${deps.checkouts!.stepsFor(c, agentId)}` : null; } : undefined });
   registerQuestionTools(reg, { teams: deps.teams, ToolError, charge });
   if (deps.checkouts) registerCheckoutTools(reg, { checkouts: deps.checkouts, ToolError });

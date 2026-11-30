@@ -4,10 +4,17 @@ import { z } from 'zod';
 import type { Db } from '../db/db.js';
 import type { Audit, Actor } from '../audit/audit.js';
 import type { Graph } from '../graph/graph.js';
+import type { OwnerScope } from '../policy/ownerScope.js';
 
-export function registerGraphAdmin(api: FastifyInstance, d: { db: Db; audit: Audit; graph: Graph }, actor: (req: FastifyRequest) => Actor): void {
+export function registerGraphAdmin(api: FastifyInstance, d: { db: Db; audit: Audit; graph: Graph; ownerScope?: OwnerScope }, actor: (req: FastifyRequest) => Actor): void {
   const { graph, audit } = d;
-  api.get('/api/graph/health', async () => graph.health());
+  api.get('/api/graph/health', async () => ({ ...graph.health(), operator_routes_flags: graph.ext.operatorRoutesFlags() }));
+  api.put('/api/graph/flag-routing', async (req) => {
+    const { operator_routes } = z.object({ operator_routes: z.boolean() }).strict().parse(req.body);
+    graph.setSetting('kg.operator_routes_flags', operator_routes);
+    audit.event(actor(req), 'graph.flag_routing', { kind: 'graph', id: 'flag-routing' }, { operator_routes });
+    return { operator_routes_flags: operator_routes };
+  });
   api.get('/api/graph/neighborhood', async (req) => {
     const { entity } = z.object({ entity: z.string().min(1).max(100).optional() }).parse(req.query);
     return graph.ext.entityNeighborhood(entity);
@@ -19,13 +26,24 @@ export function registerGraphAdmin(api: FastifyInstance, d: { db: Db; audit: Aud
   api.get('/api/graph/budget', async () => ({ budgets: graph.ext.budgets() }));
   api.get('/api/graph/flags', async (req) => {
     const q = z.object({ status: z.enum(['open', 'fixed', 'dismissed']).optional(), kind: z.enum(['stale', 'contradiction']).optional(), limit: z.coerce.number().int().min(1).max(500).optional() }).parse(req.query);
-    return { flags: graph.ext.flags(q) };
+    return { flags: graph.ext.consoleFlags(q) };
+  });
+  const flagId = z.object({ id: z.string().min(1).max(100) });
+  api.get('/api/graph/flags/:id/routing', async (req) => graph.ext.flagReviewOptions(flagId.parse(req.params).id, d.ownerScope));
+  api.post('/api/graph/flags/:id/route', async (req) => {
+    const { id } = flagId.parse(req.params);
+    const ref = z.string().min(1).max(100);
+    const { flags, team_id, agent_id } = z.object({ flags: z.array(ref).min(1), team_id: ref, agent_id: ref }).strict().parse(req.body);
+    const a = actor(req);
+    const routed = graph.ext.routeConsoleFlags(id, { flags, teamId: team_id, agentId: agent_id }, a, d.ownerScope);
+    audit.event(a, 'graph.flag_route', { kind: 'graph', id }, { flags: routed.flags, task: routed.task?.id, team: team_id, coordinator: agent_id });
+    return routed;
   });
   api.post('/api/graph/flags/:id/resolve', async (req) => {
     const id = z.string().max(100).parse((req.params as { id: string }).id);
     const b = z.object({ status: z.enum(['fixed', 'dismissed']), related: z.array(z.string().min(1).max(100)).max(499).optional() }).parse(req.body);
     const a = actor(req);
-    const flags = graph.ext.resolveConsoleFlags(id, b.related ?? [], b.status);
+    const flags = graph.ext.resolveConsoleFlags(id, b.related ?? [], b.status, a);
     for (const flag of flags) audit.event(a, 'graph.flag_resolve', { kind: 'graph', id: flag.id }, { status: b.status });
     return { flag: flags[0] };
   });
