@@ -829,7 +829,8 @@ The connector can report how many tokens its own worker sessions used (`connecto
 under the hub's retention rule, which is separate (review v2 §14). `conclave usage [--json] [--days n]` shows what would
 be sent. While it is off, the connector opens no session file at all, not even to list them. Files are streamed line by
 line, never read whole, so a session file of any size is read in bounded memory; a line over 16 MB is skipped and counted.
-The connector service sends it: once an hour, unless the user turned it off, the worker reads the usage once and sends
+The connector service sends usage after a check-in finds new token events, at most once per minute. It also sweeps hourly
+for changes in registered session transcripts. Unless the user turned reporting off, the worker reads usage once and sends
 each hub only its own sessions' days over that hub's pinned connection with its app key. It sends the last 30 days on
 its first pass after the user opts in (or after it starts), then the last 3 days; a day sent again replaces that day on
 the hub, so nothing is counted twice. A turn is one assistant message for Claude Code and one token-count step for Codex.

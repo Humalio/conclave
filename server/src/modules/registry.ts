@@ -190,7 +190,7 @@ export const defineModule = (m: ModuleManifest): ModuleManifest => m;
 /** A module's state as the console reads it (GET /api/me): its nav and screens, and whether it is on. */
 export interface ModuleView { id: ModuleId; name: string; on: boolean; nav: string[]; screens: string[]; placements?: ConsolePlacements; cardSurfaces?: ModuleManifest['cardSurfaces']; /** Sub-features that are off (keys), with the nav and screens they hide. */ features_off: string[]; hidden_nav: string[]; hidden_screens: string[]; console_script?: true; console_style?: true; console_api?: number }
 
-export const CORE_CARD_SURFACES = ['pc.detail', 'pc.compute'] as const;
+export const CORE_CARD_SURFACES = ['pc.detail', 'pc.compute', 'pc.overview'] as const;
 
 /** The answer of a tool or route of a sub-feature that is off. */
 export const featureOff = (module: string, feature: string): KeyError =>

@@ -6871,9 +6871,9 @@ const pcDetailTabs = new Map();
 VIEWS.pc = async (id) => {
   const p = PC(id); if (!p) throw new Error('PC not found');
   const adm = S.me?.role === 'admin';
-  const [obR, tl, acR, use, alR, modCards, computeCards] = await Promise.all([api('/onboarding').catch(() => null), api(`/pcs/${encodeURIComponent(id)}/setup-timeline`).catch(() => null),
+  const [obR, tl, acR, use, alR, modCards, computeCards, overviewCards] = await Promise.all([api('/onboarding').catch(() => null), api(`/pcs/${encodeURIComponent(id)}/setup-timeline`).catch(() => null),
     api(`/pcs/${encodeURIComponent(id)}/actions`).catch(() => null), adm ? api(`/pcs/${encodeURIComponent(id)}/usage`).catch(() => null) : null,
-    api(`/alerts?credential=${encodeURIComponent(id)}`).catch(() => null), inlineConsoleCards('pc.detail', id, adm), inlineConsoleCards('pc.compute', id, adm)]);
+    api(`/alerts?credential=${encodeURIComponent(id)}`).catch(() => null), inlineConsoleCards('pc.detail', id, adm), inlineConsoleCards('pc.compute', id, adm), inlineConsoleCards('pc.overview', id, adm)]);
   // Offline while its agents have work: it stays on this page until the PC is back or the alert is closed, acknowledged or not.
   const off = (alR?.alerts || []).find((a) => a.type === 'pc_offline_with_work' && a.status !== 'closed');
   const offI = off ? alertInfo(off) : null;
@@ -6972,7 +6972,7 @@ VIEWS.pc = async (id) => {
     ${canRm ? dz('trash', 'Remove PC', 'Takes this PC off the hub, after a backup. The audit trail, and every agent that wrote anything, stay.', '<button type="button" class="btn sm bad" id="pcRemove">Remove PC…</button>') : ''}</div>
     <p class="hint only-m kd-hint">Re-enrol PC${canRm ? ', Disconnect and Remove PC are' : ' and Disconnect are'} in ⋯.</p>`;
   const tabs = [
-    ['overview', 'This PC', tlCard + idCard + agCard + tmCard + useCard],
+    ['overview', 'This PC', tlCard + idCard + overviewCards.html + agCard + tmCard + useCard],
     ['connector', 'Connector', cnCard + dscCard + acCard + obCard],
     ...(computeCards.html ? [['compute', 'Compute', computeCards.html]] : []),
     ['access', 'Access', fdCard + appCard + modCards.html + dangerCard],
@@ -7032,6 +7032,7 @@ VIEWS.pc = async (id) => {
       $$('[data-more]').forEach((b) => (b.onclick = () => { const box = $('#' + b.dataset.more), all = box.classList.toggle('all'); b.setAttribute('aria-expanded', String(all)); b.querySelector('.lrow-title').textContent = all ? 'Show fewer' : `Show all ${agAll.length} agents`; }));
       computeCards.mount($('#pc-panel-compute'), re);
       modCards.mount($('#pc-panel-access'), re);
+      overviewCards.mount($('#pc-panel-overview'), re);
     },
   };
 };
