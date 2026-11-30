@@ -3,8 +3,7 @@
  * fetches PC actions on the pinned poll, runs the bridge's transfers with the app key, and looks for approved updates.
  * When a hub refuses the app key because it disconnected this PC, the worker finishes Disconnect this hub from this PC
  * (disconnect.mjs) on that tick and on the next ones until it is over, so an interrupted one resumes.
- * Once an hour, and only while the PC's user has opted in, it reads the usage of its registered worker sessions
- * (usage.mjs) and sends each hub its own days; while the user has not opted in, nothing is read.
+ * New token events trigger usage reporting at check-in. An hourly sweep also picks up transcript updates.
  * A hub whose check-in answers `measure_only` has this PC as a compute machine (see the optional module documentation): while the
  * machine's user turned measuring on, the worker samples the whole machine every 15 seconds and sends that hub its samples
  * at each check-in, and it refuses that hub's orders but Update (Disconnect comes on its own route).
@@ -15,7 +14,7 @@ import { runRelease } from './releaseorder.mjs';
 import { onTransferKey, runPack, sweepTransferKeys } from './packorder.mjs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, rmSync, writeSync } from 'node:fs';
+import { appendFileSync, existsSync, rmSync, statSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { readKeyFile, keyFilePresent, encryptInPlace, markDisconnected } from './keyfile.mjs';
 import { isHardened } from './isolation.mjs';
@@ -51,7 +50,7 @@ import { CONNECTOR_VERSION } from './version.mjs';
 import { execDefault, servicePidPath, workerLockPath, recordCheckIn, STALE_CHECK_IN_MS, isStopped, STOP_GRACE_MS } from './service.mjs';
 import { atomicWrite, oneLine, removeLeftovers } from './paths.mjs';
 import { runDisconnect } from './disconnect.mjs';
-import { collectUsage, sendUsage, usageOptIn, noteUsageDefault } from './usage.mjs';
+import { collectUsage, eventsPath, sendUsage, usageOptIn, noteUsageDefault } from './usage.mjs';
 import { runLoop as runBridge, foreignFoldersOf, ownFoldersOf } from './transfers.mjs';
 import { createSyncHost } from './syncrunner.mjs';
 import { sampler, queueSample, hardwareOptIn, SAMPLE_MS, SAMPLE_MAX } from './hardware.mjs';
@@ -176,7 +175,14 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   const update = deps.updateTo ?? updateTo;
   const disconnect = deps.disconnect ?? runDisconnect;
   const usageEvery = deps.usageMs ?? USAGE_MS;
-  let usageAt = 0, backfilled = false;
+  const usageMinInterval = deps.usageMinIntervalMs ?? CHECK_IN_MS;
+  let usageAt = 0, usageRevision = '', backfilled = false;
+  const usageEventRevision = () => {
+    try {
+      const { size, mtimeMs } = statSync(eventsPath(home));
+      return `${size}:${mtimeMs}`;
+    } catch { return ''; }
+  };
   let lastAnswerAt = Date.now(), okAt = null, refusedAt = null, recordedAt = 0, watching = false; // when a hub last answered at all (the watchdog's clock), when it last answered 200, when it last refused the key, when that was written for `service status`, and whether a hub is configured
   // Measure-only hubs and the samples waiting for each; sampling runs only while one exists and the user opted in.
   const measured = new Map();
@@ -200,7 +206,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
 
   /** Reads usage once for every hub and sends each hub only its own days, over its pinned connection with its app key. */
   async function reportUsage(hubs) {
-    if (!usageOptIn(home)) { backfilled = false; return; }
+    if (!usageOptIn(home)) { backfilled = false; return false; }
     const days = backfilled ? USAGE_DAYS : USAGE_FIRST_DAYS;
     let failed = false;
     const u = await collectUsage(home, { days });
@@ -208,7 +214,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       const section = Object.values(hubs).find((x) => x && x.hub_id === h.hub_id && x.ca_sha256 === h.ca_sha256);
       if (!section) continue;
       const c = connect(section);
-      if (!c.ok) continue;
+      if (!c.ok) { failed = true; continue; }
       const auth = { Authorization: `Bearer ${section.app_key}` };
       const post = async (path, body) => {
         const r = await request(c.hub, 'POST', path, { body, headers: auth });
@@ -218,6 +224,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       catch (e) { log(`hub ${h.hub_id}: usage not sent (${e.reason ?? e.message})`); failed = true; } // the next hubs still get theirs
     }
     if (!failed) backfilled = true; // a hub that missed its 30 days gets them on the next pass
+    return !failed;
   }
   const interval = deps.intervalMs ?? CHECK_IN_MS;
   const bridges = new Map();
@@ -676,9 +683,21 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         if (s.disconnected_at) { if (!quiet.has(k)) { quiet.add(k); log(`hub ${s.hub_id}: disconnected this PC (remote cleanup is off); no more check-ins until it is paired again`); } continue; }
         await Promise.race([tick(k, s), stalled]);
       }
-      if (!signal?.aborted && !restart && Date.now() - usageAt >= usageEvery) {
-        usageAt = Date.now();
-        await reportUsage(Object.fromEntries(Object.entries(kf.data.hubs).filter(([, s]) => !s.disconnected_at))).catch((e) => log(`usage could not be read (${e.message})`));
+      if (!signal?.aborted && !restart) {
+        if (!usageOptIn(home)) {
+          usageAt = 0;
+          usageRevision = '';
+          backfilled = false;
+        } else {
+          const revision = usageEventRevision();
+          const elapsed = Date.now() - usageAt;
+          if (elapsed >= usageEvery || (revision !== usageRevision && elapsed >= usageMinInterval)) {
+            usageAt = Date.now();
+            const hubs = Object.fromEntries(Object.entries(kf.data.hubs).filter(([, s]) => !s.disconnected_at));
+            try { if (await reportUsage(hubs)) usageRevision = revision; }
+            catch (e) { log(`usage could not be read (${e.message})`); }
+          }
+        }
       }
     }
     if (!restart) await sleep(interval);
