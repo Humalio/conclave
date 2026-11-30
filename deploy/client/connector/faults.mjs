@@ -35,7 +35,7 @@ export const CHAT_FAULTS = {
 export const WAKE_FAULTS = {
   invalid_order: E('none'), unknown_kind: E('none'), path_or_command: E('none'), auto_update_off: E('person'), measure_only: E('none'),
   agent_unknown: E('run', true), agent_key_refused: E('person'), chat_in_use: E('self', true), wake_held: E('person'), no_run: E('none'), team_paused: E('none'),
-  disconnect_elsewhere: E('none'),
+  disconnect_elsewhere: E('none'), checks_off: E('none'),
 };
 
 export const FAULTS = { ...CHAT_FAULTS, ...WAKE_FAULTS };

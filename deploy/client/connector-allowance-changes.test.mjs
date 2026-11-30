@@ -146,9 +146,12 @@ describe('where it is said', () => {
     let t;
     try { t = await askBroker(home, { op: 'turn', folder: c, pid: process.pid }, { address: br.address }); } finally { await br.close(); }
     assert.deepEqual([t.ok, t.reason, t.blocked], [false, 'allowance_changed', 'Blocked: MCP server `x` was added since you allowed this folder.']);
-    const said = JSON.stringify(speakUp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, t.reason, t.blocked));
-    assert.match(said, /allowed before[^"]*Blocked: MCP server `x` was added since you allowed this folder\./);
-    assert.doesNotMatch(JSON.stringify(speakUp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, 'needs_click', t.blocked)), /Blocked:/);
+    // The chat says its one plain sentence; what changed goes with it, apart from the sentence, for the agent that is asked.
+    const status = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'conclave_status' } };
+    const answer = speakUp(status, t.reason, t.blocked), said = JSON.stringify(answer);
+    assert.match(answer.result.content[0].text, /click Allow again .* because this folder's settings changed\.$/);
+    assert.equal(answer.result.structuredContent.changed, 'Blocked: MCP server `x` was added since you allowed this folder.');
+    assert.doesNotMatch(JSON.stringify(speakUp(status, 'needs_click', t.blocked)), /Blocked:/);
     const [row] = pendingList(home).folders;
     assert.equal(row.changed, 'MCP server `x` was added since you allowed this folder.');
     const html = needsHtml(pendingList(home), new Map());

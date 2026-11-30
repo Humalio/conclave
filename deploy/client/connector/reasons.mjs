@@ -1,8 +1,8 @@
 /**
  * The fixed reasons the connector gives when a folder cannot sign in, and what to run. They are fixed sentences: no hub
- * text, no key and no path is ever put into them, so the line is safe to show in a session and in the console.
- * `conclave mcp` puts the line in the session even when MCP never initializes with the hub, and `conclave check`
- * reports the first reason that applies, in ORDER.
+ * text, no key and no path is ever put into them, so the line is safe to show on this PC and in the console.
+ * `conclave check` reports the first reason that applies, in ORDER, with its line. A chat never shows that line: its user
+ * may not be technical, so `conclave mcp` says the one plain sentence `plain()` gives for the reason.
  */
 export const REASONS = {
   keyfile_unreadable: { why: "This PC's Conclave key file cannot be read.", run: 'conclave check' },
@@ -45,6 +45,31 @@ export const REASONS = {
 
 /** The order in which `conclave check` looks, so it always names one reason. */
 export const ORDER = ['old_layout', 'keyfile_unreadable', 'keystore_unavailable', 'vault_unavailable', 'keyfile_unsafe', 'not_registered', 'identity_changed', 'no_hub_key', 'ca_bundle', 'ca_changed', 'key_missing', 'not_https', 'entry_stale', 'trust_withdrawn', 'folder_changed', 'role_file_unmarked', 'role_file_missing', 'role_file_edited', 'codex_tools_broken', 'tls_refused', 'hub_unreachable', 'login_refused', 'claude_not_found', 'program_not_found'];
+
+/**
+ * What a chat says, one sentence each, in the words of the person using it: no command, no server or protocol name, no
+ * timing and nothing to repair. The reason code goes with it for the agent and into connector.log.
+ */
+export const PLAIN = {
+  wait: 'Conclave is reconnecting; try again in a minute.',
+  busy: 'Conclave is busy; try again in a minute.',
+  lost: 'Conclave lost its connection before answering, so check whether this went through before trying it again.',
+  refused: 'Conclave could not accept this request.',
+  allow: 'Conclave is waiting for this folder to be allowed: click Allow on the Conclave screen of this PC.',
+  allow_again: "Conclave is waiting for you to click Allow again on this PC's Conclave screen, because this folder's settings changed.",
+  denied: 'Conclave was not allowed for this chat on this PC.',
+  attention: "Conclave can't connect from this folder, and whoever set Conclave up on this PC needs to look at it.",
+};
+/** The reasons that pass by themselves: the connector or the hub is starting, restarting or out of reach. */
+const PASSING = new Set(['connecting', 'connector_not_running', 'hub_unreachable', 'keystore_unavailable', 'vault_unavailable', 'broker_unverified', 'broker_error']);
+
+/** The plain sentence of a reason code (or of a PLAIN key itself). */
+export function plain(code) {
+  if (!code || PASSING.has(code)) return PLAIN.wait;
+  if (code === 'needs_click') return PLAIN.allow;
+  if (code === 'allowance_changed') return PLAIN.allow_again;
+  return Object.hasOwn(PLAIN, code) ? PLAIN[code] : PLAIN.attention;
+}
 
 /** "Why. Run: what" for a reason code, in the fixed words. The commands act on the working folder, so no path is named. */
 export function line(code) {

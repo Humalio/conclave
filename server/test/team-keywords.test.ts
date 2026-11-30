@@ -264,7 +264,8 @@ describe('the console filter', () => {
     const bar = html.slice(html.indexOf('id="agentsBar"'), html.indexOf('id="securityBar"'));
     expect(bar.match(/data-go="topology"/g)).toHaveLength(2); // the desktop segment and the phone tabs
     // Connections graph (a project on the team list) and Open in Topology (a team's members) go to #topology/<focus>.
-    expect(SRC).toContain('data-go="topology" data-arg="${esc(\'project:\' + g.proj)}"');
+    // The project goes by its id, which is what the graph matches teams on; the name is the fallback.
+    expect(SRC).toContain('data-go="topology" data-arg="${esc(\'project:\' + (g.projectId || g.proj))}"');
     expect(SRC).toContain('data-go="topology" data-arg="${esc(\'team:\' + teamId)}"');
     expect(SRC).not.toMatch(/data-go="teams" data-arg="\$\{esc\(topoArg/);
   });

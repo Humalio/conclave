@@ -40,7 +40,7 @@ Then start a new Code session in the agent's folder, check that `/mcp` lists `co
 
 **How the agent signs in.** `conclave mcp <folder>` signs the agent in outside the model with the key the connector holds, and sends the session token to the hub in the `X-Agent-Hub-Session` header, next to the PC's app key. The session key and token never enter the agent's transcript, and an expired token is renewed without the agent noticing.
 
-- **Agents signed in by the connector** get instructions that say not to call `session_login` and to leave out `session_token`. A request that sends a different token in the arguments is refused.
+- **Agents signed in by the connector** get instructions that say not to call `session_login` and to leave out `session_token`. A request that sends a different token in the arguments is refused. `conclave mcp` answers `initialize` itself with a copy of those instructions ([A chat's start](connector.md#a-chats-start)); change [instructions.mjs](../deploy/client/connector/instructions.mjs) with them.
 - **Stopping an agent:** "End logins" only forces a fresh login, because the connector simply signs in again. To stop an agent, suspend or revoke its key.
 
 ### Replies and notices

@@ -35,7 +35,7 @@ import { connect as netConnect } from 'node:net';
 import { pendingList, approveFolder as allowFolder, approveFolderByConnector } from './connector/approvals.mjs';
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'cx-home-')); // the Codex user config the connector writes trust to stays out of the real one
 process.env.CONCLAVE_KEY_STORE = 'file'; // tests keep the key file's secret in a private file: no PowerShell, keychain or secret service
-import { line, REASONS, ORDER } from './connector/reasons.mjs';
+import { line, plain, REASONS, ORDER } from './connector/reasons.mjs';
 import { canonicalFolder, folderIdentity, WIN } from './connector/paths.mjs';
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'conclave.mjs');
@@ -348,7 +348,7 @@ describe('conclave mcp', { concurrency: false }, () => {
       const r = await withBroker(s, () => runMcp(s, s.folder, [INIT, { jsonrpc: '2.0', method: 'notifications/initialized' }, LIST, call(3, 'session_help', { a: 1 })]));
       assert.equal(r.code, 0);
       assert.deepEqual(r.msgs.map((m) => m.id).sort(), [1, 2, 3]);
-      assert.equal(r.msgs.find((m) => m.id === 1).result.serverInfo.name, 'stub');
+      assert.equal(r.msgs.find((m) => m.id === 1).result.serverInfo.name, 'conclave', 'initialize is answered here, before the hub is asked');
       assert.deepEqual(r.msgs.find((m) => m.id === 3).result.structuredContent, { echoed: { a: 1 } });
       for (const l of r.lines) assert.doesNotThrow(() => JSON.parse(l), 'stdout is JSON-RPC only');
       const issue = hub.requests.find((q) => q.tool === 'turn_issue');
@@ -383,7 +383,8 @@ describe('conclave mcp', { concurrency: false }, () => {
     try {
       const s = setup(pki, hub);
       const r = await runMcp(s, s.folder, [INIT, call(2, STATUS)]);
-      assert.match(r.msgs.find((m) => m.id === 1).result.instructions, /connector is not running/i);
+      assert.equal(r.msgs.find((m) => m.id === 2).result.structuredContent.reason, 'connector_not_running');
+      assert.equal(r.msgs.find((m) => m.id === 2).result.content[0].text, plain('connector_not_running'));
       assert.equal(hub.requests.length, 0);
     } finally { await hub.close(); }
   }, 30000);
@@ -393,7 +394,7 @@ describe('conclave mcp', { concurrency: false }, () => {
       const s = setup(pki, hub);
       await withBroker(s, async () => {
         const first = await runMcp(s, s.folder, [INIT, call(2, STATUS)]);
-        assert.match(first.msgs.find((m) => m.id === 1).result.instructions, /click|conclave setup/i);
+        assert.equal(first.msgs.find((m) => m.id === 2).result.content[0].text, plain('needs_click'));
         assert.equal(hub.requests.length, 0, 'no token before the click');
         const p = pendingList(s.home);
         assert.equal(p.folders.length, 1);
@@ -415,7 +416,6 @@ describe('conclave mcp', { concurrency: false }, () => {
         const send = (m) => c.stdin.write(JSON.stringify(m) + '\n');
         send(INIT);
         const init = await until((m) => m.id === 1);
-        assert.match(init.result.instructions, /restart this chat/);
         assert.equal(init.result.capabilities.tools.listChanged, true);
         send(call(2, STATUS));
         assert.equal((await until((m) => m.id === 2)).result.isError, true, 'still waiting before the click');
@@ -441,7 +441,6 @@ describe('conclave mcp', { concurrency: false }, () => {
         const send = (m) => c.stdin.write(JSON.stringify(m) + '\n');
         send(INIT);
         const init = await until((m) => m.id === 1);
-        assert.match(init.result.instructions, /restart this chat/);
         assert.equal(init.result.capabilities.tools.listChanged, true);
         send(call(2, STATUS));
         assert.equal((await until((m) => m.id === 2)).result.isError, true, 'still waiting before the click');
@@ -640,7 +639,10 @@ describe('conclave mcp', { concurrency: false }, () => {
         assert.ok(first.msgs.find((m) => m.id === 2).result);
         hub.rejectAll401 = true;
         const third = await runMcp(s, s.folder, [INIT, call(2, 'session_help'), call(3, 'session_help')]);
-        assert.match(third.msgs.find((m) => m.id === 2).error.message, /refused this agent's key/);
+        const refused = third.msgs.find((m) => m.id === 2).result;
+        assert.equal(refused.isError, true);
+        assert.equal(refused.structuredContent.reason, 'login_refused');
+        assert.equal(refused.content[0].text, plain('login_refused'));
         noSecrets(third);
       });
     } finally { await hub.close(); }
@@ -654,11 +656,11 @@ describe('conclave mcp', { concurrency: false }, () => {
       const b = await broker(s);
       let r; try { r = await runMcp(s, s.folder, [INIT, LIST, call(3, STATUS)]); } finally { await b.close(); }
       assert.equal(hub.requests.length, 0, 'no key was sent anywhere');
-      assert.match(r.msgs.find((m) => m.id === 1).result.instructions, /belongs to a hub that this PC has no key for\. Run: conclave check/);
       assert.equal(r.msgs.find((m) => m.id === 2).result.tools[0].name, STATUS);
       const c = r.msgs.find((m) => m.id === 3).result;
       assert.equal(c.isError, true);
       assert.equal(c.structuredContent.reason, 'no_hub_key');
+      assert.equal(c.content[0].text, plain('no_hub_key'));
       assert.match(r.log, /speaking-up no_hub_key/);
       noSecrets(r);
     } finally { await hub.close(); }
@@ -671,26 +673,24 @@ describe('conclave mcp', { concurrency: false }, () => {
       cpSync(s.folder, copy, { recursive: true });
       writeFileSync(join(copy, '.agent-hub.json'), JSON.stringify({ session_var: 'X', url: hub.origin }));
       const r = await runMcp(s, copy, [INIT, call(2, STATUS)]);
-      assert.match(r.msgs.find((m) => m.id === 1).result.instructions, /isn't registered with Conclave on this PC/);
+      assert.equal(r.msgs.find((m) => m.id === 2).result.structuredContent.reason, 'not_registered');
       assert.equal(hub.requests.length, 0);
     } finally { await hub.close(); }
   }, 30000);
-  test('a key the hub refuses, an unreachable hub and another CA are told apart, each with a fixed line', tlsOpts, async () => {
+  test('a key the hub refuses, an unreachable hub and another CA are told apart, each with its reason', tlsOpts, async () => {
+    const why = (r) => r.msgs.find((m) => m.id === 2).result.structuredContent.reason;
     const pki = makePki('Why CA'), hub = await stubHub(pki, { valid: new Set() });
     try {
       const s = setup(pki, hub);
-      const refused = await withBroker(s, () => runMcp(s, s.folder, [INIT]));
-      assert.match(refused.msgs[0].result.instructions, /refused this agent's key/);
+      assert.equal(why(await withBroker(s, () => runMcp(s, s.folder, [INIT, call(2, STATUS)]))), 'login_refused');
     } finally { await hub.close(); }
     const down = await stubHub(pki); const port = down.origin; await down.close();
     const s2 = setup(pki, { origin: port });
-    const unreachable = await withBroker(s2, () => runMcp(s2, s2.folder, [INIT]));
-    assert.match(unreachable.msgs[0].result.instructions, /could not be reached\. Run: conclave check --probe/);
+    assert.equal(why(await withBroker(s2, () => runMcp(s2, s2.folder, [INIT, call(2, STATUS)]))), 'hub_unreachable');
     const evil = makePki('Evil CA'), hub3 = await stubHub(evil);
     try {
       const s3 = setup(pki, hub3);
-      const tls = await withBroker(s3, () => runMcp(s3, s3.folder, [INIT]));
-      assert.match(tls.msgs[0].result.instructions, /is not the one this PC trusts/);
+      assert.equal(why(await withBroker(s3, () => runMcp(s3, s3.folder, [INIT, call(2, STATUS)]))), 'tls_refused');
     } finally { await hub3.close(); }
   }, 60000);
   test('a broker that passes the proof but names another hub address than the folder binding is refused with ca_changed, and no tool call is relayed', tlsOpts, async () => {
@@ -701,7 +701,7 @@ describe('conclave mcp', { concurrency: false }, () => {
       bindFolder(s.home, s.folder, { hubId: s.hubId, caSha256: s.ca, agent: s.label, origin: 'https://127.0.0.1:1' });
       assert.equal(resolveFolder(s.home, s.folder).binding.origin, 'https://127.0.0.1:1');
       const r = await withBroker(s, () => runMcp(s, s.folder, [INIT, call(2, STATUS)]));
-      assert.match(r.msgs[0].result.instructions, new RegExp(line('ca_changed').replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 40)));
+      assert.equal(r.msgs.find((m) => m.id === 2).result.structuredContent.reason, 'ca_changed');
       assert.match(r.log, /speaking-up ca_changed/);
       assert.deepEqual(hub.requests.filter((q) => !String(q.tool).startsWith('turn_')), [], 'no tool call was relayed to the hub the broker named');
       noSecrets(r);

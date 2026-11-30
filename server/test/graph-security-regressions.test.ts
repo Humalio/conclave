@@ -51,6 +51,32 @@ beforeAll(async () => {
 });
 afterAll(async () => { await Promise.all(clients.map((c) => c.close())); await app.close(); });
 
+describe('Knowledge console evidence', () => {
+  it('returns only direct connections, links source notes and resolves identical evidence atomically', async () => {
+    await put(curator, 'Evidence A.md', '# Source\nA measured result.');
+    await put(curator, 'Evidence B.md', '# Source\nA conflicting result.');
+    const [a, b] = ['Evidence A.md', 'Evidence B.md'].map(f);
+    app.db.prepare("INSERT INTO kg_entities(id,name,created_at) VALUES ('focus','Focus',0),('other','Other',0)").run();
+    const claim = app.db.prepare("INSERT INTO kg_claims(id,subject_id,object_id,predicate,text,src_file,src_anchor,src_rev,quote,quote_hash,recorded_at,status,confidence) VALUES (?,'focus','other','compares',?,?,'source',?,?,'hash',0,'accepted',1)");
+    claim.run('evidence-1', 'Measured result', a.id, a.current_revision, 'A measured result.');
+    claim.run('evidence-2', 'Conflicting result', b.id, b.current_revision, 'A conflicting result.');
+    const graph = app.graph.ext.entityNeighborhood('focus');
+    expect(graph.entity?.name).toBe('Focus');
+    expect(graph.claims[0]).toMatchObject({ object_name: 'Other', path: '/vault/Evidence A.md', anchor: 'source', current_source: 1 });
+    const insert = app.db.prepare("INSERT INTO kg_flags(id,file_id,cause_file,cause_rev,kind,evidence_claims) VALUES (?,?,?,?,'contradiction',?)");
+    insert.run('paired-a', a.id, b.id, b.current_revision, '["evidence-1","evidence-2"]');
+    insert.run('paired-b', b.id, a.id, a.current_revision, '["evidence-2","evidence-1"]');
+    insert.run('different', a.id, b.id, b.current_revision, '["evidence-1"]');
+    expect(app.graph.ext.flagEvidence('paired-a').map(row => row.id)).toEqual(['evidence-1', 'evidence-2']);
+    expect(app.graph.health().open_inconsistency_groups).toBe(2);
+    expect(() => app.graph.ext.resolveConsoleFlags('paired-a', ['different'], 'fixed')).toThrow('no longer cite the same claims');
+    expect(app.graph.ext.resolveConsoleFlags('paired-a', ['paired-b'], 'fixed').map(row => row.status)).toEqual(['fixed', 'fixed']);
+    expect(app.graph.ext.flags({ status: 'open' }).map(row => row.id)).toEqual(['different']);
+    expect((await app.fastify.inject({ method: 'GET', url: '/api/graph/neighborhood?entity=focus' })).statusCode).toBe(401);
+    expect((await app.fastify.inject({ method: 'GET', url: '/api/graph/flags/paired-a/evidence' })).statusCode).toBe(401);
+  });
+});
+
 describe('graph source boundaries over MCP', () => {
   it('redacts cause-derived flag details and durable task/notice data under a different app cap', async () => {
     await put(reader, 'Public.md', '# Public\nPublic fact.');

@@ -248,7 +248,7 @@ export const DEFAULT_LIMITS: BpLimits = {
  * schemas take the ceiling; the service enforces the live limit and names it in its errors.
  */
 export const LIMIT_SETTINGS: Record<string, { key: keyof BpLimits; max: number }> = {
-  items_per_project: { key: 'itemsPerProject', max: 20_000 }, items_per_team: { key: 'itemsPerTeam', max: 5_000 }, acs_per_fr: { key: 'acsPerParent', max: 500 },
+  items_per_project: { key: 'itemsPerProject', max: 20_000 }, items_per_team: { key: 'itemsPerTeam', max: 20_000 }, acs_per_fr: { key: 'acsPerParent', max: 500 },
   lines: { key: 'lines', max: 300 }, papers: { key: 'papers', max: 100 }, claims_per_paper: { key: 'claimsPerPaper', max: 400 },
   title: { key: 'title', max: 200 }, body: { key: 'body', max: 40_000 }, architecture_body: { key: 'archBody', max: 160_000 }, fields: { key: 'fields', max: 40_000 },
   links_per_item: { key: 'linksPerItem', max: 2_000 }, ops_per_write: { key: 'opsPerWrite', max: 200 }, revisions_per_item: { key: 'revisionsPerItem', max: 2_000 },

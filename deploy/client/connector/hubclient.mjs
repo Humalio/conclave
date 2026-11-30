@@ -53,11 +53,13 @@ export function connect(section) {
 /**
  * One POST of a JSON-RPC body. Resolves `{status, messages, sessionId, body}`: `messages` are the JSON-RPC replies (JSON or
  * SSE); for a non-200 answer `body` is the hub's own JSON, kept for the relay to pass on. Rejects with an error whose
- * `reason` is a fixed reason code.
+ * `reason` is a fixed reason code and whose `sent` says whether the connection was open, so the hub may have received the
+ * request. `connectMs`: give up when the connection itself is not open by then, however long the answer may take.
  */
-export function post(hub, body, headers, timeoutMs) {
+export function post(hub, body, headers, timeoutMs, { connectMs } = {}) {
   return new Promise((res, rej) => {
-    const fail = (e) => rej(Object.assign(new Error(e?.message ?? String(e)), { reason: e?.reason ?? reasonOfError(e) }));
+    let sent = false, connecting = null;
+    const fail = (e) => { clearTimeout(connecting); rej(Object.assign(new Error(e?.message ?? String(e)), { reason: e?.reason ?? reasonOfError(e), sent })); };
     const req = send(hub, hub.url, { method: 'POST', timeout: timeoutMs,
       headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'content-length': Buffer.byteLength(body), ...headers } }, (r) => {
       const rr = relayReason(hub, r); if (rr) { r.resume(); return fail({ message: 'the key service could not reach the hub', reason: rr }); }
@@ -86,7 +88,13 @@ export function post(hub, body, headers, timeoutMs) {
       });
     });
     req.on('timeout', () => req.destroy(Object.assign(new Error(`no answer within ${Math.round(timeoutMs / 1000)} s`), { code: 'ETIMEDOUT' })));
+    req.on('socket', (s) => {
+      const open = () => { sent = true; clearTimeout(connecting); };
+      if (s.connecting) s.once(hub.relay ? 'connect' : 'secureConnect', open); else open();
+    });
+    if (connectMs) connecting = setTimeout(() => req.destroy(Object.assign(new Error(`no connection within ${Math.round(connectMs / 1000)} s`), { code: 'ETIMEDOUT' })), connectMs);
     req.on('error', fail);
+    req.on('close', () => clearTimeout(connecting));
     req.end(body);
   });
 }

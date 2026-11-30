@@ -72,7 +72,7 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${(app.fastify.server.address() as { port: number }).port}`;
   ({ cookie, csrf } = await adminLogin(base, 'admin', 'admin-password-long'));
   const pc = (await api('POST', '/pcs', { name: 'pc' })).body.pc.id as string;
-  appKey = app.keys.createAppKey({ machineId: pc, appName: 'claude-code', maxLiveSessions: 80 }, sys).secret;
+  appKey = app.keys.createAppKey({ machineId: pc, appName: 'claude-code', maxLiveSessions: 100 }, sys).secret;
 });
 afterAll(async () => { await app?.close(); });
 
@@ -127,14 +127,14 @@ describe('nothing returns to open by itself', () => {
     const n = ok(await X.c.call('work_next', { wait_seconds: 0 }));
     expect(JSON.stringify(n)).toContain('task_overdue');
   });
-  it('still silent one more check-in period later, Needs you offers Reassign', async () => {
+  it('started work stays off Needs you even after another check-in period while the team has a coordinator', async () => {
     const X = await team();
     const id = await started(X);
     overdue(id);
     flagAge(id, 29 * 60_000);
     expect(await rowsFor(id)).toHaveLength(0);
     flagAge(id, 2 * 60_000);
-    expect(await rowsFor(id)).toHaveLength(1);
+    expect(await rowsFor(id)).toHaveLength(0);
   });
   it('a team with no coordinator shows the overdue task at once', async () => {
     const X = await team();
@@ -142,6 +142,18 @@ describe('nothing returns to open by itself', () => {
     app.db.prepare("UPDATE team_members SET removed_at=? WHERE team_id=? AND role='coordinator'").run(Date.now(), X.id);
     overdue(id);
     expect(await rowsFor(id)).toHaveLength(1);
+  });
+  it('an overdue task held by the only coordinator shows a Reassign action', async () => {
+    const X = await team();
+    const t = ok(await X.c.call('task_create', { team_id: X.id, title: 'Coordinator check-in', reviewer: X.r.id })).task;
+    ok(await X.c.call('task_assign', { task_id: t.id, agent_id: X.c.id }));
+    ok(await X.c.call('task_start', { task_id: t.id }));
+    overdue(t.id);
+
+    const rows = await rowsFor(t.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: 'overdue', actions: [{ id: 'reassign', label: 'Reassign' }] });
+    expect(rows[0].summary).toContain('no other coordinator');
   });
   it('a holder with an until of 2 hours is not flagged before then; a message to the team room or a task_start until moves the check-in', async () => {
     const X = await team();
@@ -166,14 +178,15 @@ describe('nothing returns to open by itself', () => {
     ok(await X.w.call('task_start', { task_id: id3, until }));
     expect(app.teams.task(id3)).toMatchObject({ lease_expires_at: until, progress_until: until });
   });
-  it('given started work past its check-in time, it is flagged, stays assigned, and Needs you offers Reassign', async () => {
+  it('overdue work stays assigned and gains a Reassign row if the coordinator leaves', async () => {
     const X = await team();
     const id = await started(X);
     overdue(id);
-    flagAge(id, 31 * 60_000);
     const k = app.teams.task(id)!;
     expect(k).toMatchObject({ status: 'in_progress', assignee_agent_id: X.w.id });
     expect(k.overdue_at).toBeGreaterThan(0);
+    expect(await rowsFor(id)).toHaveLength(0);
+    app.db.prepare("UPDATE team_members SET removed_at=? WHERE team_id=? AND role='coordinator'").run(Date.now(), X.id);
     const rows = await rowsFor(id);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ kind: 'overdue', open: { kind: 'task', id, team_id: X.id } });
@@ -340,6 +353,24 @@ describe('reassigning', () => {
 });
 
 describe('work_next keeps its wait', () => {
+  it('filters fresh and repeated deliveries without acknowledging excluded work', async () => {
+    const X = await team(), untagged = await assigned(X);
+    const assignment = { wait_seconds: 0, kinds: ['task_assigned'] };
+    const original = ok(await X.w.call('work_next', assignment)).item;
+    expect(original.task.id).toBe(untagged);
+    const tagged = ok(await X.c.call('task_create', { team_id: X.id, title: 'Lease assignment', tags: ['lease-text'], reviewer: X.r.id })).task;
+    ok(await X.c.call('task_assign', { task_id: tagged.id, agent_id: X.w.id }));
+
+    const exact = { ...assignment, team_id: X.id, task_tag: 'lease-text' };
+    expect(ok(await X.w.call('work_next', { ...exact, team_id: 'unrelated-team' })).status).toBe('idle');
+    expect(ok(await X.w.call('work_next', { ...exact, task_tag: 'lease' })).status).toBe('idle');
+    const match = ok(await X.w.call('work_next', exact)).item;
+    expect(match.task.id).toBe(tagged.id);
+    expect(ok(await X.w.call('work_next', exact)).item).toMatchObject({ item_id: match.item_id, repeat: true });
+    ok(await X.w.call('work_ack', { item_id: match.item_id }));
+    expect(ok(await X.w.call('work_next', assignment)).item).toMatchObject({ item_id: original.item_id, repeat: true });
+  });
+
   it('a call with wait_seconds returns the item assigned while it waits', async () => {
     const X = await team();
     for (let i = 0; i < 20; i++) {

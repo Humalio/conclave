@@ -1490,8 +1490,7 @@ async function readersView() {
   return {
     t: `${ic('vault')}Vault readers`,
     a: add,
-    b: `<div class="card kd-card">${kd('Readers', `<span class="meta">${plural(readers.length, 'reader')}</span>`)}${rows || none('pc', 'No reader yet. Add one to keep part of the vault in a folder on a PC.', false)}
-      <p class="hint">A reader only reads. Remove one to stop it for good; the copy stays on its PC for that PC's user to delete.</p></div>
+    b: `<div class="card kd-card">${kd('Readers', readers.length ? `<span class="meta">${plural(readers.length, 'reader')}</span>` : '')}${rows || none('pc', 'No readers yet', false)}</div>
       <div class="actionbar only-m"><button type="button" class="btn pri lg" id="vrAdd2">${ic('plus')}Add reader</button></div>`,
     after() {
       const byId = new Map(readers.map((r) => [r.id, r]));
@@ -1504,6 +1503,7 @@ async function readersView() {
 async function vrAddSheet() {
   const OWN = await ownUsers(), pcs = (S.pcs || []).filter((p) => p.status === 'active');
   const sh = openSheet({ title: 'Add a vault reader', html: `<div class="sheet-form">
+    <p class="hint">Keep a read-only copy of selected Vault folders on a PC.</p>
     <label class="fld"><span class="vlabel">Name</span><input class="inp" id="vrName" maxlength="80" autocomplete="off" aria-label="Name"></label>
     <label class="fld"><span class="vlabel">PC</span><select class="sel" id="vrPc" aria-label="PC">${pcs.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label>
     ${ownField('vrOwn', OWN, S.me?.id || '')}${vrScopeFields(null)}
@@ -1537,7 +1537,7 @@ function vrSheet(r) {
   if ($('#vrPause', sh)) $('#vrPause', sh).onclick = () => act('pause', 'Paused');
   if ($('#vrResume', sh)) $('#vrResume', sh).onclick = () => act('resume', 'Resumed');
   $('#vrEdit', sh).onclick = () => vrEditSheet(r);
-  arm($('#vrRm', sh), () => run(async () => { await api(`/vault-readers/${r.id}`, 'DELETE'); closeSheet(); toast('Reader removed; its key no longer works'); vrReopen(); }), 'Yes, remove it');
+  arm($('#vrRm', sh), () => run(async () => { await api(`/vault-readers/${r.id}`, 'DELETE'); closeSheet(); toast('Reader removed. Its copy remains on the PC.'); vrReopen(); }), 'Remove reader · keep PC copy');
 }
 function vrEditSheet(r) {
   const sh = openSheet({ title: `Scope of ${r.name}`, html: `<div class="sheet-form">${vrScopeFields(r)}
@@ -1602,9 +1602,8 @@ function relaySheet(r) {
   arm($('#rlRm', sh), () => run(async () => { await api(`/relays/${r.id}`, 'DELETE'); closeSheet(); toast('Relay removed; its secret no longer works'); relaysReopen(); }), 'Yes, remove it');
 }
 
-/* Vault → Knowledge (docs/dashboard-ux.md#knowledge): is the knowledge graph keeping up, what needs review, what does it cost.
-   #knowledge/<tab>: health (default), entities, flags, jobs, settings. Filters live in KG_F for the session, like the vault's. */
-const KG_TABS = [['health', 'Overview'], ['entities', 'Entities'], ['flags', 'Flags'], ['jobs', 'Jobs'], ['settings', 'Settings']];
+/* Vault → Knowledge. Keep public hash routes stable when changing the displayed tab names. */
+const KG_TABS = [['health', 'Overview'], ['entities', 'Entities'], ['coverage', 'Coverage'], ['flags', 'Inconsistencies'], ['jobs', 'Processing'], ['settings', 'Settings']];
 const KG_F = { q: '', flag: 'open', kind: '', job: 'queued' };
 const KG_JOB = [['queued', 'Queued'], ['leased', 'Working'], ['parked', 'Parked'], ['done', 'Done']];
 const KG_JOBTYPE = { index_note: 'Index note', impact_check: 'Impact check', verify_sample: 'Verify sample', entity_merge: 'Merge entities', refresh_summary: 'Refresh summary', summarize_community: 'Summarize community' };
@@ -1620,17 +1619,19 @@ const kgBudgetName = (b) => b.scope === 'vault' ? 'Whole vault' : b.scope === 's
 const kgReopen = (tab) => openD('knowledge', tab, true);
 
 async function knowledgeView(arg) {
-  const tab = kgTab(String(arg || ''));
+  const [page, entity] = String(arg || '').split('/');
+  const tab = kgTab(page);
   const h = await api('/graph/health');
   const q = h.queue || {};
-  const counts = { flags: h.stale_flags_open + h.contradictions_open, jobs: (q.queued || 0) + (q.leased || 0) + (q.parked || 0) };
+  const counts = { flags: h.open_inconsistency_groups ?? (h.stale_flags_open || 0) + (h.contradictions_open || 0), jobs: (q.queued || 0) + (q.leased || 0) + (q.parked || 0) };
   const tabs = `<nav class="tabs kg-tabs" role="tablist" aria-label="Knowledge sections">${KG_TABS.map(([k, l]) => `<button type="button" role="tab" aria-selected="${k === tab}" class="${k === tab ? 'on' : ''}" data-kg-tab="${k}">${l}${counts[k] ? `<span class="cnt">${counts[k]}</span>` : ''}</button>`).join('')}</nav>`;
-  const body = await ({ health: kgHealth, entities: kgEntities, flags: kgFlags, jobs: kgJobs, settings: kgSettings })[tab](h);
+  const body = tab === 'health' ? await kgOverview(h, entity) : await ({ entities: kgEntities, coverage: kgCoverage, flags: kgFlags, jobs: kgJobs, settings: kgSettings })[tab](h);
+  const canRefresh = h.notes > 0 || h.claims > 0 || h.communities > 0;
   const doRefresh = () => run(async () => { const r = await post('/graph/refresh'); toast(`Refreshed: ${r.communities} ${r.communities === 1 ? 'community' : 'communities'}`); kgReopen(tab); });
   return {
     t: `${ic('graph')}Knowledge`,
-    a: `<button type="button" class="btn sm" id="kgRefresh" title="Recompute communities and folder summaries">${ic('rot')}Refresh</button>`,
-    pmenu: [{ label: 'Refresh communities', icon: 'rot', confirm: 'Tap again to refresh', fn: doRefresh }],
+    a: canRefresh ? `<button type="button" class="btn sm" id="kgRefresh" title="Recompute communities and folder summaries">${ic('rot')}Refresh</button>` : '',
+    pmenu: canRefresh ? [{ label: 'Refresh communities', icon: 'rot', confirm: 'Tap again to refresh', fn: doRefresh }] : [],
     b: tabs + body.b,
     after() {
       $$('[data-kg-tab]').forEach((x) => (x.onclick = () => kgReopen(x.dataset.kgTab)));
@@ -1641,36 +1642,87 @@ async function knowledgeView(arg) {
 }
 
 function kgHealth(h) {
-  const q = h.queue || {}, sp = h.curator_spend_today || {}, root = vaultRoot();
+  const q = h.queue || {}, sp = h.curator_spend_today || {};
   const stat = (v, l) => `<div class="stat"><span class="stat-v">${v}</span><span class="stat-l">${l}</span></div>`;
-  const prio = (h.priority_folders || []).map((f) => kgShowFolder(f).toLowerCase());
-  const folders = Object.entries(h.coverage_by_folder || {}).sort((a, b) => b[1].notes - a[1].notes);
   const spendPct = sp.cap_tokens ? kgPct(sp.used_tokens, sp.cap_tokens) : 0;
-  const review = [['Claims whose source changed over a day ago', h.source_changed_older_than_1d], ['Entity merges waiting for review', h.merge_proposals_pending], ['Jobs blocked by a budget', sp.over_budget_blocks]];
+  const stats = (h.notes > 0 ? stat(`${esc(h.coverage_pct)}<small>%</small>`, 'Notes indexed') : '') +
+    [[h.claims, 'Claims'], [h.communities, 'Communities'], [h.open_inconsistency_groups ?? (h.stale_flags_open || 0) + (h.contradictions_open || 0), 'Open inconsistencies'],
+      [(q.queued || 0) + (q.leased || 0), 'Work in queue'], [h.parked_jobs, 'Parked work']]
+      .filter(([count]) => count > 0).map(([count, label]) => stat(fmt(count), label)).join('');
+  const review = [h.oldest_queued_age_ms == null ? '' : kv('Oldest queued job', `waiting ${esc(ago(Date.now() - h.oldest_queued_age_ms))}`),
+    ...[['Claims whose source changed over a day ago', h.source_changed_older_than_1d], ['Entity merges waiting for review', h.merge_proposals_pending], ['Jobs blocked by a budget', sp.over_budget_blocks]]
+      .filter(([, count]) => count > 0).map(([label, count]) => kv(label, pill(String(count), 'warn')))].join('');
   const sums = Object.values(h.summaries || {}).reduce((n, x) => n + x, 0);
-  return { b:
-    `<div class="pcard"><div class="stats">${overline('Now')}${stat(`${esc(h.coverage_pct)}<small>%</small>`, 'Notes indexed')}${stat(fmt(h.claims), 'Claims')}${stat(esc(h.communities), 'Communities')}
-      ${stat(esc(h.stale_flags_open + h.contradictions_open), 'Open flags')}${stat(esc((q.queued || 0) + (q.leased || 0)), 'Jobs waiting')}${stat(esc(h.parked_jobs), 'Parked jobs')}</div></div>` +
-    '<div class="kg-cols"><div class="kg-col">' +
-    `<div class="pcard"><div class="ohd">${overline('Coverage by folder', folders.length)}${info('Notes a curator has indexed at their current version. Without curators, links and impact signals still work.')}</div>
-      ${folders.length ? folders.map(([f, c]) => row({ lead: `<span class="av lg">${ic('vault')}</span>`, title: raw(`${esc(f === '(root)' ? 'Vault root' : f)}${prio.includes(f.toLowerCase()) ? ' ' + pill('Priority', 'info') : ''}`),
-        meta: `${c.current} of ${c.notes} ${c.notes === 1 ? 'note' : 'notes'} indexed`, trail: kgMeter(kgPct(c.current, c.notes), f + ' coverage', false), chev: true,
-        attrs: { 'data-kg-folder': f === '(root)' ? root : root + '/' + f } })).join('') : none('vault', 'No notes in the vault')}</div>` +
-    '</div><div class="kg-col">' +
-    `<div class="pcard"><div class="ohd">${overline('Curator spend today')}${info('Estimated input tokens delivered to curators today, against the vault\'s daily cap. Ordinary jobs stop at 80 %; the rest is kept for impact checks.')}</div>
+  const details = (sp.used_tokens > 0 ? `<div class="pcard"><div class="ohd">${overline('Curator spend today')}${info('Estimated input tokens delivered to curators today, against the vault\'s daily cap. Ordinary jobs stop at 80 %; the rest is kept for impact checks.')}</div>
       ${row({ one: true, title: sp.cap_tokens ? `${kTok(sp.used_tokens)} of ${kTok(sp.cap_tokens)} tokens` : `${kTok(sp.used_tokens)} tokens · no cap`, trail: sp.cap_tokens ? kgMeter(spendPct, 'Spend today') : '' })}
-    </div>` +
-    `<div class="pcard">${overline('Queue and review')}
-      ${kv('Oldest queued job', h.oldest_queued_age_ms == null ? '<span class="faint">None</span>' : `waiting ${esc(ago(Date.now() - h.oldest_queued_age_ms))}`)}
-      ${review.map(([l, n]) => kv(l, n ? pill(String(n), 'warn') : '<span class="faint">0</span>')).join('')}
-      ${kv('Current summaries', esc(sums))}</div>` +
+    </div>` : '') +
+    (review || sums ? `<div class="pcard">${overline('Queue and review')}${review}${sums ? kv('Current summaries', esc(sums)) : ''}</div>` : '') +
     (h.verification?.length ? `<div class="pcard"><div class="ohd">${overline('Verification', h.verification.length)}${info('A different session rechecks a sample of indexing results. Sustained disagreement restricts the jobs a model label gets.')}</div>
       ${h.verification.map((v) => row({ one: true, title: raw(`<span class="kg-id">${esc(v.model_label)}</span>`), trail: `<span>${esc(v.disagreed)} of ${esc(v.checked)} disputed</span>${v.restricted ? pill('Restricted', 'bad') : ''}` })).join('')}</div>` : '') +
     (h.throughput_24h?.length ? `<div class="pcard">${overline('Curators · last 24 h', h.throughput_24h.length)}
-      ${h.throughput_24h.map((x) => row({ one: true, lead: `<span class="av lg">${esc(initials(agLabel(x.agent_id)))}</span>`, title: agLabel(x.agent_id), trail: `<span>${esc(x.jobs)} ${x.jobs === 1 ? 'job' : 'jobs'}</span>` })).join('')}</div>` : '') + '</div></div>',
-    /* A folder opens in Contents with Knowledge kept on the Back stack (the shared data-vault-path handler replaces the view). */
-    after() { $$('[data-kg-folder]').forEach((x) => (x.onclick = () => openD('vault', { ...vaultState(), path: x.dataset.kgFolder }))); },
+      ${h.throughput_24h.map((x) => row({ one: true, lead: `<span class="av lg">${esc(initials(agLabel(x.agent_id)))}</span>`, title: agLabel(x.agent_id), trail: `<span>${esc(x.jobs)} ${x.jobs === 1 ? 'job' : 'jobs'}</span>` })).join('')}</div>` : '');
+  return { stats: stats ? `<div class="pcard"><div class="stats">${stats}</div></div>` : '', details };
+}
+
+function kgCoverage(h) {
+  const root = vaultRoot(), prio = (h.priority_folders || []).map((f) => kgShowFolder(f).toLowerCase());
+  const folders = Object.entries(h.coverage_by_folder || {}).sort((a, b) => b[1].notes - a[1].notes);
+  const rows = folders.map(([f, c]) => row({ lead: `<span class="av lg">${ic('vault')}</span>`,
+    title: raw(`${esc(f === '(root)' ? 'Vault root' : f)}${prio.includes(f.toLowerCase()) ? ' ' + pill('Priority', 'info') : ''}`),
+    meta: `${c.current} of ${c.notes} ${c.notes === 1 ? 'note' : 'notes'} indexed`, trail: kgMeter(kgPct(c.current, c.notes), f + ' coverage', false), chev: true,
+    attrs: { 'data-kg-folder': f === '(root)' ? root : root + '/' + f } })).join('');
+  return { b: `<div class="pcard">${rows || none('vault', 'No notes in the Vault', false)}</div>`,
+    after() { $$('[data-kg-folder]').forEach((x) => (x.onclick = () => openD('vault', { ...vaultState(), path: x.dataset.kgFolder }))); } };
+}
+
+const kgFocusEntity = (id) => openD('knowledge', `health/${id}`);
+const kgClaimLabel = (predicate) => String(predicate || '').replace(/[_-]+/g, ' ');
+function kgClaimEvidence(claim) {
+  const link = claim.path ? `<a href="${esc(vlHref(claim.path, claim.anchor || ''))}">${esc(claim.path.split('/').pop())}</a>` : 'Source note unavailable';
+  return `<article class="kg-evidence"><strong>${esc(claim.text)}</strong>${claim.quote ? `<blockquote>${esc(claim.quote)}</blockquote>` : ''}
+    <p class="meta">${link}${claim.path && !claim.current_source ? ' · Source changed' : ''}</p></article>`;
+}
+async function kgOverview(h, entityId) {
+  const { stats, details } = kgHealth(h);
+  const { entity, claims } = h.claims > 0 || entityId ? await api('/graph/neighborhood' + (entityId ? `?entity=${encodeURIComponent(entityId)}` : '')) : { entity: null, claims: [] };
+  if (!entity) return { b: stats + (h.notes > 0 ? '' : `<div class="pcard">${none('graph', 'Add a note in Contents to get started with Knowledge.', false)}</div>`)
+    + (h.notes > 0 ? `<div class="pcard">${none('graph', 'No entity connections to show yet', false)}</div>` : '') + details };
+  const groups = new Map();
+  const other = [];
+  for (const claim of claims) {
+    const outgoing = claim.subject_id === entity.id;
+    const id = outgoing ? claim.object_id : claim.subject_id;
+    if (!id || id === entity.id) { other.push(claim); continue; }
+    const key = `${outgoing ? 'out' : 'in'}:${id}`;
+    if (!groups.has(key)) groups.set(key, { id, name: outgoing ? claim.object_name : claim.subject_name, outgoing, claims: [] });
+    groups.get(key).claims.push(claim);
+  }
+  const edges = [...groups.values()];
+  const lane = (outgoing) => {
+    const nodes = edges.map((edge, i) => edge.outgoing !== outgoing ? '' : `<div class="kg-graph-branch">
+      <button type="button" class="kg-node" data-kg-entity="${esc(edge.id)}">${esc(edge.name)}${ic('chev')}</button>
+      <button type="button" class="kg-edge" data-kg-edge="${i}" aria-label="${esc(`Read evidence for ${outgoing ? entity.name + ' to ' + edge.name : edge.name + ' to ' + entity.name}`)}" aria-controls="kgEvidence" aria-pressed="false"><span aria-hidden="true">${outgoing ? '↓' : '↑'}</span><span>${esc(edge.claims.length === 1 ? kgClaimLabel(edge.claims[0].predicate) : plural(edge.claims.length, 'claim'))}</span></button></div>`).join('');
+    return nodes ? `<section class="kg-graph-lane"><h4>${outgoing ? 'Links from this entity' : 'Links to this entity'}</h4><div class="kg-graph-nodes">${nodes}</div></section>` : '';
   };
+  const graph = `<section class="pcard kg-graph-card">${kd('Entity graph', '<button type="button" class="btn sm" data-kg-tab="entities">Find an entity</button>')}
+    <div class="kg-graph"><div class="kg-focus"><strong>${esc(entity.name)}</strong>${entity.type ? `<span class="meta">${esc(kgClaimLabel(entity.type))}</span>` : ''}</div>
+    ${edges.length ? `<div class="kg-graph-lanes">${lane(false)}${lane(true)}</div>` : '<p class="meta kg-graph-help">No linked entities in the recorded claims.</p>'}</div>
+    <div id="kgEvidence" tabindex="-1" hidden aria-live="polite"></div>
+    ${other.length ? `<details class="kd-more"><summary>${plural(other.length, 'other claim')}</summary>${other.map(kgClaimEvidence).join('')}</details>` : ''}</section>`;
+  return { b: stats + graph + details, after() {
+    $$('[data-kg-entity]').forEach(button => { button.onclick = () => kgFocusEntity(button.dataset.kgEntity); });
+    $$('[data-kg-edge]').forEach(button => { button.onclick = () => {
+      const evidence = $('#kgEvidence'), edge = edges[Number(button.dataset.kgEdge)];
+      const open = button.getAttribute('aria-pressed') !== 'true';
+      $$('[data-kg-edge]').forEach(option => option.setAttribute('aria-pressed', String(open && option === button)));
+      evidence.hidden = !open;
+      if (open) {
+        const path = edge.outgoing ? [entity.name, edge.name] : [edge.name, entity.name];
+        evidence.innerHTML = `<h4>${esc(path.join(' → '))}</h4>${edge.claims.map(kgClaimEvidence).join('')}`;
+        evidence.scrollIntoView({ block: 'nearest' });
+      }
+    }; });
+  } };
 }
 
 /* "also …" lists only aliases that read differently from the name (a lower-case copy of the name says nothing). */
@@ -1678,48 +1730,66 @@ const kgAka = (e) => { const n = String(e.name || '').toLowerCase(), a = [...new
 async function kgEntities() {
   const list = async () => (await api('/graph/entities?' + new URLSearchParams({ q: KG_F.q, limit: '100' }))).entities;
   const rowH = (e) => row({ lead: `<span class="av lg">${esc(initials(e.name))}</span>`, title: raw(`<span title="${esc(e.description || e.name)}">${esc(e.name)}</span>`),
-    meta: [cap(e.type), `${e.claims} ${e.claims === 1 ? 'claim' : 'claims'}`, kgAka(e)].filter(Boolean).join(' · '),
-    trail: e.status && e.status !== 'active' ? pill(e.status === 'merged' ? 'Merged' : cap(e.status), 'idle') : '' });
+    meta: [cap(kgClaimLabel(e.type)), plural(e.claims, 'claim'), kgAka(e)].filter(Boolean).join(' · '),
+    trail: e.status && e.status !== 'active' ? pill(e.status === 'merged' ? 'Merged' : cap(e.status), 'idle') : '', chev: true, attrs: { 'data-kg-entity': e.id } });
   const listH = (L) => (L.length ? L.map(rowH).join('') + (L.length >= 100 ? `<p class="vault-hint">Showing the first 100. Search to narrow.</p>` : '') : (KG_F.q ? noneQ('search', 'No entities match', 'kgQ') : none('search', 'No entities yet')));
   const L = await list();
   return {
     b: vtools(`<div class="srch">${ic('search')}<input class="inp" id="kgQ" type="search" placeholder="Search names and aliases" aria-label="Search entities" value="${esc(KG_F.q)}"></div>`) + `<div class="pcard" id="kgEnt">${listH(L)}</div>`,
-    after() { onSearch($('#kgQ'), (v) => run(async () => { KG_F.q = v; const R = await list(); if ($('#kgEnt')) $('#kgEnt').innerHTML = listH(R); })); },
+    after() {
+      const box = $('#kgEnt');
+      box.onclick = (event) => { const button = event.target.closest('[data-kg-entity]'); if (button) kgFocusEntity(button.dataset.kgEntity); };
+      let request = 0;
+      onSearch($('#kgQ'), (v) => run(async () => { KG_F.q = v; const current = ++request, R = await list(); if (box.isConnected && current === request) box.innerHTML = listH(R); }));
+    },
   };
 }
 
 async function kgFlags() {
-  const L = (await api('/graph/flags?' + new URLSearchParams({ status: KG_F.flag, limit: '200', ...(KG_F.kind ? { kind: KG_F.kind } : {}) }))).flags;
+  const flags = (await api('/graph/flags?' + new URLSearchParams({ status: KG_F.flag, limit: '500', ...(KG_F.kind ? { kind: KG_F.kind } : {}) }))).flags;
+  const groups = new Map();
+  for (const flag of flags) {
+    const evidence = [...new Set(flag.evidence_claims || [])].sort();
+    const key = flag.kind === 'contradiction' && evidence.length ? JSON.stringify(evidence) : flag.id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(flag);
+  }
+  const L = [...groups.values()];
   const seg = [['open', 'Open'], ['fixed', 'Fixed'], ['dismissed', 'Dismissed']];
-  const rowH = (f) => row({ lead: `<span class="av lg">${ic(f.kind === 'contradiction' ? 'warn' : 'clock')}</span>`, title: f.reason || KG_KIND[f.kind]?.[0] || f.kind,
-    /* Phones: the kind pill would leave the reason a dozen characters, so the kind leads the meta line there instead. */
-    meta: raw(`${f.status === 'open' ? `<span class="kg-fk only-m ${KG_KIND[f.kind]?.[1] || 'warn'}">${esc(KG_KIND[f.kind]?.[0] || cap(f.kind))} · </span>` : ''}<span title="${esc(f.path || '')}">${esc((f.path ? f.path.split('/').pop() : 'Note not readable') + (f.anchor ? ' #' + f.anchor : ''))}</span>`), metaId: !!f.path,
-    trail: `${f.status === 'open' ? `<span class="only-d">${pill(...(KG_KIND[f.kind] || [f.kind, 'warn']))}</span>` : ''}<time>${ago(f.resolved_at || f.created_at)}</time>`, chev: true, attrs: { 'data-kg-flag': f.id } });
+  const rowH = (group, index) => {
+    const f = group[0], notes = [...new Set(group.flatMap((flag) => [flag.path, flag.cause_path]).filter(Boolean))];
+    return row({ lead: `<span class="av lg">${ic(f.kind === 'contradiction' ? 'warn' : 'clock')}</span>`,
+      title: notes.map(path => path.split('/').pop()).join(' ↔ ') || 'Source note unavailable',
+      meta: f.kind === 'contradiction' ? 'Contradiction' : f.reason || 'Source changed',
+      trail: `<time>${ago(f.resolved_at || f.created_at)}</time>`, chev: true, attrs: { 'data-kg-flag': index } });
+  };
   return {
     b: vtools(`<div class="seg" id="kgFS" role="group" aria-label="Status">${seg.map(([k, l]) => `<button type="button" data-v="${k}" class="${KG_F.flag === k ? 'on' : ''}">${l}</button>`).join('')}</div>${filterBtn('kgFK', KG_F.kind ? 1 : 0)}`) +
-      `<div class="pcard">${L.length ? L.map(rowH).join('') : none('check', KG_F.flag === 'open' ? 'No open flags' : KG_F.flag === 'fixed' ? 'No fixed flags' : 'No dismissed flags')}</div>`,
+      `<div class="pcard">${L.length ? L.map(rowH).join('') + (flags.length === 500 ? '<p class="meta">Showing the latest 500 records. Use Filters to narrow.</p>' : '') : none('check', `No ${KG_F.flag} inconsistencies`)}</div>`,
     after() {
       $$('#kgFS button').forEach((x) => (x.onclick = () => { KG_F.flag = x.dataset.v; kgReopen('flags'); }));
       $('#kgFK').onclick = (e) => {
         const sh = openSheet({ title: 'Filter flags', anchor: e.currentTarget, html: `<div class="sheet-form">${selField('kgKind', 'Kind', [['', 'All kinds'], ['stale', 'Stale'], ['contradiction', 'Contradiction']], KG_F.kind)}</div>` });
         $('#kgKind', sh).onchange = () => { KG_F.kind = $('#kgKind', sh).value; kgReopen('flags'); };
       };
-      $$('[data-kg-flag]').forEach((x) => (x.onclick = () => kgFlagSheet(L.find((f) => f.id === x.dataset.kgFlag), x)));
+      $$('[data-kg-flag]').forEach((x) => (x.onclick = () => run(() => kgFlagSheet(L[Number(x.dataset.kgFlag)], x))));
     },
   };
 }
 /* A flag's evidence and, while it is open, its two outcomes: fixed (the note was corrected) or dismissed (asks to confirm). */
-function kgFlagSheet(f, anchor) {
+async function kgFlagSheet(group, anchor) {
+  const f = group?.[0];
   if (!f) return;
+  const { claims } = await api(`/graph/flags/${encodeURIComponent(f.id)}/evidence`);
+  if (!anchor.isConnected) return;
   const open = f.status === 'open';
   const sh = openSheet({ title: KG_KIND[f.kind]?.[0] || cap(f.kind), anchor, cls: 'form', html: `<div class="sheet-form kg-sheet">
-    ${f.reason ? `<p class="kg-reason">${esc(f.reason)}</p>` : ''}
-    <div>${kv('Note', f.path ? vaultFileLink(f.path) : '<span class="faint">Not readable</span>')}${f.anchor ? kv('Section', esc(f.anchor), { id: true }) : ''}
-    ${f.cause_path ? kv('Caused by', vaultFileLink(f.cause_path)) : ''}${kv('Raised', esc(dt(f.created_at)) + (f.raised_by ? ' · ' + esc(f.raised_by === 'hub' ? 'hub' : agLabel(f.raised_by)) : ''))}
+    ${claims.length ? `<div class="kg-flag-evidence">${claims.map(kgClaimEvidence).join('')}</div>` : f.reason ? `<p class="kg-reason">${esc(f.reason)}</p>` : ''}
+    <div>${claims.length ? '' : kv('Note', f.path ? vaultFileLink(f.path) : 'Source note unavailable')}${!claims.length && f.cause_path ? kv('Caused by', vaultFileLink(f.cause_path)) : ''}${kv('Raised', esc(dt(f.created_at)) + (f.raised_by ? ' · ' + esc(f.raised_by === 'hub' ? 'hub' : agLabel(f.raised_by)) : ''))}
     ${f.task_id ? kv('Task', esc(f.task_id), { id: true }) : ''}${open ? '' : kv(cap(f.status), esc(dt(f.resolved_at)) + (f.decided_by ? ' · ' + esc(f.decided_by === 'admin' ? 'you' : agLabel(f.decided_by)) : ''))}</div>
     ${open ? `<div class="sheet-acts"><button type="button" class="btn lg" id="kgDis">${ic('ban')}Dismiss</button><button type="button" class="btn pri lg" id="kgFix">${ic('check')}Mark fixed</button></div>` : ''}</div>` });
   if (!open) return;
-  const resolve = (status) => run(async () => { await post('/graph/flags/' + encodeURIComponent(f.id) + '/resolve', { status }); closeSheet(); toast(status === 'fixed' ? 'Flag marked fixed' : 'Flag dismissed'); kgReopen('flags'); });
+  const resolve = (status) => run(async () => { await post('/graph/flags/' + encodeURIComponent(f.id) + '/resolve', { status, related: group.slice(1).map(flag => flag.id) }); closeSheet(); toast(status === 'fixed' ? 'Marked fixed' : 'Dismissed'); kgReopen('flags'); });
   arm($('#kgDis', sh), () => resolve('dismissed'), 'Dismiss flag');
   $('#kgFix', sh).onclick = () => resolve('fixed');
 }
@@ -1737,7 +1807,7 @@ async function kgJobs(h) {
   if (KG_F.job === 'queued') L.sort((a, b) => a.priority - b.priority || a.created_at - b.created_at);
   const rowH = (j) => row({ lead: `<span class="av lg">${ic(j.type === 'impact_check' ? 'bolt' : j.type === 'index_note' ? 'note' : 'graph')}</span>`,
     title: raw(`<span title="${esc(j.path || j.scope_ref || '')}">${esc(j.path ? j.path.split('/').pop() : KG_JOBTYPE[j.type] || j.type)}</span>`),
-    meta: [j.path ? KG_JOBTYPE[j.type] || j.type : '', j.path ? folder(j.path) : '', cap(j.tier), 'priority ' + j.priority, j.attempts ? `${j.attempts} ${j.attempts === 1 ? 'try' : 'tries'}` : '', j.tokens_est ? kTok(j.tokens_est) + ' tokens' : ''].filter(Boolean).join(' · '),
+    meta: [j.path ? (j.type === 'index_note' && j.state === 'queued' ? 'Pending indexing' : KG_JOBTYPE[j.type] || j.type) : '', j.path ? folder(j.path) : '', cap(j.tier), 'priority ' + j.priority, j.attempts ? `${j.attempts} ${j.attempts === 1 ? 'try' : 'tries'}` : '', j.tokens_est ? kTok(j.tokens_est) + ' tokens' : ''].filter(Boolean).join(' · '),
     trail: `${j.state === 'parked' ? pill('Parked', 'bad') : ''}<span>${when(j)}</span>` });
   const empty = { queued: 'No queued jobs', leased: 'No job is being worked on', parked: 'No parked jobs', done: 'No finished jobs' }[KG_F.job];
   return {
@@ -1758,24 +1828,29 @@ async function kgSettings(h) {
   return {
     b: `<div class="pcard"><div class="ohd">${overline('Token budgets', B.length)}${info('Caps on estimated input tokens delivered to curators. Ordinary jobs may use 80 % of a cap; impact checks the rest.')}<button type="button" class="btn sm" id="kgBudAdd">${ic('plus')}Add budget</button></div>
         ${main.map(budRow).join('')}${ses.length ? overline('Sessions', ses.length) + ses.map(budRow).join('') : ''}</div>` +
-      `<div class="pcard"><div class="ohd">${overline('Model routing', tiers.length)}${info('Curators whose model label matches a pattern get jobs for that tier; * is a wildcard. Labels that match nothing get light jobs.')}</div>
-        ${tiers.map((t) => row({ one: true, title: raw(`<span class="kg-id">${esc(t.model_label_pattern)}</span>`), trail: `${tagH(t.tier === 'strong' ? 'Strong' : 'Light', 'txt')}<button type="button" class="btn sm ghost" data-kg-untier="${esc(t.model_label_pattern)}">Remove</button>` })).join('') || none('bot', 'No patterns: every curator gets light jobs')}
-        <div class="kg-add"><input class="inp" id="kgTp" maxlength="80" placeholder="Model label, e.g. claude-opus*" aria-label="Model label pattern" autocomplete="off">
-          <div class="seg" id="kgTt" role="group" aria-label="Tier"><button type="button" data-v="light" class="on">Light</button><button type="button" data-v="strong">Strong</button></div>
-          <button type="button" class="btn" id="kgTadd">${ic('plus')}Add</button></div></div>` +
+      `<div class="pcard"><div class="ohd">${overline('Curator model rules')}${info('Curators handle routine work by default. A model rule can also allow advanced tasks, such as checking possible contradictions.')}<button type="button" class="btn sm" id="kgTadd">${ic('plus')}Add rule</button></div>
+        ${tiers.map((t) => row({ one: true, title: raw(`<span class="kg-id">${esc(t.model_label_pattern)}</span>`), trail: `${tagH(t.tier === 'strong' ? 'Routine and advanced' : 'Routine only', 'txt')}<button type="button" class="btn sm ghost" data-kg-untier="${esc(t.model_label_pattern)}">Remove</button>` })).join('') || none('bot', 'All curator models can handle routine work', false)}</div>` +
       `<div class="pcard"><div class="ohd">${overline('Priority folders', prio.length)}${info('Notes in these folders are indexed first.')}<button type="button" class="btn sm" id="kgPadd">${ic('plus')}Add folder</button></div>
         ${prio.map((f) => row({ one: true, lead: `<span class="av lg">${ic('vault')}</span>`, title: kgShowFolder(f), trail: `<button type="button" class="btn sm ghost" data-kg-unprio="${esc(f)}">Remove</button>` })).join('') || none('vault', 'No priority folders')}</div>`,
     after() {
       const putPrio = (folders, msg) => run(async () => { await api('/graph/priority-folders', 'PUT', { folders }); toast(msg); kgReopen('settings'); });
       $$('[data-kg-bud]').forEach((x) => (x.onclick = () => kgBudgetSheet(B[+x.dataset.kgBud], x)));
       $('#kgBudAdd').onclick = (e) => kgBudgetSheet(null, e.currentTarget);
-      tick($('#kgTt'));
-      $('#kgTadd').onclick = () => run(async () => {
-        const pattern = $('#kgTp').value.trim(); if (!pattern) { $('#kgTp').focus(); return toast('Enter a model label pattern', true); }
-        const tier = $('#kgTt .on').dataset.v;
-        await api('/graph/tier', 'PUT', { pattern, tier }); toast(`${pattern} gets ${tier} jobs`); kgReopen('settings');
-      });
-      $('#kgTp').onkeydown = (e) => { if (e.key === 'Enter') $('#kgTadd').click(); };
+      $('#kgTadd').onclick = (e) => {
+        const sh = openSheet({ title: 'Add a curator model rule', anchor: e.currentTarget, html: `<form class="sheet-form" id="kgTierForm">
+          <label class="fld"><span class="vlabel">Model label or pattern</span><input class="inp" id="kgTp" maxlength="80" placeholder="claude-opus*" autocomplete="off" required><span class="hint">Use * to match part of a model label.</span></label>
+          ${selField('kgTt', 'Allowed work', [['strong', 'Routine and advanced'], ['light', 'Routine only']])}
+          <div class="sheet-acts"><button type="button" class="btn lg" data-sheet-close>Cancel</button><button type="submit" class="btn pri lg">Save rule</button></div></form>` });
+        const form = $('#kgTierForm', sh), pattern = $('#kgTp', sh);
+        form.onsubmit = (event) => { event.preventDefault(); run(async () => {
+          if (!pattern.value.trim()) return fieldErr(pattern, 'Enter a model label or pattern.');
+          const save = $('button[type=submit]', form);
+          save.disabled = true;
+          try { await api('/graph/tier', 'PUT', { pattern: pattern.value.trim(), tier: $('#kgTt', sh).value }); }
+          finally { save.disabled = false; }
+          closeSheet(); toast('Model rule saved'); kgReopen('settings');
+        }); };
+      };
       $$('[data-kg-untier]').forEach((x) => arm(x, () => run(async () => { await api('/graph/tier', 'PUT', { pattern: x.dataset.kgUntier, tier: null }); toast('Pattern removed'); kgReopen('settings'); })));
       $$('[data-kg-unprio]').forEach((x) => arm(x, () => putPrio(prio.filter((f) => f !== x.dataset.kgUnprio), 'Priority folder removed')));
       $('#kgPadd').onclick = (e) => kgFolderSheet(e.currentTarget, prio, (rel) => putPrio([...prio, rel], `${kgShowFolder(rel)} is a priority folder`));
@@ -1857,6 +1932,7 @@ const bpNoTeam = (pid, asked) => {
    another one records that one, and a reset visit (a link, the browser's history) records nothing. With replace, an origin given
    (null included) is the one back() popped with the screen. */
 async function openD(type, arg, replace, reset = false, origin) {
+  if (!arg) type = settingsTabHome(type) || type;
   // Leaving a one-time prompt uncopied asks first; a background redraw (replace) of another screen does not.
   if (!replace && onceBlocked(() => openD(type, arg, replace, reset, origin))) return;
   closeSheet(); // a sheet belongs to the screen it was opened on
@@ -1876,7 +1952,9 @@ async function openD(type, arg, replace, reset = false, origin) {
       [type, arg] = bpNoOv(to);
     }
     if (!Object.hasOwn(VIEWS, type)) return;
-    r = await VIEWS[type](arg); }
+    r = await VIEWS[type](arg);
+    const placement = settingsTabPlacement(settingsTabOf(type));
+    if (placement?.customize) r = (await placement.customize(r, { screen: type, arg })) ?? r; }
   catch (e) { if (e.code === 'module_disabled' && request === viewRequest) r = moduleOffPage(e, false);
     else if (request === viewRequest && e.status !== 401) toast(e.message, true, replace ? null : { label: 'Retry', fn: () => openD(asked[0], asked[1], false, reset, origin) }); if (!r) return; }
   finally { clearTimeout(busyT); if (request === viewRequest) { viewLoading = false; setBusy(false); } }
@@ -2036,6 +2114,7 @@ function pwWire(username) {
 /* Modules (server/src/modules): /api/me lists the hub's modules. The nav entries of a module that is off are hidden; one that
    is on is left as the rest of the console set it (grants, roles). */
 
+const settingsTabMoves = new Map();
 const moduleScreens = new Map(), moduleSections = new Map(), moduleScripts = new Set(), moduleNavOwners = new Map();
 const projectRoutes = new Map();
 const consolePlacements = { projectMenu: [], projectOverview: [], settings: [] };
@@ -2140,6 +2219,9 @@ window.conclave = Object.freeze({
         if (module.placements?.settings !== true) throw new Error('Undeclared settings placement.');
         consolePlacements.settings.push({ id, contribution });
       },
+      placeSettingsTab: (tab, options) => placeSettingsTab(id, tab, options),
+      customizeSettingsTab: (tab, customize) => placeSettingsTab(id, tab, { move: false, customize }),
+      placePcInventory: () => placeSettingsTab(id, 'pcs'),
       registerScreen: (type, render, { label, parent = () => null, valid = () => true, tab, area, refresh: live, noSection, headerRow, keepHeader, projectRoute } = {}) => {
         if (!module.screens.includes(type) || Object.hasOwn(VIEWS, type)) throw new Error(`Screen ${type} is unavailable.`);
         const section = area ?? (moduleSections.has(id) ? id : 'agents');
@@ -3907,7 +3989,7 @@ const ROUTE_OK = {
   directive: (a) => { const [i, k] = dirAgSplit(a); return RID.test(i) && dirAgOk(k); }, directives: (a) => !!dirArgs(a), teams: (a) => !!tmArgs(a) || !!tmTopo(a), home: tmArgs, topology: (a) => { const t = tzArg(a); return !t.f || TM_FOCUS.test(t.f); },
   dec: (a) => RID.test(a),
   blueprint: (a) => /^prj_[A-Za-z0-9_-]+(\|(ov|res|[1-6]|needs|prop|dropped|mtg|cov|q|des)?(\|([a-z]+[_-][A-Za-z0-9_-]+|project)?(\|([a-z_]{0,20}|[mh]:[A-Z][A-Za-z0-9.\/-]{0,59})(\|[A-Za-z0-9%=&._*+,:-]{0,600})?)?)?)?$/.test(a), project: (a) => RID.test(a), objective: (a) => RID.test(a),
-  knowledge: (a) => ['', 'health', 'entities', 'flags', 'jobs', 'settings'].includes(a),
+  knowledge: (a) => !a || KG_TABS.some(([key]) => key === a) || /^health\/[A-Za-z0-9_-]{1,100}$/.test(a),
   bp: (a) => /^prj_[A-Za-z0-9_-]+\|[A-Z][A-Za-z0-9.\/-]{0,59}$/.test(a), decisions: (a) => { const [i, f = ''] = a.split('|'); return RID.test(i) && ['', 'open', 'answered', 'all'].includes(f); },
   diff: (a) => { const [f, from = '', to] = a.split('|'); return RID.test(f) && (from === 'absent' || RID.test(from)) && (!to || RID.test(to)); },
 };
@@ -4115,13 +4197,14 @@ function navMeta(trail) {
 function setBack(trail) {
   NAV_CUR = trail;
   const bk = trail && trail.back, b = $('#dBack'), aria = backAria(bk);
+  const showCrumbs = bk && !(trail.here.type === 'user' && trail.crumbs.length === 1 && trail.crumbs[0].type === 'users');
   $('#dTrail').hidden = !bk;
   b.className = backCls(bk);
   b.innerHTML = backIn(bk);
   b.setAttribute('aria-label', aria);
   if (bk) b.title = aria; else b.removeAttribute('title');
-  $('#dCrumbs').innerHTML = bk ? trailCrumbs(trail, { tail: true }) : '';
-  if (bk) $('#dCrumbs').title = trail.crumbs.map((c) => c.label).join(' › '); else $('#dCrumbs').removeAttribute('title');
+  $('#dCrumbs').innerHTML = showCrumbs ? trailCrumbs(trail, { tail: true }) : '';
+  if (showCrumbs) $('#dCrumbs').title = trail.crumbs.map((c) => c.label).join(' › '); else $('#dCrumbs').removeAttribute('title');
   $$('[data-dbar-back],[data-ctx-back]').forEach((x) => x.setAttribute('aria-label', aria));
 }
 const cleanVault = (s) => ({
@@ -4241,10 +4324,39 @@ const AREA = {
 /* A team and everything opened from its popups: shown without the Work tab bar (docs/dashboard-ux.md, Team screen). */
 const TEAM_SCREENS = new Set(['team', 'task', 'tstatus', 'blueprint', 'bp', 'tasks', 'members', 'tsettings', 'dec', 'decisions', 'tdirs', 'tdir', 'tchats', 'tses']);
 for (const [t, ar, team] of ADM_NAV) { AREA[ar].push(t); if (team) TEAM_SCREENS.add(t); }
-const areaOf = (t) => Object.keys(AREA).find((a) => AREA[a].includes(t)) || null;
+const SETTINGS_TABS = new Map(Object.entries({
+  keys: 'keys', key: 'keys', pcs: 'pcs', pc: 'pcs', req: 'req', shares: 'shares', share: 'shares',
+  grant: 'grant', new: 'grant', app: 'grant', tpls: 'grant', tplnew: 'grant', reset: 'reset',
+  relays: 'relays', db: 'db', mods: 'mods',
+}));
+const settingsTabOf = (screen) => AREA.security.includes(screen) ? SETTINGS_TABS.get(screen) || moduleScreens.get(screen)?.tab : null;
+function placeSettingsTab(id, tab, { move = true, home = false, customize } = {}) {
+  const bar = move && moduleSections.has(id) && $(SECTION_BARS[id]);
+  if (settingsTabOf(tab) !== tab || settingsTabMoves.has(tab)
+      || !$$('#securityBar [data-go]').some((button) => button.dataset.go === tab)
+      || (move && (!bar || !$$('[data-go]', bar).some((button) => button.dataset.go === tab)))
+      || (!move && (home || typeof customize !== 'function'))
+      || (customize !== undefined && typeof customize !== 'function')) {
+    throw new Error('Settings tab placement is unavailable.');
+  }
+  if (home && [...settingsTabMoves.values()].some((move) => move.area === id && move.home)) {
+    throw new Error('The section already has a Settings tab as its home.');
+  }
+  settingsTabMoves.set(tab, { owner: id, area: move ? id : null, home, customize });
+}
+const settingsTabPlacement = (tab) => {
+  const placement = settingsTabMoves.get(tab);
+  return placement && modOn(placement.owner) ? placement : null;
+};
+const settingsTabArea = (tab) => settingsTabPlacement(tab)?.area;
+const settingsTabHome = (area) => modOn(area)
+  ? [...settingsTabMoves].find(([, move]) => move.home && move.area === area)?.[0]
+  : null;
+const areaOf = (t) => settingsTabArea(settingsTabOf(t)) || Object.keys(AREA).find((a) => AREA[a].includes(t)) || null;
+const settingsHome = () => $$('#securityBar [data-go]').find((button) => !button.hidden && !settingsTabArea(button.dataset.go))?.dataset.go || 'mods';
 const AREA_TITLE = { agents: 'Work', vault: 'Vault', security: 'Settings', log: 'Audit' };
 function navOn(t, arg, ctx = false) {
-  const securityTab = { keys: 'keys', key: 'keys', pcs: 'pcs', pc: 'pcs', req: 'req', shares: 'shares', share: 'shares', grant: 'grant', new: 'grant', app: 'grant', tpls: 'grant', tplnew: 'grant', reset: 'reset', relays: 'relays', db: 'db', mods: 'mods' }[t] || moduleScreens.get(t)?.tab;
+  const securityTab = settingsTabOf(t);
   // Home is Work's first tab: the overview (no screen open) and #home both light it, and so do the team screens, which hang under Home.
   const agentTab = moduleScreens.get(t)?.tab ?? { home: 'home', monitoring: 'home', sessions: 'sessions', ses: 'sessions', topology: 'topology', usage: 'usage', team: 'home', tasks: 'home', members: 'home', tsettings: 'home', rules: 'home', tbuild: 'home', chats: 'chats', room: 'chats', feedback: 'feedback', fbr: 'feedback', dec: 'home', decisions: 'home', directives: 'directives', directive: 'directives', ob: 'home', backlog: 'home', work: 'home', needs: 'home' }[t || 'home'];
   const area = t ? areaOf(t) : 'agents';
@@ -4264,11 +4376,14 @@ function navOn(t, arg, ctx = false) {
   $('#pageTitle').textContent = AREA_TITLE[area] || { account: 'Account', shortcuts: 'Shortcuts' }[t] || 'Work';
   renderPinBar();
   $$('.nav[data-go],.bnav [data-go]').forEach((button) => highlight(button, button.dataset.go === area));
-  $$('#securityBar [data-go]').forEach(button => highlight(button, button.dataset.go === securityTab));
+  $$('#securityBar [data-go]').forEach(button => {
+    button.toggleAttribute('data-settings-tab-moved', !!settingsTabArea(button.dataset.go));
+    highlight(button, button.dataset.go === securityTab);
+  });
   // The bar's New button stands for the pages it opens (a key, a template, Agent access): lit while one of them is open.
   $$('#securityBar [data-sec-new]').forEach(button => highlight(button, securityTab === 'grant'));
   $$('#agentsBar [data-go]').forEach(button => highlight(button, button.dataset.go === agentTab));
-  if (moduleSections.has(area)) $$('[data-go]', $(SECTION_BARS[area])).forEach(button => highlight(button, button.dataset.go === (moduleScreens.get(t)?.tab || t)));
+  if (moduleSections.has(area)) $$('[data-go]', $(SECTION_BARS[area])).forEach(button => highlight(button, button.dataset.go === (securityTab || moduleScreens.get(t)?.tab || t)));
   $$('#auditBar [data-arg]').forEach(button => highlight(button, t === 'log' && button.dataset.arg === String(arg || 'audit').split('|')[0]));
   $$('#vaultBar [data-vault-tab]').forEach(button => highlight(button, t === 'vault' && button.dataset.vaultTab === vaultState(arg).tab));
   $$('#vaultBar [data-go]').forEach(button => highlight(button, button.dataset.go === t));
@@ -4277,7 +4392,7 @@ function navOn(t, arg, ctx = false) {
 }
 function go(t, arg) {
   if (t !== 'theme' && onceBlocked(() => go(t, arg))) return;
-  if (t === 'security') t = 'keys';
+  if (t === 'security') t = settingsHome();
   if (t === 'agents') t = 'home'; // the Work button opens its first tab, Home
   if (t === 'monitoring') t = 'home';
   if (t === 'home') { homeOpen(arg, true); window.scrollTo(0, 0); }
@@ -4695,18 +4810,32 @@ const VIEWS = {
   /* Account: the admin, two-factor, theme, change password and sign out, as a screen. */
   async account() {
     const me = S.me, dark = document.documentElement.dataset.theme === 'dark';
+    const name = me.display_name || me.username;
+    const editName = modOn('users') ? '<button type="button" class="btn sm" id="accountNameEdit" aria-label="Edit display name">Edit</button>' : '';
     return {
-      t: `${ic('user')}${esc(me.username)}`,
-      here: { label: me.username, meta: 'Administrator' },
-      dbar: { title: me.username },
+      t: `${ic('user')}${esc(name)}`,
+      here: { label: name, meta: 'Administrator' },
+      dbar: { title: name },
       // The collaborator's Account page has the same two columns: the account on the left, Change password on the right.
-      b: `<div class="kd-grid"><div class="kd-col"><div class="pcard kvc kd-card acc">${kd('Account')}${kv('Username', esc(me.username), { id: true })}${kv('Role', 'Admin')}${kv('Hub version', esc(me.hub_version || ''))}${kv('Two-factor', me.totp_enrolled ? pill('On', 'ok') : `<span class="acc-2fa">${pill('Off', 'warn')}<button type="button" class="btn sm" id="tGo">Set up ›</button></span>`)}${kv('Theme', `<button type="button" class="btn sm" id="thB">${ic(dark ? 'moon' : 'sun')}${dark ? 'Dark' : 'Light'}</button>`)}</div>
+      b: `<div class="kd-grid"><div class="kd-col"><div class="pcard kvc kd-card acc">${kd('Account')}${kv('Display name', `<span class="acc-2fa">${esc(me.display_name || 'Not set')}${editName}</span>`)}${kv('Username', esc(me.username), { id: true })}${kv('Role', 'Admin')}${kv('Hub version', esc(me.hub_version || ''))}${kv('Two-factor', me.totp_enrolled ? pill('On', 'ok') : `<span class="acc-2fa">${pill('Off', 'warn')}<button type="button" class="btn sm" id="tGo">Set up ›</button></span>`)}${kv('Theme', `<button type="button" class="btn sm" id="thB">${ic(dark ? 'moon' : 'sun')}${dark ? 'Dark' : 'Light'}</button>`)}</div>
         <div id="tB"></div>
         </div>
         <div class="kd-col">${me.password_locked ? pwLocked() : pwCard(me.username, 'pcard')}</div></div>
         <div class="pcard kvc"><button type="button" class="sheet-item bad" id="lo">${ic('out')}<span>Sign out</span></button></div>`,
       after() {
         pwWire(me.username);
+        const edit = $('#accountNameEdit');
+        if (edit) edit.onclick = () => fbSheet({
+          title: 'Edit display name', anchor: edit, label: 'Save',
+          fields: `<label class="fld"><span class="vlabel">Display name</span><input class="inp" id="accountNameValue" autocomplete="name" maxlength="120" value="${esc(me.display_name || '')}"></label>`,
+          onGo: async (sheet) => {
+            const display_name = $('#accountNameValue', sheet).value.trim() || null;
+            const { user } = await api('/users/' + encodeURIComponent(me.id), 'PATCH', { display_name });
+            S.me.display_name = user.display_name;
+            $$('[data-av]').forEach((el) => { el.textContent = ((S.me.display_name || me.username)[0] || 'A').toUpperCase(); });
+            closeSheet(); reopen();
+          },
+        });
         $('#lo').onclick = () => run(signOut);
         $('#thB').onclick = () => { go('theme'); reopen(); };
         const g = $('#tGo'); if (!g) return;
@@ -6130,13 +6259,15 @@ VIEWS.sessions = async (arg) => {
   return {
     t: `${ic('user')}Agents <span class="n">${all.length}</span>`,
     here: { label: 'Agents', meta: [f.l ? 'Live' : '', ...facets.filter(([k]) => f[k]).map(([k]) => f[k]), f.q ? `“${f.q}”` : ''].filter(Boolean).join(' · ') },
-    b: `${tools}<section class="sec">${listOverline(['Agents', lovN(first.length, all.length, 'sShown'), { name: 'Group by', attrs: 'id="sG"', options: [['', 'Not grouped'], ['project', 'Group by project'], ['team', 'Group by team']], value: f.g || '' }])}<div id="sB">${body(first)}</div></section>`,
+    b: `${tools}<section class="sec">${all.length ? listOverline(['Agents', lovN(first.length, all.length, 'sShown'), { name: 'Group by', attrs: 'id="sG"', options: [['', 'Not grouped'], ['project', 'Group by project'], ['team', 'Group by team']], value: f.g || '' }]) : ''}<div id="sB">${body(first)}</div></section>`,
     after() {
       csrchFit($('#sQ'));
-      const paint = (q) => { const L = rowsOf(q); $('#sB').innerHTML = body(L); $('#sShown').innerHTML = `<b>${L.length}</b> of ${all.length}`; $('#sSugBox').innerHTML = lsSugH('sessions', f, facets, q); };
+      const shown = $('#sShown');
+      const paint = (q) => { const L = rowsOf(q); $('#sB').innerHTML = body(L); if (shown) shown.innerHTML = `<b>${L.length}</b> of ${all.length}`; $('#sSugBox').innerHTML = lsSugH('sessions', f, facets, q); };
       keepSearch($('.csrch-in', $('#sQ')), (q) => lsArg({ ...f, q }), (q) => { f.q = q; paint(q); });
       $('#sQ').onsubmit = async (e) => { e.preventDefault(); await openD('sessions', lsArg({ ...f, q: $('#sQ').q.value.trim() }), true); $('#dB .csrch-in')?.focus(); };
-      $('#sG').onchange = (e) => openD('sessions', lsArg({ ...f, g: e.target.value }), true);
+      const group = $('#sG');
+      if (group) group.onchange = (e) => openD('sessions', lsArg({ ...f, g: e.target.value }), true);
       $('#sFl').onclick = (e) => {
         const sh = openSheet({ title: 'Filter sessions', anchor: e.currentTarget, html: `<div class="sheet-form">${facets.map(([k, label, vals]) => selField('sFl' + k, label, [['', 'All'], ...(vals.includes(f[k]) || !f[k] ? vals : [...vals, f[k]]).map((v) => [v, v])], f[k] || '')).join('')}</div>` });
         $$('select', sh).forEach((x) => (x.onchange = () => { const nf = { ...f }; for (const [k] of facets) nf[k] = $('#sFl' + k, sh).value; closeSheet(); openD('sessions', lsArg(nf), true); }));
@@ -6509,8 +6640,27 @@ VIEWS.ses = async (arg) => {
 const SETUP = {};
 /* Cards on declared surfaces. The surface owner supplies the ID of the record being shown. */
 const CONSOLE_CARDS = [];
-const consoleCards = async (surface, recordId, admin) => (await Promise.all(CONSOLE_CARDS.filter((c) => admin && modOn(c.module) && c.surface === surface)
-  .map((c) => Promise.resolve().then(() => c.load(recordId)).then((data) => data ? c.card(data) : '').catch(() => '')))).join('');
+const loadConsoleCards = (surface, recordId, admin) => Promise.all(
+  CONSOLE_CARDS.filter((c) => admin && modOn(c.module) && c.surface === surface).map(async (c) => {
+    try {
+      const data = await c.load(recordId);
+      return data ? { html: c.card(data), mount: c.mount && ((root, reload) => c.mount(root, data, { reload })) } : null;
+    } catch { return null; }
+  }));
+const consoleCards = async (...args) => (await loadConsoleCards(...args)).map((card) => card?.html).join('');
+async function inlineConsoleCards(...args) {
+  const cards = await loadConsoleCards(...args);
+  return {
+    html: cards.map((card, index) => card?.mount && card.html ? `<div class="kd-col" data-inline-card="${index}">${card.html}</div>` : card?.html).join(''),
+    mount(panel, reload) {
+      if (!panel) return;
+      cards.forEach((card, index) => {
+        const root = card?.mount && panel.querySelector(`:scope > [data-inline-card="${index}"]`);
+        if (root) card.mount(root, reload);
+      });
+    },
+  };
+}
 /* PCs: a table of PCs to compare, and a PC page (#pc/<id>) that holds each PC's apps, agents, teams, bridge and actions.
    Onboarding: Add PC with its ready-to-copy prompt, the Onboarding column and row, Re-enrol PC; see obAddPc and VIEWS.ob below. */
 const PCF = { f: '', q: '' }; // filter and search; kept across the background redraw
@@ -6574,14 +6724,28 @@ function pcVerCard(V, auto) {
   return `<div class="pcard kd-card" id="pcVer">${kd(pend ? `Connector versions · ${pend} to approve` : 'Connector versions', info('Only the newest approved version is supported. Approving a version retires the older ones; a PC that still runs one keeps working and needs an update.'))}
     ${V.filter(shown).map(vrow).join('')}${auto === undefined ? '' : `<label class="chk"><input type="checkbox" id="pcVerAuto"${auto ? ' checked' : ''}> Approve signed connector releases automatically</label>`}${rest.length ? `<div class="more-box" id="pcVerHist" hidden>${rest.map(vrow).join('')}</div><button type="button" class="btn sm" id="pcVerMore" aria-expanded="false">History (${rest.length})</button>` : ''}</div>`;
 }
-VIEWS.pcs = async () => { const VR = S.me?.role === 'admin' ? await api('/connector/versions').catch(() => null) : null; const V = VR?.versions || [], VA = VR ? !!VR.auto_approve : undefined; return {
+VIEWS.pcs = async () => { const VR = S.me?.role === 'admin' ? await api('/connector/versions').catch(() => null) : null; const V = VR?.versions || [], VA = VR ? !!VR.auto_approve : undefined;
+  const filters = PCF_SEG.map(([value, label, matches]) => ({ value, label, count: S.pcs.filter(matches).length })).filter(({ count }) => count > 0);
+  if (!filters.some(({ value }) => value === PCF.f)) PCF.f = '';
+  const filterBar = filters.length > 1 ? `<div class="seg" id="pcF" role="group" aria-label="Show PCs">${filters.map(({value, label, count}) =>
+    `<button type="button" data-f="${value}" class="${PCF.f === value ? 'on' : ''}" aria-pressed="${PCF.f === value}">${label} <span class="tabn only-d">${count}</span></button>`).join('')}</div>` : '';
+  return {
   t: `${ic('pc')}PCs <span class="n">${S.pcs.length}</span>`,
   a: `<button class="btn sm" id="obSet" title="Onboarding limits, repo hosts and the Chief of Staff">${ic('sl')}Settings</button><button class="btn sm pri" id="obAdd" title="Add a PC and get the prompt that sets it up">${ic('plus')}Add PC</button>`,
   pmenu: [{ label: 'Advanced: new app key', icon: 'app', fn: () => go('app') }, { label: 'Settings', icon: 'sl', fn: () => run(() => obSettings(null)) }],
-  b: vtools(`<div class="seg" id="pcF" role="group" aria-label="Show PCs">${PCF_SEG.map(([v, l, fn]) => `<button type="button" data-f="${v}" class="${PCF.f === v ? 'on' : ''}">${l}<span class="only-d"> · ${S.pcs.filter(fn).length}</span></button>`).join('')}</div>
+  b: vtools(`${filterBar}
     <div class="srch pc-q">${ic('search')}<input class="inp" id="pcQ" type="search" placeholder="Search PCs, agents, teams" aria-label="Search PCs" value="${esc(PCF.q)}" autocomplete="off"></div>`) + `<div class="pcard pc-card" id="pcL">${pcList()}</div>${pcVerCard(V, VA)}<div class="actionbar only-m"><button type="button" class="btn pri" id="obAddM">${ic('plus')}Add PC</button></div>`,
   after() {
-    $('#pcF').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; PCF.f = b.dataset.f; $$('#pcF button').forEach((x) => x.classList.toggle('on', x === b)); $('#pcL').innerHTML = pcList(); tipIcons($('#pcL')); };
+    const filter = $('#pcF');
+    if (filter) filter.onclick = (e) => {
+      const button = e.target.closest('button'); if (!button) return;
+      PCF.f = button.dataset.f;
+      $$('button', filter).forEach((option) => {
+        option.classList.toggle('on', option === button);
+        option.setAttribute('aria-pressed', String(option === button));
+      });
+      $('#pcL').innerHTML = pcList(); tipIcons($('#pcL'));
+    };
     const vm = $('#pcVerMore'); if (vm) vm.onclick = () => { const h = $('#pcVerHist'); h.hidden = !h.hidden; vm.setAttribute('aria-expanded', String(!h.hidden)); vm.dataset.l = vm.dataset.l || vm.textContent; vm.textContent = h.hidden ? vm.dataset.l : 'Hide history'; };
     const verCard = () => { const c = $('#pcVer'); if (c) c.hidden = !!PCF.q; }; verCard();
     onSearch($('#pcQ'), (v) => { PCF.q = v; $('#pcL').innerHTML = pcList(); tipIcons($('#pcL')); verCard(); });
@@ -6610,7 +6774,9 @@ const PC_PROFILE_HIDDEN_TIP = "The PC's user hid the name of the account profile
 const CN_DSC = { access_revoked: ['Access revoked', 'warn'], cleanup_pending: ['Cleanup pending', 'info'], removed: ['Removed', 'ok'], needs_attention: ['Needs attention', 'bad'] };
 const CN_DSC_OPEN = ['access_revoked', 'cleanup_pending'];
 const CN_STEP = { added: 'Added to the hub', paired: 'Connector paired', app_key: 'Set up without the connector', request_filed: 'Team request filed', approved: 'Request approved', keys_collected: 'Keys collected on the PC', agents_connected: 'Agents connected' };
+const CN_STEP_SHORT = { added: 'Added', paired: 'Paired', app_key: 'App key', request_filed: 'Requested', approved: 'Approved', keys_collected: 'Keys collected', agents_connected: 'Agents online' };
 const CN_STEP_IC = { done: 'check', waiting: 'clock', failed: 'x', not_yet: 'more' };
+const CN_STEP_STATUS = { done: 'Done', waiting: 'Waiting', failed: 'Failed', not_yet: 'Pending' };
 const CN_ACT = { check: 'Check this PC', restore: 'Restore', update: 'Update', disconnect: 'Disconnect', reach: 'Check machines' };
 const CN_AST = { queued: ['Waiting for the PC', 'idle'], fetched: ['Taken by the PC', 'info'], done: ['Done', 'ok'], failed: ['Failed', 'bad'], expired: ['Expired', 'idle'] };
 const CN_VER = { pending: ['Waiting for approval', 'warn'], approved: ['Approved', 'ok'], refused: ['Refused', 'bad'], retired: ['Retired', 'idle'] };
@@ -6623,10 +6789,19 @@ const cnSw = (v) => (v === null || v === undefined ? CN_UNK : v ? 'On' : 'Off');
 const cnStatusH = (c) => (c?.status === 'disconnected' ? pill('Disconnected', 'bad') : c?.status === 'suspended' ? pill('Access suspended', 'warn')
   : !c || c.status === 'never' ? pill('Never connected', 'idle')
   : c.online ? pill('Online', 'ok') : `${pill('Offline', 'bad')}<span class="kv-sub"> since ${esc(dt(c.last_check_in_at))}</span>`);
-const cnStepH = (s) => `<li class="cn-step ${esc(s.state)}"><span class="cn-dot" aria-hidden="true">${ic(CN_STEP_IC[s.state] || 'more')}</span><div class="cn-step-b">
-  <span class="cn-step-t">${esc(CN_STEP[s.step] || s.step)}${s.at ? `<span class="kv-sub"> · ${ago(s.at)} ago</span>` : ''}${s.state === 'failed' ? ' ' + pill('Failed', 'bad') : ''}</span>
-  ${s.reason ? `<span class="hint">${esc(s.reason)}</span>` : ''}
-  ${s.next ? `<span class="cn-next">Next: ${esc(s.next.action)} · <b>${esc(CN_WHO[s.next.who] || s.next.who)}</b></span>` : ''}</div></li>`;
+function cnTimeline(steps) {
+  const current = steps.find((s) => s.next) || steps.find((s) => s.state === 'waiting' || s.state === 'failed');
+  const items = steps.map((s) => {
+    const label = CN_STEP[s.step] || s.step;
+    const detail = [label, CN_STEP_STATUS[s.state], s.at ? dt(s.at) : '', s.reason].filter(Boolean).join(' · ');
+    return `<li class="cn-step ${esc(s.state)}" title="${esc(detail)}"${s === current ? ' aria-current="step"' : ''}>
+      <span class="cn-dot" aria-hidden="true">${ic(CN_STEP_IC[s.state] || 'more')}</span>
+      <span class="cn-step-t" aria-hidden="true">${esc(CN_STEP_SHORT[s.step] || label)}</span><span class="sr">${esc(detail)}</span></li>`;
+  }).join('');
+  const next = current?.next ? `Next: ${esc(current.next.action)} · <b>${esc(CN_WHO[current.next.who] || current.next.who)}</b>` : '';
+  const reason = current?.reason && (!next || current.state === 'failed') ? esc(current.reason) : '';
+  return `<ol role="list" class="cn-tl" aria-label="Setup progress" tabindex="0">${items}</ol>${next || reason ? `<p class="cn-next">${[reason, next].filter(Boolean).join('<br>')}</p>` : ''}`;
+}
 /* Disconnect this hub from this PC: what goes and what stays, then once more before it runs. */
 function pcDisconnectSheet(p, cn, done) {
   const li = (L) => `<ul class="cn-list">${L.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
@@ -6692,12 +6867,13 @@ function tmUseSheet(u, members) {
   openSheet({ title: 'Usage · 30 days', html: `<div class="kvc" id="tmUse">${cnUseH(u, 'agent', members)}</div><p class="hint">${TM_USE_INFO}</p>` });
 }
 
+const pcDetailTabs = new Map();
 VIEWS.pc = async (id) => {
   const p = PC(id); if (!p) throw new Error('PC not found');
   const adm = S.me?.role === 'admin';
-  const [obR, tl, acR, use, alR, modCards] = await Promise.all([api('/onboarding').catch(() => null), api(`/pcs/${encodeURIComponent(id)}/setup-timeline`).catch(() => null),
+  const [obR, tl, acR, use, alR, modCards, computeCards] = await Promise.all([api('/onboarding').catch(() => null), api(`/pcs/${encodeURIComponent(id)}/setup-timeline`).catch(() => null),
     api(`/pcs/${encodeURIComponent(id)}/actions`).catch(() => null), adm ? api(`/pcs/${encodeURIComponent(id)}/usage`).catch(() => null) : null,
-    api(`/alerts?credential=${encodeURIComponent(id)}`).catch(() => null), consoleCards('pc.detail', id, adm)]);
+    api(`/alerts?credential=${encodeURIComponent(id)}`).catch(() => null), inlineConsoleCards('pc.detail', id, adm), inlineConsoleCards('pc.compute', id, adm)]);
   // Offline while its agents have work: it stays on this page until the PC is back or the alert is closed, acknowledged or not.
   const off = (alR?.alerts || []).find((a) => a.type === 'pc_offline_with_work' && a.status !== 'closed');
   const offI = off ? alertInfo(off) : null;
@@ -6746,7 +6922,8 @@ VIEWS.pc = async (id) => {
     ${kv('Auto-update', cnSw(cn.auto_update))}${kv('Remote cleanup', cnSw(cn.remote_cleanup))}
     ${kv('Old setup', cn.legacy_leftovers === true ? `${pill('Left on this PC', 'warn')}${leftoverText(cn.legacy_leftover_kinds) ? `<span class="kv-sub"> · ${esc(leftoverText(cn.legacy_leftover_kinds))}</span>` : ''}<span class="kv-sub"> · on that PC, <span class="mono">conclave check</span> says what is left and how to clear it</span>` : cn.legacy_leftovers === false ? 'Cleared' : CN_UNK)}
     ${kv('Isolation', cn.isolation ? `${esc(CN_ISO[cn.isolation] || cn.isolation)}<span class="kv-sub"> · ${esc(CN_KEYSTORE[cn.key_store] || 'key store unknown')}</span>` : CN_UNK)}${verRow}</div>`;
-  const tlCard = tl ? `<div class="pcard kd-card">${kd('Setup', info('Each step of setting up this PC. A step that waits says what happens next and who does it.'))}<ol class="cn-tl">${tl.steps.map(cnStepH).join('')}</ol></div>` : '';
+  const tlCard = tl?.steps.some((step) => step.state !== 'done')
+    ? `<div class="pcard kd-card cn-setup">${kd('Setup')}${cnTimeline(tl.steps)}</div>` : '';
   // PC actions: stored on the hub, fetched by the connector on its next call.
   const lastChk = A.find((a) => a.kind === 'check'), doneChk = A.find((a) => a.kind === 'check' && a.state === 'done'), rc = p.restore_checkout, rcTeam = rc ? S.teams.find((t) => t.id === rc.team_id)?.name || 'a team' : '';
   // Restore goes only to a destination the PC's user approved there; the connector reports them by id and label.
@@ -6789,12 +6966,22 @@ VIEWS.pc = async (id) => {
     ${[...folders].sort((a, b) => (b.status === 'proposed') - (a.status === 'proposed')).map((f) => { const m = fi[f.status] || fi.proposed;
       return f.status === 'proposed' ? fdAsk(p.id, f.path, f.proposed_at ? `Proposed ${ago(f.proposed_at)} ago` : 'Proposed')
         : row({ one: true, lead: `<span class="fi-${m[1]}" title="${m[2]}">${ic(m[0])}</span>`, title: raw(`<span class="mono" title="${esc(f.path)}">${esc(midTrunc(f.path, 40))}</span>`), trail: `<span>${m[2]}</span>` }); }).join('')}</div>` : '';
-  const fdTop = S.pcFd ? fdCard : '';
   const dangerCard = `<div class="pcard kd-card kd-danger only-d">${kd('Danger zone')}
     ${dz('rot', 'Re-enrol PC', 'New code and app key. With the connector, the agents\' keys are handed over; else they are revoked now.', '<button type="button" class="btn sm" id="pcReEnrol">Re-enrol PC</button>')}
     ${dscOpen ? '' : dz('out', 'Disconnect this hub from this PC', 'Revokes its access now; its connector then removes this hub from the PC. Repositories and chats stay.', '<button type="button" class="btn sm" id="pcDisc">Disconnect</button>')}
     ${canRm ? dz('trash', 'Remove PC', 'Takes this PC off the hub, after a backup. The audit trail, and every agent that wrote anything, stay.', '<button type="button" class="btn sm bad" id="pcRemove">Remove PC…</button>') : ''}</div>
     <p class="hint only-m kd-hint">Re-enrol PC${canRm ? ', Disconnect and Remove PC are' : ' and Disconnect are'} in ⋯.</p>`;
+  const tabs = [
+    ['overview', 'This PC', tlCard + idCard + agCard + tmCard + useCard],
+    ['connector', 'Connector', cnCard + dscCard + acCard + obCard],
+    ...(computeCards.html ? [['compute', 'Compute', computeCards.html]] : []),
+    ['access', 'Access', fdCard + appCard + modCards.html + dangerCard],
+  ];
+  const active = S.pcFd?.scroll && fdCard ? 'access' : pcDetailTabs.get(id);
+  const tab = tabs.some(([key]) => key === active) ? active : 'overview';
+  const tabBar = `<div id="pcDetailTabs" class="seg pc-detail-tabs" role="tablist" aria-label="Machine details">${tabs.map(([key, label]) =>
+    `<button type="button" id="pc-tab-${key}" role="tab" data-pc-tab="${key}" aria-controls="pc-panel-${key}" aria-selected="${key === tab}" tabindex="${key === tab ? 0 : -1}" class="${key === tab ? 'on' : ''}">${label}</button>`).join('')}</div>`;
+  const panels = tabs.map(([key, , body]) => `<section class="kd-col" id="pc-panel-${key}" role="tabpanel" aria-labelledby="pc-tab-${key}"${key === tab ? '' : ' hidden'}>${body}</section>`).join('');
   return {
     t: `${ic('pc')}<span class="mono">${esc(p.name)}</span>`,
     bar: `<h2 id="ctxTitle"><span class="dot lg ${on ? (neverSeen ? 'idle' : 'ok') : 'bad'}" title="${on ? (neverSeen ? 'Never seen' : 'Active') : 'Suspended'}"></span><span class="ctx-name mono">${esc(p.name)}</span></h2><span class="meta ctx-meta">${esc(p.description || '')}</span>`,
@@ -6805,8 +6992,29 @@ VIEWS.pc = async (id) => {
         on ? { label: 'Suspend access', icon: 'pause', bad: true, confirm: 'Tap again: logins from it refused', fn: doSus } : dscGone ? null : { label: 'Resume access', icon: 'play', fn: doSus },
         dscOpen ? null : { label: 'Disconnect this hub', icon: 'out', bad: true, fn: () => pcDisconnectSheet(p, cn, re) },
         canRm ? { label: 'Remove PC…', icon: 'trash', bad: true, fn: () => run(() => pcRemoveSheet(p)) } : null] },
-    b: `<div class="kd-grid"><div class="kd-col">${offCard}${fdTop}${dscCard}${cnCard}${tlCard}${agCard}${idCard}${obCard}</div><div class="kd-col">${acCard}${useCard}${appCard}${tmCard}${modCards}${fdTop ? '' : fdCard}${dangerCard}</div></div>`,
+    b: `<div class="kd-col">${offCard}${tabBar}${panels}</div>`,
     after() {
+      const buttons = $$('#pcDetailTabs [role=tab]');
+      const select = (selected) => {
+        pcDetailTabs.set(id, selected.dataset.pcTab);
+        for (const button of buttons) {
+          const on = button === selected;
+          button.classList.toggle('on', on);
+          button.setAttribute('aria-selected', String(on));
+          button.tabIndex = on ? 0 : -1;
+          $('#' + button.getAttribute('aria-controls')).hidden = !on;
+        }
+      };
+      buttons.forEach((button) => { button.onclick = () => select(button); });
+      $('#pcDetailTabs').onkeydown = (event) => {
+        const index = buttons.indexOf(event.target);
+        if (index < 0 || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+          : (index + buttons.length + (event.key === 'ArrowLeft' ? -1 : 1)) % buttons.length;
+        select(buttons[next]);
+        buttons[next].focus();
+      };
       if (S.pcFd?.scroll && $('#pcFolders')) { S.pcFd.scroll = false; requestAnimationFrame(() => { const c = $('#pcFolders'); if (!c) return; c.scrollIntoView({ block: 'nearest', behavior: RM() ? 'auto' : 'smooth' }); c.focus({ preventScroll: true }); }); }
       $('#pcRename').onclick = (e) => doRename(e.currentTarget);
       $('#pcApp').onclick = () => openD('app', p.id);
@@ -6822,6 +7030,8 @@ VIEWS.pc = async (id) => {
       arm($('#pcReEnrol'), () => run(() => obReEnrol(p)), 'Yes, revoke its keys now');
       if ($('#pcCodeX')) arm($('#pcCodeX'), () => run(async () => { await api(`/pcs/${p.id}/enrolment`, 'DELETE'); toast(`Code revoked for ${p.name}`); re(); }), 'Revoke? The code stops working');
       $$('[data-more]').forEach((b) => (b.onclick = () => { const box = $('#' + b.dataset.more), all = box.classList.toggle('all'); b.setAttribute('aria-expanded', String(all)); b.querySelector('.lrow-title').textContent = all ? 'Show fewer' : `Show all ${agAll.length} agents`; }));
+      computeCards.mount($('#pc-panel-compute'), re);
+      modCards.mount($('#pc-panel-access'), re);
     },
   };
 };
@@ -7992,7 +8202,7 @@ const projectPinItem = (p, btn) => ({ label: p.name, icon: 'proj', fn: () => pin
 function pinProjectMenu(p, btn) {
   openMenu(p.teams.slice().sort((a, b) => a.name.localeCompare(b.name)).map((t) => ({
     label: t.name, icon: 'team', val: tmAttn(t).asks ? String(tmAttn(t).asks) : '', fn: () => openD('team', t.id),
-  })).concat({ label: 'Unpin project', icon: 'pin', val: '', bad: true, fn: () => toggleProjectPin(p.id) }), btn);
+  })).concat({ label: 'Unpin project', icon: 'pin', val: '', bad: true, confirm: 'Confirm unpin', fn: () => toggleProjectPin(p.id) }), btn);
 }
 const pinHere = (id) => !!DR.type && TEAM_SCREENS.has(DR.type) && String(DR.arg ?? '').split('|')[0] === id;
 let pinSig = '';
@@ -10472,8 +10682,10 @@ function renderNeedsCard() {
   $('#blN').textContent = String(waits ? S.ny.total ?? waits : cnt[shown[0]]);
   const seg = shown.length < 2 ? '' : [['act', 'Act'], ['decide', 'Decide'], ['alerts', 'Alerts'], ['later', 'Later']].filter(([v]) => shown.includes(v)).map(([v, l]) => `<button type="button" data-v="${v}" class="${tab === v ? 'on' : ''}" aria-pressed="${tab === v}">${l} <span class="tabn">${cnt[v]}</span></button>`).join('');
   const tags = S.bl?.tags || [], sel = tab === 'decide' && (tags.length || tag) ? `<select class="sel" id="nyTag" aria-label="Tag"><option value="">All tags</option>${tags.map((g) => `<option value="${esc(g.tag)}"${g.tag === tag ? ' selected' : ''}>${esc(g.name || '#' + g.tag)} (${g.n})</option>`).join('')}</select>` : '';
+  const projects = [...new Map(S.teams.filter((team) => team.project_id && team.project_name).map((team) => [team.project_id, team.project_name]))].sort((a, b) => a[1].localeCompare(b[1]));
+  const projectFilter = projects.length ? `<select class="sel" id="nyHomeProject" aria-label="Project"><option value="">All projects</option>${projects.map(([id,name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join('')}</select>` : '';
   $('#nycSeg').innerHTML = seg; $('#nycSeg').hidden = !seg;
-  const slot = $('#blTag'); if (slot) slot.innerHTML = sel;
+  const slot = $('#blTag'); if (slot) slot.innerHTML = projectFilter + sel;
   const alertRow = (x) => row({ as: 'div', lead: `<span class="tm-ico">${ic(x.ico)}</span>`, title: x.ttl, meta: [x.tag, x.msg].filter(Boolean).join(' · '), trail: x.btns, cls: 'ny-row', extra: `data-ny-row="${esc(x.id)}"` });
   const kid = (r) => nycRow(r, nyMain(r)), rows = tab === 'act' ? nyFold(D.act, kid) : tab === 'decide' ? nyFold(decide, kid)
     : tab === 'alerts' ? [...D.A.map((r) => nycRow(r, awBtns(r, nyOpenAttr, 'ny', true))), ...D.other.map(alertRow)] : D.LT.map((r) => laterRow(r));
@@ -10484,6 +10696,7 @@ function renderNeedsCard() {
 }
 document.addEventListener('click', (e) => { const b = e.target.closest?.('#nycSeg [data-v]'); if (b) { NYC_UI.tab = b.dataset.v; renderNeedsCard(); } });
 document.addEventListener('change', (e) => { if (e.target.id === 'nyTag') tagPick('home|' + e.target.value); });
+document.addEventListener('change', (e) => { if (e.target.id === 'nyHomeProject' && e.target.value) openD('needs', 'project=' + e.target.value); });
 /* Home's New task (the operator): a button at the Work bar's right end, shown only while Home is on screen (style.css), whatever its
    cards hold; on a phone it is in the app bar's ⋯. */
 function renderHomeNew() { const b = $('#homeNew'); if (b) b.hidden = S.me?.role !== 'admin'; }
@@ -10557,7 +10770,7 @@ async function preparationBoard(arg) {
     const older = (p.stage === 'design' || p.stage === 'review') && Date.now()-p.since>7*864e5;
     const hints = [who,age(card),p.size ? 'Estimate '+p.size : '',older ? 'Stalled' : '',card.found_from ? (card.found_from==='hub'?'Raised by the hub':'Found by the team') : ''].filter(Boolean).join(' · ');
     return '<div class="prep-card" data-prep-card="'+esc(card.id)+'" '+(p.stage==='ready'?'draggable="true"':'')+'>'+
-      row({as:'div',title:card.title,meta:hints,trail:'<button type="button" class="btn sm" data-task="'+esc(card.team_id+'|'+card.id)+'">Open</button>'})+
+      row({title:card.title,meta:hints,chev:true,attrs:{'data-task':card.team_id+'|'+card.id}})+
       (p.review_ref?'<p class="meta">Review: '+esc(p.review_ref)+'</p>':'')+(p.drop_reason?'<p class="meta">Coordinator suggests dropping this: '+esc(p.drop_reason)+'</p>':'')+
       '<div class="prep-acts">'+(parked ? '<button type="button" class="btn sm" data-bl="restore|'+esc(card.team_id+'|'+card.id)+'">Return to active</button>' :
         (p.stage==='ready'?goButton(card)+'<button type="button" class="btn sm" data-prep-order="'+esc(card.id)+'" aria-label="Reorder '+esc(card.title)+'">Order</button>':'')+
@@ -10578,8 +10791,8 @@ async function preparationBoard(arg) {
   };
   const q = filters.get('q') || '';
   const modes = '<div class="seg" aria-label="Team tasks"><button type="button" data-prep-view="preparation" class="'+(!delivery?'on':'')+'">Preparation</button><button type="button" data-prep-view="delivery" class="'+(delivery?'on':'')+'">Delivery</button></div>';
-  const pick = '<div class="prep-toolbar">'+modes+'<form data-prep-search><input aria-label="Search tasks" name="q" value="'+esc(q)+'"><button class="btn sm" type="submit">Search</button></form>'+
-    '<label>Project <select data-prep-project><option value="">All projects</option>'+data.projects.map((p)=>'<option value="'+esc(p.id)+'"'+(filters.get('p')===p.id?' selected':'')+'>'+esc(p.name)+'</option>').join('')+'</select></label>'+
+  const pick = '<div class="prep-toolbar">'+modes+'<form data-prep-search><input type="search" class="inp" aria-label="Search tasks" placeholder="Search tasks" name="q" value="'+esc(q)+'"><button class="btn sm" type="submit">Search</button></form>'+
+    '<select class="sel" aria-label="Project" data-prep-project><option value="">All projects</option>'+data.projects.map((p)=>'<option value="'+esc(p.id)+'"'+(filters.get('p')===p.id?' selected':'')+'>'+esc(p.name)+'</option>').join('')+'</select>'+
     '<button type="button" class="btn sm" data-prep-parked>'+ (parked ? 'Active' : 'Parked · '+data.postponed_total)+'</button></div>';
   let records = pick;
   if (delivery) {
@@ -13206,14 +13419,14 @@ VIEWS.chats = async (arg) => {
   return {
     t: `${ic('chat')}Chats <span class="n">${rooms.length}</span>`,
     here: { label: 'Chats', meta: [f.k, f.p, f.t, f.m ? 'Messages' : '', f.q ? `“${f.q}”` : ''].filter(Boolean).join(' · ') },
-    b: `${tools}<section class="sec">${listOverline(['Chats', lovN(first.length, rooms.length, 'cShown')])}<div class="pcard" id="cL">${first.map(convRow).join('') || none('chat', rooms.length ? 'No chat matches these filters' : 'No chats', false, rooms.length ? emptyAct('Clear search and filters', clearTo) : '')}</div></section>`,
+    b: `${tools}<section class="sec">${rooms.length ? listOverline(['Chats', lovN(first.length, rooms.length, 'cShown')]) : ''}<div class="pcard" id="cL">${first.map(convRow).join('') || none('chat', rooms.length ? 'No chat matches these filters' : 'No chats', false, rooms.length ? emptyAct('Clear search and filters', clearTo) : '')}</div></section>`,
     after() {
       csrchFit($('#cQ'));
-      const list = $('#cL'), inp = $('#cQ').q;
+      const list = $('#cL'), inp = $('#cQ').q, shown = $('#cShown');
       let timer, request = 0;
       const draw = async () => {
         const current = ++request, q = inp.value.trim(), L = rooms.filter((c) => match(c, q));
-        $('#cShown').innerHTML = `<b>${L.length}</b> of ${rooms.length}`;
+        if (shown) shown.innerHTML = `<b>${L.length}</b> of ${rooms.length}`;
         if (!f.m) { $('#cSugBox').innerHTML = lsSugH('chats', f, facets, q); list.innerHTML = L.map(convRow).join('') || none('chat', 'No chat matches these filters', false, emptyAct('Clear search and filters', clearTo)); return; }
         if (!q) { list.innerHTML = L.map(convRow).join('') || none('chat', 'No chats'); return; }
         const r = (await api('/messages/search?q=' + encodeURIComponent(q))).messages;
@@ -13733,7 +13946,12 @@ function closeMe() {
 }
 function openMe(btn) {
   const m = $('#meMenu'), me = S.me;
-  m.innerHTML = `<div class="me-head"><span class="av lg">${esc((me.username[0] || 'A').toUpperCase())}</span><span><b>${esc(me.username)}</b><small>Administrator</small></span></div>
+  const name = me.display_name || me.username;
+  const identity = `<span class="av lg" aria-hidden="true">${esc((name[0] || 'A').toUpperCase())}</span><span><b>${esc(name)}</b><small>Administrator</small></span>`;
+  const profile = modOn('users') && VIEWS.user && me.id
+    ? `<a class="me-head me-profile" role="menuitem" href="${esc(routeOf('user', me.id))}" data-mi="user" data-arg="${esc(me.id)}" aria-label="Open your profile: ${esc(name)}">${identity}${ic('chev')}</a>`
+    : `<div class="me-head">${identity}</div>`;
+  m.innerHTML = `${profile}
     <button role="menuitem" data-mi="account">${ic('user')}<span>${me.totp_enrolled ? 'Account' : 'Account · set up two-factor'}</span>${me.totp_enrolled ? '' : '<i class="me-dot"></i>'}</button>
     <button role="menuitem" data-mi="shortcuts">${ic('kbd')}<span>Keyboard shortcuts</span><span class="kbd">?</span></button>
     <hr><button role="menuitem" class="bad" data-mi="out">${ic('out')}<span>Sign out</span></button>`;
@@ -13972,7 +14190,7 @@ async function enter(me) {
   S.me = me; csrf = me.csrf; $('#login').hidden = true; $('#app').hidden = false; $('.side').style.display = ''; $('.bnav').style.display = '';
   await loadModuleConsole(me);
   moduleNav(me);
-  $$('[data-av]').forEach((el) => { el.textContent = (me.username[0] || 'A').toUpperCase(); });
+  $$('[data-av]').forEach((el) => { el.textContent = ((me.display_name || me.username)[0] || 'A').toUpperCase(); });
   await loadPrefs();
   await refresh();
   restoreRoute();
@@ -14350,6 +14568,7 @@ VIEWS.needs = async (arg) => {
   const segB = (v, l, n) => `<button type="button" data-v="${v}" class="${seg === v ? 'on' : ''}" aria-pressed="${seg === v}">${l} <span class="tabn">${n}</span></button>`;
   const teams = S.teams.filter((t) => t.status !== 'ended');
   const tools = vtools(`<div class="seg" id="nySeg" role="group" aria-label="Needs you list">${segB('ny', 'Needs you', nd.total)}${segB('aw', 'For awareness', A.length)}${segB('later', 'Later', nLater)}</div>`
+    + `<select class="sel ny-team" id="nyProject" aria-label="Project"><option value="">All projects</option>${(pr.projects || []).map((p) => `<option value="${esc(p.id)}"${p.id === f.project ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`
     + `<select class="sel ny-team" id="nyTeam" aria-label="Team"><option value="">All teams</option>${teams.map((t) => `<option value="${esc(t.id)}"${t.id === f.team ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select>`);
   const list = seg === 'aw' ? A.map((r) => awCard(r)).join('') || none('check', 'Nothing for awareness', true)
     : seg === 'later' ? LT.map((r) => laterRow(r)).join('') || none('clock', 'Nothing set aside', true)
@@ -14364,6 +14583,7 @@ VIEWS.needs = async (arg) => {
     after() {
       $$('#nySeg button').forEach((b) => (b.onclick = () => openD('needs', nyArg({ ...f, s: b.dataset.v === 'ny' ? '' : b.dataset.v }), true)));
       $('#nyTeam').onchange = (e) => openD('needs', nyArg({ ...f, team: e.target.value, project: '' }), true);
+      $('#nyProject').onchange = (e) => openD('needs', nyArg({ ...f, project: e.target.value, team: '' }), true);
     },
   };
 };
@@ -14951,15 +15171,16 @@ async function auditList(tab, args, legacy, legacyResult) {
   const bars = sums.bars.filter((bar) => bar.total > 0);
   const barMax = Math.max(1,...bars.map((bar) => bar.total));
   const tops = sums.top.filter((group) => group.length);
-  const cards = sums.unavailable ? '<p class="meta">'+esc(sums.unavailable)+'</p>' :
-    sums.countedFrom === null || !sums.total ? '' :
-    '<div class="stats c3"><div class="stat"><span class="stat-v">'+sums.total.toLocaleString()+'</span><span class="stat-l">Records</span></div>'+
-    '<div class="stat"><span class="stat-v">'+sums.problems.toLocaleString()+'</span><span class="stat-l">'+esc(LOG_PROBLEMS[tab])+'</span></div>'+
-    (tab !== 'audit' ? '<div class="stat"><span class="stat-v">'+sums.denied.toLocaleString()+'</span><span class="stat-l">Denied in record</span></div>' : '')+'</div>'+
-    (bars.length > 1 ? '<div class="audit-log-bars" aria-label="Records over time">'+bars.map((bar,i) =>
+  const counts = sums.total.toLocaleString()+' records · '+sums.problems.toLocaleString()+' '+LOG_PROBLEMS[tab].toLowerCase()+
+    (tab !== 'audit' ? ' · '+sums.denied.toLocaleString()+' denied in record' : '');
+  const breakdown = (bars.length > 1 ? '<div class="audit-log-bars" aria-label="Records over time">'+bars.map((bar,i) =>
       '<button type="button" data-audit-bar="'+i+'" style="--audit-height:'+Math.max(6,Math.round(bar.total/barMax*100))+'%" title="'+esc(bar.label+' · '+bar.total)+'" aria-label="'+esc(bar.label+' · '+bar.total)+'"></button>').join('')+'</div>' : '')+
-    (tops.length ? '<div class="audit-log-tops">'+tops.map((group) => '<div>'+group.map((x) =>
-      '<button type="button" class="btn sm" data-audit-filter="'+esc(x.filter)+'" data-audit-value="'+esc(x.value)+'">'+esc(auditListLabel(tab,x.filter,x.value))+' · '+x.count.toLocaleString()+'</button>').join('')+'</div>').join('')+'</div>' : '');
+    (tops.length ? '<div class="audit-log-tops">'+tops.map((group) => '<section><h3>'+esc(cap([...new Set(group.map((x) => AU_WHAT[x.filter] || x.filter))].join(' or ')))+'</h3><div>'+group.map((x) =>
+      '<button type="button" class="btn sm" data-audit-filter="'+esc(x.filter)+'" data-audit-value="'+esc(x.value)+'">'+esc(auditListLabel(tab,x.filter,x.value))+' · '+x.count.toLocaleString()+'</button>').join('')+'</div></section>').join('')+'</div>' : '');
+  const cards = sums.unavailable ? '<p class="meta">'+esc(sums.unavailable)+'</p>' :
+    sums.countedFrom === null || !sums.total ? '' : breakdown
+      ? '<details class="audit-log-breakdown"><summary>Activity breakdown <span class="meta">'+esc(counts)+'</span></summary>'+breakdown+'</details>'
+      : '<p class="meta">'+esc(counts)+'</p>';
   const exportUrl = '/api'+path+'/export?'+new URLSearchParams({ ...Object.fromEntries(filters),paged:'1',fold:'0' });
   const active = LOG_WINDOWS.map(([v,label]) => '<button type="button" data-audit-window="'+v+'" class="'+(windowKey===v?'on':'')+'">'+label+'</button>').join('');
   const chips = filterKeys.filter((key) => key !== 'q' && filters.has(key)).map((key) => auChip(key,auditListLabel(tab,key,filters.get(key)),AU_WHAT[key]));
@@ -15556,7 +15777,9 @@ const vnote = (html) => `<p class="vnote">${ic('note')}<span>${html}</span></p>`
 const vaChips = () => (VA_F.kind && !['change', 'read'].includes(VA_F.kind) ? [auChip('kind', VA_KINDS.find(([v]) => v === VA_F.kind)[1], 'kind')] : []);
 /* Activity: one toolbar row (the search box with the chips, the segment, Filters). Consecutive outside-the-hub changes
    collapse into one group row. */
+const vaultEmpty = (icon, message, actions = '') => `<div class="empty lg">${ic(icon)}<span>${message}</span>${actions}</div>`;
 function vaultTimeline(events, state, canRestore = false) {
+  if (!events.length) return vaultEmpty('pulse', state.agent ? `No activity by ${esc(agLabel(state.agent))} here` : 'No activity yet');
   // Restore (docs/vault.md): a removal that is still the latest change, and, in a file's History, an earlier version.
   const latest = new Map();
   for (const e of events) if (e.rev && !latest.has(e.path)) latest.set(e.path, e);
@@ -15580,8 +15803,7 @@ function vaultTimeline(events, state, canRestore = false) {
   };
   const items = groupRuns(events, (e) => e.kind === 'outside', (e) => e.at);
   const draw = (it) => (it.group ? groupBlock(it.group, (e) => e.at, rw) : rw(it));
-  const empty = state.agent ? none('pulse', `No activity by ${esc(agLabel(state.agent))} here`) : none('pulse', 'No activity');
-  return tools + `<div class="pcard vault-timeline" id="vaL">${events.length ? byDay(items, (it) => (it.group ? it.group[0].at : it.at), draw) : empty}</div><div id="vaNone" hidden>${none('search', 'No matches')}</div>`;
+  return tools + `<div class="pcard vault-timeline" id="vaL">${byDay(items, (it) => (it.group ? it.group[0].at : it.at), draw)}</div><div id="vaNone" hidden>${none('search', 'No matches')}</div>`;
 }
 function vaultTimelineFilter() {
   const L = $('#vaL'); if (!L) return;
@@ -15647,12 +15869,14 @@ function vaItem(id, a, state, note = '') {
 }
 function vaultAccess(entry, state, people, eff) {
   const ids = vaIds(entry, state);
+  const showPeople = !state.agent && people?.length;
+  if (!ids.length && !showPeople) return vaultEmpty('key', 'No shared access yet');
   const verb = state.file ? 'Who can read or write this file, from their session key rules.' : 'Who can reach this folder, from their session key rules, the limit on the app key of the PC and temporary grants. Pick None, Read or Write to change this folder only.';
   const head = `<div class="ohd">${overline(people ? 'Agents' : 'Who can reach it', ids.length)}${info(`${verb} The switch changes this folder's rule on the agent's active keys and keeps their other rules; a key added later does not get it. A deny rule or a parent folder can still decide otherwise; the row says where the access comes from.`)}</div>`;
   const rank = { write: 2, read: 1, none: 0 };
   const sorted = [...ids].sort((x, y) => (rank[eff?.get(y)?.level] ?? 0) - (rank[eff?.get(x)?.level] ?? 0) || agLabel(x).localeCompare(agLabel(y)));
   const rows = sorted.map((id) => vaItem(id, eff ? eff.get(id) : null, state));
-  return `<div class="pcard"><div id="vaAcc">${head}${rows.join('') || none('key', 'No access')}</div>${people && !state.agent ? vaultPeople(entry, state, people) : ''}</div>`;
+  return `<div class="pcard">${rows.length ? `<div id="vaAcc">${head}${rows.join('')}</div>` : ''}${showPeople ? vaultPeople(entry, state, people) : ''}</div>`;
 }
 /* The agents the Access tab lists: the one picked, else everyone who reaches the folder and everyone with an active session key. */
 function vaIds(entry, state) {
@@ -15863,7 +16087,14 @@ function asstRoleHtml(s, agents, { form = '', twofa = false, now = Date.now() } 
   if (!kind) return head + view;
   // A move goes elsewhere; giving it again may pick the same agent.
   const others = agents.filter((a) => a.status !== 'archived' && (kind !== 'move' || a.id !== r.agent_id)).sort((a, b) => a.label.localeCompare(b.label));
-  const pick = kind === 'renew' ? '' : selField('asAgent', kind === 'move' ? 'Move the role to' : 'Agent', [['', 'Pick an agent'], ...others.map((a) => [a.id, a.label])], '');
+  const pick = kind === 'renew' ? '' :
+    `<div class="fld as-agent-picker"><label class="vlabel" id="asAgentLabel" for="asAgentSearch">${kind === 'move' ? 'Move the role to' : 'Agent'}</label>
+    <input class="inp" id="asAgentSearch" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="asAgentOptions" placeholder="Search by name or project" autocomplete="off">
+    <input type="hidden" id="asAgent"><div class="as-agent-results" hidden>
+      <div id="asAgentOptions" role="listbox" aria-labelledby="asAgentLabel">${others.map((a,i) =>
+        `<button type="button" id="asAgentOption${i}" role="option" tabindex="-1" aria-selected="false" data-agent-choice="${esc(a.id)}" data-agent-project="${esc(a.project || '')}">${esc(a.label)}</button>`).join('')}</div>
+      <p class="meta" data-agent-empty role="status" hidden>No matching agents</p>
+    </div></div>`;
   return `${head}${view}<form class="sheet-form" data-asst-roleform="${kind}">${pick}<label class="fld"><span class="vlabel">Your password</span><input class="inp" type="password" id="asPw" autocomplete="current-password" required></label>`
     + (twofa ? '<label class="fld"><span class="vlabel">Two-factor code</span><input class="inp mono" id="asCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required></label>' : '<p class="meta">Two-factor is off, so your password is enough. You can set it up in Account.</p>')
     + `<p class="as-note" role="alert" id="asRoleErr" hidden></p><div class="as-acts"><button type="submit" class="btn pri">${{ give: 'Give the role', move: 'Move the role', renew: 'Renew for 30 days' }[kind]}</button>${r ? asstBtn('role', '', 'Cancel') : ''}</div></form>`;
@@ -15910,6 +16141,66 @@ function asstDraw() {
 async function asstLoad(quiet) {
   try { await asstRead(); asstDraw(); } catch (e) { if (!quiet && ASST.sh?.isConnected) $('#asLog', ASST.sh).innerHTML = none('warn', esc(e.message)); }
 }
+function asstAgentPicker(form) {
+  const search = $('#asAgentSearch', form);
+  if (!search) return null;
+  const value = $('#asAgent', form), results = $('.as-agent-results', form), list = $('#asAgentOptions', form);
+  const options = $$('[data-agent-choice]', list), empty = $('[data-agent-empty]', results);
+  let matches = options, active = null;
+  const setActive = (option) => {
+    active?.removeAttribute('data-active');
+    active = option;
+    if (active) {
+      active.setAttribute('data-active', '');
+      search.setAttribute('aria-activedescendant', active.id);
+      active.scrollIntoView({ block: 'nearest' });
+    } else search.removeAttribute('aria-activedescendant');
+  };
+  const setOpen = (open) => {
+    results.hidden = !open;
+    search.setAttribute('aria-expanded', String(open));
+    if (!open) setActive(null);
+  };
+  const filter = () => {
+    const terms = value.value ? [] : search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    matches = options.filter((option) => {
+      const text = `${option.textContent} ${option.dataset.agentProject}`.toLowerCase();
+      option.hidden = !terms.every((term) => text.includes(term));
+      option.setAttribute('aria-selected', String(option.dataset.agentChoice === value.value));
+      return !option.hidden;
+    });
+    empty.hidden = matches.length > 0;
+    setActive(null);
+    setOpen(true);
+  };
+  const choose = (option) => {
+    value.value = option.dataset.agentChoice;
+    search.value = option.textContent;
+    search.focus({ preventScroll: true });
+    setOpen(false);
+  };
+  search.onfocus = search.onclick = () => { if (results.hidden) filter(); };
+  search.onblur = () => setOpen(false);
+  search.oninput = () => { value.value = ''; filter(); };
+  search.onkeydown = (e) => {
+    if (e.isComposing) return;
+    if (e.key === 'Escape' && !results.hidden) { e.preventDefault(); e.stopPropagation(); setOpen(false); }
+    if (e.key === 'Enter' && !results.hidden) {
+      e.preventDefault();
+      const choice = active || (matches.length === 1 ? matches[0] : null);
+      if (choice) choose(choice);
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    if (results.hidden) filter();
+    if (!matches.length) return;
+    const index = matches.indexOf(active), step = e.key === 'ArrowDown' ? 1 : -1;
+    setActive(matches[index < 0 ? (step === 1 ? 0 : matches.length - 1) : (index + step + matches.length) % matches.length]);
+  };
+  list.onmousedown = (e) => { if (e.target.closest('[data-agent-choice]')) e.preventDefault(); };
+  list.onclick = (e) => { const option = e.target.closest('[data-agent-choice]'); if (option) choose(option); };
+  return search;
+}
 async function asstView(view, form = '') {
   ASST.view = view; asstDraw();
   if (view !== 'role') return asstLoad(true);
@@ -15922,7 +16213,14 @@ async function asstView(view, form = '') {
   } catch (e) { box.innerHTML = `<div class="as-role">${asstBack()}</div>${none('warn', esc(e.message))}`; return; }
   box.innerHTML = asstRoleHtml(ASST.status, agents, { form, twofa: !!S.me?.totp_enrolled });
   const f = $('form', box);
-  if (f) f.onsubmit = (e) => { e.preventDefault(); asstRoleSave(f, f.dataset.asstRoleform); };
+  if (f) {
+    f.onsubmit = (e) => { e.preventDefault(); asstRoleSave(f, f.dataset.asstRoleform); };
+    const search = asstAgentPicker(f);
+    if (search) {
+      search.focus({ preventScroll: true });
+      return;
+    }
+  }
   $$('select,input,button', box)[form ? 1 : 0]?.focus({ preventScroll: true });
 }
 async function asstRoleSave(f, kind) {
@@ -16160,6 +16458,8 @@ VIEWS.vault = async arg => {
   const touchedBy = last.has(state.path) ? last.get(state.path).agent : '';
   // Writing (docs/vault.md): the operator, outside 99 Conclave, while writes are not paused.
   const mayWrite = vedMay(state.path) && !paused;
+  const emptyRoot = !state.file && parts.length === 1 && !current.folders.length && !current.files.length;
+  const writeButtons = (inline = false) => `<button type="button" class="btn sm${inline ? ' pri' : ' only-d'}" id="vaNew">${ic('plus')}${inline ? 'New note' : 'New'}</button><button type="button" class="btn sm${inline ? '' : ' only-d'}" id="vaUp">${ic('up')}Upload</button>`;
   const editable = mayWrite && state.file && VED_TEXT.test(state.path) && ((entry?.size ?? preview?.size ?? 0) <= VED_MAX);
   const contents = () => {
     if (state.file) {
@@ -16182,7 +16482,9 @@ VIEWS.vault = async arg => {
     };
     const fo = rows.filter((r) => !r.file), fi = rows.filter((r) => r.file);
     return rows.length ? vtools(`<div class="srch">${ic('search')}<input class="inp" id="vaultFilter" type="search" placeholder="Filter" aria-label="Filter this folder"></div>`) + `
-      <div class="pcard vault-items">${fo.length ? overline('Folders', fo.length) + fo.map(one).join('') : ''}${fi.length ? overline('Files', fi.length) + fi.map(one).join('') : ''}</div><div id="vaultNoMatches" hidden>${noneQ('search', 'No files or folders match', 'vaultFilter')}</div>` : none('vault', 'Empty folder');
+      <div class="pcard vault-items">${fo.length ? overline('Folders', fo.length) + fo.map(one).join('') : ''}${fi.length ? overline('Files', fi.length) + fi.map(one).join('') : ''}</div><div id="vaultNoMatches" hidden>${noneQ('search', 'No files or folders match', 'vaultFilter')}</div>`
+      : emptyRoot ? vaultEmpty('vault', 'Vault is empty', mayWrite ? `<div class="vault-empty-actions">${writeButtons(true)}</div>` : '')
+      : none('vault', 'Empty folder');
   };
   const panel = state.tab === 'edit' && state.file ? vedEditorH(state.path, etext) : state.tab === 'conf' ? conflicts.b : state.tab === 'act' ? vaultTimeline(events, state, mayWrite)
     : state.tab === 'access' ? entry ? vaultAccess(entry, state, people, eff) : none('file', 'Not found') : hubNote + contents();
@@ -16210,7 +16512,7 @@ VIEWS.vault = async arg => {
     t: `${ic(state.file ? 'file' : 'vault')}<span class="bc2">${crumbs.join(ic('chev', 'sep'))}</span>`,
     a: (paused ? `<span class="chk n">${ic('lock')}Writes paused</span>` : '') +
       (!state.file && vaultShare() ? `<button type="button" class="btn sm only-d" id="vaShare">${ic('user')}Share</button>` : '') +
-      (folderActs ? `<button type="button" class="btn sm only-d" id="vaNew">${ic('plus')}New</button><button type="button" class="btn sm only-d" id="vaUp">${ic('up')}Upload</button>` : '') +
+      (folderActs && !emptyRoot ? writeButtons() : '') +
       `<select class="sel" id="vaultAgent" aria-label="Agent"><option value="">Everyone</option>${S.agents.filter(a => a.status !== 'archived').map(a => `<option value="${esc(a.id)}"${a.id === state.agent ? ' selected' : ''}>${esc(a.label)}</option>`).join('')}</select>`
       + (vset ? `<button type="button" class="btn sm" id="vaSet" title="Vault settings">${ic('sl')}Settings</button>` : '')
       + (state.file && mayWrite ? `<button type="button" class="btn ic only-d" id="vaMore" aria-label="More actions for ${esc(title)}" aria-haspopup="dialog">${ic('more')}</button>` : ''),
@@ -16218,8 +16520,8 @@ VIEWS.vault = async arg => {
       vset ? { label: 'Vault settings', icon: 'sl', fn: () => openVaultSettings(null, vset) } : null],
     here: state.file ? { label: title, meta: fileMeta || 'File' } : undefined,
     dbar: state.file ? { title: state.tab === 'edit' ? `Editing ${title}` : title, menu: fileMenu } : undefined,
-    b: `${paused ? `<div class="vpaused only-m">${pill('Writes paused', 'warn')}</div>` : ''}${bar}<div class="vault-workspace">
-      <nav class="vault-tree only-d" aria-label="Vault folders">${vaultTree(levels, state)}</nav>
+    b: `${paused ? `<div class="vpaused only-m">${pill('Writes paused', 'warn')}</div>` : ''}${bar}<div class="vault-workspace${emptyRoot ? ' is-empty' : ''}">
+      ${emptyRoot ? '' : `<nav class="vault-tree only-d" aria-label="Vault folders">${vaultTree(levels, state)}</nav>`}
       <section class="vault-detail" aria-label="Selected vault item">${panel}</section></div>`,
     after() {
       // Keep the tree where the user left it, and the selected entry in view.
@@ -16513,7 +16815,7 @@ VIEWS.vaultConflicts = async () => {
         <div class="cf-facts" title="${esc(facts)}">${esc(facts)}</div>${c.conflict_path ? `<div class="cf-facts" title="${esc(c.conflict_path)}">Copy: ${esc(String(c.conflict_path).split('/').pop())}</div>` : ''}
         ${(Array.isArray(c.revisions) ? c.revisions : []).map((v) => row({ one: true, as: 'div', title: raw(`<span class="cf-role">${esc(CF_ROLE[v.role] || cap(String(v.role || 'revision').replace(/_/g, ' ')))}</span><span class="mono cf-rev">${esc(rv(v.revision))}</span>`),
           trail: `<button type="button" class="btn ic sm" data-df="${esc(c.file_id)}|${esc(c.base_revision || 'absent')}|${esc(v.revision)}" aria-label="Show changes" title="Show changes">${ic('eye')}</button><button type="button" class="btn sm" data-keep="${esc(c.id)}|${esc(v.revision)}" aria-label="Keep revision">${ic('check')}Keep</button>` })).join('')}</div>`;
-      }).join('') || none('check', 'No conflicts'),
+      }).join('') || vaultEmpty('check', 'No conflicts'),
       after() { $$('[data-keep]').forEach((b) => arm(b, () => run(async () => { const [id, rev] = b.dataset.keep.split('|'); await post(`/vault/conflicts/${id}/resolve`, { keep: rev }); toast('Resolved'); await refresh(); reopen(); }), 'Keep this')); },
     };
 };
@@ -17040,7 +17342,17 @@ document.addEventListener('click', (e) => {
   const gt = t.closest('[data-gtoggle]'); if (gt) { const on = gt.getAttribute('aria-expanded') !== 'true'; gt.setAttribute('aria-expanded', String(on)); gt.nextElementSibling.hidden = !on; return; }
   const meB = t.closest('[data-me]'); if (meB) { if ($('#meMenu').hidden) openMe(meB); else closeMe(); return; }
   const pg = t.closest('[data-pin-go]'); if (pg) { closeSheet(); openD('team', pg.dataset.pinGo); return; }
-  const mi = t.closest('[data-mi]'); if (mi) { closeMe(); closeSheet(); if (mi.dataset.mi === 'out') run(signOut); else go(mi.dataset.mi); return; }
+  const mi = t.closest('[data-mi]');
+  if (mi) {
+    if (mi.tagName === 'A') {
+      if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+    }
+    closeMe(); closeSheet();
+    if (mi.dataset.mi === 'out') run(signOut);
+    else go(mi.dataset.mi, mi.dataset.arg);
+    return;
+  }
   if (!t.closest('#meMenu')) closeMe();
   const c = t.closest('[data-copy]'); if (c) { const v = c.closest('[data-v]'); const once = ONCE && ONCE.el.contains(c) ? ONCE : null; copy(v ? v.dataset.v : c.dataset.copy, () => { if (once && ONCE === once) once.copied = true; }); return; }
   // A Needs you row's one-click actions and dismissals (Home, the Needs you screen, a team or Blueprint page).

@@ -42,19 +42,27 @@ describe('the pinned teams bar', () => {
     expect(f).toContain('nav.scrollWidth > nav.clientWidth');
     expect(body('pinMoreMenu')).toContain("openD('team', t.id)");
   });
-  it('styles only the unpin action red and unpins on selection', () => {
+  it('styles only the unpin action red and waits for confirmation', () => {
     const project = { id: 'p1', teams: [{ id: 't1', name: 'Team' }] };
     const anchor = {};
-    const openMenu = vi.fn();
+    let click!: (e: unknown) => void;
+    const openSheet = vi.fn(() => ({ addEventListener: (_: string, handler: typeof click) => { click = handler; } }));
+    const closeSheet = vi.fn();
     const toggleProjectPin = vi.fn();
-    new Function('openMenu', 'tmAttn', 'toggleProjectPin', 'project', 'anchor',
-      `${body('pinProjectMenu')}\n}\npinProjectMenu(project, anchor);`,
-    )(openMenu, () => ({ asks: 0 }), toggleProjectPin, project, anchor);
-    const [[items, menuAnchor]] = openMenu.mock.calls;
-    expect(menuAnchor).toBe(anchor);
-    expect(items.filter((item: { bad?: boolean }) => item.bad).map((item: { label: string }) => item.label)).toEqual(['Unpin project']);
-    items.at(-1).fn();
-    expect(toggleProjectPin).toHaveBeenCalledWith('p1');
+    new Function('openSheet', 'closeSheet', 'esc', 'ic', 'openD', 'tmAttn', 'toggleProjectPin', 'project', 'anchor',
+      `${body('openMenu')}\n}\n${body('pinProjectMenu')}\n}\npinProjectMenu(project, anchor);`,
+    )(openSheet, closeSheet, String, () => '', () => {}, () => ({ asks: 0 }), toggleProjectPin, project, anchor);
+    expect(openSheet).toHaveBeenCalledWith({ anchor, html: expect.stringMatching(/class="sheet-item bad" data-ovf="1"><span>Unpin project<\/span>/) });
+    const classes = new Set(['bad']), label = { textContent: 'Unpin project' };
+    const button = { dataset: { ovf: '1' }, classList: { contains: (c: string) => classes.has(c), add: (c: string) => classes.add(c) }, querySelector: () => label };
+    const event = { target: { closest: () => button } };
+    click(event);
+    expect(label.textContent).toBe('Confirm unpin');
+    expect(closeSheet).not.toHaveBeenCalled();
+    expect(toggleProjectPin).not.toHaveBeenCalled();
+    click(event);
+    expect(closeSheet).toHaveBeenCalledOnce();
+    expect(toggleProjectPin).toHaveBeenCalledExactlyOnceWith('p1');
   });
   it('redraws when a pin changes and when the screen changes', () => {
     expect(body('tmRefreshPins')).toContain('renderPinBar()');

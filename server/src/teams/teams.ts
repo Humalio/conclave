@@ -3402,18 +3402,21 @@ export class Teams {
    * A caller that asks for some kinds only (the bridge's Codex wake asks for review_requested) gets only those; the rest stay
    * pending, and the job source is not consulted.
    */
-  private pick(w: Who, kinds?: ReadonlySet<string>): Record<string, unknown> | null {
+  private pick(w: Who, kinds: ReadonlySet<string> | undefined, filters: { teamId?: string; taskTag?: string }): Record<string, unknown> | null {
     this.noticeItems(w);
     type Row = { id: string; team_id: string | null; kind: string; priority: number; ref_id: string; trust: string; created_at: number; delivery_count: number; last_delivered_at: number | null; delivered_token: string | null };
     const now = Date.now();
     const dropAck = (id: string) => this.db.prepare('UPDATE work_items SET acked_at=? WHERE id=?').run(now, id);
     const acked = this.ackedSeq(w.tokenHash);
     const leaseOf = (it: Row) => (it.team_id ? (this.team(it.team_id)?.lease_minutes ?? 0) * 60_000 : REPEAT_LEASE_MS);
+    const eligible = (it: Row) => (!kinds || kinds.has(it.kind)) && (!filters.teamId || it.team_id === filters.teamId)
+      && (!filters.taskTag || ['task_assigned', 'review_requested', 'changes_requested'].includes(it.kind));
+    const includeJobs = !kinds && !filters.teamId && !filters.taskTag;
     const mine = this.db.prepare('SELECT * FROM work_items WHERE agent_id=? AND acked_at IS NULL AND delivered_token=? ORDER BY last_delivered_at DESC, rowid DESC').all(w.agentId, w.tokenHash) as unknown as Row[];
     for (const it of mine) {
-      if (kinds && !kinds.has(it.kind)) continue;
+      if (!eligible(it)) continue;
       if (it.last_delivered_at === null || now - it.last_delivered_at >= leaseOf(it)) continue;
-      const payload = this.itemPayload(it, w, acked, dropAck);
+      const payload = this.itemPayload(it, w, acked, dropAck, filters.taskTag);
       if (payload === 'held' || !payload) continue;
       this.db.prepare('UPDATE work_items SET delivery_count=delivery_count+1 WHERE id=?').run(it.id);
       return { item_id: it.id, kind: it.kind, priority: it.priority, trust: it.trust, team_id: it.team_id, delivery_count: it.delivery_count + 1, repeat: true, delivered_at: it.last_delivered_at, ...payload };
@@ -3422,17 +3425,17 @@ export class Teams {
     let jobTried = false;
     const tryJob = () => { if (jobTried) return null; jobTried = true; return this.jobSource?.(w) ?? null; };
     for (const it of rows) {
-      if (kinds && !kinds.has(it.kind)) continue;
-      if (it.priority >= 5 && !kinds) { const j = tryJob(); if (j) return j; }
-      const payload = this.itemPayload(it, w, acked, dropAck);
+      if (!eligible(it)) continue;
+      if (it.priority >= 5 && includeJobs) { const j = tryJob(); if (j) return j; }
+      const payload = this.itemPayload(it, w, acked, dropAck, filters.taskTag);
       if (payload === 'held' || !payload) continue;
       this.db.prepare('UPDATE work_items SET last_delivered_at=?, delivered_token=?, delivery_count=delivery_count+1 WHERE id=?').run(now, w.tokenHash, it.id);
       return { item_id: it.id, kind: it.kind, priority: it.priority, trust: it.trust, team_id: it.team_id, delivery_count: it.delivery_count + 1, repeat: false, delivered_at: now, ...payload };
     }
-    return kinds ? null : tryJob();
+    return includeJobs ? tryJob() : null;
   }
   /** What a pending item delivers, null when it went stale (it is acked silently), or 'held' while its team is paused or not started. */
-  private itemPayload(it: { id: string; team_id: string | null; kind: string; ref_id: string; delivery_count: number; created_at: number }, w: Who, acked: number, dropAck: (id: string) => unknown): Record<string, unknown> | null | 'held' {
+  private itemPayload(it: { id: string; team_id: string | null; kind: string; ref_id: string; delivery_count: number; created_at: number }, w: Who, acked: number, dropAck: (id: string) => unknown, taskTag?: string): Record<string, unknown> | null | 'held' {
     {
       const team = it.team_id ? this.team(it.team_id) : null;
       if (team && (team.status === 'done' || team.status === 'stopped' || !this.roleOf(team.id, w.agentId))) { dropAck(it.id); return null; }
@@ -3465,6 +3468,7 @@ export class Teams {
           || (it.kind === 'review_requested' && t.status === 'in_review' && t.reviewer_agent_id === w.agentId)
           || (it.kind === 'changes_requested' && t.status === 'changes_requested' && t.assignee_agent_id === w.agentId));
         if (!ok) { dropAck(it.id); return null; }
+        if (taskTag && !parseTags(t.tags).includes(taskTag)) return 'held';
         payload = { task: this.taskView(t), source: { from: 'hub', team_id: t.team_id, created_by: t.created_by_agent } };
         if (it.kind !== 'task_assigned') payload.review = { comments: t.review_comments, summary: t.summary, round: t.review_rounds, share_id: t.share_id, share_version: t.share_version };
       }
@@ -3476,23 +3480,25 @@ export class Teams {
    * WORK_NEXT_MAX_WAIT_S) for something to arrive, but only while the agent is in a running or paused team: outside a
    * team, before the start and after the end it answers at once.
    */
-  async workNext(w: Who, waitSeconds: number = WORK_NEXT_WAIT_S, kinds?: readonly string[]): Promise<{ status: 'item' | 'idle' | 'paused' | 'team_done'; item?: Record<string, unknown>; note?: string; paused_reason?: string | null; paused_until?: number | null; paused_note?: string | null }> {
+  async workNext(w: Who, waitSeconds: number = WORK_NEXT_WAIT_S, kinds?: readonly string[], filters: { teamId?: string; taskTag?: string } = {}): Promise<{ status: 'item' | 'idle' | 'paused' | 'team_done'; item?: Record<string, unknown>; note?: string; paused_reason?: string | null; paused_until?: number | null; paused_note?: string | null }> {
     const waitS = Math.min(WORK_NEXT_MAX_WAIT_S, Math.max(0, waitSeconds));
     const deadline = Date.now() + waitS * 1000;
+    const scopedTeams = () => this.teamsOf(w.agentId).filter((team) => !filters.teamId || team.id === filters.teamId);
+    const kindSet = kinds?.length ? new Set(kinds) : undefined;
     for (;;) {
       this.tick();
       const now = Date.now();
       this.db.prepare('UPDATE team_members SET last_work_next_at=? WHERE agent_id=? AND removed_at IS NULL').run(now, w.agentId);
       this.heartbeat(w.agentId);
-      const item = this.pick(w, kinds?.length ? new Set(kinds) : undefined);
+      const item = this.pick(w, kindSet, filters);
       if (item) return { status: 'item', item };
       if (this.closed || deadline - Date.now() <= 0) break;
-      if (!this.teamsOf(w.agentId).some((t) => t.status === 'running' || t.status === 'paused')) break;
+      if (!scopedTeams().some((t) => t.status === 'running' || t.status === 'paused')) break;
       await this.wait(deadline - Date.now(), w.agentId);
     }
-    const mine = this.teamsOf(w.agentId);
+    const mine = scopedTeams();
     if (mine.length === 0) return { status: 'idle', note: 'You are not in a team.' };
-    if (mine.some((t) => t.status === 'running')) { const why = kinds?.length ? null : this.jobIdleReason?.(w) ?? null; return { status: 'idle', note: why ? `Nothing new for you${waitS > 0 ? ` for ${Math.round(waitS)} s` : ''}. ${why}` : waitS > 0 ? `Nothing new for ${Math.round(waitS)} s. Call work_next again.` : 'Nothing new. Call work_next again.' }; }
+    if (mine.some((t) => t.status === 'running')) { const why = kindSet || filters.teamId || filters.taskTag ? null : this.jobIdleReason?.(w) ?? null; return { status: 'idle', note: why ? `Nothing new for you${waitS > 0 ? ` for ${Math.round(waitS)} s` : ''}. ${why}` : waitS > 0 ? `Nothing new for ${Math.round(waitS)} s. Call work_next again.` : 'Nothing new. Call work_next again.' }; }
     const p = mine.find((t) => t.status === 'paused');
     if (p) return { status: 'paused', paused_reason: p.paused_reason, paused_until: p.paused_until, paused_note: p.paused_note,
       note: p.paused_until ? `The team is paused until ${utc(p.paused_until)} (${pauseLabel(p)}). Keep calling work_next; it resumes by itself then.` : `The team is paused (${pauseLabel(p)}). Keep calling work_next; it resumes when the operator resumes it.` };
