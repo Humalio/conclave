@@ -111,6 +111,9 @@ export function registerOnboardingApi(api: FastifyInstance, d: OnboardingApiDeps
         ? "No PC was added: this hub's certificate isn't publicly trusted, so it can't make the prompt. Fix: set CA_CERT_FILE on the hub to your CA's root certificate (docs: getting-started, Certificates) and restart it, or give the hub a certificate from a public authority."
         : "No PC was added: this hub's public address isn't HTTPS, so it can't make the prompt. Fix: set PUBLIC_URL on the hub to its https address and restart it, then add the PC again.");
     }
+    if (b.require_prompt && !d.connector?.approvedVersions().length) {
+      throw new KeyError('invalid_state', 'No PC was added. The hub needs an approved signed connector release. On a new hub, wait a minute and try again. Otherwise check Work → Home → Needs you for a release to approve, and verify that the hub can reach GitHub Releases.');
+    }
     const r = ob.addPc(b.name, b.description ?? null, actor(req));
     // The connector download (null until set), the newest approved version (it names the installer file, null while none is
     // approved) and the pairing block (docs/connector.md, "Add PC").

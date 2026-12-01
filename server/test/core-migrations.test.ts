@@ -18,6 +18,7 @@ describe('the packaged core baseline', () => {
       expect(ledger).toEqual([
         expect.objectContaining({ module: '', version: 230, name: baseline }),
         expect.objectContaining({ module: '', version: 231, name: '0231_knowledge_section_progress.sql' }),
+        expect.objectContaining({ module: '', version: 232, name: '0232_blueprint_contrary_evidence.sql' }),
       ]);
       db.exec("INSERT INTO machines(id,name,created_at) VALUES ('test-pc','Test PC',1)");
       migrate(db);
@@ -43,6 +44,10 @@ describe('the packaged core baseline', () => {
           VALUES ('file','split','Split','rev','h1',0,26000,6500,'h1'),
                  ('file','whole','Whole','rev','h2',26000,26004,1,'h2');
         INSERT INTO kg_note_state(file_id,coverage) VALUES ('file','current');
+        INSERT INTO projects(id,key,name,kind,created_by_kind,created_at,updated_at)
+          VALUES ('prj_legacy','LEGACY','Legacy','research','operator',1,1);
+        INSERT INTO bp_links(project_id,from_key,to_key,rel,created_by_kind,created_at,pin)
+          VALUES ('prj_legacy','F-L1-01','PAP-1/C1','evidence','operator',2,'{"rev":1}');
       `);
       db.prepare("INSERT INTO kg_jobs(id,type,priority,tier,scope_ref,dedupe_key,state,input_json,created_at,updated_at) VALUES ('job','index_note',1,'light','file','index_note:file','done',?,1,1)")
         .run(JSON.stringify({ sections: [{ anchor: 'split', hash: 'h1', truncated: true }] }));
@@ -50,6 +55,8 @@ describe('the packaged core baseline', () => {
       expect(db.prepare("SELECT anchor,indexed_hash,indexed_offset FROM kg_sections ORDER BY anchor").all())
         .toEqual([{ anchor: 'split', indexed_hash: null, indexed_offset: 0 }, { anchor: 'whole', indexed_hash: 'h2', indexed_offset: 0 }]);
       expect(db.prepare("SELECT coverage FROM kg_note_state WHERE file_id='file'").get()).toEqual({ coverage: 'stale' });
+      expect(db.prepare("SELECT rel,created_at,pin FROM bp_links WHERE project_id='prj_legacy'").all())
+        .toEqual([{ rel: 'evidence', created_at: 2, pin: '{"rev":1}' }]);
     } finally { db.close(); }
   });
 

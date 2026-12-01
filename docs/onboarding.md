@@ -4,6 +4,8 @@ The hub hosts the console, tasks and vault. The connector signs in agents on the
 
 ## With the Conclave connector
 
+Starting from a fresh hub? Follow [Install Conclave and run your first task](first-run.md) for what each choice means and how to verify the result.
+
 1. In the console, choose **Add → A new PC** and name the computer.
 2. Send the prompt and code to the PC user. Send the code privately. It works once, for 30 minutes, on this hub.
 3. On the PC, paste the prompt into the agent. The agent checks the PC and installer, pairs the connector, and requests a project, team or additional agent.

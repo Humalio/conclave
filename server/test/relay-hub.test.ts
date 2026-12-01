@@ -236,7 +236,7 @@ describe('the signed release files', () => {
     const at = `https://10.0.0.21:8443/connector/v1/release/connector-v${v}`;
     expect(urls(p)).toEqual([`${at}/conclave-install-${v}.mjs`, ...Object.keys(rest).map((n) => `${at}/${n}`)]);
     expect(p).toContain(`It must print ${sha}.`);
-    expect(p).toContain(' --from .`');
+    expect(p).toContain(' --from . --no-screen`');
     for (const u of urls(p)) {
       const got = await fetch(`${base}${new URL(u).pathname}`, { headers: { 'x-forwarded-proto': 'https' } }); // the relay forwards the path as it is
       expect(got.status, u).toBe(200);

@@ -132,11 +132,12 @@ The relations live in one table, `RELS` in [kinds.ts](../server/src/blueprint/ki
 
 A paper is the framing of a publication; the manuscript itself stays in the vault or repo (`manuscript`). The hub keeps what agents and the operator must agree on: what the paper claims and what carries each claim.
 
-- **Support** of a claim is computed on read from its `evidence` links, worst first:
-  - `contradicted`: a linked hypothesis is `refuted`, an FR/NFR is `dropped`, or an AC is `failing`;
+- **Support** of a claim is computed on read from its `evidence` and `contradicts` links, worst first:
+  - `contradicted`: a finding has an explicit `contradicts` link to the claim, a linked hypothesis is `refuted`, an FR/NFR is `dropped`, or an AC is `failing`;
   - `unsupported`: no evidence links;
   - `weak`: links only to undecided evidence (hypothesis `untested`/`testing`/`inconclusive`, finding with `low` confidence, FR/NFR not yet `verified`, AC `open`);
   - `supported`: at least one link to decided evidence (hypothesis `confirmed`, finding `medium`/`high`, FR/NFR `verified`, AC `passing`).
+- Record a finding that undermines this claim with `rel: contradicts` or choose **Contradicts** in **Add evidence**. Confidence describes the finding and its effect is specific to the claim. Existing `evidence` links keep their meaning. To correct one in `bp_write`, unlink the old relation and add the new one in the same write.
 - The **evidence chain** is the claim's links plus one more level: a hypothesis shows the findings linked to it, an FR its ACs. Nothing deeper is walked.
 - **Ready to write:** a paper is ready when it has at least one claim that is not `cut` and every such claim is `supported`; a paper with no kept claims is not ready. The card and the paper view show "n of m claims supported" and the claims that hold it back. Moving a paper to `submitted` while it is not ready is the operator's act and lists the claims in the confirmation (decision D1, §12).
 - **From result to claim:** a confirmed hypothesis, a medium/high finding or a verified FR has **Add as claim** (console) or one `bp_write` op: it creates a `draft` claim with the item's statement as title and the `evidence` link already set.

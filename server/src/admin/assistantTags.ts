@@ -258,6 +258,7 @@ const NEVER = list(`
   POST /api/decisions/:id/overturn
   POST /api/delegations/:id/take-back
   GET /api/demo
+  POST /api/demo/modules/:id/state
   POST /api/demo/replay
   POST /api/demo/stop
   POST /api/directive-reports/:id/retire

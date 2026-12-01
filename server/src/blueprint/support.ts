@@ -5,17 +5,18 @@
  * Which evidence counts as decided is still the operator's call (fork D2, §12). For now it is "decided evidence only":
  * a confirmed hypothesis, a finding of medium or high confidence, a verified FR/NFR, a passing AC. Change `decided` alone.
  *
- * Only `evidence` links count toward support. `studies` (paper → hypothesis) is planned coverage: it finds the papers
+ * Only `evidence` and `contradicts` links affect support. `studies` (paper → hypothesis) is planned coverage: it finds the papers
  * about a hypothesis (papersForHypothesis, below) and never changes a claim's support or a paper's readiness. The same
  * file holds the research workspace's other matching rules: which papers a milestone delivers, which findings are a
  * hypothesis's results and which tasks are its experiment runs.
  */
 
 export type Support = 'contradicted' | 'unsupported' | 'weak' | 'supported';
-export interface EvidenceItem { kind: string; key: string; status: string | null; fields: Record<string, unknown> }
+export interface EvidenceItem { kind: string; key: string; status: string | null; fields: Record<string, unknown>; contrary?: true }
 
 /** Evidence that speaks against the claim. */
 export function contradicts(e: EvidenceItem): boolean {
+  if (e.contrary) return true;
   if (e.kind === 'hypothesis') return e.status === 'refuted';
   if (e.kind === 'fr' || e.kind === 'nfr') return e.status === 'dropped';
   if (e.kind === 'ac') return e.status === 'failing';
@@ -24,6 +25,7 @@ export function contradicts(e: EvidenceItem): boolean {
 
 /** Decided evidence (D2: "decided evidence only"); everything else that is not contradicting is undecided. */
 export function decided(e: EvidenceItem): boolean {
+  if (e.contrary) return false;
   if (e.kind === 'hypothesis') return e.status === 'confirmed';
   if (e.kind === 'finding') return e.fields['confidence'] === 'medium' || e.fields['confidence'] === 'high';
   if (e.kind === 'fr' || e.kind === 'nfr') return e.status === 'verified';

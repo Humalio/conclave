@@ -26,8 +26,8 @@ services:
       HTTPS_PORT: ${HTTPS_PORT:-443}
       ACME_EMAIL: ${ACME_EMAIL:-}
     ports:
-      - "${HTTP_PORT:-80}:${HTTP_PORT:-80}"
-      - "${HTTPS_PORT:-443}:${HTTPS_PORT:-443}"
+      - "${HTTPS_BIND:-0.0.0.0}:${HTTP_PORT:-80}:${HTTP_PORT:-80}"
+      - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:${HTTPS_PORT:-443}"
     volumes:
       # Relative paths resolve from the project root (the first compose file's folder).
       - ./deploy/caddy/${HTTPS_MODE:?set HTTPS_MODE in .env}.Caddyfile:/etc/caddy/Caddyfile:ro

@@ -2400,7 +2400,7 @@ window.conclave = Object.freeze({
       placeSettingsTab: (tab, options) => placeSettingsTab(id, tab, options),
       customizeSettingsTab: (tab, customize) => placeSettingsTab(id, tab, { move: false, customize }),
       placePcInventory: () => placeSettingsTab(id, 'pcs'),
-      registerScreen: (type, render, { label, parent = () => null, valid = () => true, tab, area, refresh: live, noSection, headerRow, keepHeader, projectRoute } = {}) => {
+      registerScreen: (type, render, { label, parent = () => null, valid = () => true, tab, area, areaFrom, refresh: live, noSection, headerRow, keepHeader, projectRoute } = {}) => {
         if (!module.screens.includes(type) || Object.hasOwn(VIEWS, type)) throw new Error(`Screen ${type} is unavailable.`);
         const section = area ?? (moduleSections.has(id) ? id : 'agents');
         if (!AREA[section]) throw new Error(`Unknown console area ${section}.`);
@@ -2414,7 +2414,7 @@ window.conclave = Object.freeze({
         ROUTES[type] = { parent, label: typeof label === 'function' ? label : () => label || type };
         if (SECTION_BARS[section]) TAB_BAR[type] = SECTION_BARS[section];
         if (live) REFRESH_VIEWS.add(type);
-        moduleScreens.set(type, { id, tab, noSection, headerRow, keepHeader, projectRoute, memberProject: module.placements?.memberProject });
+        moduleScreens.set(type, { id, tab, areaFrom, noSection, headerRow, keepHeader, projectRoute, memberProject: module.placements?.memberProject });
       },
       registerCard: (card) => {
         if (!module.cardSurfaces?.uses?.includes(card.surface)) throw new Error('Undeclared card surface use.');
@@ -3836,7 +3836,7 @@ function admPrjSheet(p, L = []) {
     });
   }
 }
-function admPrjNew() {
+function admPrjNew(done = reopen) {
   const sh = fbSheet({ title: 'New project', label: 'Create project', fields: `<label class="fld"><span class="vlabel">Name</span><input class="inp" id="admNn" maxlength="200" autocomplete="off"></label>`
     + `<label class="fld"><span class="vlabel">Key</span><input class="inp mono" id="admNk" maxlength="8" autocomplete="off" spellcheck="false" placeholder="CNV"></label><p class="hint">2 to 8 capital letters. It cannot be changed later.</p>`
     + selField('admNkd', 'Kind', ADM_KIND, 'implementation') + kwChecks('admNw', S.kws?.default || []) + '<p class="hint">No team yet: assign teams from their settings.</p>',
@@ -3844,7 +3844,7 @@ function admPrjNew() {
     const name = fbVal(s, 'admNn'), key = fbVal(s, 'admNk').toUpperCase();
     if (!name) return 'Give the project a name.';
     if (!/^[A-Z]{2,8}$/.test(key)) return 'The key is 2 to 8 capital letters, such as CNV.';
-    const r = await post('/projects', { key, name, kind: $('#admNkd', s).value, ...($('#admNw', s) ? { keywords: kwPicked(s, 'admNw') } : {}) }); toast(`Project ${r.project.key} created`); reopen(); return null;
+    const r = await post('/projects', { key, name, kind: $('#admNkd', s).value, ...($('#admNw', s) ? { keywords: kwPicked(s, 'admNw') } : {}) }); toast(`Project ${r.project.key} created`); done(r.project); return null;
   } });
   // The key follows the name's initials until the operator types one.
   let typed = false; const k = $('#admNk', sh);
@@ -4595,7 +4595,10 @@ const settingsTabArea = (tab) => settingsTabPlacement(tab)?.area;
 const settingsTabHome = (area) => modOn(area)
   ? [...settingsTabMoves].find(([, move]) => move.home && move.area === area)?.[0]
   : null;
-const areaOf = (t) => settingsTabArea(settingsTabOf(t)) || Object.keys(AREA).find((a) => AREA[a].includes(t)) || null;
+const areaOf = (t) => {
+  const screen = moduleScreens.get(t)?.areaFrom || t;
+  return settingsTabArea(settingsTabOf(screen)) || Object.keys(AREA).find((a) => AREA[a].includes(screen)) || null;
+};
 const settingsHome = () => $$('#securityBar [data-go]').find((button) => !button.hidden && !settingsTabArea(button.dataset.go))?.dataset.go || 'mods';
 const AREA_TITLE = { agents: 'Work', vault: 'Vault', security: 'Settings', log: 'Audit' };
 function navOn(t, arg, ctx = false) {
@@ -7381,7 +7384,7 @@ const obHubFacts = (pairing) => `<div class="ob-kv">${kv('Hub', `<span class="mo
    directly, never through a shared chat. New prompt makes a new code and voids this one. */
 const obCodeLife = (r) => { const exp = r.pairing?.code_expires_at; return `The code works once, for 30 minutes${exp ? `, until ${esc(new Date(exp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}` : ''}, and only with this hub.`; };
 /* The prompt is the same for every PC of the hub and holds no secret; the code is shown apart, and the agent asks for it. */
-const obGiveH = (r) => vnote(`Give the user of <b>${esc(r.pc.name)}</b> the prompt and the code. They paste the prompt into their agent, which sets everything up and asks them for the code. The prompt holds no secret; send the code directly, not through a shared chat. ${obCodeLife(r)} <b>New code</b> makes a new one and voids this one.`);
+const obGiveH = (r) => vnote(`Paste the prompt into an AI app on <b>${esc(r.pc.name)}</b>. Give it the code when it asks. If someone else uses the computer, send the code to them privately, separate from the prompt. ${obCodeLife(r)} <b>New code</b> replaces the current code.`);
 const obCodeH = (r) => `<div class="fld ob-code"><span class="vlabel">Code</span>${codeBox(r.pairing.code, true)}</div>`;
 /* Why Add PC or Re-enrol PC gave no prompt (connector_unavailable): the hub has nothing the connector can check. There is no
    other prompt to fall back to, so the sheet says what to fix on the hub. */
@@ -7441,15 +7444,19 @@ function joinSheet(anchor, start = 'choose') {
   const known = joinKnown();
   const sh = openSheet({ title: 'What do you want to add?', anchor, html: `<div class="sheet-form jn">
     <div id="jnChoose" class="jn-opts" role="group" aria-label="What to add">
-      <button type="button" class="jn-opt" id="jnOptPc">${ic('pc')}<span><b>A new PC</b><span>Connect a new PC to Conclave and set up its security and keys. The PC joins with its first team already set up.</span></span>${ic('chev')}</button>
+      <button type="button" class="jn-opt" id="jnOptPc">${ic('pc')}<span><b>A new PC</b><span>Connect a computer and request its first team or agent.</span></span>${ic('chev')}</button>
       <button type="button" class="jn-opt" id="jnOptTeam">${ic('team')}<span><b>A team</b><span>On a PC that's already connected${known}</span></span>${ic('chev')}</button>
       ${projectPeople() ? `<button type="button" class="jn-opt" id="jnOptInv">${ic('hub')}<span><b>A collaborator's agent</b><span>Invite someone's agent, on their own PC, to one of your teams</span></span>${ic('chev')}</button>` : ''}
       ${projectPeople() ? `<button type="button" class="jn-opt" id="jnOptPpl">${ic('plus')}<span><b>Someone to a project</b><span>A person and, if they have one, their agent, in one step</span></span>${ic('chev')}</button>` : ''}
     </div>
     <div id="jnPcView" class="jn-pc" hidden>
-      <div class="jn-lead"><b>Use this to connect a new PC to Conclave and set up its security and keys.</b></div>
+      <div class="jn-lead"><b>Connect the computer where the AI app will run.</b></div>
       <label class="fld"><span class="vlabel">PC name</span><input class="inp" id="jnN" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="e.g. grants-laptop" aria-describedby="jnRule"><span class="hint" id="jnRule">Lowercase letters, digits and dashes, up to 63. Capitals are lowercased as you type.</span></label>
-      <p class="hint">You get one prompt and one code. The agent on the PC asks its user what they need: a new project, a new team, or another agent for a team on this PC.</p>
+      <ol class="jn-steps">
+        <li>Paste the prompt into an AI app on that computer.</li>
+        <li>Give the app the one-time code to connect the PC.</li>
+        <li>Review its team setup request in Work → Home → Needs you.</li>
+      </ol>
       <span class="err" id="jnErr" role="alert"></span>
       <div class="sheet-acts" id="jnGoRow"><button type="button" class="btn lg" data-sheet-close>Cancel</button><button type="button" class="btn pri lg" id="jnGo">${ic('plus')}Get the prompt</button></div>
       <div id="jnOut" hidden></div>
@@ -7510,7 +7517,7 @@ function joinSheet(anchor, start = 'choose') {
       // the way on is the PC's page, where Re-enrol PC makes a new one.
       await refresh();
       const p = (S.pcs || []).find((x) => x.name === name);
-      err.innerHTML = `A PC named <b>${esc(name)}</b> already exists.${p ? ` If you just added it, open it and use <b>Re-enrol PC</b> for a new code. <button type="button" class="btn sm" id="jnOpenPc">Open ${esc(name)}</button>` : ' Choose another name.'}`;
+      err.innerHTML = `A PC named <b>${esc(name)}</b> already exists.${p ? ` ${pcPaired(p) ? 'On that PC, use the existing connection to continue setup.' : 'Open its page to check pairing or get a new code.'} <button type="button" class="btn sm" id="jnOpenPc">Open ${esc(name)}</button>` : ' Choose another name.'}`;
       if (p) $('#jnOpenPc', sh).onclick = () => { closeSheet(); openD('pc', p.id); };
       return;
     } finally { if (!made) { go.disabled = false; go.removeAttribute('aria-busy'); go.innerHTML = label; } }
@@ -8652,7 +8659,8 @@ function tmProjActs(g) {
   return `<span class="tl-acts">${pin}${pl}<button type="button" class="btn sm ghost" data-go="topology" data-arg="${esc('project:' + (g.projectId || g.proj))}" title="Open the connections graph for ${esc(g.proj)}" aria-label="Open the connections graph for ${esc(g.proj)}">${ic('graph')}<span class="only-d">Connections graph</span></button></span>`;
 }
 function tmListHtml(f, D) {
-  if (!S.teams.length && !D.pool.length) return `<div class="empty lg">${ic('team')}<span>No teams yet</span></div>`;
+  if (!S.teams.length && !D.pool.length) return `<div class="empty lg">${ic('team')}<span>No teams yet</span></div>`
+    + (S.me?.role === 'admin' ? `<div class="tm-first"><p class="meta">Connect a PC and approve its team request in Needs you.</p><button type="button" class="btn pri sm" data-first-pc>${ic('plus')}Connect a PC</button></div>` : '');
   if (!D.shown.length && !D.pool.length) return `<div class="empty">${ic('team')}<span>${f.k ? `No team matches ${esc(f.k)}${f.q ? ' and this search' : ''}` : 'No team or agent matches this search'}</span></div>`;
   // Reorder saves the whole pin list, so it needs every pin on screen: not while a search or a keyword hides some.
   const all = !f.q && !f.k, reorder = TM_UI.reorder && all && D.pinned.length > 1;
@@ -8969,7 +8977,7 @@ const BP_SECTION = { summary: 1, stakeholder: 1, module: 2, fr: 2, nfr: 2, ac: 2
 const BP_KIND = { fr: 'Requirement', nfr: 'Non-functional requirement', ac: 'Acceptance criterion', module: 'Module', line: 'Research line', hypothesis: 'Hypothesis', question: 'Question', finding: 'Finding',
   decision: 'Decision', architecture: 'Architecture', milestone: 'Milestone', release: 'Release', paper: 'Paper', claim: 'Paper claim', report: 'Status report', risk: 'Risk', issue: 'Issue',
   summary: 'Executive summary', stakeholder: 'Stakeholder', term: 'Term', reference: 'Reference' };
-const BP_REL = { delivers: 'delivers', ships: 'ships', governs: 'governs', supersedes: 'supersedes', threatens: 'threatens', blocks: 'blocks', evidence: 'evidence', studies: 'studies' };
+const BP_REL = { delivers: 'delivers', ships: 'ships', governs: 'governs', supersedes: 'supersedes', threatens: 'threatens', blocks: 'blocks', evidence: 'evidence', contradicts: 'contradicts', studies: 'studies' };
 const bpP = (pid) => '/projects/' + encodeURIComponent(pid);
 /* No tab: the team page (bpNoOv). No team: openD names one (bpToTeam). */
 const bpArg = (pid, tab = '', team = '', status = '', filt = '') => [pid, tab, team, status, filt].join('|').replace(/\|+$/, '');
@@ -9284,6 +9292,38 @@ const bpOwn = (it) => (it?.project_level ? 'Project' : '');
 const bpHealth = (h) => (h ? `<span class="bp-health${h.stale ? ' stale' : ''}">${bpSt(h.health)}<span class="meta">${esc(h.key)} · ${h.age_days ? `${h.age_days} d ago` : 'today'}${h.stale ? ' · stale' : ''}</span>${h.escalate ? pill('Escalation', 'warn') : ''}</span>` : '<span class="meta">No status report yet</span>');
 const bpPaperMeta = (p) => [p.target_at ? planDate(p.target_at) : '', `${p.supported} of ${p.total} claims supported`, p.holding?.length ? `${p.holding.length} holding it back` : ''].filter(Boolean).join(' · ');
 const bpReady = (p) => pill(p.ready ? 'Ready' : 'Not ready', p.ready ? 'ok' : 'warn');
+function teamPapersCard(summary, team) {
+  const papers = summary?.papers || [];
+  if (!papers.length) return '';
+  const pid = summary.project.id, limit = 3;
+  const all = `<a class="btn sm" href="${esc(routeOf('blueprint', bpArg(pid, 'res', team)))}">Papers &amp; hypotheses</a>`;
+  const links = papers.slice(0, limit).map((paper) => row({
+    ...bpTM(paper.key, paper.title, [paper.target_at ? planDate(paper.target_at) : '',
+      paper.total ? `${paper.supported} / ${paper.total} claims` : 'No claims yet'].filter(Boolean).join(' · ')),
+    as: 'a', href: routeOf('bp', bpItemArg(pid, paper.key)), chev: true,
+    trail: paper.ready ? bpReady(paper) : '',
+  }));
+  return `<section class="sec tm-project-card" aria-label="Papers">${kd('Papers', all)}<div class="tm-project-links">${links.join('')}</div></section>`;
+}
+function teamDeliveryCard(summary, team) {
+  if (summary?.project.kind !== 'implementation') return '';
+  const pid = summary.project.id, bars = summary.measures?.bars || {}, milestone = summary.next_milestone;
+  const section = (tab, kind) => routeOf('blueprint', bpArg(pid, tab, team, '', bpFiltStr({ kind, sel: 'live' })));
+  const metric = (title, kind, measure, outcome, empty) => {
+    const meta = measure?.total ? raw(`${esc(`${measure.done} of ${measure.total} ${outcome}`)}
+      <span class="tm-delivery-progress" aria-hidden="true">${bpTrack(measure.done, measure.total, title, 'ok')}</span>`) : empty;
+    return row({ title, meta, href: section('2', kind), chev: true, cls: 'tm-delivery-metric' });
+  };
+  const links = [
+    metric('Requirements', 'fr,nfr', bars.frs, 'verified', 'No requirements yet'),
+    metric('Acceptance criteria', 'ac', bars.acs, 'passing', 'No acceptance criteria yet'),
+    row({ title: 'Next milestone', meta: milestone
+      ? [bpOneLine(milestone.title), milestone.target_at ? planDate(milestone.target_at) : ''].filter(Boolean).join(' · ')
+      : 'No milestone planned', href: milestone ? routeOf('bp', bpItemArg(pid, milestone.key)) : section('4', 'milestone'),
+      chev: true, cls: 'tm-delivery-milestone' }),
+  ];
+  return `<section class="sec tm-project-card" aria-label="Delivery">${kd('Delivery')}<div class="tm-project-links">${links.join('')}</div></section>`;
+}
 /* What waits on a Blueprint for this viewer. Blueprint Review groups these rows by scope. */
 const bpReviewQ = (pid, team) => `${NY_Q}&project=${encodeURIComponent(pid)}&review=1${bpPart(team) ? '&team=' + encodeURIComponent(team) + '&shared=1' : ''}`;
 const bpWaits = (ny, team = '') => {
@@ -9339,13 +9379,13 @@ function prjPopH(t, id, s, { whole = null, ov = null } = {}) {
   // The setup is one row here in every state (docs/onboarding.md#setup-progress); the team page then shows no Setup card.
   if (obSetupFolds(t.setup, s)) rest.push(obSetupLine(t.setup, t.project_id));
   // Questions (§9): the row says what blocks work when something does, else how many questions are open.
-  if (qn) rest.push(bpLine('Questions', bpArg(pid, 'q', id), qn.blocking ? `${qn.blocking} ${qn.blocking === 1 ? 'item blocks' : 'items block'} work` : qn.open ? `${qn.open} open` : 'None open'));
+  if (qn) rest.push(bpLine('Questions', bpArg(pid, 'q', id), qn.open ? `${qn.open} open` : 'None open'));
   rest.push(bpLine('Designs', to('des'), ''));
   if (s.dropped) rest.push(bpLine('Dropped', bpArg(pid, 'dropped', id), String(s.dropped)));
-  const blocked = qn?.blocking ? `<span class="meta warn-t">${qn.blocking} ${qn.blocking === 1 ? 'item blocks' : 'items block'} work</span>` : '';
+  const blocked = qn?.blocking ? bpLine('Blocking work', bpArg(pid, 'q', id, 'open', 'blocking'), plural(qn.blocking, 'item'), null, 'data-bpv', { cls: 'warn-t' }) : '';
   const eco = [...(s.project.parent ? [row({ lead: ic('proj'), title: s.project.parent.name, meta: 'This project is part of it', chev: true, attrs: { 'data-prj': s.project.parent.id } })] : []),
     ...(ov?.children || []).map((c) => bpOvRow(c, (p) => ({ 'data-prj': p })))];
-  return next + list(main) + fold('More sections', blocked, list(rest))
+  return next + list([blocked, ...main]) + fold('More sections', '', list(rest))
     + (eco.length ? fold('Ecosystem', '', eco.join('')) : '');
 }
 /* The team page's Other teams menu: there only while another team, not stopped, works on the project. contributing counts the
@@ -10003,7 +10043,7 @@ function bpQCopy(btn) {
    a question under Blocking work, so a stakeholder whose questions all block work still gets a message to send. */
 const bpQWho = (wait, block) => [...new Set([...wait, ...block.filter((r) => r.kind === 'question')].map((r) => r.asked_to).filter(Boolean))].sort();
 async function bpQuestions(pid, team, status, filt, go, proj) {
-  const st = BP_Q_ST.some(([s]) => s === status) ? status : 'open';
+  const st = filt !== 'blocking' && BP_Q_ST.some(([s]) => s === status) ? status : 'open';
   const qs = new URLSearchParams({ status: st, ...(team ? { team } : {}), ...bpShared(team) }), part = bpPart(team);
   const [q, sh, ln] = await Promise.all([api(`${bpP(pid)}/questions?${qs}`), bpLoad(pid, { kind: 'stakeholder' }).catch(() => ({ items: [] })), proj.kind === 'research' ? bpLoad(pid, { kind: 'line' }).catch(() => ({ items: [] })) : null]);
   const shName = new Map(sh.items.map((s) => [s.key, s.title]));
@@ -10011,6 +10051,13 @@ async function bpQuestions(pid, team, status, filt, go, proj) {
   const chips = BP_Q_ST.map(([s, l]) => `<button type="button" class="${s === st ? 'on' : ''}" aria-pressed="${s === st}" data-bpv="${esc(go('q', undefined, s, line0 ? 'l=' + line0 : ''))}">${esc(l)} <span class="faint">${q.counts[s]}</span></button>`).join('');
   const seg = (label, html) => `<div class="seg bp-seg" role="group" aria-label="${esc(label)}">${html}</div>`;
   BP_Q_MSGS = new Map();
+  if (filt === 'blocking') {
+    const block = [...q.blocking, ...q.items.filter((r) => r.blocks.length)].sort((a, b) => a.since - b.since || a.key.localeCompare(b.key));
+    const rows = block.map((r) => bpQRow(pid, r, [r.kind === 'issue' ? 'Issue' : 'Question', 'Blocks ' + r.blocks.join(', ')].join(' · '))).join('');
+    const all = `<div class="bp-tb"><a class="btn sm" href="${esc(routeOf('blueprint', go('q')))}">All questions</a></div>`;
+    return all + (block.length ? bpQCard('Blocking work', block.length, '', rows)
+      : `<div class="bp-c">${none('check', 'No items block work', true)}</div>`);
+  }
   if (q.research) {
     const lines = new Map((ln?.items || []).map((l) => [l.key, l.title]));
     const L = q.items.filter((r) => !line0 || (line0 === 'project' ? !r.line : r.line === line0));
@@ -10120,10 +10167,11 @@ async function bpInfo(pid, sum) {
 const bpTimeLeft = (t) => { const d = Math.round((t - Date.now()) / 86400000); return d < 0 ? 'passed' : d === 0 ? 'today' : d < 14 ? plural(d, 'day') : d < 60 ? `about ${plural(Math.round(d / 7), 'week')}` : `about ${plural(Math.round(d / 30.4), 'month')}`; };
 VIEWS.blueprint = async (arg) => {
   const [pid, tab0 = '', team0 = '', status = '', filt0 = ''] = String(arg).split('|'), P = bpP(pid);
+  const proposalId = tab0 === 'prop' && status === 'review' ? filt0 : '';
   const teamQ = team0 ? `?team=${encodeURIComponent(team0 === 'project' ? '' : team0)}` : '';
   const [sum, all, props, rps, blN] = await Promise.all([
     api(P + '/summary'), bpPart(team0) ? api(P + '/summary' + teamQ + '&shared=1').catch(() => null) : null,
-    api(P + '/proposals?status=open').catch(() => ({ proposals: [], total: 0 })),
+    api(P + '/proposals?status=open' + (proposalId ? '&id=' + encodeURIComponent(proposalId) : '')).catch(() => null),
     api(P + '/replans').catch(() => ({ replans: [], open: [] })),
     api(`/tasks/backlog?project=${encodeURIComponent(pid)}&limit=1`).catch(() => null),
   ]);
@@ -10133,6 +10181,9 @@ VIEWS.blueprint = async (arg) => {
   const proj = sum.project, mine = (one ? null : all) || sum, kind = proj.kind;
   const tab = BP_SCREENS.includes(tab0) ? tab0 : kind === 'research' ? 'res' : '1';
   const teamName = (id) => (id === 'project' ? 'Project level' : (sum.parts || []).find((x) => x.team.id === id)?.team.name || S.teams.find((x) => x.id === id)?.name || id);
+  const capacity = sum.capacity ? [{...sum.capacity.project,label:'Project'},
+    ...sum.capacity.teams.filter(x=>!team || x.team_id===team).map(x=>({...x,label:teamName(x.team_id)}))]
+    .filter(x=>x.used>=x.limit*.9) : [];
   const go = (t, tm = one ? team0 : team, st = '', fl = '') => bpArg(pid, t, tm, st, fl);
   // Proposals across teams (|prop|<team>|all) lists every team's; a start over's review opens it when this team's list lacks it.
   const every = tab === 'prop' && status === 'all';
@@ -10143,9 +10194,10 @@ VIEWS.blueprint = async (arg) => {
   } else if (tab === 'prop') {
     const idx = await bpLoad(pid, { detail: 'index' }).catch(() => ({ items: [] }));
     cur = new Map(idx.items.map((i) => [i.key, i]));
-    const L = props.proposals.filter((p) => every || bpPropIn(p, team))
+    const L = (props?.proposals ?? []).filter((p) => proposalId ? p.id === proposalId : every || bpPropIn(p, team))
       .map((p) => (bpPart(team) && p.team_id === null ? { ...p, project_level: true } : p));
-    body = L.length ? L.map((p) => (p.type === 'replan' ? bpReplanReview(p, rps.open.find((r) => r.id === p.replan_id)) : p.request_id != null && p.status === 'open' ? bpRefineReview(p, cur) : bpProposal(p, cur))).join('') : `<div class="bp-c">${none('check', 'No proposals wait for you', true)}</div>`;
+    const empty = !props ? 'Proposals could not be loaded' : proposalId ? 'This proposal is no longer available for review' : 'No proposals wait for you';
+    body = L.length ? L.map((p) => (p.type === 'replan' ? bpReplanReview(p, rps.open.find((r) => r.id === p.replan_id)) : p.request_id != null && p.status === 'open' ? bpRefineReview(p, cur) : bpProposal(p, cur))).join('') : `<div class="bp-c">${none(props ? 'check' : 'warn', empty, true)}</div>`;
   } else if (tab === 'needs') {
     // Blueprint Review is the project's entrance to Needs you (proposals and unclear requirements), counted as Home counts
     // them, with its For awareness rows (claims not supported, missed milestones) and the failing ACs.
@@ -10248,7 +10300,7 @@ VIEWS.blueprint = async (arg) => {
   }
   // Every section is its own screen, under "Blueprint · <project>" (ROUTES.blueprint); Back goes to the team page, whose Project
   // popup is the index.
-  const secLabel = tab === 'res' ? 'Papers and hypotheses' : tab === 'prop' ? (every && !one ? 'Proposals across teams' : 'Proposals') : tab === 'needs' ? 'Needs you' : tab === 'dropped' ? 'Dropped' : tab === 'mtg' ? 'Meeting notes' : tab === 'cov' ? 'Coverage' : tab === 'q' ? 'Questions' : tab === 'des' ? 'Designs' : bpSent(bpTabName(tab, kind));
+  const secLabel = tab === 'res' ? 'Papers and hypotheses' : tab === 'prop' ? (every && !one ? 'Proposals across teams' : 'Proposals') : tab === 'needs' ? 'Needs you' : tab === 'dropped' ? 'Dropped' : tab === 'mtg' ? 'Meeting notes' : tab === 'cov' ? 'Coverage' : tab === 'q' ? (filt0 === 'blocking' ? 'Blocking work' : 'Questions') : tab === 'des' ? 'Designs' : bpSent(bpTabName(tab, kind));
   navName(pid, proj.name);
   // The app bar keeps only ⋯: Ask for a report is its first row at every width, then Export and Start over (desktop and tablet).
   const wide = !matchMedia('(max-width: 767.98px)').matches;
@@ -10271,8 +10323,11 @@ VIEWS.blueprint = async (arg) => {
       menu: [!(sum.parts || []).length ? null : { label: 'Ask for a report', icon: 'note', fn: () => askFn($('[data-dbar-more]')) }, wide ? { label: 'Export', icon: 'dl', fn: exportMd } : null, wide ? { label: 'Start over', icon: 'rot', bad: true, fn: () => startOverFn($('[data-dbar-more]')) } : null,
       !wide && tab === '2' && (sum.parts || []).length ? { label: 'Refine with coordinator', icon: 'graph', fn: () => refineFn($('[data-dbar-more]')) } : null,
       ...projectItems.map((item) => ({...item,fn:()=>item.fn($('[data-dbar-more]'))}))] },
-    b: `<div class="bp-main">${rps.open.map((r) => bpReplanBanner(r, rpGo(r), tab === 'prop' && (every || bpPropIn(r, team)))).join('')}${body}</div>`,
+    b: `<div class="bp-main">${capacity.length?`<section class="bp-c">${overline('Blueprint capacity', null, '<button type="button" class="btn sm" data-bp-capacity>Blueprint limits</button>')}
+      ${capacity.map(x=>row({lead:ic('warn'),title:x.label,meta:`${x.used} of ${x.limit} items · ${x.used>=x.limit?'At capacity':'Nearly full'}`})).join('')}</section>`:''}
+      ${(proposalId ? [] : rps.open).map((r) => bpReplanBanner(r, rpGo(r), tab === 'prop' && (every || bpPropIn(r, team)))).join('')}${body}</div>`,
     after() {
+      const limits = $('[data-bp-capacity]', $('#dB')); if (limits) limits.onclick = () => run(async()=>admLimSheet(await api('/settings/blueprint')));
       $$('[data-bp-line]').forEach((s) => (s.onchange = (e) => openD('blueprint', e.target.value, true)));
       const bt = $('#bpNewTeam'); if (bt) bt.onclick = () => openD('tbuild', pid);
       const ps = $('#bpPrjSet'); if (ps) ps.onclick = () => prjSettings(pid);
@@ -10362,7 +10417,7 @@ VIEWS.blueprint = async (arg) => {
 };
 
 /* An evidence chain one level deep (§2.4): claim ← hypothesis with verdict ← findings with confidence, or ← FR with its ACs. */
-const bpChain = (pid, L) => (L?.length ? `<div class="bp-chain">${L.map((c) => `<button type="button" class="bp-ln" data-bp="${esc(bpItemArg(pid, c.key))}">${bpK(c.key)}<span class="bp-ln-t">${mdText(c.title)}</span>${c.confidence ? `<span class="meta">${esc(cap(c.confidence))}</span>` : bpSt(c.status)}</button>${c.from?.length ? bpChain(pid, c.from) : ''}`).join('')}</div>` : '');
+const bpChain = (pid, L) => (L?.length ? `<div class="bp-chain">${L.map((c) => `<button type="button" class="bp-ln" data-bp="${esc(bpItemArg(pid, c.key))}">${bpK(c.key)}<span class="bp-ln-t">${mdText(c.title)}</span>${c.contrary ? pill('Contradicts', 'warn') : c.confidence ? `<span class="meta">${esc(cap(c.confidence))}</span>` : bpSt(c.status)}</button>${c.from?.length ? bpChain(pid, c.from) : ''}`).join('')}</div>` : '');
 const BP_PARTS = [['intro', 'Introduction'], ['method', 'Method'], ['results', 'Results'], ['discussion', 'Discussion'], [null, 'Unplaced']];
 /* Archive or bring back a dropped item (docs/blueprint.md §6.1): the sheet first asks the hub what goes with it, or what must be
    settled first, and archives only when nothing in play hangs under it. */
@@ -10481,10 +10536,21 @@ function bpAddClaim(pid, it, papers, anchor) {
       toast(`${key} added`); openD('bp', bpItemArg(pid, paper));
     } });
 }
-function bpAddEvidence(pid, claim, anchor) {
+function bpAddEvidence(pid, claim, links, anchor) {
   fbSheet({ title: `Evidence for ${claim}`, anchor, label: 'Link',
-    fields: `<label class="fld"><span class="vlabel">Key of a finding, hypothesis, FR, NFR or AC</span><input class="inp" id="bpEv" maxlength="60" autocomplete="off" spellcheck="false" placeholder="H-L2-01"></label>`,
-    onGo: async (sh) => { const from = fbVal(sh, 'bpEv').toUpperCase(); if (!from) return ['Name the evidence.', 'bpEv']; const r = await bpWrite(pid, [{ op: 'link', from, to: claim, rel: 'evidence' }], `Evidence for ${claim}`); toast(`Linked${r.said}`); openD('bp', DR.arg, true); } });
+    fields: `<label class="fld"><span class="vlabel">Key of a finding, hypothesis, FR, NFR or AC</span><input class="inp" id="bpEv" maxlength="60" autocomplete="off" spellcheck="false" placeholder="F-L2-01"></label>`
+      + selField('bpEvRel', 'Effect on this claim', [['', 'Choose an effect'], ['evidence', 'Cite as evidence'], ['contradicts', 'Contradicts (findings only)']], ''),
+    onGo: async (sh) => {
+      const from = fbVal(sh, 'bpEv').toUpperCase(), rel = $('#bpEvRel', sh).value;
+      if (!from) return ['Name the evidence.', 'bpEv'];
+      if (!rel) return ['Choose its effect on the claim.', 'bpEvRel'];
+      if (rel === 'contradicts' && !from.startsWith('F-L')) return ['Choose a finding to contradict the claim.', 'bpEv'];
+      const old = links.find((l) => l.key === from && (l.rel === 'evidence' || l.rel === 'contradicts'));
+      const ops = old && old.rel !== rel ? [{ op: 'unlink', from, to: claim, rel: old.rel }] : [];
+      ops.push({ op: 'link', from, to: claim, rel });
+      const r = await bpWrite(pid, ops, `Evidence for ${claim}`);
+      toast(`Linked${r.said}`); openD('bp', DR.arg, true);
+    } });
 }
 /* studies (§2.3): a paper names a hypothesis it sets out to report on; it adds no support to any claim. */
 function bpAddStudies(pid, paper, anchor) {
@@ -10629,7 +10695,7 @@ async function bpItemScreen(pid, key, viewer = 'admin', o = {}) {
     const evMeta = (c) => {
       const e = c.chain?.[0];
       if (!e) return c.support === 'contradicted' ? 'Its evidence says otherwise' : c.support === 'unsupported' ? 'No evidence yet' : 'Evidence not decided yet';
-      return `${e.key} ${e.title} · ${e.confidence ? cap(e.confidence) + ' confidence' : bpLabel(e.status)}${c.chain.length > 1 ? ` · +${c.chain.length - 1} more` : ''}`;
+      return `${e.key} ${e.title} · ${e.contrary ? 'Contradicts' : e.confidence ? cap(e.confidence) + ' confidence' : bpLabel(e.status)}${c.chain.length > 1 ? ` · +${c.chain.length - 1} more` : ''}`;
     };
     const claimRow = (c) => row({ ...bpTM(String(c.key).split('/').pop(), c.title, c.status === 'cut' ? 'Cut from the paper' : evMeta(c), { 'data-bp': bpItemArg(pid, c.key) }), trail: bpSt(c.status === 'cut' ? 'cut' : c.support), chev: true, cls: 'bp-cr' });
     const due = f.target_at ? `due ${planDate(f.target_at)}${f.target_at > Date.now() ? ` · ${Math.ceil((f.target_at - Date.now()) / 6048e5)} weeks` : ''}` : '';
@@ -10678,19 +10744,18 @@ async function bpItemScreen(pid, key, viewer = 'admin', o = {}) {
     if (ADM && ['planned', 'drafting'].includes(it.status) && !it.deleted_at) menu.push({ label: 'Add a hypothesis it studies', icon: 'link', fn: () => bpAddStudies(pid, it.key, $('[data-dbar-more]')) });
   } else if (it.kind === 'claim') {
     // A claim is a verdict and the evidence behind it: the statement, why it is (not) supported, then the evidence as rows that open the item.
-    const flat = []; const walk = (L) => (L || []).forEach((e) => { if (!flat.some((x) => x.key === e.key)) flat.push(e); walk(e.from); }); walk(d.chain);
-    const dec = (e) => (e.kind === 'hypothesis' ? e.status === 'confirmed' : e.kind === 'finding' ? ['medium', 'high'].includes(e.confidence) : e.kind === 'fr' || e.kind === 'nfr' ? e.status === 'verified' : e.kind === 'ac' ? e.status === 'passing' : false);
-    const against = (e) => (e.kind === 'hypothesis' ? e.status === 'refuted' : e.kind === 'fr' || e.kind === 'nfr' ? e.status === 'dropped' : e.kind === 'ac' ? e.status === 'failing' : false);
-    const nDec = flat.filter(dec).length, cutC = it.status === 'cut';
-    const why = cutC ? 'Cut from the paper' : d.support === 'contradicted' ? `Contradicted by ${flat.filter(against).map((e) => e.key).join(', ')}` : d.support === 'supported' ? `${plural(nDec, 'piece')} of decided evidence` : d.support === 'weak' ? 'Its evidence is not decided yet' : 'No evidence yet';
-    const nested = new Set((d.chain || []).flatMap((e) => (e.from || []).map((x) => x.key)));
-    const evRow = (e, sub) => row({ ...bpTM(e.key, e.title, `${BP_KIND[e.kind] || e.kind}${e.confidence ? ` · ${cap(e.confidence)} confidence` : ''}`, { 'data-bp': bpItemArg(pid, e.key) }), trail: bpSt(e.status), chev: true, cls: `bp-cr${sub ? ' bp-nest' : ''}` });
-    const evRows = (d.chain || []).filter((e) => !nested.has(e.key)).map((e) => evRow(e, false) + (e.from || []).map((x) => evRow(x, true)).join('')).join('');
+    const chain = d.chain || [], direct = new Set(chain.map((e) => e.key));
+    const dec = (e) => !e.contrary && (e.kind === 'hypothesis' ? e.status === 'confirmed' : e.kind === 'finding' ? ['medium', 'high'].includes(e.confidence) : e.kind === 'fr' || e.kind === 'nfr' ? e.status === 'verified' : e.kind === 'ac' ? e.status === 'passing' : false);
+    const against = (e) => e.contrary || (e.kind === 'hypothesis' ? e.status === 'refuted' : e.kind === 'fr' || e.kind === 'nfr' ? e.status === 'dropped' : e.kind === 'ac' ? e.status === 'failing' : false);
+    const nDec = chain.filter(dec).length, cutC = it.status === 'cut';
+    const why = cutC ? 'Cut from the paper' : d.support === 'contradicted' ? `Contradicted by ${chain.filter(against).map((e) => e.key).join(', ')}` : d.support === 'supported' ? `${plural(nDec, 'piece')} of decided evidence` : d.support === 'weak' ? 'Its evidence is not decided yet' : 'No evidence yet';
+    const evRow = (e, sub) => row({ ...bpTM(e.key, e.title, `${BP_KIND[e.kind] || e.kind}${e.confidence ? ` · ${cap(e.confidence)} confidence` : ''}`, { 'data-bp': bpItemArg(pid, e.key) }), trail: e.contrary ? pill('Contradicts', 'warn') : bpSt(e.status), chev: true, cls: `bp-cr${sub ? ' bp-nest' : ''}` });
+    const evRows = chain.map((e) => evRow(e, false) + (e.from || []).filter((x) => !direct.has(x.key)).map((x) => evRow(x, true)).join('')).join('');
     // The claim's own text (§5.1) sits under its head and above the verdict; a claim's title is its statement, so an empty summary says nothing.
     main = `<div class="bp-ph">${bpPh(it, d.plain)}<p class="meta"><button type="button" class="bp-inl" data-bp="${esc(bpItemArg(pid, it.parent))}">${esc(it.parent)}</button> · ${f.part ? esc(cap(f.part)) : 'Unplaced'}${cutC ? '' : ` · ${esc(bpLabel(it.status))} wording`}</p>${xr}${bpStand(d)}${bpBody(it, d.plain, '', srcs)}</div>`
-      + `<section class="sec bp-sec"><div class="bp-rd">${bpSt(cutC ? 'cut' : d.support)}<span class="of">${esc(why)}</span></div>${flat.length ? overline('Evidence', flat.length) + evRows : ''}</section>`;
+      + `<section class="sec bp-sec"><div class="bp-rd">${bpSt(cutC ? 'cut' : d.support)}<span class="of">${esc(why)}</span></div>${chain.length ? overline('Evidence', chain.length) + evRows : ''}</section>`;
     side = '';
-    if (has('add_evidence')) { acts += `<button type="button" class="btn sm" id="bpEvB">${ic('link')}Add evidence</button>`; after.push(() => { $('#bpEvB').onclick = (e) => bpAddEvidence(pid, it.key, e.currentTarget); }); }
+    if (has('add_evidence')) { acts += `<button type="button" class="btn sm" id="bpEvB">${ic('link')}Add evidence</button>`; after.push(() => { $('#bpEvB').onclick = (e) => bpAddEvidence(pid, it.key, d.links.in, e.currentTarget); }); }
     if (has('cut_claim')) menu.push({ label: 'Cut claim', icon: 'x', bad: true, fn: () => bpCut(pid, it.key, $('[data-dbar-more]')) });
   } else if (it.kind === 'decision') {
     const opts = Array.isArray(f.options) ? f.options : [], sup = d.links.out.filter((l) => l.rel === 'supersedes'), gov = d.links.out.filter((l) => l.rel === 'governs');
@@ -11003,9 +11068,12 @@ document.addEventListener('change', (e) => { if (e.target.id === 'nyTag') tagPic
 document.addEventListener('change', (e) => { if (e.target.id === 'nyHomeProject' && e.target.value) openD('needs', 'project=' + e.target.value); });
 /* Home's New task (the operator): a button at the Work bar's right end, shown only while Home is on screen (style.css), whatever its
    cards hold; on a phone it is in the app bar's ⋯. */
-function renderHomeNew() { const b = $('#homeNew'); if (b) b.hidden = S.me?.role !== 'admin'; }
-const homeNewTask = (anchor) => newTaskSheet(null, anchor, async (k, team) => { await refresh(); openD('task', `${team}|${k.id}`); });
+function renderHomeNew() { const b = $('#homeNew'); if (b) b.hidden = S.me?.role !== 'admin' || !NT_TEAMS().length; }
+const homeNewTask = (anchor) => NT_TEAMS().length
+  ? newTaskSheet(null, anchor, async (k, team) => { await refresh(); openD('task', `${team}|${k.id}`); })
+  : joinSheet(anchor);
 document.addEventListener('click', (e) => { const b = e.target.closest?.('#homeNew'); if (b) homeNewTask(b); });
+document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-first-pc]'); if (b) joinSheet(b, 'pc'); });
 /* Work → Backlog's route arg (docs/dashboard-ux.md, Backlog): l=postponed (the active list is the default), p=<project id>,
    team=<team id> (the team page's "Backlog · n"), t=<tag> and q=<search, encoded>, joined by &. The hub applies them together before it pages and counts. */
 const blDec = (v) => { try { return decodeURIComponent(v); } catch { return ''; } };
@@ -11088,10 +11156,13 @@ async function preparationBoard(arg) {
   };
   const section = (kind,title) => {
     const page = pages[kind];
-    const content = kind === 'ready' ? [...teams].map(([id,list])=>
-      '<div class="prep-team">'+overline(list[0].team_name,null,'<button type="button" class="btn sm" data-prep-batch="'+esc(id)+'">Go on top…</button>')+list.map(details).join('')+'</div>').join('') :
-      page.tasks.map(details).join('');
-    return '<section class="pcard prep-stage">'+overline(title,page.total)+content+pagination(kind,page)+'</section>';
+    const batch = (id) => '<button type="button" class="btn sm" data-prep-batch="'+esc(id)+'">Go on top…</button>';
+    const grouped = kind === 'ready' && teams.size > 1;
+    const action = kind === 'ready' && teams.size === 1 ? batch(teams.keys().next().value) : '';
+    const content = grouped ? [...teams].map(([id,list])=>
+      '<div class="prep-team">'+overline(list[0].team_name,null,batch(id))+list.map(details).join('')+'</div>').join('') : page.tasks.map(details).join('');
+    return '<section class="prep-stage"><div class="prep-stage-head">'+overline(title,page.total)+action+'</div>'
+      +(content || '<p class="meta prep-empty">No tasks.</p>')+pagination(kind,page)+'</section>';
   };
   const q = filters.get('q') || '';
   const modes = '<div class="seg" aria-label="Team tasks"><button type="button" data-prep-view="preparation" class="'+(!delivery?'on':'')+'">Preparation</button><button type="button" data-prep-view="delivery" class="'+(delivery?'on':'')+'">Delivery</button></div>';
@@ -12708,6 +12779,8 @@ VIEWS.team = async (id) => {
   const limitList = Object.entries(t.limits || {}).map(([k, v]) => { const u = t.usage?.[k] ?? t.usage?.[k.replace('_per_hour', '')] ?? 0; return { k: k.replace(/_per_hour|_bytes/g, '').replace(/_/g, ' '), u, v }; });
   const settings = [`Messaging ${t.grant_messaging ? 'on' : 'off'}`, limitList.length ? 'Limits ' + limitList.map((x) => `${x.k} ${x.u}/${x.v}`).join(' · ') : '', t.close_on_approve ? 'Closes on approval' : '', t.coordinator_reviews ? 'Coordinator reviews' : '', t.checkpoints?.length ? 'Approval before done' : '', t.project_id ? (t.task_intake === 'open' ? 'New tasks open at once' : 'New tasks to backlog') : ''].filter(Boolean);
   const G = [...taskGroups(t, id), ...tkExtra(t)], total = t.progress.total, bl = G.find((g) => g.key === 'backlog').L.length, dc = G.find((g) => g.key === 'discarded').L.length;
+  const newTask = S.me?.role === 'admin' && ['running', 'paused'].includes(t.status)
+    ? `<button type="button" class="btn sm" data-new-task="${esc(id)}">${ic('plus')}New task</button>` : '';
   const tasksIdx = total ? `${progressBar(t)}<p class="meta tm-counts">${t.progress.done} of ${total} tasks done</p><div class="doors tm-idx">${['backlog', 'doing', 'review', 'blocked', 'open', 'done', 'discarded'].map((k) => G.find((g) => g.key === k)).filter((g) => g.L.length)
     .map((g) => row({ one: true, lead: `<span class="dot ${g.tone}"></span>`, dot: true, title: g.label, trail: `<span>${g.L.length}</span>`, chev: true, attrs: { 'data-tasks': `${id}|${g.key}` } })).join('')}</div>`
     : bl || dc ? `<div class="doors tm-idx">${G.filter((g) => ['backlog', 'discarded'].includes(g.key) && g.L.length).map((g) => row({ one: true, lead: `<span class="dot ${g.tone}"></span>`, dot: true, title: g.label, trail: `<span>${g.L.length}</span>`, chev: true, attrs: { 'data-tasks': `${id}|${g.key}` } })).join('')}</div>` : none('note', 'No tasks yet');
@@ -12776,8 +12849,8 @@ VIEWS.team = async (id) => {
   const [projectMenu, projectLines] = pid ? await Promise.all([
     placed('projectMenu', { project: bps.project, summary: bps }), placed('projectOverview', { project: bps.project, summary: bps }),
   ]) : [[], []];
-  const projectExtras = projectLines.length ? '<section class="pcard">' + projectLines.map((line) =>
-    row({ title: line.label, meta: line.detail, href: line.href, chev: !!line.href })).join('') + '</section>' : '';
+  const projectExtras = projectLines.map((line) => `<section class="sec tm-project-card">
+    ${row({ title: line.label, meta: line.detail, href: line.href, chev: !!line.href })}</section>`).join('');
   const dots = () => matchMedia('(max-width: 767.98px)').matches ? $('#dbar [data-dbar-more]') : $('#viewHeader [data-dbar-more]');
   const openBriefings = (anchor) => {
     const meetingItems = projectMenu.filter((item) => item.group === 'briefings');
@@ -12811,9 +12884,9 @@ VIEWS.team = async (id) => {
     here: { label: t.name, meta: `${teamStatusText(t)} · ${plural(nMem, 'member')}` },
     dbar: { title: t.name,
       menu: [...teamPhoneActs(), { label: 'Project', icon: 'graph', phone: true, fn: () => openProject($('#dbar [data-dbar-more]')) }, { label: 'Teams', icon: 'team', phone: true, fn: () => openTeam($('#dbar [data-dbar-more]')) }, { label: 'Briefings', icon: 'note', phone: true, fn: () => openBriefings($('#dbar [data-dbar-more]')) }, ...over] },
-    b: `<div class="tm-grid"><div class="tm-a">${coTeamSlot(id)}${tfStaleSlot(id)}${teamRulesNot(t.setup)}${teamAttention(t, id, nm, bps, nyT)}${projectExtras}${recruits}${t.setup && !obSetupFolds(t.setup, bps) ? obSetupCard(t.setup, t.project_id) : ''}</div>`
-      + `<div class="tm-tasks only-m">${sec(total ? `Tasks · ${total}` : 'Tasks', tasksIdx)}</div></div>`
-      + `<section class="sec tm-board only-d"><div class="bh"><h4>Board</h4>${total ? progressBar(t) + `<span class="meta">${t.progress.done} of ${total} done</span>` : ''}<span class="bh-acts">${S.me?.role === 'admin' && ['running', 'paused'].includes(t.status) ? `<button type="button" class="btn sm" data-new-task="${esc(id)}">${ic('plus')}New task</button>` : ''}${boardMenu().length ? '<button type="button" class="btn sm ic" data-board-more aria-label="More board actions" aria-haspopup="dialog">' + ic('more') + '</button>' : ''}</span></div>${boardHtml(t, id, nm)}</section>`,
+    b: `<div class="tm-grid"><div class="tm-a">${coTeamSlot(id)}${tfStaleSlot(id)}${teamRulesNot(t.setup)}${teamAttention(t, id, nm, bps, nyT)}${projectExtras}${recruits}${t.setup && !obSetupFolds(t.setup, bps) ? obSetupCard(t.setup, t.project_id) : ''}${teamPapersCard(bps, id)}${teamDeliveryCard(bps, id)}</div>`
+      + `<div class="tm-tasks only-m">${sec(total ? `Tasks · ${total}` : 'Tasks', (newTask ? `<div class="tm-task-acts">${newTask}</div>` : '') + tasksIdx)}</div></div>`
+      + `<section class="sec tm-board only-d"><div class="bh"><h4>Board</h4>${total ? progressBar(t) + `<span class="meta">${t.progress.done} of ${total} done</span>` : ''}<span class="bh-acts">${newTask}${boardMenu().length ? '<button type="button" class="btn sm ic" data-board-more aria-label="More board actions" aria-haspopup="dialog">' + ic('more') + '</button>' : ''}</span></div>${boardHtml(t, id, nm)}</section>`,
     after() {
       $$('[data-tm-ny-retry]').forEach((b) => (b.onclick = () => openD('team', id, true)));
       $$('[data-tm-pop]').forEach((b) => (b.onclick = () => popOpen[b.dataset.tmPop](b)));
@@ -13202,7 +13275,7 @@ const NT_TEAMS = () => S.teams.filter((t) => t.status === 'running' || t.status 
 function newTaskSheet(teamId, anchor, done) {
   const L = NT_TEAMS(), one = teamId ? S.teams.find((t) => t.id === teamId) : null;
   fbSheet({ title: 'New task', anchor, label: 'Create',
-    fields: `<p class="hint">Opens at once as your own request. The team's coordinator is woken to assign it and name a reviewer.</p>
+    fields: `<p class="hint">Creates an open task for the coordinator to assign.</p>
       ${one ? `<p class="meta">Team: <b>${esc(one.name)}</b></p>` : selField('ntTeam', 'Team', L.length ? L.map((t) => [t.id, t.name]) : [['', 'No running team']], L[0]?.id)}
       <label class="fld"><span class="vlabel">Title</span><input class="inp" id="ntTitle" maxlength="200" data-req autocomplete="off"></label>
       ${fbArea('ntDesc', "What's wanted (optional)", 20000, 4)}`,
@@ -13211,7 +13284,7 @@ function newTaskSheet(teamId, anchor, done) {
       if (!team) return ['Pick a team: none is running.', 'ntTeam'];
       if (!title) return ['Give the task a title.', 'ntTitle'];
       const r = await post('/teams/' + encodeURIComponent(team) + '/tasks', { title, ...(description ? { description } : {}) });
-      toast('Task created: the coordinator is woken'); await done(r.task, team);
+      toast('Task created'); await done(r.task, team);
     } });
 }
 /* Record past work as done (the operator): one step, no review round, no files; the task is marked "recorded by you, not reviewed". */
@@ -13951,6 +14024,31 @@ VIEWS.reset = async () => {
 };
 
 /* ---------- Settings → Modules: switch the hub's built-in modules on and off (docs/architecture.md, Modules) ---------- */
+async function confirmModuleChange(m, anchor, onDone, onCancel) {
+  const want = !m.on;
+  let p;
+  try { ({ preview: p } = await api(`/modules/${encodeURIComponent(m.id)}/preview?on=${want}`)); } catch (er) { toast(er.message, true); return; }
+  if (!anchor.isConnected) return;
+  // Refused: the module or the work that blocks it, by name. Nothing changes and there is nothing to confirm.
+  if (p.refusal) {
+    openSheet({ title: `${m.name} can't be turned ${want ? 'on' : 'off'} yet`, anchor, onClose: onCancel, html: `<div class="sheet-form">
+      <p class="rs-warn">${ic('warn')}<span>${esc(p.refusal)}</span></p>
+      ${p.in_flight.filter((f) => f.count > 0).length ? `<ul class="rpc-why">${p.in_flight.filter((f) => f.count > 0).map((f) => `<li>${esc(dbhNum(f.count))} ${esc(f.label)}</li>`).join('')}</ul>` : ''}
+      <p class="meta">Nothing was changed. Try again once this is cleared.</p>
+      <div class="sheet-acts"><button type="button" class="btn lg" data-sheet-close>Close</button></div></div>` });
+    return;
+  }
+  const list = (items) => (items.length ? `<ul class="rpc-why">${items.map((x) => `<li>${x}</li>`).join('')}</ul>` : '');
+  const body = want
+    ? `<p>${esc(m.name)} comes back as it was: ${plural(p.tools.length, 'tool')}, its screens and its data.</p>${p.screens.length ? `<p class="meta">Screens: ${p.screens.map(esc).join(', ')}.</p>` : ''}<p class="meta">Agents that used the hub in the last 7 days are told.</p>`
+    : `<p>${esc(m.name)} goes off. Its data is kept.</p>${overline('Goes away', '')}${list([plural(p.tools.length, 'tool') + (p.tools.length ? ': ' + p.tools.map((t) => '<span class="mono">' + esc(t) + '</span>').join(', ') : ''), p.screens.length ? 'Screens: ' + p.screens.map(esc).join(', ') : ''].filter(Boolean))}
+      ${p.jobs.length ? `<p class="meta">Background: ${p.jobs.map((j) => esc(j.title) + (j.keeps_running ? ' (keeps running)' : ' (stops)')).join('; ')}.</p>` : ''}
+      <p class="meta">${p.agents.length ? `Told on their next turn: ${p.agents.map((a) => esc(a.label)).join(', ')}.` : 'No agent has used it in the last 7 days.'}</p>`;
+  dbhSheet({ title: `${want ? 'Turn on' : 'Turn off'} ${m.name}?`, anchor, onCancel, goLabel: want ? 'Turn on' : 'Turn off', body,
+    go: (proof) => api(`/modules/${encodeURIComponent(m.id)}`, 'POST', { on: want, ...proof }),
+    onDone: async () => { toast(`${m.name} is ${want ? 'on' : 'off'}`); S.me = await api('/me'); await loadModuleConsole(S.me); moduleNav(S.me); await onDone(); } });
+}
+
 /* One row per module: on or off, its tool count, "data kept" while it is off, and a Details panel (description, tools, screens,
    records, who used it in the last 7 days). Turning one on or off is a preview first (what goes, who is told, what blocks it, by
    name), then one confirm with the password and code. A module's own settings come from its manifest; none has any yet. */
@@ -14042,29 +14140,8 @@ VIEWS.mods = async () => {
           closeSheet(); toast(`${m.name} settings saved`); S.me = await api('/me'); await loadModuleConsole(S.me); moduleNav(S.me); openD('mods', '', true);
         });
       }));
-      $$('[data-mod-flip]').forEach((b) => (b.onclick = async (e) => {
-        const m = by(b.dataset.modFlip), want = !m.on, anchor = e.currentTarget;
-        let p;
-        try { ({ preview: p } = await api(`/modules/${encodeURIComponent(m.id)}/preview?on=${want}`)); } catch (er) { toast(er.message, true); return; }
-        // Refused: the module or the work that blocks it, by name. Nothing changes and there is nothing to confirm.
-        if (p.refusal) {
-          openSheet({ title: `${m.name} can't be turned ${want ? 'on' : 'off'} yet`, anchor, html: `<div class="sheet-form">
-            <p class="rs-warn">${ic('warn')}<span>${esc(p.refusal)}</span></p>
-            ${p.in_flight.filter((f) => f.count > 0).length ? `<ul class="rpc-why">${p.in_flight.filter((f) => f.count > 0).map((f) => `<li>${esc(dbhNum(f.count))} ${esc(f.label)}</li>`).join('')}</ul>` : ''}
-            <p class="meta">Nothing was changed. Try again once this is cleared.</p>
-            <div class="sheet-acts"><button type="button" class="btn lg" data-sheet-close>Close</button></div></div>` });
-          return;
-        }
-        const list = (items) => (items.length ? `<ul class="rpc-why">${items.map((x) => `<li>${x}</li>`).join('')}</ul>` : '');
-        const body = want
-          ? `<p>${esc(m.name)} comes back as it was: ${plural(p.tools.length, 'tool')}, its screens and its data.</p>${p.screens.length ? `<p class="meta">Screens: ${p.screens.map(esc).join(', ')}.</p>` : ''}<p class="meta">Agents that used the hub in the last 7 days are told.</p>`
-          : `<p>${esc(m.name)} goes off. Its data is kept.</p>${overline('Goes away', '')}${list([plural(p.tools.length, 'tool') + (p.tools.length ? ': ' + p.tools.map((t) => '<span class="mono">' + esc(t) + '</span>').join(', ') : ''), p.screens.length ? 'Screens: ' + p.screens.map(esc).join(', ') : ''].filter(Boolean))}
-            ${p.jobs.length ? `<p class="meta">Background: ${p.jobs.map((j) => esc(j.title) + (j.keeps_running ? ' (keeps running)' : ' (stops)')).join('; ')}.</p>` : ''}
-            <p class="meta">${p.agents.length ? `Told on their next turn: ${p.agents.map((a) => esc(a.label)).join(', ')}.` : 'No agent has used it in the last 7 days.'}</p>`;
-        dbhSheet({ title: `${want ? 'Turn on' : 'Turn off'} ${m.name}?`, anchor, goLabel: want ? 'Turn on' : 'Turn off', body,
-          go: (proof) => api(`/modules/${encodeURIComponent(m.id)}`, 'POST', { on: want, ...proof }),
-          onDone: async () => { toast(`${m.name} is ${want ? 'on' : 'off'}`); S.me = await api('/me'); await loadModuleConsole(S.me); moduleNav(S.me); openD('mods', '', true); } });
-      }));
+      $$('[data-mod-flip]').forEach((b) => (b.onclick = () =>
+        confirmModuleChange(by(b.dataset.modFlip), b, () => openD('mods', '', true))));
     },
   };
 };
@@ -14276,7 +14353,7 @@ function openMore(btn) {
   if (PAGE_MENU.length) return openMenu([...head, ...(pins.length ? [{ heading: 'Pinned teams' }, ...pins, { divider: true }] : []), { heading: AREA_TITLE[areaOf(DR.type)] || 'Screen' }, ...PAGE_MENU, ...hubMenu()], btn);
   const me = S.me, dark = document.documentElement.dataset.theme === 'dark';
   const item = (mi, icon, label, val = '', cls = '') => `<button type="button" class="sheet-item${cls ? ' ' + cls : ''}" data-mi="${mi}">${ic(icon)}<span>${label}</span>${val ? `<span class="sheet-val">${val}</span>` : ''}</button>`;
-  const pinned = pinTeams(), newTask = me.role === 'admin' && !$('#overview').hidden; // Home's New task: the bar has no buttons on a phone
+  const pinned = pinTeams(), newTask = me.role === 'admin' && !$('#overview').hidden && NT_TEAMS().length; // Home's New task: the bar has no buttons on a phone
   const projectRows = pinProjects().map((p) => `<button type="button" class="sheet-item" data-pin-project-open="${esc(p.id)}">${ic('proj')}<span>${esc(p.name)}</span>${ic('chev')}</button>`).join('');
   openSheet({ title: me.username, anchor: btn, html: `<div class="sheet-list">${projectRows ? '<div class="overline sheet-group">Pinned projects</div>' + projectRows + '<hr class="sheet-sep">' : ''}${pinned.length ? `<div class="overline sheet-group">Pinned teams</div>${pinned.map((t) => `<button type="button" class="sheet-item" data-pin-go="${esc(t.id)}">${ic('team')}<span>${esc(t.name)}</span>${tmAttn(t).asks ? `<span class="sheet-val">${tmAttn(t).asks}</span>` : ''}</button>`).join('')}<hr class="sheet-sep">` : ''}${newTask ? item('newtask', 'plus', 'New task') + '<hr class="sheet-sep">' : ''}${item('lock', 'lock', 'Lockdown', '', '')}${item('join', 'plus', 'Add', '', '')}${item('account', 'user', 'Account', me.totp_enrolled ? '' : 'Set up 2FA ›')}${item('theme', dark ? 'moon' : 'sun', 'Theme', dark ? 'Dark' : 'Light')}${item('out', 'out', 'Sign out', '', 'bad')}</div>` });
 }
@@ -14305,7 +14382,7 @@ function showLogin() {
 /* A strip above every page: it says this is a demo hub, names the story, and replays it. Idle: speed, the acts to
    replay and Replay. Running: "Act 3 · step 7 of 15", the step's caption, a progress bar and Stop. The hub resets
    itself first (the operator stays signed in), then runs the story in-process; this polls its progress. */
-const DEMO = { info: null, timer: 0, opts: { pace: 'instant', from: 0, until: 5 }, last: null };
+const DEMO = { info: null, timer: 0, opts: { pace: 'instant', from: 0, until: 5 }, last: null, tourStep: 'welcome', tourProjectId: null, tourTools: false };
 // Replay replaces the hub's data and every file in its vault: it asks once more (design-guidelines §9).
 const DEMO_CONFIRM = 'Tap again: replaces all data and vault files';
 const DEMO_PACE = [['instant', 'Instant'], ['0.5x', '0.5×'], ['1x', '1×'], ['2x', '2×']];
@@ -14422,13 +14499,162 @@ function demoActSel(id, label, cur) {
 }
 /* The speed, act and Replay controls show while the story's data is on the hub (its Case Command team) or a replay has run or is running. A hub without it (erased, or never filled) shows Explore the case and one Load demo story button, which replays the whole story only when pressed. */
 const demoHasStory = () => (DEMO.info?.acts?.length || 0) > 0 && (S.teams.some((t) => t.name === 'Case Command') || DEMO.info.state.phase !== 'idle');
+const DEMO_WELCOME_KEY = 'conclave-demo-setup-tour-v12';
+const DEMO_MODULE_GUIDE = {
+  vault: ['vault', 'Put a project brief, notes, or reference files in Vault so your agents can read them while they work.', 'Teams can still use tasks and chat. Shared files in Vault and tools that use them are unavailable.'],
+  blueprint: ['proj', 'Write down what a project must deliver. Link requirements to tasks and check which ones the team has met. Requires Vault.', 'Teams can still track tasks on their boards. The project plan, requirements, and milestones are unavailable.'],
+  graph: ['graph', 'When two notes disagree, use Knowledge to see what each one says and follow the links back to the sources. Requires Vault.', 'You can still read notes in Vault. Knowledge won’t connect them or flag disagreements.'],
+  feedback: ['chat', 'Agents can report what makes their work harder or slower in Conclave and suggest how to fix it. You review their reports in Feedback.', 'Agents can still raise problems in team chat. There’s no separate place to review their suggestions.'],
+  designs: ['edit', 'Review a proposed screen and its mockups before the team builds it. Find designs in the project plan and reviews in Needs you. Requires Blueprint.', 'Teams can still use the project plan. Mockup reviews and their approval queue are unavailable.'],
+  assistant: ['bot', 'Ask one assistant about work across teams. Try “Which tasks are blocked and which need my review?”', 'You can still open team boards or message individual agents. The shared Assistant chat is unavailable.'],
+};
+function demoPromptContent(icon, title, description, actions, { step, decision = '', fields = '', extra = '' }) {
+  return `<div class="demo-intro">
+    <span class="demo-intro-icon${icon === 'logo' ? ' demo-intro-brand' : ''}" aria-hidden="true">${ic(icon)}</span>
+    <p class="demo-intro-progress">${step}</p>
+    <h2 id="demoIntroTitle" tabindex="-1">${esc(title)}</h2>
+    <p>${description}</p>
+    ${decision ? `<p class="demo-intro-decision">${decision}</p>` : ''}
+    ${fields}
+    <div class="demo-intro-choices">${actions}</div>
+    ${extra}
+  </div>`;
+}
+function demoPromptSheet(content) {
+  const sh = openSheet({ cls: 'demo-intro-sheet', html: content });
+  sh.removeAttribute('aria-label');
+  sh.setAttribute('aria-labelledby', 'demoIntroTitle');
+  $('#demoIntroTitle', sh).focus({ preventScroll: true });
+  return sh;
+}
+const demoTourBack = (attrs) => `<button type="button" class="ibtn demo-intro-back" ${attrs} aria-label="Back">${ic('back')}</button>`;
+function demoModulePrompt(modules, done, back, index = 0) {
+  const m = modules[index];
+  if (!m) { done(); return; }
+  const [icon, description, without] = DEMO_MODULE_GUIDE[m.id];
+  const known = (S.me?.modules || []).filter((item) => Object.hasOwn(DEMO_MODULE_GUIDE, item.id));
+  const on = known.some((item) => item.id === m.id && item.on);
+  const actions = on ? `
+    <button type="button" class="btn demo-intro-quiet" data-demo-module-change>Turn off</button>
+    <button type="button" class="btn pri" data-demo-module-skip>Keep on</button>` : `
+    <button type="button" class="btn demo-intro-quiet" data-demo-module-skip>Leave off</button>
+    <button type="button" class="btn pri" data-demo-module-change>Turn on</button>`;
+  const sh = demoPromptSheet(demoPromptContent(icon, m.name, description, actions, {
+    step: '2 of 4 · Optional tools',
+    decision: `<strong>If it’s off</strong> ${without}`,
+    extra: `${demoTourBack('data-demo-module-back')}
+      <span class="err" data-demo-module-error role="alert" hidden></span>`,
+  }));
+  const next = () => demoModulePrompt(modules, done, back, index + 1);
+  const skip = $('[data-demo-module-skip]', sh), prev = $('[data-demo-module-back]', sh);
+  skip.onclick = () => { closeSheet(); next(); };
+  prev.onclick = () => { closeSheet(); if (index) demoModulePrompt(modules, done, back, index - 1); else back(); };
+  const change = $('[data-demo-module-change]', sh);
+  change.onclick = () => run(async () => {
+    const error = $('[data-demo-module-error]', sh);
+    error.hidden = true;
+    change.disabled = skip.disabled = prev.disabled = true;
+    try {
+      await post(`/demo/modules/${encodeURIComponent(m.id)}/state`, { on: !on });
+      S.me = await api('/me');
+      await loadModuleConsole(S.me);
+      moduleNav(S.me);
+      if (sh.isConnected) { closeSheet(); next(); }
+    } catch (e) {
+      error.textContent = e.message;
+      error.hidden = false;
+    } finally { change.disabled = skip.disabled = prev.disabled = false; }
+  });
+}
+async function demoWelcome(anchor, automatic = false) {
+  const projectList = await api('/projects?limit=100').catch(() => null);
+  if (demoRunning(DEMO.info?.state) || (automatic && (SHEET || demoHasStory() || DR.type))) return;
+  const blueprint = modOn('blueprint');
+  const projects = (projectList?.projects || []).filter((p) => p.status !== 'closed' && !p.ecosystem);
+  const selectedProject = projects.find((p) => p.id === DEMO.tourProjectId) || projects[0];
+  const pid = selectedProject?.id;
+  const team = pid ? prjFirstTeam(pid) || S.teams.find((t) => t.project_id === pid && ['draft', 'paused'].includes(t.status))
+    : !blueprint ? S.teams.find((t) => !t.project_id && ['running', 'draft', 'paused'].includes(t.status)) : null;
+  const toolOrder = Object.keys(DEMO_MODULE_GUIDE);
+  // Offer prerequisites first when enabling, and dependants first when disabling.
+  const modules = (S.me?.modules || []).filter((m) => Object.hasOwn(DEMO_MODULE_GUIDE, m.id))
+    .sort((a, b) => Number(a.on) - Number(b.on) || (a.on ? -1 : 1) * (toolOrder.indexOf(a.id) - toolOrder.indexOf(b.id)));
+  const button = (action, label, tone = '') => `<button type="button" class="btn ${tone}" data-demo-tour="${action}">${label}</button>`;
+  const back = (action) => demoTourBack(`data-demo-tour="${action}"`);
+  const panel = () => {
+    if (DEMO.tourStep === 'welcome') return demoPromptContent('logo', 'Welcome to Conclave',
+      'Give a team a goal, let connected AI agents pick up tasks, and review what they deliver on the team board.',
+      button('finish', 'Explore on my own', 'demo-intro-quiet') + button('setup', modules.length ? 'Review tools' : 'Set up a project', 'pri'), {
+        step: modules.length ? '1 of 4 · Welcome' : '1 of 3 · Welcome',
+        decision: modules.length
+          ? 'Choose tools first, then set up a project and team. Explore on my own opens the hub. You can return through Setup tour.'
+          : 'Set up a project and a team now, or open the hub and return to Setup tour later.',
+      });
+    if (DEMO.tourStep === 'project' && !blueprint) return demoPromptContent('proj', 'Work without Blueprint',
+      'You can set up a team to assign tasks and review work on its board. That team can work without a project plan.',
+      button('finish', 'Set up later', 'demo-intro-quiet') + button('team-intro', 'Continue to team', 'pri'), {
+        step: '3 of 4 · Project',
+        decision: 'Blueprint is off. To add project plans, requirements, and milestones, use Change optional tools to turn on Vault and Blueprint.',
+        extra: back('welcome') + button('setup', 'Change optional tools', 'ghost demo-intro-revisit'),
+      });
+    if (DEMO.tourStep === 'project') return demoPromptContent('proj', 'Choose a project',
+      'A project keeps a goal, the teams working on it, and their tasks together. Name it after an outcome such as “Refresh the website”.',
+      projects.length ? button('create', 'New project', 'demo-intro-quiet') + button('team-intro', 'Use this project', 'pri')
+        : button('finish', 'Set up later', 'demo-intro-quiet') + button('create', 'New project', 'pri'), {
+        step: DEMO.tourTools ? '3 of 4 · Project' : '2 of 3 · Project',
+        decision: projects.length ? 'Use this project takes the selected project into team setup. New project lets you name a different one.' : 'Create the project first, then set up its team. Set up later closes this guide.',
+        fields: projects.length ? selField('demoProject', 'Project', projects.map((p) => [p.id, p.name]), pid) : '',
+        extra: back('welcome') + (modules.length ? button('setup', 'Change optional tools', 'ghost demo-intro-revisit') : ''),
+      });
+    const teamGuide = {
+      draft: 'Open the team board and choose Start. Then choose New task to give your team work.',
+      running: 'Open the team board to check progress and review work. Choose New task to give the team something to do.',
+      paused: 'Open the team board to check progress. Choose Resume when you’re ready for agents to pick up work again.',
+    };
+    return demoPromptContent('team', team ? 'Open your team' : 'Set up a team', team ? teamGuide[team.status]
+      : 'Choose New team and give it a name and a goal. Once it’s created, choose Start, then New task.', button('finish', 'Do this later', 'demo-intro-quiet') +
+        (team ? button('board', 'Open team board', 'pri') : button('team', 'New team', 'pri')), {
+        step: DEMO.tourTools ? '4 of 4 · Team' : '3 of 3 · Team',
+        decision: selectedProject ? `This team is for ${esc(selectedProject.name)}. You can come back to it from Work.` : 'You can return to Work to do this later.',
+        extra: back('project'),
+      });
+  };
+  if (automatic) anchor?.focus({ preventScroll: true });
+  const sh = demoPromptSheet(panel());
+  if (automatic) sessionStorage.setItem(DEMO_WELCOME_KEY, '1');
+  sh.addEventListener('click', (e) => {
+    const action = e.target.closest('[data-demo-tour]')?.dataset.demoTour;
+    if (!action) return;
+    if (action === 'welcome' || action === 'project') {
+      DEMO.tourStep = action;
+      sh.innerHTML = panel();
+      $('#demoIntroTitle', sh).focus({ preventScroll: true });
+      return;
+    }
+    const resume = (step) => { DEMO.tourStep = step; run(() => demoWelcome(anchor)); };
+    const projectChoice = $('#demoProject', sh)?.value;
+    closeSheet();
+    if (action === 'setup') {
+      const previous = DEMO.tourStep;
+      DEMO.tourTools = modules.length > 0;
+      demoModulePrompt(modules, () => resume('project'), () => resume(previous));
+    } else if (action === 'finish') {
+      DEMO.tourStep = 'welcome'; DEMO.tourProjectId = null; DEMO.tourTools = false;
+    } else if (action === 'create') {
+      admPrjNew((p) => { DEMO.tourProjectId = p.id; resume('team-intro'); });
+    } else if (action === 'team-intro' && (projectChoice || !blueprint)) {
+      DEMO.tourProjectId = projectChoice || null; resume('team-intro');
+    } else if (action === 'board') go('team', team.id);
+    else if (action === 'team') go('tbuild', prjTakesTeam(selectedProject) ? pid : undefined);
+  });
+}
 function demoDraw() {
   const bar = $('#demoBar'); if (!bar || !DEMO.info) return;
   DEMO.shown = demoHasStory();
-  const st = DEMO.info.state, run = demoRunning(st), o = DEMO.opts;
-  const head = `<span class="demo-tag">Demo hub</span><span class="demo-title">${esc(DEMO.info.title)}</span>`;
+  const st = DEMO.info.state, running = demoRunning(st), o = DEMO.opts;
+  const head = `<span class="demo-tag">Demo hub</span><span class="demo-title">${demoHasStory() ? esc(DEMO.info.title) : 'Start from a fresh hub'}</span>`;
   let body;
-  if (run) {
+  if (running) {
     const pct = st.total ? Math.round((100 * st.index) / st.total) : 0;
     const where = st.phase === 'resetting' ? 'Resetting the hub to the start of the story…'
       : `Act ${st.act} · step ${st.act_step || 0} of ${st.act_steps || '?'}`;
@@ -14437,13 +14663,14 @@ function demoDraw() {
       <button type="button" class="btn sm" id="demoStop">${ic('stop')}Stop</button>`;
   } else {
     const last = st.phase === 'done' ? `<span class="demo-last ok-t">Replayed in ${st.result?.seconds ?? 0} s</span>` : st.phase === 'failed' ? `<span class="demo-last bad-t" title="${esc(st.result?.message || '')}">Replay failed: ${esc(trunc(st.result?.message || '', 80))}</span>` : st.phase === 'stopped' ? '<span class="demo-last">Stopped</span>' : '';
-    body = !demoHasStory() ? `<button type="button" class="btn sm" id="demoExplore" aria-haspopup="dialog">Explore the case</button><button type="button" class="btn sm pri" id="demoLoad">${ic('rot')}Load demo story</button>` : `<button type="button" class="btn sm" id="demoExplore" aria-haspopup="dialog">Explore the case</button>
+    const tour = `<button type="button" class="btn sm${demoHasStory() ? '' : ' pri'}" id="demoTour" aria-haspopup="dialog">Setup tour</button>`;
+    body = !demoHasStory() ? `${tour}<button type="button" class="btn sm" id="demoExplore" aria-haspopup="dialog">Explore the case</button><button type="button" class="btn sm" id="demoLoad">${ic('rot')}Load demo story</button>` : `${tour}<button type="button" class="btn sm" id="demoExplore" aria-haspopup="dialog">Explore the case</button>
       ${last}<span class="demo-opts hide-m"><nav class="seg demo-seg" role="group" aria-label="Speed">${DEMO_PACE.map(([v, l]) => `<button type="button" data-demo-pace="${v}" class="${o.pace === v ? 'on' : ''}" aria-pressed="${o.pace === v}">${l}</button>`).join('')}</nav>
       ${demoActSel('demoFrom', 'Start at', o.from)}<span class="meta">to</span>${demoActSel('demoUntil', 'Stop after', o.until)}</span>
       <button type="button" class="btn sm ic show-m" id="demoOpts" aria-label="Replay options" aria-haspopup="dialog">${ic('more')}</button>
       <button type="button" class="btn sm pri" id="demoGo">${ic('rot')}Replay</button>`;
   }
-  bar.innerHTML = `<div class="demo-row${run ? ' run' : ''}">${head}<span class="grow"></span>${body}</div>`;
+  bar.innerHTML = `<div class="demo-row${running ? ' run' : ''}">${head}<span class="grow"></span>${body}</div>`;
   $$('[data-demo-pace]', bar).forEach((b) => (b.onclick = () => { DEMO.opts.pace = b.dataset.demoPace; demoDraw(); }));
   const f = $('#demoFrom', bar), u = $('#demoUntil', bar);
   if (f) f.onchange = () => { DEMO.opts.from = +f.value; if (DEMO.opts.until < DEMO.opts.from) DEMO.opts.until = DEMO.opts.from; demoDraw(); };
@@ -14453,6 +14680,7 @@ function demoDraw() {
   const sp = $('#demoStop', bar); if (sp) sp.onclick = () => run(async () => { await post('/demo/stop', {}); toast('Stopping the replay'); demoPoll(); });
   const op = $('#demoOpts', bar); if (op) op.onclick = (e) => demoSheet(e.currentTarget);
   const explore = $('#demoExplore', bar); if (explore) explore.onclick = demoGuide;
+  const tour = $('#demoTour', bar); if (tour) tour.onclick = () => run(() => demoWelcome(tour));
 }
 function demoSheet(anchor) {
   const o = DEMO.opts;
@@ -14488,6 +14716,7 @@ async function demoInit() {
   try { DEMO.info = await api('/demo'); } catch { return; }
   bar.hidden = false;
   demoDraw();
+  if (!demoHasStory() && !sessionStorage.getItem(DEMO_WELCOME_KEY)) await demoWelcome($('#demoTour', bar), true);
   if (demoRunning(DEMO.info.state)) { DEMO.last = 0; demoPoll(); }
 }
 async function enter(me) {
@@ -14562,7 +14791,7 @@ function nyOpenAttr(o) {
     case 'design': return `data-design="${e(o.id)}"`;
     case 'request': return 'data-go="req"';
     case 'task': return `data-task="${e(o.team_id)}|${e(o.id)}"`;
-    case 'proposal': return `data-bpv="${e(bpArg(o.project_id, 'prop', o.team_id || ''))}"`;
+    case 'proposal': return `data-bpv="${e(bpArg(o.project_id, 'prop', o.team_id || '', 'review', o.id))}"`;
     case 'onboarding': return `data-ob="${e(o.id)}"`;
     case 'key': return `data-key="${e(o.id)}"`;
     case 'checkout': return `data-co-open="${e(o.team_id)}"`;
@@ -16421,7 +16650,7 @@ function asstPatch(kind, x, map = ASST.map) {
 }
 function asstChatHtml(reqs, before, who, now = Date.now(), prompts, results) {
   const list = [...reqs].sort((a, b) => a.sent_at - b.sent_at);
-  if (!list.length) return none('chat', 'No messages yet. Ask about the hub, or turn on Allow changes and say what to change.');
+  if (!list.length) return '<p class="empty">No messages yet. Ask about the hub, or turn on Allow changes and say what to change.</p>';
   return (before ? asstBtn('older', '', 'Show earlier') : '') + list.map((q) => asstReqHtml(q, who, now, prompts, results)).join('');
 }
 function asstDraw() {

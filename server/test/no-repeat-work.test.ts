@@ -197,6 +197,24 @@ describe('task_submit with a request id', () => {
 });
 
 describe('task_review with a request id', () => {
+  it('replays the original approval but refuses a separate approval that carries new evidence', async () => {
+    const f = await fixture();
+    await inProgress(f);
+    const submitted = await f.worker.call('task_submit', { task_id: f.task.id, summary: 'Done' });
+    const approval = { task_id: f.task.id, decision: 'approve', comments: 'Reviewed the first evidence.', version: submitted.data.task.version, request_id: 'first-approval' };
+    const approved = await f.reviewer.call('task_review', approval);
+    expect(approved.error).toBeFalsy();
+    expect((await f.reviewer.call('task_review', approval)).data.replayed).toBe(true);
+
+    const second = await f.reviewer.call('task_review', { ...approval, request_id: 'second-approval', comments: 'I checked different evidence.' });
+    expect(second.error).toBe(true);
+    expect(second.data.error).toBe('conflict');
+    expect(second.text).toContain('Your new verdict was not recorded.');
+    expect(second.text).toContain(`version ${approved.data.task.version}`);
+    expect(app.teams.task(f.task.id)!.review_comments).toBe(approval.comments);
+    expect(events(f.task.id, 'task_review')).toBe(1);
+  });
+
   it('a review whose reply was lost, retried with the same id: one review is recorded', async () => {
     const f = await fixture();
     await inProgress(f);

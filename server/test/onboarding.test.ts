@@ -139,6 +139,11 @@ describe('client files and the prompt', () => {
   });
   it('a hub with a public certificate and no CA gets a Public prompt with no --ca; a network failure of its own check still gives it, with a note', async () => {
     probeAs({ ok: true, valid_to: Date.now() + 60 * 86_400_000 });
+    const waiting = await api('POST', '/pcs/add', { name: 'public-pc', require_prompt: true });
+    expect(waiting.status).toBe(409);
+    expect(JSON.stringify(waiting.body)).toContain('needs an approved signed connector release');
+    expect((await api('POST', '/connector/versions', { version: '1.0.0' })).status).toBe(200);
+    expect((await api('POST', '/connector/versions/1.0.0/approve')).status).toBe(200);
     const add = await api('POST', '/pcs/add', { name: 'public-pc', require_prompt: true });
     expect(add.status).toBe(200);
     expect(add.body.pairing).toMatchObject({ ca_check: null, trust: 'public', hub_origin: 'https://hub.test', trust_note: null });

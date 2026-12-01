@@ -2183,6 +2183,10 @@ export class Teams {
     this.turns.read(t.id, w.agentId); // only the open turn's holder changes: its note is an action, so it has seen the task
     return this.task(t.id)!;
   }
+  /** Capture the submission version before the connector starts reading files. */
+  submitVersion(w: Who, id: string): number {
+    return this.assigneeTask(w, id, ['in_progress', 'in_review']).t.version;
+  }
   submit(w: Who, a: { task_id: string; summary: string; share_id?: string; share_version?: number }): TaskRow {
     const { t, team } = this.assigneeTask(w, a.task_id, ['in_progress', 'in_review']);
     a = { ...a, ...this.submittedShare(w, a) };
@@ -2301,10 +2305,13 @@ export class Teams {
     this.act(w, team, 'task.review');
     if (t.assignee_agent_id === w.agentId) throw err('denied', 'A reviewer can never review their own submission.');
     if (t.reviewer_agent_id !== w.agentId) throw err('denied', NOT_FOUND);
-    // Repeating an approval the same reviewer already gave returns the outcome without running anything again.
-    if (a.decision === 'approve' && (t.status === 'approved' || t.status === 'done')) {
-      const last = this.db.prepare("SELECT 1 FROM task_events WHERE task_id=? AND to_status='approved' AND actor_id=? AND tool<>'task_progress' ORDER BY id DESC LIMIT 1").get(t.id, w.agentId);
-      if (last) return t;
+    // The request-id handler replays a genuine retry before reaching this point. A separate call may carry new evidence.
+    if (t.status === 'approved' || t.status === 'done') {
+      const last = this.db.prepare("SELECT actor_id, tool FROM task_events WHERE task_id=? AND from_status='in_review' AND to_status='approved' ORDER BY id DESC LIMIT 1")
+        .get(t.id) as { actor_id: string | null; tool: string } | undefined;
+      if (last?.tool === 'task_review' && last.actor_id === w.agentId) {
+        throw err('conflict', `A verdict is already recorded for this submission. Your new verdict was not recorded. The task is ${t.status} at version ${t.version}. Re-read it with task_list before following up.`);
+      }
     }
     if (t.status !== 'in_review') throw err('invalid_state', `The task is ${t.status}, not in_review.`);
     // A verdict names the task version the reviewer read. One older than the current submission is refused: the assignee replaced it.

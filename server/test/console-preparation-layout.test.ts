@@ -22,5 +22,8 @@ it('uses console filter controls and makes the complete Preparation card title t
   expect(b).toContain('<option value="project-1" selected>Project</option>');
   expect(b).toContain(`<button class="lrow" type="button" data-task="team-1|task-1"><span class="lrow-main"><span class="lrow-title">${title}</span>`);
   expect(b).toContain('data-prep-go="task-1"');
+  expect(b).toContain('<div class="prep-stage-head">Ready<button type="button" class="btn sm" data-prep-batch="team-1">');
+  expect(b).toContain('<div class="prep-stage-head">Request</div>');
+  expect(b).toContain('class="meta prep-empty">No tasks.');
   expect(b).not.toContain('>Open</button>');
 });

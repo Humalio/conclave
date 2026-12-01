@@ -30,9 +30,47 @@ describe('the demo bar', () => {
   });
 
   it('a hub without the story offers one Load demo story button and no act controls', () => {
+    expect(none).toContain('${tour}');
     expect(none).toContain('id="demoLoad"');
     expect(none).toContain('Load demo story');
     expect(none).not.toMatch(/demoFrom|demoUntil|data-demo-pace|demoGo/);
+  });
+
+  it('links the setup tour to the real project, team and module screens', () => {
+    const tour = app.slice(app.indexOf('async function demoWelcome('), app.indexOf('function demoDraw()'));
+    expect(tour).toContain("admPrjNew((p) => { DEMO.tourProjectId = p.id; resume('team-intro'); });");
+    expect(tour).toContain('const sh = demoPromptSheet(panel())');
+    expect(tour).toContain("$('#demoIntroTitle', sh).focus({ preventScroll: true })");
+    expect(tour).toContain('Set up later');
+    expect(tour).toContain("button('setup', 'Change optional tools'");
+    expect(tour).toContain("go('team', team.id)");
+    expect(tour).toContain("go('tbuild', prjTakesTeam(selectedProject) ? pid : undefined)");
+    expect(tour).toContain("button('finish', 'Do this later'");
+    expect(tour).not.toContain('demo-tour-more');
+    expect(tour).toContain("demoModulePrompt(modules, () => resume('project'), () => resume(previous))");
+    expect(tour).toContain('filter((m) => Object.hasOwn(DEMO_MODULE_GUIDE, m.id))');
+    expect(tour).toContain('Number(a.on) - Number(b.on)');
+    expect(tour).toContain("'Work without Blueprint'");
+  });
+
+  it('explains what Conclave does before asking the operator to start setup', () => {
+    const tour = app.slice(app.indexOf('async function demoWelcome('), app.indexOf('function demoDraw()'));
+    expect(tour).toContain("demoPromptContent('logo', 'Welcome to Conclave'");
+    expect(tour).toContain("button('setup', modules.length ? 'Review tools' : 'Set up a project', 'pri')");
+    expect(tour).toContain("button('finish', 'Explore on my own'");
+  });
+
+  it('lets the operator choose the state of each tool', () => {
+    const prompt = app.slice(app.indexOf('function demoModulePrompt('), app.indexOf('async function demoWelcome('));
+    expect(prompt).toContain('const m = modules[index]');
+    expect(prompt).toContain('data-demo-module-change>Turn on');
+    expect(prompt).toContain('data-demo-module-change>Turn off');
+    expect(prompt).toContain('data-demo-module-skip>Keep on');
+    expect(prompt).toContain('data-demo-module-skip>Leave off');
+    expect(prompt).toContain('<strong>If it’s off</strong>');
+    expect(prompt).not.toContain('Currently');
+    expect(prompt).toContain('closeSheet(); next();');
+    expect(prompt).toContain('await post(`/demo/modules/${encodeURIComponent(m.id)}/state`, { on: !on })');
   });
 
   it('Load demo story replays every act, instant, and asks once more first', () => {

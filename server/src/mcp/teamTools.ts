@@ -31,7 +31,8 @@ const uploadLine = (u: UploadView): string => {
   const files = u.files.map((f) => (f.size !== undefined ? `${f.name} (${f.size} bytes, sha256 ${f.sha256})` : f.name)).join(', ') || 'no file names';
   return `\n  - ${u.role === 'draft' ? 'working files' : u.role}, started ${new Date(u.started_at).toISOString().slice(0, 16)}Z: ${u.state}${u.reason ? ` (${u.reason})` : ''}: ${files}`;
 };
-const LOCAL_DESC = 'Files on your PC to attach, by absolute path (or ~/...), at most 40: the Conclave connector uploads them from your own folder, so no file content passes through this call. Only files inside your own folder; never .git, .codex, your role file or the connector\'s folders. The same limits as inline attachments. They arrive as the set\'s next version when the upload ends: task_list with task_id shows each upload\'s state (uploading, received with size and sha256, or failed with the reason). Keep the staged copy until it says received; then it can be removed. Not together with attachments, attachments_from or share_id.';
+const LOCAL_DESC = 'Files on your PC to attach, by absolute path (or ~/...), at most 40. Only files inside your own folder; never .git, .codex, your role file or the connector\'s folders. The connector sends the files under the same limits as inline attachments. Not together with attachments, attachments_from or share_id.';
+const LOCAL_ASYNC_DESC = `${LOCAL_DESC} task_list with task_id shows the upload's state. Keep the staged copy until it says received.`;
 
 /**
  * Task files from the PC (docs/transfers.md, "Task files from the PC"): resolve checks the paths before the task changes
@@ -40,6 +41,7 @@ const LOCAL_DESC = 'Files on your PC to attach, by absolute path (or ~/...), at 
 export interface LocalTaskFiles {
   resolve: (ctx: any, paths: string[]) => string[];
   open: (ctx: any, taskId: string, role: AttachRole, resolved: string[]) => string;
+  submission: (ctx: any, taskId: string, resolved: string[]) => Promise<Staged>;
 }
 
 /** task_block's hint when the task has no open team question (docs/decisions.md). */
@@ -59,7 +61,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     if (!att) throw new ToolError('invalid_state', 'This hub does not take task attachments.');
     return run(() => att.stage(attacher(ctx), files, from));
   };
-  const localPaths = z.array(z.string().min(1).max(1000)).min(1).max(ATTACH_LIMITS.files).optional().describe(LOCAL_DESC);
+  const localPaths = z.array(z.string().min(1).max(1000)).min(1).max(ATTACH_LIMITS.files).optional().describe(LOCAL_ASYNC_DESC);
   const localPath = z.string().min(1).max(1000).optional().describe('One file on your PC to attach (see local_paths).');
   /** The local paths a call names, checked before the task changes; null when it names none. */
   const localPre = async (ctx: any, a: { local_path?: string; local_paths?: string[] }, other: boolean): Promise<string[] | null> => {
@@ -436,11 +438,11 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     const saved = draft ? { text: `${o.text}\nSaved as working files (${draft.files.length} in the draft). The reviewer does not see them; your next task_submit carries them.`, data: { ...o.data, working_files: draft } } : o;
     return localOpen(ctx, saved, t.id, 'draft', local);
   });
-  reg('task_submit', 'Assignee: in_progress -> in_review with a summary (and optionally a share version). The reviewer gets a review item (work_next) and a review_requested notice. The result names the hand-off (handoff); it holds the wake line to pass to whoever runs that reviewer. While in_review, task_submit again replaces the pending submission (same reviewer, the version goes up).', {
+  reg('task_submit', 'Assignee: in_progress -> in_review with a summary (and optionally a share version). The reviewer gets a review item (work_next) and a review_requested notice. With local_paths the connector must deliver the files first. If it refuses a file or the transfer times out, the task stays as it was. The result names the hand-off (handoff); it holds the wake line to pass to whoever runs that reviewer. While in_review, task_submit again replaces the pending submission (same reviewer, the version goes up).', {
     task_id: taskId, summary: z.string().min(1).max(20000).describe(forOperator('What you delivered, how you checked it, and where it lives.')),
     share_id: z.string().max(120).optional().describe('A share of your own to hand in: its id, or a reference share:<id>@v<n> naming the version too. Its files are copied into the task\'s submission (the share itself stays as it is); only a share you made can be copied.'), share_version: z.number().int().min(1).optional(),
     attachments: attachFiles.optional().describe(`${ATTACH_DESC} They make this submission's round (with share_id, its files plus these).`),
-    local_paths: localPaths, local_path: localPath,
+    local_paths: localPaths.describe(`${LOCAL_DESC} This tool waits for the upload before submitting the task.`), local_path: localPath,
     request_id: requestId,
   }, true, async (ctx, a) => once(ctx, 'submit', a.task_id, a.request_id, async () => {
     const { request_id: _rid, attachments: files, local_paths: _lp, local_path: _l, ...rest } = a;
@@ -452,22 +454,29 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     // A share named here is copied into the task's submission set (never rebound), together with any inline files; the
     // task then names that set's new version, which the task's people read under the task rule.
     const from = share.share_id ? `share:${share.share_id}${share.share_version ? `@v${share.share_version}` : ''}` : undefined;
-    // Working files go into this round: with files in the call, commit takes them along; with none at all, they are the
-    // round. Files still to come from the PC take them when they land.
-    const staged = (att ? await stage(ctx, files, from) : null) ?? (!local && att?.draft(rest.task_id)?.added_by === me ? { entries: [], copiedFrom: null, bytes: 0, refund: () => {} } : null);
+    // The working draft and the new files, if any, become one round when the submission commits.
+    const version = local ? await run(() => teams.submitVersion(who(ctx), rest.task_id)) : null;
+    const staged = local ? await run(() => opts.localFiles!.submission(ctx, rest.task_id, local))
+      : (att ? await stage(ctx, files, from) : null) ?? (att?.draft(rest.task_id)?.added_by === me ? { entries: [], copiedFrom: null, bytes: 0, refund: () => {} } : null);
     const o = await handedOff(verb, () => withFiles(staged, () => {
       if (!staged) return teams.submit(who(ctx), { ...rest, ...share });
       const t = teams.task(rest.task_id);
       if (!t || !t.team_id || !teams.roleOf(t.team_id, who(ctx).agentId)) throw new ToolError('not_found', 'task not found');
+      if (version !== null && t.version !== version) throw new ToolError('conflict', 'The task changed while your files uploaded. Check its current state before submitting again.');
       const set = att!.commit(t, 'submission', staged, attacher(ctx));
+      att!.publishSubmissionUpload(t.id, staged, set);
       return teams.submit(who(ctx), { task_id: rest.task_id, summary: rest.summary, share_id: set.share_id, share_version: set.version });
     }));
-    return nudged((o.data.task as { team_id: string | null }).team_id, localOpen(ctx, o, rest.task_id, 'submission', local));
+    const submitted = staged?.channel && local
+      ? { text: `${o.text}\nThe connector delivered ${local.length === 1 ? 'the file' : `${local.length} files`} before submission.`,
+        data: { ...o.data, upload: { channel_id: staged.channel, role: 'submission', paths: local.length } } }
+      : o;
+    return nudged((o.data.task as { team_id: string | null }).team_id, submitted);
   }));
   reg('task_withdraw', 'Assignee: take a submission back, in_review -> in_progress. The reviewer is told no verdict is due.', {
     task_id: taskId, note: z.string().max(500).optional().describe(forOperator('Why you take it back.')),
   }, true, async (ctx, a) => one('Withdrawn', await run(() => teams.withdraw(who(ctx), a))));
-  reg('task_review', 'Assigned reviewer (never the submitter): approve, or request_changes with comments. Pass version, the task version you read (required): if the assignee replaced the submission since, the verdict is refused with conflict.', {
+  reg('task_review', 'Assigned reviewer (never the submitter): approve, or request_changes with comments. Pass the task version you read. If the submission was replaced or another verdict was recorded, the hub refuses your new verdict with conflict. For a lost reply, retry with the same request_id.', {
     task_id: taskId, decision: z.enum(['approve', 'request_changes']), comments: z.string().min(1).max(20000).describe(forOperator('What is good, what must change and why.')), version: z.number().int().min(1),
     reason: z.enum(['evidence_unreadable']).optional().describe('With request_changes: you cannot open a share or file the task names. If the hub confirms it, the round is not counted and the administrator is alerted; otherwise it counts as usual.'),
     request_id: requestId,
@@ -504,7 +513,7 @@ ${BLOCK_ASK_HINT}` } : o;
     const decData = (d: DecisionView) => ({ trust: d.trust, relay: d.relay_state ? { state: d.relay_state, by: d.relayed_by, source: d.relayed_source, at: d.relayed_at, option: d.relayed_option, text: d.relayed_text, settled_at: d.relay_settled_at } : null, decision_id: d.id, team_id: d.team_id, task_id: d.task_id, status: d.status, question: d.question, options: d.options, recommended: d.recommended,
       refs: d.refs, decision: d.make_decision, bp_key: d.bp_key, asked_by: d.agent_id, asked_at: d.created_at, options_version: d.options_version, info_note: d.info_note, answer_option: d.answer_option, answer: d.answer_label, answer_text: d.answer_text, answered_at: d.answered_at });
     const option = z.object({ key: z.string().min(1).max(8), label: z.string().min(1).max(160).describe(forOperator('The choice, in a few words.')), effect: z.string().max(400).optional().describe(forOperator('What choosing it means: cost, risk, what happens next.')) });
-    reg('team_ask', 'Ask the operator for a decision you cannot make yourself. Give the question, short context, two or more options with their effect, and your recommendation. With task_id the task waits (blocked) until the answer, which comes back as a notice. Ask once per decision; never only write a question into a block reason or a note. Missing access is not a decision: ask with access_request, where a yes puts the access in force. Every design goes to the operator this way: file it as a proposed decision item (bp_write, the design in its body), then ask with decision: true and refs naming it; the console opens it as a screen to decide.', {
+    reg('team_ask', 'Ask the operator for a decision you cannot make yourself. Give the question, short context, two or more options with their effect, and your recommendation. With task_id the task waits (blocked) until the answer, which comes back as a notice. Ask once per decision; never only write a question into a block reason or a note. Missing access is not a decision: ask with access_request, where a yes puts the access in force. For a design, the coordinator files a proposed Blueprint decision with bp_write, then asks with decision: true and refs naming it. The console opens the design for review. Workers publish their draft to a share for the coordinator (share_create, then share_upload with final: true) before blocking the task. Include the design question and recommendation so the coordinator can file it and ask the operator.', {
       team_id: teamId, question: z.string().min(1).max(300).describe(forOperator('One question a person can answer without opening anything.')), context: z.string().max(4000).optional().describe(forOperator('Why it matters and what you know; links to vault notes or shares welcome.')),
       options: z.array(option).max(6).optional().describe('0 for a free answer, else 2 to 6'), recommended: z.string().max(8).optional().describe('The key of the option you recommend'),
       task_id: taskId.optional().describe('A task of yours (or any, for a coordinator) that waits for this answer'), refs: z.array(z.string().max(16)).max(10).optional().describe('Blueprint item keys (FR-TEAM-04, M2, ADR-012); a proposed ADR named here is accepted by the answer'),

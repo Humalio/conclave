@@ -12,8 +12,10 @@ import { stageClientDir, cleanEnv } from '../../eval/story/lib.mjs';
 
 const serverDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repo = resolve(serverDir, '..');
-const dev = join(repo, '.dev'), dataDir = join(dev, 'data'), vaultDir = join(dev, 'vault'), envFile = join(dev, 'hub.env');
-const HOST = '127.0.0.1', PORT = Number(process.env.HUB_PORT || 8099);
+const freshDemo = process.argv.includes('--fresh-demo');
+const profile = freshDemo ? '.dev-fresh' : '.dev';
+const dev = join(repo, profile), dataDir = join(dev, 'data'), vaultDir = join(dev, 'vault'), envFile = join(dev, 'hub.env');
+const HOST = '127.0.0.1', PORT = Number(process.env.HUB_PORT || (freshDemo ? 8104 : 8099));
 if (!Number.isInteger(PORT) || PORT < 1024 || PORT > 65535) { console.error('HUB_PORT must be a port number from 1024 to 65535.'); process.exit(1); }
 
 const portFree = () => new Promise((ok) => {
@@ -23,28 +25,28 @@ const portFree = () => new Promise((ok) => {
 });
 if (!(await portFree())) { console.error(`Port ${PORT} on ${HOST} is already in use (is the hub already running?).`); process.exit(1); }
 
-if (process.argv.includes('--reset')) { rmSync(dev, { recursive: true, force: true }); console.log('Reset: removed .dev/'); }
+if (process.argv.includes('--reset')) { rmSync(dev, { recursive: true, force: true }); console.log(`Reset: removed ${profile}/`); }
 mkdirSync(dataDir, { recursive: true });
-if (!existsSync(vaultDir)) cpSync(join(repo, 'eval', 'vault'), vaultDir, { recursive: true });
-// The dev vault is a disposable copy of the story vault: mark it so DEMO_MODE=1 may replay into it (docs/showcase.md#demo-mode).
-writeFileSync(join(vaultDir, '.conclave-demo'), 'Local dev vault (.dev/vault): a demo-mode Replay may replace it.\n');
+if (!existsSync(vaultDir)) {
+  if (freshDemo) mkdirSync(vaultDir);
+  else cpSync(join(repo, 'eval', 'vault'), vaultDir, { recursive: true });
+}
+writeFileSync(join(vaultDir, '.conclave-demo'), `Local demo vault (${profile}/vault). Replay may replace it.\n`);
 if (!existsSync(envFile)) {
   const rnd = (n) => randomBytes(n).toString('base64url');
   writeFileSync(envFile, `ADMIN_USERNAME=admin\nADMIN_PASSWORD=${rnd(18)}\nKEY_PEPPER=${rnd(32)}\n`, { mode: 0o600 });
 }
 const secrets = Object.fromEntries(readFileSync(envFile, 'utf8').split(/\r?\n/).filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
 
-// Only what the hub needs to run, so ALLOWED_ORIGINS and the like from this shell never reach it. DEMO_MODE (to try Replay here) is the
-// only setting passed on.
+// Only what the hub needs to run. The fresh profile enables both the setup tour and Replay.
 const env = {
-  ...cleanEnv(), ...(process.env.DEMO_MODE ? { DEMO_MODE: process.env.DEMO_MODE } : {}), NODE_ENV: 'development', HOST, PORT: String(PORT), PUBLIC_URL: `http://${HOST}:${PORT}`, TRUST_PROXY: 'false', LOG_LEVEL: 'warn',
+  ...cleanEnv(), ...(freshDemo || process.env.DEMO_MODE ? { DEMO_MODE: freshDemo ? '1' : process.env.DEMO_MODE } : {}), NODE_ENV: 'development', HOST, PORT: String(PORT), PUBLIC_URL: `http://${HOST}:${PORT}`, TRUST_PROXY: 'false', LOG_LEVEL: 'warn',
   DATA_DIR: dataDir, VAULT_DIR: vaultDir, GRAPH_DEBOUNCE_MS: '1000', VAULT_SCAN_SECONDS: '5', ADMIN_USERNAME: secrets.ADMIN_USERNAME, ADMIN_PASSWORD: secrets.ADMIN_PASSWORD, KEY_PEPPER: secrets.KEY_PEPPER,
-  // The story renders a checkout, which needs a restore template; the story brings its own (the restore client is not shipped yet).
-  CLIENT_DIR: stageClientDir(),
+  CLIENT_DIR: freshDemo ? join(repo, 'deploy', 'client') : stageClientDir(),
 };
 const tsx = join(serverDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 const child = spawn(process.execPath, [tsx, 'src/main.ts'], { cwd: serverDir, env, stdio: 'inherit' });
-console.log(`Conclave (local design review) at http://${HOST}:${PORT}/`);
+console.log(`Conclave (${freshDemo ? 'first-run demo' : 'local design review'}) at http://${HOST}:${PORT}/`);
 console.log(`Credentials: ${envFile}`);
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => child.kill(sig));
 child.on('exit', (code) => process.exit(code ?? 0));

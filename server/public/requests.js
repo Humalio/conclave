@@ -10,6 +10,7 @@ export function renderPendingRequest(r, { esc, ic, ago, fmtD, trunc }) {
   <div class="rq-hd"><span class="rq-who">${esc(r.agent_label || trunc(r.agent_id, 12))}</span><span class="meta">${ago(r.created_at)} ago${r.requested_duration_s ? ' · for ' + fmtD(r.requested_duration_s) : ''}</span></div>
   ${reqFrom(r) ? `<p class="meta rq-from">${esc(reqFrom(r))}</p>` : ''}
   <div class="rq-what"><span class="mono">${esc(r.actions.join(', '))}</span><span class="mono rq-res">${esc(r.resource)}</span></div>
+  ${r.resource_warning ? `<div class="chk w">${ic('warn')}<span>${esc(r.resource_warning)}</span></div>` : ''}
   ${r.unknown_actions?.length ? `<div class="chk n rq-noeff">${ic('warn')}<span>${esc(noEffect(r.unknown_actions))}. ${reqKnown(r).length ? `Approve grants only ${esc(reqKnown(r).join(', '))}.` : 'Nothing here can be granted; deny it and ask the agent to request a real action.'}</span></div>` : ''}
   ${r.justification ? `<p class="rq-why">${esc(r.justification)}</p>` : ''}
   <div class="fld"><span class="vlabel">Grant for (optional)</span><div class="seg" data-dur>${RQ_DUR.map((d) => `<button type="button" data-d="${d}">${d}</button>`).join('')}</div></div>

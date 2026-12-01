@@ -167,7 +167,17 @@ ${extra}` : '') + contrib;
     const line = (it: ReadItem & { from_owner?: string }) => `${(a.detail === 'full' ? fullText : itemLine)(it)}${it.from_owner ? ` · from ${it.from_owner}'s agent` : ''}${it.via ? ` · via ${it.via}` : ''}${it.plain_issues?.length ? ` · not plain: ${it.plain_issues.join('; ')}` : ''}`;
     // A part option in a one-team project (FR-PLAN-12): it works, and one line says to use the project level instead.
     const hint = (a.scope === 'part' || a.team_id) && teamId && bp.soleTeam(p.id) === teamId ? bp.oneTeamHint(p.id) : '';
-    return { text: [head, ...(hint ? [hint] : []), ...(rp ? [rp] : []), ...items.map(line)].join('\n'), data: { ...r, items, ...(hint ? { hint } : {}) } };
+    const limits = bp.capacity(p.id);
+    const teamLimit = limits.teams.find((entry) => entry.team_id === teamId)
+      ?? (teamId && bp.soleTeam(p.id) !== teamId ? { used: 0, limit: bp.limits.itemsPerTeam } : null);
+    const capacity = { project: limits.project, team: teamLimit && { used: teamLimit.used, limit: teamLimit.limit } };
+    const capacityLine = (label: string, count: { used: number; limit: number }) =>
+      `${label}: ${count.used}/${count.limit} items${count.used >= count.limit ? ' (at capacity)' : count.used >= count.limit * 0.9 ? ' (nearly full)' : ''}.`;
+    return {
+      text: [head, capacityLine('Project capacity', capacity.project), ...(capacity.team ? [capacityLine('Team part capacity', capacity.team)] : []),
+        ...(hint ? [hint] : []), ...(rp ? [rp] : []), ...items.map(line)].join('\n'),
+      data: { ...r, items, capacity, ...(hint ? { hint } : {}) },
+    };
   });
 
   const opShape = z.object({

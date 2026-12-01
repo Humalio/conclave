@@ -23,7 +23,7 @@ const rpc = async (method: string, params: Record<string, unknown>, token?: stri
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
   return { status: r.status, digest: r.headers.get('x-agent-hub-tools'), body: (await r.json()) as any };
 };
-const list = async (token?: string) => { const r = await rpc('tools/list', {}, token); return { ...r, tools: r.body.result.tools as { name: string }[] }; };
+const list = async (token?: string) => { const r = await rpc('tools/list', {}, token); return { ...r, tools: r.body.result.tools as { name: string; description?: string }[] }; };
 const names = async (token?: string) => (await list(token)).tools.map((t) => t.name);
 
 beforeAll(async () => {
@@ -69,6 +69,13 @@ describe('the tool list follows the session', () => {
     const w = await names(tok.worker);
     for (const t of ['session_whoami', 'work_next', 'task_list', 'task_start', 'task_submit', 'task_claim', 'task_block', 'task_unblock', 'team_ask', 'bp_read', 'bp_write', 'bp_proposals', 'checkout_status', 'share_create', 'file_read', 'directives_read', 'feedback_file', 'channel_status']) expect(w, t).toContain(t);
     for (const t of [...COORDINATOR_ONLY, 'task_review', 'team_recruit', 'graph_query', 'channel_open', 'room_list', 'message_send', 'share_list']) expect(w, t).not.toContain(t);
+  });
+  it('explains how a worker shares a draft and a coordinator asks the operator to decide', async () => {
+    const { tools } = await list(tok.worker);
+    const ask = tools.find((tool) => tool.name === 'team_ask')?.description;
+    expect(ask).toContain('the coordinator files a proposed Blueprint decision with bp_write');
+    expect(ask).toContain('share_create, then share_upload with final: true');
+    expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['share_create', 'share_upload']));
   });
   it('a coordinator lists the coordinator tools; a session without the header lists every tool', async () => {
     const c = await names(tok.coord);

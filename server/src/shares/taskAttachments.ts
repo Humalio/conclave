@@ -24,7 +24,8 @@ import type { Entry, ShareRow, Shares } from './shares.js';
 export type SetRole = 'brief' | 'submission';
 /** What a call attaches to: a set, or the assignee's working files ('draft'), a draft of the submission set. */
 export type AttachRole = SetRole | 'draft';
-const roleOfTarget = (target: string): AttachRole => (target.endsWith('#submission') ? 'submission' : target.endsWith('#draft') ? 'draft' : 'brief');
+const pendingSubmission = (target: string): boolean => target.endsWith('#submission-pending');
+const roleOfTarget = (target: string): AttachRole => (target.endsWith('#submission') || pendingSubmission(target) ? 'submission' : target.endsWith('#draft') ? 'draft' : 'brief');
 export const MB = 1024 * 1024;
 export const ATTACH_LIMITS = {
   /** One file. */
@@ -469,7 +470,7 @@ export class TaskAttachments {
 
   // ───── files from the PC (docs/transfers.md, "Task files from the PC") ─────
   /** A task upload's target: `<task id>#<role>`. */
-  static uploadTarget(taskId: string, role: AttachRole): string { return `${taskId}#${role}`; }
+  static uploadTarget(taskId: string, role: AttachRole, pending = false): string { return `${taskId}#${role}${pending ? '-pending' : ''}`; }
   private uploadOf(c: TaskUpload): { t: TaskRow | null; role: AttachRole; w: Attacher } {
     return { t: this.teams.task(c.target.split('#')[0]!), role: roleOfTarget(c.target), w: { agentId: c.from_agent_id, credId: c.from_credential_id, machineId: c.from_machine_id, actor: { kind: 'agent', id: c.from_agent_id } } };
   }
@@ -492,7 +493,7 @@ export class TaskAttachments {
    * bytes, sizes, the set's, task's and team's limits), then commit writes the set's next version and audits it with the
    * channel. A submission's files make a new round; when the task is in review on that submission, it names that round.
    */
-  async commitUpload(c: TaskUpload, files: { path: string; bytes: Buffer }[]): Promise<{ task_id: string; role: AttachRole; share_id: string; version: number; files: number; total_bytes: number; received: ReceivedFile[] }> {
+  async commitUpload(c: TaskUpload, files: { path: string; bytes: Buffer }[]) {
     const { t, role, w } = this.uploadOf(c);
     if (!t) throw err('denied', 'The task no longer exists.');
     if (!files.length) throw err('invalid_argument', 'The upload held no files.');
@@ -507,6 +508,9 @@ export class TaskAttachments {
       entries.push({ path: p, blob_hash: r.hash, size: f.bytes.length, is_text: isText(f.bytes), stored: r.stored, type });
       bytes += f.bytes.length;
     }
+    // A task_submit with PC files does not publish an attachment or change the task until the call can do both.
+    const received = entries.map((e) => ({ name: e.path, size: e.size, sha256: e.blob_hash.replace(/^sha256:/, '') }));
+    if (pendingSubmission(c.target)) return { task_id: t.id, role, files: entries.length, total_bytes: bytes, received, staged: entries };
     return tx(this.db, () => {
       const cur = this.teams.task(t.id)!;
       // A submission's files that land after the task left review are not the live submission: they leave the working files.
@@ -517,9 +521,17 @@ export class TaskAttachments {
         this.db.prepare('UPDATE tasks SET share_id=?, share_version=?, updated_at=? WHERE id=?').run(set.share_id, set.version, Date.now(), cur.id);
       }
       // What landed, as the hub stored it: each file's name, size and sha256 of its bytes (the task's upload state shows these).
-      const received = entries.map((e) => ({ name: e.path, size: e.size, sha256: e.blob_hash.replace(/^sha256:/, '') }));
       return { task_id: cur.id, role, share_id: set.share_id, version: set.version, files: entries.length, total_bytes: bytes, received };
     });
+  }
+  /** Expose the successful transfer on task_list only when the submission and its files commit. */
+  publishSubmissionUpload(taskId: string, staged: Staged, set: { share_id: string; version: number }): void {
+    if (!staged.channel) return;
+    const r = this.db.prepare(`UPDATE data_channels SET target=?, result=json_patch(result,?)
+      WHERE id=? AND target=? AND opened_with='task_attach' AND status='done'`)
+      .run(TaskAttachments.uploadTarget(taskId, 'submission'), JSON.stringify({ ...set, staged: null }),
+        staged.channel, TaskAttachments.uploadTarget(taskId, 'submission', true));
+    if (!r.changes) throw err('invalid_state', 'The upload is no longer ready. Submit your files again.');
   }
   /**
    * The task's uploads from the PC, newest first, for task_list (docs/transfers.md, "State on the task"): each upload's set,

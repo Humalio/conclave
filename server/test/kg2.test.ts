@@ -60,6 +60,8 @@ async function onceEach(s: S, res: { structuredContent?: any; content: { text: s
   expect(it.content, it.job_type).toBeUndefined();
   expect(ins, it.job_type).toMatch(new RegExp(`^Knowledge job ${it.job_id} \\(${it.job_type}\\)`));
   expect(ins, it.job_type).toContain('graph_job_submit');
+  expect(ins, it.job_type).toContain('call work_next');
+  expect(ins, it.job_type).not.toContain('then work_ack this item');
   expect(ins, it.job_type).not.toMatch(/<(note_data|candidate|claim|entity|note_summary|change) /);   // names the tag, carries no data in it
   const texts: string[] = [...(it.input.sections ?? []), ...(it.input.batch ?? []).flatMap((b: any) => b.sections)].map((x: any) => x.text).filter(Boolean);
   if (it.job_type === 'index_note' || it.job_type === 'verify_sample') expect(texts.length, it.job_type).toBeGreaterThan(0);
@@ -362,10 +364,21 @@ describe('K4: contradictions, verify_sample, reputation, entity_merge', () => {
     app.db.prepare("DELETE FROM kg_jobs WHERE type IN ('index_note','verify_sample')").run();
     const job = (await wn(KV)).item;
     expect(job.job_type).toBe('entity_merge');
+    const saved = app.db.prepare('SELECT input_json FROM kg_jobs WHERE id=?').get(job.job_id) as { input_json: string };
+    const legacy = JSON.parse(saved.input_json);
+    const newEnding = '. When job_state is done or queued, call work_next. If it stays leased, correct the rejected items and resubmit.';
+    const oldEnding = ', then work_ack this item.';
+    legacy.content = legacy.content.replace(newEnding, oldEnding);
+    legacy.body.instructions = legacy.body.instructions.replace(newEnding, oldEnding);
+    app.db.prepare('UPDATE kg_jobs SET input_json=? WHERE id=?').run(JSON.stringify(legacy), job.job_id);
+    const redelivered = await KV.call('work_next', { wait_seconds: 0 });
+    expect(redelivered.structuredContent.item.job_id).toBe(job.job_id);
+    expect(redelivered.structuredContent.item.input.instructions).toContain(newEnding);
+    expect(redelivered.content.map((part) => part.text).join('\n')).not.toContain(oldEnding);
     const keep = job.input.entities.find((e: any) => e.name === 'Globex').id;
     const s = await KV.call('graph_job_submit', { job_id: job.job_id, payload: { decision: 'merge', keep, reason: 'same company' } });
     expect(s.structuredContent.verdict).toBe('accepted');
-    await KV.call('work_ack', { item_id: job.item_id });
+    expect(s.structuredContent.job_state).toBe('done');
     const q = await KS.call('graph_query', { entity: 'Globex Corporation' });             // the alias now resolves to the kept entity
     expect(q.structuredContent.claims.map((c: any) => c.subject)).toEqual(['Globex', 'Globex']);
 

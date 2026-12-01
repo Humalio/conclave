@@ -102,6 +102,12 @@ beforeAll(async () => {
 afterAll(async () => { await app?.close(); });
 
 describe('the way in', () => {
+  it('shows a text-only empty conversation', () => {
+    const { F } = consoleWith();
+    const html = F.asstChatHtml([], null, () => '');
+    expect(html).toContain('No messages yet.');
+    expect(html).not.toContain('<svg');
+  });
   it('a rail button on desktop and an app bar button on phones, both hidden until the module is on', () => {
     expect(html.match(/data-asst="" data-asst-entry[^>]*aria-label="Assistant" hidden/g)).toHaveLength(2);
     expect(html).toMatch(/class="ibtn show-m" data-asst="" data-asst-entry/);
@@ -252,6 +258,8 @@ describe('the chat, its changes and Undo', () => {
     expect(log.toasts.at(-1)![1]).toBe(true);
   });
   it('the prompt for a new PC is fetched only on Show prompt', async () => {
+    await post('/connector/versions', { version: '1.0.0' });
+    await post('/connector/versions/1.0.0/approve');
     const [q] = (await holder.S('assistant_requests')).requests;
     await holder.S('assistant_onboarding', { request_id: q.id, name: 'spare-pc' });
     const { F, log } = consoleWith();
@@ -269,10 +277,11 @@ describe('the chat, its changes and Undo', () => {
   });
   it('says where a request stands, in words', () => {
     const { F } = consoleWith();
-    const q = { voided: null, usable_until: Date.now() + 600_000, delivered_at: null, allow_changes: true, changes_made: 0 };
-    expect(F.asstState(q)).toBe('Waiting for the agent to pick it up');
-    expect(F.asstState({ ...q, usable_until: 1 })).toBe('Expired before the agent picked it up');
-    expect(F.asstState({ ...q, delivered_at: 1, changes_made: 2 })).toMatch(/^Changes allowed until \d\d:\d\d · 2 changes made$/);
+    const now = new Date(2026, 0, 15, 12).getTime();
+    const q = { voided: null, usable_until: now + 600_000, delivered_at: null, allow_changes: true, changes_made: 0 };
+    expect(F.asstState(q, now)).toBe('Waiting for the agent to pick it up');
+    expect(F.asstState({ ...q, usable_until: 1 }, now)).toBe('Expired before the agent picked it up');
+    expect(F.asstState({ ...q, delivered_at: 1, changes_made: 2 }, now)).toBe('Changes allowed until 12:10 · 2 changes made');
     expect(F.asstState({ ...q, delivered_at: 1, usable_until: 1, changes_made: 1 })).toBe('Expired · 1 change made');
     expect(F.asstState({ ...q, delivered_at: 1, allow_changes: false })).toBe('Picked up by the agent');
     expect(F.asstState({ ...q, voided: 'module_off', usable_until: null })).toBe('No longer usable: the Assistant module was switched off · 0 changes made');

@@ -21,7 +21,8 @@ COPY server/public ./public
 COPY eval/vault /eval/vault
 COPY eval/story /eval/story
 COPY eval/run.mjs /eval/run.mjs
-RUN mkdir -p /data /vault && chown -R node:node /data /app
+# The runtime needs write access to its data, while the shipped application is read-only.
+RUN mkdir -p /data /vault && chown node:node /data
 USER node
 VOLUME /data
 EXPOSE 8080

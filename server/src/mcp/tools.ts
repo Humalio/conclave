@@ -30,7 +30,7 @@ import type { Links } from '../links/links.js';
 import type { Teams } from '../teams/teams.js';
 import { registerTeamTools } from './teamTools.js';
 import { registerQuestionTools } from './questionTools.js';
-import { TaskAttachments, type AttachRole } from '../shares/taskAttachments.js';
+import { TaskAttachments, uploadReason, type AttachRole, type AttachEntry, type Staged } from '../shares/taskAttachments.js';
 import { registerCheckoutTools } from './checkoutTools.js';
 import type { Checkouts } from '../checkout/checkout.js';
 import { RECONNECT_HINT } from '../checkout/checkout.js';
@@ -830,17 +830,33 @@ Known: ${known.id} – operator guidance (L0): ${known.guidance}`; extra = { ...
     from: (ctx: any, taskId: string) => (deps.feedback.enabled() && !explicitlyDenied(ctx.session.rules, ctx.session.cap, 'tool.invoke', 'tool:feedback_read') ? deps.feedback.fromFeedback(taskId, ctx.session.agent.id) : []),
   };
   // Task files from the PC: the connector (or a paired bridge) uploads them; the channel is the call's, audited (docs/transfers.md).
+  const openTaskUpload = (ctx: any, taskId: string, role: AttachRole, resolved: string[], pending = false) => {
+    const s = ctx.session, target = TaskAttachments.uploadTarget(taskId, role, pending);
+    const w = { agentId: s.agent.id, credId: s.cred.id, machineId: ctx.app?.machine_id ?? null, actor: { kind: 'agent' as const, id: s.agent.id } };
+    const refused = deps.attachments!.uploadRefusal({ target, from_agent_id: w.agentId, from_credential_id: w.credId, from_machine_id: w.machineId });
+    if (refused) throw new KeyError(refused.reason, refused.message);
+    const c = deps.channels.open({ from: { agentId: w.agentId, credId: w.credId, machineId: w.machineId, appId: ctx.app?.id ?? null }, openedWith: 'task_attach', targetKind: 'share', target,
+      direction: 'send', mode: 'bridge', framing: 'tar', fromLocalPath: JSON.stringify(resolved), purpose: `${role === 'draft' ? 'working' : role} files for ${taskId}` });
+    deps.attachments!.noteUpload(w, taskId, role, c.id, resolved.length);
+    return c.id;
+  };
   const localFiles = deps.attachments ? {
     resolve: (ctx: any, paths: string[]) => paths.map((p) => deps.channels.resolveLocal(ctx.app?.machine_id ?? null, p, 'The path', 'send')),
-    open: (ctx: any, taskId: string, role: AttachRole, resolved: string[]) => {
-      const s = ctx.session, target = TaskAttachments.uploadTarget(taskId, role);
-      const w = { agentId: s.agent.id, credId: s.cred.id, machineId: ctx.app?.machine_id ?? null, actor: { kind: 'agent' as const, id: s.agent.id } };
-      const refused = deps.attachments!.uploadRefusal({ target, from_agent_id: w.agentId, from_credential_id: w.credId, from_machine_id: w.machineId });
-      if (refused) throw new KeyError(refused.reason, refused.message);
-      const c = deps.channels.open({ from: { agentId: w.agentId, credId: w.credId, machineId: w.machineId, appId: ctx.app?.id ?? null }, openedWith: 'task_attach', targetKind: 'share', target,
-        direction: 'send', mode: 'bridge', framing: 'tar', fromLocalPath: JSON.stringify(resolved), purpose: `${role === 'draft' ? 'working' : role} files for ${taskId}` });
-      deps.attachments!.noteUpload(w, taskId, role, c.id, resolved.length);
-      return c.id;
+    open: openTaskUpload,
+    submission: async (ctx: Ctx, taskId: string, resolved: string[]): Promise<Staged> => {
+      const id = openTaskUpload(ctx, taskId, 'submission', resolved, true);
+      const c = await deps.channels.waitForEnd(id, 45_000, ctx.signal);
+      if (c?.status === 'open' || c?.status === 'offered') {
+        deps.channels.fail(id, ctx.signal?.aborted ? 'closed_by_sender' : 'idle');
+        throw new ToolError('invalid_state', 'The task was not submitted. The connector did not finish in time. Check that the connector is running, or publish the files with share_upload first and submit that share.');
+      }
+      if (!c || ctx.signal?.aborted) throw new ToolError('invalid_state', 'The task was not submitted. Start a new submission.');
+      const result = JSON.parse(c.result ?? '{}') as { message?: string; staged?: AttachEntry[]; total_bytes?: number };
+      if (c.status !== 'done' || !result.staged || result.total_bytes === undefined)
+        throw new ToolError(c.failure_reason?.split(':')[0] || 'invalid_state', `The task was not submitted. ${result.message || uploadReason(c.failure_reason)}`);
+      const refused = deps.channels.taskRefusal(c);
+      if (refused) throw new ToolError(refused.reason, refused.message);
+      return { entries: result.staged, copiedFrom: null, bytes: result.total_bytes, channel: id, refund: () => {} };
     },
   } : undefined;
   registerTeamTools(reg, deps.teams, ToolError, { notePath: (p: string) => vault.normalise(p).path, messageBudget: charge, decisions: deps.decisions, feedback: taskFeedback, attachments: deps.attachments, localFiles,

@@ -70,14 +70,14 @@ describe('operator New task', () => {
     const bar = html.slice(html.indexOf('id="agentsBar"'), html.indexOf('id="securityBar"'));
     expect(bar).toMatch(/<button type="button" class="btn sm ws-grant" id="homeNew" hidden><svg class="i"><use href="#i-plus"\/><\/svg>New task<\/button>/);
     expect(html).not.toContain('blNew');
-    expect(js).toContain("function renderHomeNew() { const b = $('#homeNew'); if (b) b.hidden = S.me?.role !== 'admin'; }");
+    expect(js).toContain("function renderHomeNew() { const b = $('#homeNew'); if (b) b.hidden = S.me?.role !== 'admin' || !NT_TEAMS().length; }");
     expect(js).toContain('if (ov) { renderKpis(); renderHomeNew(); for (const c of HOME_CARDS) c.render?.(); }');
     expect(js).toContain("e.target.closest?.('#homeNew'); if (b) homeNewTask(b);");
     // Only Home shows it; on a phone it moves to the app bar's overflow, on Home only.
     const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
     expect(css).toContain('#agentsBar:has(~#overview[hidden])>#homeNew{display:none}');
     expect(css).toContain('.section-bar>.ws-grant{display:none}');
-    expect(js).toContain("newTask = me.role === 'admin' && !$('#overview').hidden;");
+    expect(js).toContain("newTask = me.role === 'admin' && !$('#overview').hidden && NT_TEAMS().length;");
     expect(js).toContain("newTask ? item('newtask', 'plus', 'New task')");
     expect(js).toContain("else if (t === 'newtask') homeNewTask(null);");
     expect(js).toContain("'/teams/' + encodeURIComponent(team) + '/tasks'");

@@ -21,7 +21,7 @@ import { randomToken } from '../util/crypto.js';
 import { KINDS, SHORT_NAME_MAX, keyHint, RULES_HINT, RIGHTS_RULE, RELS, DEFAULT_LIMITS, RETIRED_SQL, relAllows, relText, BP_RULES, ruleNote, type BpLimits, type FieldType, type BpRule } from './kinds.js';
 import { coverage, coverageCounts, type Coverage, type TasksSeen } from './coverage.js';
 import { questions, blockingCount, type Questions } from './questions.js';
-import { claimSupport, paperReadiness, contradicts, decided, type Support, type ClaimState } from './support.js';
+import { claimSupport, paperReadiness, contradicts, decided, type Support, type ClaimState, type EvidenceItem } from './support.js';
 import { glossaryOf, findCodes, termWords, resolve, splitBody, leadingCode, acceptanceEmpty, isNoiseCode, citedSources, citedRefs, classifySource, warn, issueText, type Known, type TermRef, type Warning, type PlainCheck } from './plain.js';
 import { opRight, batchVerdict, type BpRole, type Verdict } from './rights.js';
 import { collabRight, type CollabCtx } from './collabRights.js';
@@ -277,7 +277,7 @@ export interface ReadQuery {
   /** Only items the operator cannot read plainly yet (§2.2, E2), each with `plain_issues`. */
   plain?: 'issues';
 }
-export interface ChainLink { key: string; kind: string; title: string; status: string | null; confidence?: string | null; from?: ChainLink[] }
+export interface ChainLink { key: string; kind: string; title: string; status: string | null; confidence?: string | null; contrary?: true; from?: ChainLink[] }
 export interface ReadItem {
   key: string; kind: string; title: string; status: string | null; parent: string | null; team_id: string | null; links: string[];
   /** Who last changed it (operator, import:<source>, agent:<id>), and the trust of its text for this reader (F-23). */
@@ -329,7 +329,7 @@ export interface SupportChange { key: string; was: Support | null; now: Support 
 /** A live claim with its support and the live items linked to it as evidence. */
 export interface ClaimRowState extends ClaimState {
   title: string; parent: string | null; team_id: string | null; updated_at: number;
-  evidence: { kind: string; key: string; status: string | null; fields: Record<string, unknown>; updated_at: number; source_changed?: boolean }[];
+  evidence: (EvidenceItem & { updated_at: number; source_changed?: boolean })[];
 }
 
 export interface WriteResult {
@@ -1186,17 +1186,17 @@ export class Blueprint {
       .map((r) => ({ ...r, added: parse(r.added, []), removed: parse(r.removed, []), changed: parse(r.changed, []), moves: parse(r.moves, []) }));
   }
   /** A claim's support from its evidence links (§2.4), with the evidence it rests on. */
-  claim(projectId: string, key: string): { item: Item; support: Support; evidence: Item[] } | undefined {
+  claim(projectId: string, key: string): { item: Item; support: Support; evidence: (Item & { contrary?: true })[] } | undefined {
     const item = this.item(projectId, key);
     if (!item || item.kind !== 'claim') return undefined;
-    const evidence = this.evidenceOf(projectId, key).map(toItem);
+    const evidence = this.evidenceOf(projectId, key).map(({ rel, ...row }) => ({ ...toItem(row), ...(rel === 'contradicts' ? { contrary: true as const } : {}) }));
     // A claim's support reads pinned evidence at its pinned value (ADR-016).
     const support = this.claimStates(projectId, { keys: [key] })[0]?.support ?? claimSupport(evidence);
     return { item, support, evidence };
   }
   /** The live items linked as evidence to one item (a claim, or a hypothesis in a claim's chain). */
-  private evidenceOf(projectId: string, key: string): ItemRow[] {
-    return this.db.prepare("SELECT i.* FROM bp_links l JOIN bp_items i ON i.project_id=l.project_id AND i.key=l.from_key WHERE l.project_id=? AND l.to_key=? AND l.rel='evidence' AND i.deleted_at IS NULL ORDER BY i.key").all(projectId, key) as unknown as ItemRow[];
+  private evidenceOf(projectId: string, key: string): (ItemRow & { rel: string })[] {
+    return this.db.prepare("SELECT i.*, l.rel FROM bp_links l JOIN bp_items i ON i.project_id=l.project_id AND i.key=l.from_key WHERE l.project_id=? AND l.to_key=? AND l.rel IN ('evidence','contradicts') AND i.deleted_at IS NULL ORDER BY i.key").all(projectId, key) as unknown as (ItemRow & { rel: string })[];
   }
   /**
    * The support of many claims in two queries: every live claim of the project, or only those of one paper, one team's
@@ -1209,13 +1209,13 @@ export class Blueprint {
     const claims = this.db.prepare(`SELECT key, title, status, parent_key, team_id, updated_at FROM bp_items WHERE ${where} ORDER BY position, key`).all(...args) as { key: string; title: string; status: string | null; parent_key: string | null; team_id: string | null; updated_at: number }[];
     if (!claims.length) return [];
     const ev = new Map<string, ClaimRowState['evidence']>();
-    for (const r of this.db.prepare(`SELECT l.to_key claim, l.pin, i.rev, i.kind, i.key, i.status, i.fields, i.updated_at FROM bp_links l JOIN bp_items i ON i.project_id=l.project_id AND i.key=l.from_key
-      WHERE l.project_id=? AND l.rel='evidence' AND i.deleted_at IS NULL AND l.to_key IN (SELECT key FROM bp_items WHERE ${where}) ORDER BY i.key`).all(projectId, ...args) as { claim: string; pin: string | null; rev: number; kind: string; key: string; status: string | null; fields: string; updated_at: number }[]) {
+    for (const r of this.db.prepare(`SELECT l.to_key claim, l.pin, l.rel, i.rev, i.kind, i.key, i.status, i.fields, i.updated_at FROM bp_links l JOIN bp_items i ON i.project_id=l.project_id AND i.key=l.from_key
+      WHERE l.project_id=? AND l.rel IN ('evidence','contradicts') AND i.deleted_at IS NULL AND l.to_key IN (SELECT key FROM bp_items WHERE ${where}) ORDER BY i.key`).all(projectId, ...args) as { claim: string; pin: string | null; rel: string; rev: number; kind: string; key: string; status: string | null; fields: string; updated_at: number }[]) {
       // A pinned link counts at the value it was pinned with, and says so when the cited item changed since.
       const pin = r.pin ? parse<{ rev: number; status: string | null; confidence?: unknown } | null>(r.pin, null) : null;
       const fields = parse<Record<string, unknown>>(r.fields, {});
       const e = pin ? { kind: r.kind, key: r.key, status: pin.status, fields: { ...fields, confidence: pin.confidence }, updated_at: r.updated_at, ...(pin.rev !== r.rev ? { source_changed: true } : {}) } : { kind: r.kind, key: r.key, status: r.status, fields, updated_at: r.updated_at };
-      (ev.get(r.claim) ?? ev.set(r.claim, []).get(r.claim)!).push(e);
+      (ev.get(r.claim) ?? ev.set(r.claim, []).get(r.claim)!).push({ ...e, ...(r.rel === 'contradicts' ? { contrary: true } : {}) });
     }
     return claims.map((c) => ({ key: c.key, title: c.title, status: c.status, parent: c.parent_key, team_id: c.team_id, updated_at: c.updated_at, evidence: ev.get(c.key) ?? [], support: claimSupport(ev.get(c.key) ?? []) }));
   }
@@ -1690,10 +1690,11 @@ export class Blueprint {
 
   private link(p: ProjectRow, op: Extract<Op, { op: 'link' | 'unlink' }>, actor: BpActor, now: number, res: WriteResult): void {
     if (!RELS[op.rel]) throw err('invalid_argument', `Unknown link ${op.rel}; links are ${Object.keys(RELS).join(', ')} (an AC verifies its parent).`);
+    const evidence = op.rel === 'evidence' || op.rel === 'contradicts';
     if (op.op === 'unlink') {
       const r = this.db.prepare('DELETE FROM bp_links WHERE project_id=? AND from_key=? AND to_key=? AND rel=?').run(p.id, op.from, op.to, op.rel);
       if (r.changes) res.changed.push(`${op.from}→${op.to}`);
-      if (r.changes && op.rel === 'evidence') this.touchClaims(p.id, [op.to], actor, now, `evidence ${op.from} unlinked`, res);
+      if (r.changes && evidence) this.touchClaims(p.id, [op.to], actor, now, `${op.rel === 'contradicts' ? 'contrary evidence' : 'evidence'} ${op.from} unlinked`, res);
       return;
     }
     const from = this.row(p.id, op.from), to = this.row(p.id, op.to);
@@ -1703,12 +1704,18 @@ export class Blueprint {
     if (!relAllows(op.rel, from.kind, to.kind)) {
       throw err('invalid_argument', `${op.rel} links ${relText(op.rel)}; not a ${from.kind} to a ${to.kind}.`);
     }
+    if (evidence && from.kind === 'finding' && to.kind === 'claim') {
+      const opposite = op.rel === 'contradicts' ? 'evidence' : 'contradicts';
+      if (this.db.prepare('SELECT 1 FROM bp_links WHERE project_id=? AND from_key=? AND to_key=? AND rel=?').get(p.id, op.from, op.to, opposite)) {
+        throw err('invalid_argument', `${op.from} already has a ${opposite} link to ${op.to}. To change its effect, unlink ${opposite} before adding ${op.rel} in the same write.`);
+      }
+    }
     const r = this.db.prepare('INSERT OR IGNORE INTO bp_links(project_id,from_key,to_key,rel,created_by_kind,created_by_id,created_at,pin) VALUES (?,?,?,?,?,?,?,?)').run(p.id, op.from, op.to, op.rel, actor.kind, actor.id, now, this.crossWall(p.id, from, to) ? JSON.stringify(op.pin ?? pinOf(from)) : null);
-    if (r.changes) { res.changed.push(`${op.from}→${op.to}`); this.checkLinkCount(p.id, op.from); this.checkLinkCount(p.id, op.to); if (op.rel === 'evidence') this.touchClaims(p.id, [op.to], actor, now, `evidence ${op.from} linked`, res); }
+    if (r.changes) { res.changed.push(`${op.from}→${op.to}`); this.checkLinkCount(p.id, op.from); this.checkLinkCount(p.id, op.to); if (evidence) this.touchClaims(p.id, [op.to], actor, now, `${op.rel === 'contradicts' ? 'contrary evidence' : 'evidence'} ${op.from} linked`, res); }
   }
   /** The live items an item is evidence for. */
   private claimsOf(projectId: string, key: string): string[] {
-    return (this.db.prepare("SELECT to_key k FROM bp_links WHERE project_id=? AND from_key=? AND rel='evidence'").all(projectId, key) as { k: string }[]).map((r) => r.k);
+    return (this.db.prepare("SELECT to_key k FROM bp_links WHERE project_id=? AND from_key=? AND rel IN ('evidence','contradicts')").all(projectId, key) as { k: string }[]).map((r) => r.k);
   }
   /**
    * Evidence linked, unlinked, removed, or a change to its status or result changes a claim's support: the claim changes
@@ -1751,6 +1758,20 @@ export class Blueprint {
     return n;
   }
   private liveCount(projectId: string): number { return (this.db.prepare('SELECT COUNT(*) n FROM bp_items WHERE project_id=? AND deleted_at IS NULL AND archived=0').get(projectId) as { n: number }).n; }
+
+  /** Count the items that consume the same project and team capacity checked on writes. */
+  capacity(projectId: string) {
+    const counts = this.db.prepare(`SELECT team_id, COUNT(*) AS used FROM bp_items
+      WHERE project_id=? AND deleted_at IS NULL AND archived=0 AND kind<>'report'
+        AND CASE WHEN ${RETIRED_SQL} THEN 0 ELSE 1 END
+      GROUP BY team_id`).all(projectId) as { team_id: string | null; used: number }[];
+    const sole = this.soleTeam(projectId);
+    return {
+      project: { used: counts.reduce((total, row) => total + row.used, 0), limit: this.limits.itemsPerProject },
+      teams: counts.flatMap(row => row.team_id && row.team_id !== sole
+        ? [{ team_id: row.team_id, used: row.used, limit: this.limits.itemsPerTeam }] : []),
+    };
+  }
 
   /**
    * The item limits for items coming back into active work outside an ordinary write (unarchiving, §6): the project,
@@ -2158,7 +2179,7 @@ export class Blueprint {
         const a = part(o.from), b = part(o.to);
         if (a === b) { check(a); continue; }
         if (!walls.includes(a ?? '') && !walls.includes(b ?? '') && !walls.includes(seat)) continue;
-        const ownEnd = o.rel === 'evidence' ? b : o.rel === 'studies' ? a : null;
+        const ownEnd = (o.rel === 'evidence' || o.rel === 'contradicts') ? b : o.rel === 'studies' ? a : null;
         if (ownEnd === seat) continue;
         check(a); check(b);
         if (!hit.size) hit.add(a === seat ? b : a);
@@ -2219,8 +2240,8 @@ export class Blueprint {
     for (const l of this.links(p.id)) {
       if (!byKey.has(l.from_key) || !byKey.has(l.to_key) || !crosses(l.from_key, l.to_key)) continue;
       const one = { from: l.from_key, to: l.to_key, rel: l.rel };
-      if (l.rel === 'evidence' || l.rel === 'studies') { if (!l.pin) willPin.push(one); } else frozen.push({ ...one, why: `${l.rel} may not cross the wall; it stays as it is and is flagged` });
-      if (l.rel === 'evidence') (cited.get(l.to_key) ?? cited.set(l.to_key, new Set()).get(l.to_key)!).add(l.from_key);
+      if (l.rel === 'evidence' || l.rel === 'contradicts' || l.rel === 'studies') { if (!l.pin) willPin.push(one); } else frozen.push({ ...one, why: `${l.rel} may not cross the wall; it stays as it is and is flagged` });
+      if (l.rel === 'evidence' || l.rel === 'contradicts') (cited.get(l.to_key) ?? cited.set(l.to_key, new Set()).get(l.to_key)!).add(l.from_key);
     }
     const claims = this.claimStates(p.id, { keys: [...cited.keys()] }).map((c) => ({ key: c.key, title: c.title, support: c.support, cites: [...(cited.get(c.key) ?? [])], change: 'none: it keeps this support at the pinned value until its owner accepts a change of the source' }));
     const stale: string[] = [];
@@ -2263,7 +2284,7 @@ export class Blueprint {
         const why = x.team_id ? this.wallRefusal(p, x.team_id, x.ops) : null;
         if (why) { this.decide(x, 'stale', actor, why); stale.push(x.id); }
       }
-      for (const l of this.db.prepare("SELECT from_key, to_key FROM bp_links WHERE project_id=? AND rel IN ('evidence','studies') AND pin IS NULL").all(p.id) as { from_key: string; to_key: string }[]) {
+      for (const l of this.db.prepare("SELECT from_key, to_key FROM bp_links WHERE project_id=? AND rel IN ('evidence','contradicts','studies') AND pin IS NULL").all(p.id) as { from_key: string; to_key: string }[]) {
         const a = this.row(p.id, l.from_key), b = this.row(p.id, l.to_key);
         if (a && b && this.crossWall(p.id, a, b)) { this.db.prepare('UPDATE bp_links SET pin=? WHERE project_id=? AND from_key=? AND to_key=?').run(JSON.stringify(pinOf(a)), p.id, l.from_key, l.to_key); pinned++; }
       }
@@ -2279,10 +2300,10 @@ export class Blueprint {
     if (!claim || claim.kind !== 'claim') throw err('not_found', 'No such claim.');
     const accepted: string[] = [];
     atomic(this.db, () => {
-      for (const l of this.db.prepare("SELECT from_key FROM bp_links WHERE project_id=? AND to_key=? AND rel='evidence' AND pin IS NOT NULL").all(p.id, claimKey) as { from_key: string }[]) {
+      for (const l of this.db.prepare("SELECT from_key FROM bp_links WHERE project_id=? AND to_key=? AND rel IN ('evidence','contradicts') AND pin IS NOT NULL").all(p.id, claimKey) as { from_key: string }[]) {
         const src = this.row(p.id, l.from_key);
         if (!src || src.deleted_at) continue;
-        this.db.prepare("UPDATE bp_links SET pin=? WHERE project_id=? AND from_key=? AND to_key=? AND rel='evidence'").run(JSON.stringify(pinOf(src)), p.id, l.from_key, claimKey);
+        this.db.prepare("UPDATE bp_links SET pin=? WHERE project_id=? AND from_key=? AND to_key=? AND rel IN ('evidence','contradicts')").run(JSON.stringify(pinOf(src)), p.id, l.from_key, claimKey);
         accepted.push(l.from_key);
       }
       if (accepted.length) {
@@ -3406,7 +3427,7 @@ export class Blueprint {
             const texts = citedSources(it).filter((t) => classifySource(t) !== 'outside');
             if (texts.length) cited.push({ key: label(r.key), title: r.title, texts });
           }
-          for (const o of ops) if (o?.op === 'link' && o.rel === 'evidence') claims.add(res.keys[o.to] ?? o.to);
+          for (const o of ops) if (o?.op === 'link' && (o.rel === 'evidence' || o.rel === 'contradicts')) claims.add(res.keys[o.to] ?? o.to);
           warnings.push(...this.claimChecks(p.id, claims, evidence, known, label));
           out = { warnings, pending: terms.map((t) => ({ key: t.key, tokens: [...(hits.get(t.key) ?? [])] })), cited };
           throw done;
@@ -3514,7 +3535,7 @@ export class Blueprint {
       const key = (o as { key?: unknown }).key;
       if (typeof key === 'string' && !key.endsWith('*')) keys.add(key);
     }
-    const linked = this.db.prepare("SELECT DISTINCT to_key FROM bp_links WHERE project_id=? AND rel='evidence' AND from_key IN (SELECT value FROM json_each(?))").all(projectId, JSON.stringify([...keys])) as { to_key: string }[];
+    const linked = this.db.prepare("SELECT DISTINCT to_key FROM bp_links WHERE project_id=? AND rel IN ('evidence','contradicts') AND from_key IN (SELECT value FROM json_each(?))").all(projectId, JSON.stringify([...keys])) as { to_key: string }[];
     for (const l of linked) keys.add(l.to_key);
     const of = (ks: Iterable<string>) => Object.fromEntries(this.claimStates(projectId, { keys: ks }).map((c) => [c.key, c.support]));
     const before = of(keys);
@@ -3623,7 +3644,7 @@ export class Blueprint {
       const below = e.kind === 'hypothesis'
         ? this.evidenceOf(projectId, e.key)
         : e.kind === 'fr' || e.kind === 'nfr' ? (this.db.prepare("SELECT * FROM bp_items WHERE project_id=? AND parent_key=? AND kind='ac' AND deleted_at IS NULL ORDER BY position, key").all(projectId, e.key) as unknown as ItemRow[]) : [];
-      return { ...brief(e), ...(below.length ? { from: below.map((b) => brief(toItem(b))) } : {}) };
+      return { ...brief(e), ...(e.contrary ? { contrary: true } : {}), ...(below.length ? { from: below.map((b) => brief(toItem(b))) } : {}) };
     });
   }
 

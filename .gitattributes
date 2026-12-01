@@ -1,2 +1,4 @@
 # Migrations are hashed at startup; keep them LF in every checkout (see docs/getting-started.md).
 *.sql text eol=lf
+# Git Bash runs the installer with the same line endings as Linux.
+deploy/setup.sh text eol=lf

@@ -469,17 +469,20 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     return { project_id: pr.project_id, proposal: bp.withdrawMemberProposal(pr.id, req.member.userId) };
   });
   api.get('/api/projects/:id/proposals', async (req) => {
-    const q = z.object({ status: z.enum(['open', 'applied', 'rejected', 'withdrawn', 'stale']).optional(), cursor: cursorIn('proposals'), limit: z.coerce.number().int().min(1).max(100).optional() }).strict().parse(req.query ?? {});
+    const q = z.object({ id: z.string().min(1).max(100).optional(), status: z.enum(['open', 'applied', 'rejected', 'withdrawn', 'stale']).optional(), cursor: cursorIn('proposals'), limit: z.coerce.number().int().min(1).max(100).optional() }).strict().parse(req.query ?? {});
     const p = project(req);
     const limit = q.limit ?? 100, offset = q.cursor ?? 0;
+    const selected = q.id ? bp.proposal(q.id) : undefined;
+    const target = selected?.project_id === p.id && (!q.status || selected.status === q.status) ? selected : undefined;
     if (!req.member) { // newest first, paged in SQL
-      const r = bp.proposalsPage(p.id, { status: q.status, limit, offset });
+      const r = q.id ? { proposals: target && !offset ? [target] : [], total: target ? 1 : 0 }
+        : bp.proposalsPage(p.id, { status: q.status, limit, offset });
       return { project: pref(p), proposals: r.proposals, total: r.total, next_cursor: cursorOf('proposals', offset + limit < r.total ? offset + limit : null) };
     }
     // A decider lists the proposals routed to the teams they decide for now, and reads those of their teams that wait for
     // the admin (`needs_admin`, never theirs to decide); filtered before paging.
     const mine = new Set(d.routing?.decidesFor(req.member.userId) ?? []);
-    const list = mine.size ? bp.proposals(p.id, { status: q.status }) : [];
+    const list = !mine.size ? [] : q.id ? (target ? [target] : []) : bp.proposals(p.id, { status: q.status });
     const routes = d.bpRouting?.routes(p.id, list) ?? new Map<string, string | null>();
     const all = list.flatMap((x) => { const t = routes.get(x.id) ?? null; return t && mine.has(t) ? [x] : d.bpRouting && heldForAdmin(x, t, mine) ? [{ ...x, needs_admin: true }] : []; }).reverse(); // newest first
     return { project: pref(p), proposals: all.slice(offset, offset + limit).map(unnamed), total: all.length, next_cursor: cursorOf('proposals', offset + limit < all.length ? offset + limit : null) };
@@ -611,7 +614,8 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     const p = project(req);
     // Coverage's No task list counts only tasks this viewer may see: a member needs the `tasks` component (§6).
     const mine = req.member ? { only: new Set(req.member.projects('blueprint')), tasks: req.member.has(p.id, 'tasks') ? 'all' as const : null } : {};
-    return views.summary(p.id, q.team, Date.now(), { ...mine, shared: !!q.shared });
+    const summary = views.summary(p.id, q.team, Date.now(), { ...mine, shared: !!q.shared });
+    return req.member ? summary : { ...summary, capacity:bp.capacity(p.id) };
   });
   // Project settings (docs/blueprint.md §3): what a change of kind changes and keeps, before the save.
   api.get('/api/projects/:id/kind-effects', async (req) => {

@@ -54,6 +54,7 @@ describe('demo mode off', () => {
     const s = await signIn(base);
     expect((await call(base, s, 'GET', '/me')).body.demo).toBe(false);
     expect((await call(base, s, 'GET', '/demo')).status).toBe(404);
+    expect((await call(base, s, 'POST', '/demo/modules/assistant/state', { on: true })).status).toBe(404);
     expect((await call(base, s, 'POST', '/demo/replay', { pace: 'instant' })).status).toBe(404);
     expect((await call(base, s, 'POST', '/demo/stop', {})).status).toBe(404);
   });
@@ -106,6 +107,20 @@ describe('demo mode on', () => {
     expect(info.acts.map((a: any) => a.act)).toEqual([0, 1, 2, 3, 4, 5]);
     expect(info.state.phase).toBe('idle');
     expect((await call(host.base, s, 'GET', '/me')).body.demo).toBe(true);
+  });
+
+  it('lets a signed-in demo admin turn built-in modules on or off during setup', async () => {
+    const path = '/demo/modules/assistant/state';
+    const s = await signIn(host.base);
+    expect((await call(host.base, null, 'POST', path, { on: true })).status).toBe(401);
+    expect((await call(host.base, s, 'POST', path, { on: true }, false)).status).toBe(403);
+    expect((await call(host.base, s, 'POST', path, {})).status).toBe(400);
+    expect((await call(host.base, s, 'POST', '/demo/modules/unknown/state', { on: true })).status).toBe(400);
+    expect((await call(host.base, s, 'POST', '/demo/modules/vault/state', { on: false })).status).toBe(409);
+    expect((await call(host.base, s, 'POST', path, { on: true })).body.module).toMatchObject({ id: 'assistant', on: true });
+    expect((await call(host.base, s, 'POST', path, { on: true })).status).toBe(200);
+    expect((await call(host.base, s, 'POST', '/modules/assistant', { on: false })).status).toBe(400);
+    expect((await call(host.base, s, 'POST', path, { on: false })).body.module).toMatchObject({ id: 'assistant', on: false });
   });
 
   it('an instant replay of Acts 0-1: reset, the story, the operator stays signed in, the audit names who started it, nothing from before survives', async () => {

@@ -111,9 +111,22 @@ describe('task files from the PC', () => {
     const f = await team('Shots');
     const id = await started(f);
     const shot = png(join(f.worker.folder, 'screen.png'), 300);
-    const s = await f.worker.call('task_submit', { task_id: id, summary: 'Done, see the screenshot.', local_path: shot });
+    const startedUpload = Promise.withResolvers<void>(), finishUpload = Promise.withResolvers<void>();
+    const commit = app.taskAttachments.commitUpload.bind(app.taskAttachments);
+    const pending = vi.spyOn(app.taskAttachments, 'commitUpload').mockImplementationOnce(async (c, files) => {
+      startedUpload.resolve();
+      await finishUpload.promise;
+      return commit(c, files);
+    });
+    const submit = f.worker.call('task_submit', { task_id: id, summary: 'Done, see the screenshot.', local_path: shot });
+    try {
+      await Promise.race([startedUpload.promise, submit.then((r) => { throw new Error(r.text); })]);
+      expect(app.teams.task(id)!.status).toBe('in_progress');
+      expect(app.db.prepare("SELECT id FROM work_items WHERE ref_id=? AND kind='review_requested'").get(id)).toBeUndefined();
+    } finally { finishUpload.resolve(); pending.mockRestore(); }
+    const s = await submit;
     expect(s.error, s.text).toBe(false);
-    expect(s.text).toContain('connector is uploading the file');
+    expect(s.text).toContain('connector delivered the file before submission');
     const chn = s.data.upload.channel_id as string;
     const done = await settled(chn);
     expect(done.status, JSON.stringify(done)).toBe('done');
@@ -135,6 +148,7 @@ describe('task files from the PC', () => {
     expect(t.status).toBe('in_review');
     expect([t.share_id, t.share_version]).toEqual([done.result!.share_id, done.result!.version]);
     expect(t.version).toBe(s.data.task.version);
+    expect(app.db.prepare("SELECT id FROM work_items WHERE ref_id=? AND kind='review_requested'").all(id)).toHaveLength(1);
     // One agent, one call, audited at the call and as the files land.
     const ev = (action: string) => app.db.prepare("SELECT actor_id, details FROM audit_events WHERE action=? AND target_id=?").all(action, id) as { actor_id: string; details: string }[];
     expect(ev('task.attach_local')).toHaveLength(1);
@@ -166,15 +180,18 @@ describe('task files from the PC', () => {
     mkdirSync(elsewhere);
     png(join(elsewhere, 'other.png'), 2);
     symlinkSync(elsewhere, join(f.worker.folder, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+    const version = app.teams.task(id)!.version;
     for (const p of [join(elsewhere, 'other.png'), join(f.worker.folder, 'linked', 'other.png'), join(folders.get('Shots-worker') ?? elsewhere, 'screen.png')]) {
       const s = await f.worker.call('task_submit', { task_id: id, summary: 'Try', local_path: p });
-      expect(s.error, s.text).toBe(false);
-      const done = await settled(s.data.upload.channel_id);
-      expect(done.status, p).toBe('failed');
-      expect(done.failure_reason).toBe('bridge_error');
-      expect(done.result!.message).toContain('outside your own folder');
-      expect(done.result!.message).toContain('Files may come only from inside your own folder on this PC');
+      expect(s.error, p).toBe(true);
+      expect(s.data.error).toBe('bridge_error');
+      expect(s.text).toContain('The task was not submitted');
+      expect(s.text).toContain('outside your own folder');
+      expect(s.text).toContain('Files may come only from inside your own folder on this PC');
     }
+    expect(app.teams.task(id)).toMatchObject({ status: 'in_progress', version });
+    expect(app.db.prepare("SELECT id FROM work_items WHERE ref_id=? AND kind='review_requested'").get(id)).toBeUndefined();
+    expect(app.db.prepare("SELECT id FROM task_turns WHERE task_id=? AND phase='review'").get(id)).toBeUndefined();
     expect(app.taskAttachments.consoleView(id).rounds).toHaveLength(0);
   });
 
@@ -194,10 +211,9 @@ describe('task files from the PC', () => {
     writeFileSync(join(connHome, 'hubs.json'), '{}');
     for (const [p, why] of [[join(f.worker.folder, 'gitlink', 'config'), 'inside .git or .codex'], [join(connHome, 'hubs.json'), 'inside the connector\'s own folder']] as const) {
       const s = await f.worker.call('task_submit', { task_id: id, summary: 'Try', local_path: p });
-      expect(s.error, s.text).toBe(false);
-      const done = await settled(s.data.upload.channel_id);
-      expect(done.status).toBe('failed');
-      expect(done.result!.message).toContain(why);
+      expect(s.error, s.text).toBe(true);
+      expect(s.data.error).toBe('bridge_error');
+      expect(s.text).toContain(why);
     }
   });
 
@@ -216,8 +232,9 @@ describe('task files from the PC', () => {
     expect(jobOf(chn)).toMatchObject({ agent_id: f.worker.id });
     expect(jobOf(chn).agent).toBeUndefined();
     const gone = await f.worker.call('task_submit', { task_id: id, summary: 'One more.', local_path: join(f.worker.folder, 'not-there.png') });
-    expect(gone.error, gone.text).toBe(false);
-    expect((await settled(gone.data.upload.channel_id)).status).toBe('failed');
+    expect(gone.error, gone.text).toBe(true);
+    expect(gone.data.error).toBe('bridge_error');
+    expect(app.teams.task(id)).toMatchObject({ version: s.data.task.version, summary: 'See the screen.' });
     const brief = await f.coord.call('task_update', { task_id: id, version: app.teams.task(id)!.version, local_paths: [png(join(f.coord.folder, 'brief.png'), 4)] });
     expect(brief.error, brief.text).toBe(false);
     expect((await settled(brief.data.upload.channel_id)).status).toBe('done');
@@ -226,7 +243,6 @@ describe('task files from the PC', () => {
     const l = await f.reviewer.call('task_list', { task_id: id });
     const subs = (l.data.tasks[0].uploads as { role: string }[]).filter((u) => u.role === 'submission');
     expect(subs).toMatchObject([
-      { state: 'failed', reason: 'The PC could not read or send a file.' },
       { state: 'received', files: [{ name: 'dots.png', size: 30 * 1024, sha256: createHash('sha256').update(readFileSync(shot)).digest('hex') }] },
     ]);
   });
@@ -235,15 +251,12 @@ describe('task files from the PC', () => {
     const f = await team('Large');
     const id = await started(f);
     const s = await f.worker.call('task_submit', { task_id: id, summary: 'Big', local_path: png(join(f.worker.folder, 'big.png'), 9 * 1024) });
-    expect(s.error, s.text).toBe(false);
-    const done = await settled(s.data.upload.channel_id);
-    expect([done.status, done.failure_reason]).toEqual(['failed', 'too_large']);
-    expect(done.result!.message).toContain('one attachment is at most');
+    expect(s.error, s.text).toBe(true);
+    expect(s.data.error).toBe('too_large');
+    expect(s.text).toContain('one attachment is at most');
     expect(app.taskAttachments.consoleView(id).rounds).toHaveLength(0);
-    // task_list says it failed, in the hub's fixed words (not the message, which quotes the name), and tells the reviewer.
-    const l = await f.reviewer.call('task_list', { task_id: id });
-    expect(l.data.tasks[0].uploads).toEqual([expect.objectContaining({ role: 'submission', state: 'failed', reason: 'A file or the set was over the size limit.', files: [{ name: 'big.png' }] })]);
-    expect(l.text).toContain('did not arrive (the upload failed): do not approve');
+    expect(app.teams.task(id)!.status).toBe('in_progress');
+    expect(app.db.prepare("SELECT id FROM work_items WHERE ref_id=? AND kind='review_requested'").get(id)).toBeUndefined();
   });
 
   it('only the assignee sends a submission\'s files, and local paths go alone', async () => {
@@ -290,7 +303,7 @@ describe('the state of task uploads in task_list (docs/transfers.md, "State on t
     const s = await f.worker.call('task_submit', { task_id: id, summary: 'See the screen.', local_path: shot });
     expect(s.error, s.text).toBe(false);
     expect(s.text).not.toContain('channel_status');
-    expect(s.text).toContain('keep the staged copy until it says received');
+    expect(s.text).toContain('connector delivered the file before submission');
     const chn = s.data.upload.channel_id as string;
     expect((await settled(chn)).status).toBe('done');
     for (const who of [f.worker, f.reviewer, f.coord]) {

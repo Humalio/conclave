@@ -60,7 +60,7 @@ describe('Add dialog', () => {
   it('opens on "What do you want to add?" with a new PC and a team, and no invented agent flow', () => {
     expect(sheet).toContain("function joinSheet(anchor, start = 'choose')");
     expect(sheet).toContain("title: 'What do you want to add?'");
-    expect(sheet).toContain('<b>A new PC</b><span>Connect a new PC to Conclave and set up its security and keys. The PC joins with its first team already set up.</span>');
+    expect(sheet).toContain('<b>A new PC</b><span>Connect a computer and request its first team or agent.</span>');
     expect(sheet).toContain("<b>A team</b><span>On a PC that's already connected${known}</span>");
     expect(sheet).toContain("<b>A collaborator's agent</b>");
     expect(sheet).toContain('projectPeople() ? `<button type="button" class="jn-opt" id="jnOptInv"');
@@ -74,8 +74,8 @@ describe('Add dialog', () => {
     expect(known).toContain('n.slice(0, 4)');
   });
   it('the new-PC screen says what it is for, asks only for the name and has Back until the prompt exists', () => {
-    expect(sheet).toContain('Use this to connect a new PC to Conclave and set up its security and keys.');
-    expect(sheet).toContain('The agent on the PC asks its user what they need');
+    expect(sheet).toContain('Connect the computer where the AI app will run.');
+    expect(sheet).toContain('Review its team setup request in Work → Home → Needs you.');
     expect(js).not.toMatch(/JN_CLIENTS|jnAgent|joinPrompt|id="jnW"/);
     expect(sheet).toContain("'Connect a new PC'");
     expect(sheet).toContain("back.setAttribute('aria-label', 'Back to the choices')");
@@ -101,14 +101,14 @@ describe('only the connector prompt', () => {
     expect(re).toContain('data-v="${esc(r.connector_prompt)}"');
     expect(re).toContain('b.dataset.copy = r.connector_prompt;');
   });
-  it('says the prompt holds no secret, to send the code directly, that it works once for 30 minutes, and what New code does', () => {
+  it('says where to paste the prompt, when to share the code, how long it works, and what New code does', () => {
     const give = js.slice(js.indexOf('const obCodeLife = '), js.indexOf('const OB_NO_PROMPT'));
-    expect(give).toContain('Give the user of <b>${esc(r.pc.name)}</b> the prompt and the code.');
-    expect(give).toContain('They paste the prompt into their agent, which sets everything up and asks them for the code.');
-    expect(give).toContain('The prompt holds no secret; send the code directly, not through a shared chat.');
+    expect(give).toContain('Paste the prompt into an AI app on <b>${esc(r.pc.name)}</b>.');
+    expect(give).toContain('Give it the code when it asks.');
+    expect(give).toContain('send the code to them privately, separate from the prompt.');
     expect(give).toContain('The code works once, for 30 minutes');
     expect(give).toContain(', and only with this hub.');
-    expect(give).toContain('<b>New code</b> makes a new one and voids this one.');
+    expect(give).toContain('<b>New code</b> replaces the current code.');
     expect(give).toContain('codeBox(r.pairing.code, true)');
     expect(give).not.toMatch(/Claude/);
     expect(js).not.toContain('const obPairH');

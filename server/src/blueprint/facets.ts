@@ -98,7 +98,7 @@ function build(db: Db, projectId: string, seen: TasksSeen): FacetContext {
     if (l.rel === 'delivers' && liveMs(l.from_key)) push(msOf, l.to_key, l.from_key);
     else if ((l.rel === 'threatens' && from.kind === 'risk' && liveMs(l.to_key)) || (l.rel === 'blocks' && from.kind === 'issue' && liveMs(l.to_key))) push(msOf, l.from_key, l.to_key);
     else if (l.rel === 'studies' && from.kind === 'paper' && to.kind === 'hypothesis' && from.status !== 'dropped') push(papersOf, l.to_key, l.from_key);
-    else if (l.rel === 'evidence' && from.kind === 'finding') {
+    else if ((l.rel === 'evidence' || l.rel === 'contradicts') && from.kind === 'finding') {
       evidenceFrom.add(l.from_key);
       if (to.kind === 'hypothesis') lastFinding.set(l.to_key, Math.max(lastFinding.get(l.to_key) ?? 0, l.created_at));
     }

@@ -90,6 +90,7 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'POST /api/decisions/:id/overturn': 'decider',
   'GET /api/decisions/counts': 'filtered',
   'GET /api/demo': 'admin',
+  'POST /api/demo/modules/:id/state': 'admin',
   'POST /api/demo/replay': 'admin',
   'POST /api/demo/stop': 'admin',
   'GET /api/directive-reports': 'admin',
@@ -452,7 +453,7 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
 };
 
 /** Routes registered only in some configurations (the demo routes need demo mode); the registry keeps them declared. */
-export const CONDITIONAL_ROUTES: ReadonlySet<string> = new Set(['GET /api/demo', 'POST /api/demo/replay', 'POST /api/demo/stop']);
+export const CONDITIONAL_ROUTES: ReadonlySet<string> = new Set(['GET /api/demo', 'POST /api/demo/modules/:id/state', 'POST /api/demo/replay', 'POST /api/demo/stop']);
 
 /**
  * Filtered and decider routes whose handlers filter or route for members: the scoped reads of granted projects, the

@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="docs/getting-started.md#try-the-early-echo-demo"><strong>Try the demo</strong></a> ·
-  <a href="docs/getting-started.md#container-deployment">Self-host with Docker</a> ·
+  <a href="docs/first-run.md"><strong>Install and run your first task</strong></a> ·
+  <a href="docs/getting-started.md#try-the-early-echo-demo">Try the demo</a> ·
   <a href="docs/README.md">Read the docs</a>
 </p>
 
@@ -26,6 +26,6 @@ Run Claude Code and Codex in the same team. Assign work, review results, and see
 
 Open the **Early Echo** demo to review an agent’s submission, inspect its evidence and answer a question that changes what the team investigates next. [Start the demo](docs/getting-started.md#try-the-early-echo-demo)
 
-To run your own team, [deploy the hub](docs/getting-started.md#container-deployment), then [connect a computer](docs/onboarding.md#with-the-conclave-connector) or [connect an MCP client](docs/mcp.md). You host the hub, and each client uses its configured model provider.
+To run your own team, follow the [first-run guide](docs/first-run.md). If an AI agent is doing the setup, ask it to follow that guide and explain each choice before asking you. You can also [connect a direct MCP client](docs/mcp.md).
 
 [Specification](docs/specification.md) · [Modules](docs/modules.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT licence](LICENSE)

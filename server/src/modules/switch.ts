@@ -163,7 +163,7 @@ export class ModuleSwitch {
     };
   }
 
-  /** Switches one module (after the caller's 2FA re-check): stores it, audits it, and tells the agents it affects. */
+  /** Switches one module after the caller authorizes the change, then audits it and tells the affected agents. */
   set(id: string, on: boolean, actor: Actor): { module: ModuleState; preview: ModulePreview } {
     const pre = this.preview(id, on), m = this.must(id);
     if (pre.change === 'none') throw new KeyError('invalid_state', `${m.name} is already ${on ? 'on' : 'off'}.`);

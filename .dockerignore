@@ -17,6 +17,7 @@ eval/out
 **/dist
 # Local tool and run state never enters the image.
 .dev
+.dev-fresh
 .claude
 .restart-pack
 *.log

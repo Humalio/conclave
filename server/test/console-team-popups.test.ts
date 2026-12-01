@@ -38,6 +38,35 @@ const summary = (over: Record<string, unknown> = {}) => ({ project: { id: 'prj_1
 const whole = { next_milestone: { title: 'Public beta', target_at: 1 }, needs_me: { proposals: 2 }, parts: [part('tm_a'), part('tm_b'), part('tm_c', 'stopped')] };
 const T = { project_id: 'prj_1' };
 
+it('shows up to three paper links above the board and keeps the full list scoped to the team', () => {
+  const render = new Function(
+    'row', 'bpTM', 'bpReady', 'routeOf', 'kd', 'planDate', 'esc',
+    `${line('const bpArg = ')}\n${line('const bpItemArg = ')}\n${fn('function teamPapersCard(')}\nreturn teamPapersCard;`,
+  )(
+    ({ href, meta, trail }: Row & { href: string }) => `<a href="${href}">${meta} ${trail}</a>`,
+    (_key: string, _title: string, meta: string) => ({ meta }),
+    () => 'Ready',
+    (type: string, arg: string) => `#${type}/${encodeURIComponent(arg)}`,
+    (_title: string, action: string) => action,
+    () => '15 Jan',
+    (s: string) => s,
+  );
+  expect(render(null, 'tm_a')).toBe('');
+  expect(render(summary(), 'tm_a')).toBe('');
+  const papers = [1, 2, 3, 4].map((n) => ({
+    key: `PAP-${n}`, title: `Paper ${n}`, target_at: 1, total: 3, supported: 2, ready: n === 1,
+  }));
+  const card = render(summary({ papers }), 'tm_a');
+  expect(card).toContain('#bp/prj_1%7CPAP-1');
+  expect(card).toContain('15 Jan · 2 / 3 claims Ready');
+  expect(card).toContain('#bp/prj_1%7CPAP-3');
+  expect(card).not.toContain('PAP-4');
+  expect(card).toContain('#blueprint/prj_1%7Cres%7Ctm_a');
+  expect(render(summary({ papers: papers.slice(0, 3) }), 'tm_a')).toContain('Papers &amp; hypotheses');
+  expect(team).toContain('${teamPapersCard(bps, id)}${teamDeliveryCard(bps, id)}</div>');
+  expect(team.indexOf('teamPapersCard(bps, id)')).toBeLessThan(team.indexOf('tm-board'));
+});
+
 describe('the Project popup', () => {
   const html = popH(T, 'tm_a', summary({ risks: { open: 1 } }), { whole });
 
@@ -72,6 +101,14 @@ describe('the Project popup', () => {
     expect(project).not.toContain('wait for you');
     expect(project).not.toContain('>Review</button>');
     expect(fn('VIEWS.blueprint = async')).toContain("'data-bpv': go('prop', undefined, one ? '' : 'all')");
+  });
+
+  it('links the blocker count straight to Blocking work, outside the fold', () => {
+    const project = popH(T, 'tm_a', summary({ questions: { blocking: 6, open: 8 } }));
+    const link = '{Blocking work|prj_1|q|tm_a|open|blocking|6 items}';
+    expect(project).toContain(link);
+    expect(project.indexOf(link)).toBeLessThan(project.indexOf('[More sections'));
+    expect(fn('async function bpQuestions(')).toContain("if (filt === 'blocking')");
   });
 
   it('holds no Other teams row, and Ecosystem only for a project with a parent or children', () => {

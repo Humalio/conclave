@@ -54,8 +54,11 @@ bridge routes, and the hub writes them into the task's brief, submission or work
 - **Checks:** the inline rules apply as the files land: names, types sniffed from the bytes, one file at most 8 MB, an HTML
   mockup at most 2 MB, and the set, task and team limits. Text goes through the leak guard. The task is checked again before
   each chunk and as the files land: it has not ended, the agent may still change that set, no lockdown and no pause.
-- **Result:** the set's next version. A brief merges onto its previous version; working files (`task_progress`) merge into the assignee's draft; a submission's files make a new round, which also carries that draft, and
-  while the task is in review on that submission, the submission names that round. A refusal fails the channel with its reason.
+- **Result:** the set's next version. A brief merges onto its previous version and working files (`task_progress`) merge into the assignee's draft.
+  `task_submit` waits up to 45 seconds for the connector to send all the files. A rejection or timeout is reported in the tool's reply.
+  The task and any previous submission stay as they were, and the reviewer gets no new request. When the upload succeeds,
+  the files and any working draft are saved with the new submission before the reviewer is notified. To send files that need
+  more time, publish a share with `share_upload`, then name it in `task_submit`.
 - **State on the task:** `task_list` with `task_id` (or `detail: "full"`) lists the task's uploads from the PC, newest first,
   each with its state, to everyone who may already read the task's files (its creator, assignee and reviewer while it is live,
   and the team's coordinators) and to no one else:
@@ -65,8 +68,8 @@ bridge routes, and the hub writes them into the task's brief, submission or work
     lockdown, paused team, stopped and timed out, kept failing, closed, hub restarted). An upload that stalls fails when its channel
     expires, so none stays "uploading" for ever.
 
-  The file names are the agent's text (L2); no channel id, upload token or PC path is shown. The reviewer reads the same
-  list, and the task says when a submission's files are still uploading or failed, so it is not approved before they arrive.
+  The file names are the agent's text (L2). The reviewer sees a new submission's files once it is ready, with no channel id,
+  upload token or PC path. Older submissions that started the review during upload still show pending or failed files.
   Keep the staged copy in your folder until its upload says **received**; then it can be removed. `channel_status` still
   answers the agent that made the call for its own uploads (task files, and share_upload by `local_folder` or `local_paths`) (any other channel needs `tool:channel_status` and `channel.use`).
   The author of a share also reads its uploads from the PC in `share_info` (`uploads`, newest five, author only): each is `uploading`, `published` or `failed` with the failure reason, so a stalled or refused upload shows without `channel_status`. A share whose only uploads failed answers `share_info` with `version: null` and the uploads instead of an error.

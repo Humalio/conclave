@@ -81,6 +81,40 @@ const TASK_A = 'task_aaaa1111', TASK_B = 'task_bbbb2222';
 const item = (task, notice = 'task_assigned') => ({ notice, ...(task ? { task } : {}) });
 
 describe('a turn starts for the agent', () => {
+  test('a check-in and more deliveries during spawn keep one launch and preserve both agents’ work', async () => {
+    let firstSpawn;
+    const entered = new Promise((resolve) => { firstSpawn = resolve; });
+    const children = [];
+    const w = world({ hub: {
+      spawn() {
+        const child = new EventEmitter();
+        child.pid = 20_000 + children.length;
+        children.push(child);
+        if (children.length === 1) firstSpawn(child);
+        else queueMicrotask(() => child.emit('spawn'));
+        return child;
+      },
+      isAlive: () => true,
+    } });
+    const first = w.order(1, 'agent-dev', [item(TASK_A)]);
+    const launch = w.wake.onDeliver(w.ctx, first, ORDER_REASONS);
+    const child = await entered;
+    try {
+      assert.equal((await w.wake.onDeliver(w.ctx, first, ORDER_REASONS)).state, 'open');
+      assert.equal((await w.wake.onDeliver(w.ctx, w.order(2, 'agent-dev', [], { reason: 'resume' }), ORDER_REASONS)).state, 'open');
+      await w.wake.onDeliver(w.ctx, w.order(3, 'agent-dev2', [item(TASK_B)]), ORDER_REASONS);
+      await w.wake.tick(w.ctx);
+      assert.equal(children.length, 2, 'one child per agent, including the pending launch');
+      assert.equal(w.sent('/orders/pca_1/result').length, 0, 'not delivered before spawn');
+    } finally { child.emit('spawn'); await launch; }
+    const { agents } = w.wake.state('hk');
+    assert.equal(agents['agent-dev'].run.pid, child.pid);
+    assert.deepEqual(agents['agent-dev'].queue.map((work) => work.order), ['pca_2']);
+    assert.equal(agents['agent-dev2'].run.pid, children[1].pid);
+    assert.equal(w.sent('/orders/pca_1/result').length, 1);
+    assert.equal(w.sent('/orders/pca_2/result').length, 0, 'the resume waits until the current turn ends');
+  });
+
   test('a new task starts a fresh session, and the later item on that task resumes it', async () => {
     const w = world();
     const r = await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev', [item(TASK_A)]), ORDER_REASONS);

@@ -13,6 +13,7 @@ dist/
 
 # Local design review hub (server/scripts/dev-hub.mjs)
 /.dev/
+/.dev-fresh/
 docs/plans/
 eval/out/
 /.claude/

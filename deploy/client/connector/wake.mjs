@@ -331,6 +331,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
   const kill = deps.kill ?? killTree;
   const children = new Map(); // `${hubKey}|${agentId}` -> exit code, once the child ended
   const hubs = new Map();     // hubKey -> ctx, kept so a child's exit can finish its turn at once
+  const starting = new Set(); // the queued head stays on disk until its child has actually spawned
 
   // The program is found by absolute path, never from the agent's folder (entries.mjs, clientProgram); `deps.bin` is for tests.
   const program = (provider, folder) => { const b = deps.bin?.(provider); return b ? { file: b, prefix: [] } : (deps.program ? deps.program(provider, { folder }) : programFor(home, provider, folder)); };
@@ -412,13 +413,17 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
   const dropOutput = (file) => { try { rmSync(file, { force: true }); } catch { /* best effort */ } };
 
   /** Why a turn did not start, said once: again only when the reason changes or after a turn has started. The work is tried at every check-in. */
-  const cannotStart = (a, line) => { if (a.blocked !== line) { a.blocked = line; log(line); } return false; };
+  const cannotStart = (ctx, agentId, line) => {
+    const d = load(home, ctx.hubKey), a = d.agents[agentId];
+    if (a && a.blocked !== line) { a.blocked = line; save(home, ctx.hubKey, d); log(line); }
+    return false;
+  };
 
   /** What a kept session is compared by before it is resumed: its client, model and settings. */
   const sessionFacts = (run) => ({ provider: run.provider, ...('model' in run ? { model: run.model } : {}), ...(run.stamp ? { stamp: run.stamp } : {}) });
 
-  /** Starts one turn. Returns whether it started. */
-  async function startTurn(ctx, d, agentId, a, work) {
+  /** Starts one turn. Returns the new state, or false if it could not start. */
+  async function startTurn(ctx, agentId, a, work) {
     const bind = folderOf(ctx, a.label);
     const folder = bind && canonicalFolder(bind.path);
     if (!folder) return false;
@@ -426,17 +431,18 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     // A changed skill is moved aside before the client can load it (skills.mjs); one that cannot be moved holds the run back.
     sweepSkills(home, folder);
     const changed = changedSkills(home, folder);
-    if (changed.length) return cannotStart(a, `wake: the turn for ${a.label} waits: the skill ${changed.join(', ')} was changed on this PC and could not be moved aside`);
+    if (changed.length) return cannotStart(ctx, agentId, `wake: the turn for ${a.label} waits: the skill ${changed.join(', ')} was changed on this PC and could not be moved aside`);
     // Looked for first: with no program, nothing else is asked of the hub or written for this attempt.
     const prog = program(provider, folder);
-    if (!prog) return cannotStart(a, `wake: the turn for ${a.label} could not start (${client.label} was not found on this PC); it stays waiting`);
+    if (!prog) return cannotStart(ctx, agentId, `wake: the turn for ${a.label} could not start (${client.label} was not found on this PC); it stays waiting`);
     // An item with no task resumes the agent's inbox session while it is the same client and young enough; a reason order or a re-run after a failed resume starts fresh.
     // A turn for knowledge jobs alone starts fresh too, and is not kept as the inbox session: each job brings its own text, so a backlog's turns stay small.
     const solo = !work.task && knowledgeOnly(work.items);
     const inboxOk = !solo && !work.task && !work.reason && !work.fresh && a.inbox?.id && a.inbox.provider === provider && now() - a.inbox.at < INBOX_MAX_MS;
     let known = work.task ? a.sessions[work.task] : inboxOk ? a.inbox : null;
     // A record nothing can resume (an older connector kept a stopped Codex turn with no id) is dropped: the turn starts fresh.
-    if (known && !known.id && !(client.resumesByTitle && known.title)) { known = null; delete a.sessions[work.task]; }
+    const noResume = known && !known.id && !(client.resumesByTitle && known.title);
+    if (noResume) known = null;
     // The chosen model is applied before the session is picked: a client that keeps the model in its session state (Hermes) cannot resume a session
     // begun on another model, so that run starts a new session and says so (the record of the run, and the log).
     const chosen = await applyChosenModel(ctx, agentId, client, folder, a.label);
@@ -447,7 +453,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     let newModel = false, newSettings = false;
     if (known && client.pinsModel && chosen && (chosen.changed || known.model !== chosen.model)) newModel = true;
     else if (known && stamp && known.stamp !== stamp) newSettings = true;
-    if (newModel || newSettings) { known = null; if (!work.task) delete a.inbox; else delete a.sessions[work.task]; }
+    if (newModel || newSettings) known = null;
     const resume = !!known, session = known?.id ?? client.newSessionId();
     // A client that finds a session by its title (Hermes) gets a title of its own for each new one. A session stopped before the client
     // gave it an id is known by that title alone.
@@ -463,7 +469,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       broker?.launcherRuns.add(pathKey(folder));
       client.beforeRun?.(folder); // a Hermes agent home's .env is derived again from the user's own before every start
       child = spawnFn(prog.file, [...prog.prefix, ...argsFor(provider, { prompt: promptFor(work.items, work.task, work.reason), session, resume, title })], { cwd: folder, env: withShimOnPath(runEnvironment(process.env, { ...runEnv(home, folder), ...(clientFor(provider).runEnv?.(folder) ?? {}) }, deps.env), deps.shim), stdio: ['ignore', fd, fd], detached: true, windowsHide: true, shell: false });
-    } catch (e) { closeSync(fd); dropOutput(out); broker?.launcherRuns.delete(pathKey(folder)); return cannotStart(a, `wake: the turn for ${a.label} could not start (${e.message})`); }
+    } catch (e) { closeSync(fd); dropOutput(out); broker?.launcherRuns.delete(pathKey(folder)); return cannotStart(ctx, agentId, `wake: the turn for ${a.label} could not start (${e.message})`); }
     closeSync(fd);
     // A launch is delivered only after the `spawn` event: a program that cannot start (not found, not allowed) emits `error` instead, and a
     // turn that never began must not be reported as delivered.
@@ -473,17 +479,21 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       child.once('spawn', () => { clearTimeout(t); resolve({ ok: true }); });
       child.once('error', (e) => { clearTimeout(t); resolve({ ok: false, error: e }); });
     });
-    if (!launched.ok) { dropOutput(out); broker?.launcherRuns.delete(pathKey(folder)); return cannotStart(a, `wake: the turn for ${a.label} could not start (${launched.error?.code ?? launched.error?.message ?? 'no process'})`); }
+    if (!launched.ok) { dropOutput(out); broker?.launcherRuns.delete(pathKey(folder)); return cannotStart(ctx, agentId, `wake: the turn for ${a.label} could not start (${launched.error?.code ?? launched.error?.message ?? 'no process'})`); }
     child.on?.('error', (e) => { log(`wake: ${a.label}: ${e.message}`); children.set(`${ctx.hubKey}|${agentId}`, { pid: child.pid, code: -1 }); finishSoon(ctx.hubKey, agentId, child.pid); });
     child.on?.('exit', (code) => { children.set(`${ctx.hubKey}|${agentId}`, { pid: child.pid, code: code ?? 0 }); finishSoon(ctx.hubKey, agentId, child.pid); });
     child.unref?.();
     try { if (child.pid) recordStarted(home, { pid: child.pid, image: prog.file, ...(prog.prefix[0] ? { script: prog.prefix[0] } : {}), hubKey: ctx.hubKey, what: `woken turn for ${a.label}` }); } catch { /* not recorded: it is then never ended by Disconnect */ }
+    // Deliveries append while the process starts. Commit only the reserved head and use the fresh queues and agent states.
+    const d = load(home, ctx.hubKey);
+    a = d.agents[agentId];
+    a.queue.shift();
+    if (noResume || newModel || newSettings) { if (work.task) delete a.sessions[work.task]; else delete a.inbox; }
     a.run = { pid: child.pid, started: startTime(child.pid) ?? now(), began: now(), out, task: work.task ?? null, session, ...(session ? {} : { title }), provider, tries: work.tries ?? 0, items: work.items.length, work: work.items.slice(0, 20), ...(work.reason ? { reason: work.reason } : {}), ...(work.again ? { again: true } : {}), inbox: work.task || work.reason || solo ? null : (resume ? 'resumed' : 'fresh'), ...(resume ? { resumed: true } : {}), ...(chosen ? { model: chosen.model } : {}), ...(newModel ? { new_session: 'model_changed' } : newSettings ? { new_session: 'settings_changed' } : {}), ...(stamp ? { stamp } : {}), profile: profileOf(home, folder), folder };
     delete a.blocked;
     save(home, ctx.hubKey, d);
     log(`wake: a turn started for ${a.label}${work.task ? ` on task ${work.task}` : ''} (${resume ? 'resumed' : 'fresh'} ${provider} session${newModel ? `, new because the model changed to ${chosen.model ?? 'the PC default'}` : newSettings ? ', new because the agent\'s settings are not the ones the earlier session ran with' : ''})`);
-    await report(ctx, agentId, a, 'running');
-    return true;
+    return a;
   }
 
   let finishing = Promise.resolve();
@@ -501,11 +511,16 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     } catch (e) { log(`wake: usage of a turn for ${run.folder ? 'an agent' : 'a run'} not kept (${e.message})`); }
   }
 
-  // `${hubKey}|${agentId}` of agents whose run just ended together with its gateway. Until the relay under it is gone, the "chat" seen
-  // for such an agent is that relay: nothing of theirs is started or held as "in use" meanwhile.
+  // An ending run reconciles its task and pending work with the hub before another launch reserves the queue.
+  // The old relay may still be stopping, so a delivery during this interval is queued without the chat-in-use check.
   const ending = new Set();
   async function finish(ctx, agentId) {
-    try { await endRun(ctx, agentId); } finally { ending.delete(`${ctx.hubKey}|${agentId}`); }
+    const key = `${ctx.hubKey}|${agentId}`;
+    if (ending.has(key)) return;
+    ending.add(key);
+    let advance;
+    try { advance = await endRun(ctx, agentId); } finally { ending.delete(key); }
+    if (advance) await drain(ctx, agentId);
   }
 
   /** The run of this agent has ended: read what it left, close or keep its session, and start what waits. */
@@ -530,7 +545,6 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     // The client's one-shot helpers go with the run (Hermes: its auto-started gateway, whose relay would keep the agent "in use" for ten minutes).
     let gatewayEnded = false;
     try { gatewayEnded = !!clientFor(run.provider).afterRun?.(run.folder, process.env, deps.gateway); if (gatewayEnded) log(`wake: ${a.label}: the run's gateway was ended`); } catch { /* the run is over either way */ }
-    if (gatewayEnded) ending.add(`${ctx.hubKey}|${agentId}`);
     // A usage limit pauses every run on this profile until the reset; the work waits and the same session resumes (never paid extra usage).
     if (seen.limit) {
       const spread = Math.floor(parseInt(createHash('sha256').update(agentId).digest('hex').slice(0, 6), 16) / 0xffffff * RESUME_SPREAD_MS);
@@ -581,8 +595,9 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     }
     // Stop team: the hub paused the team, so nothing more starts; the waiting orders say why, and the turn that just ended was the last.
     if (check?.paused) {
-      for (const w of a.queue.splice(0)) if (w.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, w.order, 'failed', { reason: ORDER_REASONS.team_paused, code: 'team_paused' });
+      const paused = a.queue.splice(0);
       save(home, ctx.hubKey, d);
+      for (const w of paused) if (w.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, w.order, 'failed', { reason: ORDER_REASONS.team_paused, code: 'team_paused' });
       log(`wake: ${a.label}: the team is paused; the turn ended and nothing more starts`);
       await report(ctx, agentId, a, 'ended', signedOut ? { problem: 'claude_signed_out' } : {});
       return;
@@ -607,14 +622,14 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     // The hub has no word of its own for the provider: it asks for the same step as refused credentials (run hermes model).
     const problem = signedOut ? 'claude_signed_out' : seen.failure === 'credentials' || seen.failure === 'provider' ? 'model_credentials' : seen.failure === 'model_unavailable' ? 'model_unavailable' : null;
     await report(ctx, agentId, a, 'ended', problem ? { problem } : {});
-    if (gatewayEnded) { await relayGone(ctx.hubKey, agentId); ending.delete(`${ctx.hubKey}|${agentId}`); }
-    await drain(ctx, agentId);
+    if (gatewayEnded) await relayGone(ctx.hubKey, agentId);
     for (const id of back) {
       const x = load(home, ctx.hubKey).agents[id];
       if (!x || x.run) continue;
       await report(ctx, id, x, 'ended'); // its "not signed in" is over on the hub too
       await drain(ctx, id);
     }
+    return true;
   }
 
   /** The command that signs in the Claude Code this run used: the program the wake starts, with its account profile's folder. For this PC's log only (it holds paths). */
@@ -632,8 +647,9 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
 
   /** Starts the next waiting work of an agent, if it may run now. Reads the state itself. */
   async function drain(ctx, agentId) {
+    const key = `${ctx.hubKey}|${agentId}`;
     const d = load(home, ctx.hubKey), a = d.agents[agentId];
-    if (!a || a.run || a.signed_out || ending.has(`${ctx.hubKey}|${agentId}`) || !a.queue.length) return;
+    if (!a || a.run || a.signed_out || starting.has(key) || ending.has(key) || !a.queue.length) return;
     const bind = folderOf(ctx, a.label);
     if (!bind || !wakeEnabled(home, bind)) return;
     const until = pausedUntil(d, profileOf(home, bind.path));
@@ -650,10 +666,13 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       log(`wake: ${a.label}: a chat is open, so ${held.length} waiting item${held.length === 1 ? '' : 's'} were held and no run started`);
       return;
     }
-    const next = a.queue.shift();
-    if (await startTurn(ctx, d, agentId, a, next)) {
-      if (next.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, next.order, 'done', null);
-    } else { a.queue.unshift(next); save(home, ctx.hubKey, d); }
+    const next = a.queue[0];
+    let started;
+    starting.add(key);
+    try { started = await startTurn(ctx, agentId, a, next); } finally { starting.delete(key); }
+    if (!started) return;
+    await report(ctx, agentId, started, 'running');
+    if (next.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, next.order, 'done', null);
   }
 
   /** Items kept after `chat_in_use` are offered again once nothing runs for the agent; those older than RETRY_MAX_MS are dropped (the hub still shows why they were not delivered). */
@@ -684,6 +703,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     async onDeliver(ctx, order, reasons) {
       hubs.set(ctx.hubKey, ctx);
       const p = order.payload, agentId = p.agent_id;
+      const key = `${ctx.hubKey}|${agentId}`;
       const label = await labelOf(ctx, agentId, load(home, ctx.hubKey));
       const d = load(home, ctx.hubKey); // after the await
       // No label: the agent's key on this PC is not one the hub accepts (replaced or revoked), or it was never set up here. Say which.
@@ -692,6 +712,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       const a = agentOf(d, agentId, label);
       a.label = label;
       if (!wakeEnabled(home, folderOf(ctx, label))) return held(ctx.hubKey, order, 'wake_held', reasons.wake_held);
+      if (a.queue.some((work) => work.order === order.id)) return { state: 'open' };
       if (p.agent_msg) {
         if (!wakeSettings(home).agent_messages || now() - a.cap_at < WAKE_CAP_MS) return held(ctx.hubKey, order, 'wake_held', reasons.wake_held);
       }
@@ -717,7 +738,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
         await report(ctx, agentId, a, 'waiting', { waiting_on: a.run.task ?? undefined });
         return { state: 'open' };
       }
-      if (!ending.has(`${ctx.hubKey}|${agentId}`) && runningAgents(home, ctx.hubKey).some((r) => r.agent_id === agentId)) {
+      if (!starting.has(key) && !ending.has(key) && runningAgents(home, ctx.hubKey).some((r) => r.agent_id === agentId)) {
         keepForRetry(a, { task, items: p.items, reason });
         save(home, ctx.hubKey, d);
         return held(ctx.hubKey, order, 'chat_in_use', reasons.chat_in_use);
@@ -728,7 +749,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       // unless that already answers an order (a try that could not start): each order is reported once.
       delete a.signed_out;
       const first = a.queue[0];
-      if (first?.held && !first.order && !first.reason && !reason && first.task === task) Object.assign(first, { order: order.id, items: [...first.items, ...p.items].slice(-20) });
+      if (!starting.has(key) && first?.held && !first.order && !first.reason && !reason && first.task === task) Object.assign(first, { order: order.id, items: [...first.items, ...p.items].slice(-20) });
       else a.queue.push({ order: order.id, task, items: p.items, ...(reason ? { reason } : {}), tries: 0 });
       if (p.agent_msg) a.cap_at = now();
       save(home, ctx.hubKey, d);

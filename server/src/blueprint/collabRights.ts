@@ -54,7 +54,7 @@ function movesTo(op: Op, row: CollabCtx['row']): string | null | undefined {
 }
 
 /** The end of a link that is his own when it crosses a wall: evidence lands on his claim, studies leave his paper (ADR-016); any other link crosses nowhere. */
-function ownEnd(op: Extract<Op, { op: 'link' | 'unlink' }>): 'from' | 'to' | null { return op.rel === 'evidence' ? 'to' : op.rel === 'studies' ? 'from' : null; }
+function ownEnd(op: Extract<Op, { op: 'link' | 'unlink' }>): 'from' | 'to' | null { return (op.rel === 'evidence' || op.rel === 'contradicts') ? 'to' : op.rel === 'studies' ? 'from' : null; }
 
 export function collabRight(op: Op, c: CollabCtx): CollabRight {
   let team = teamOf(op, c.row);

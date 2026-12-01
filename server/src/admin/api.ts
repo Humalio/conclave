@@ -87,7 +87,7 @@ import { HUB_VERSION } from '../version.js';
 const COOKIE = 'ah_admin';
 const SESSION_MS = 12 * 60 * 60 * 1000;
 
-export interface AdminDeps { /** Public or Private certificate mode of the hub. */ hubCertificate?: HubCertificate; /** The module registry (src/modules); default: every module on. */ modules?: ModuleRegistry; /** Switches modules (Hub settings → Modules). */ moduleSwitch?: ModuleSwitch; chiefOfStaff: import('../links/chiefOfStaff.js').ChiefOfStaff; users: OperatorAccounts; additionalAccounts?: () => boolean; routing: Routing; demo?: DemoController; db: Db; keys: Keys; audit: Audit; vault: Vault; store: VaultStore; config: Config; loginLimit: RateLimit; setup: Setup; links: Links; messaging: Messaging; teams: Teams; phase5: Omit<Phase5Deps, 'db' | 'keys' | 'audit'>; graph: Graph; feedback: Feedback; decisions: Decisions; directives: Directives; onboarding: Onboarding; clientFiles: ClientFiles; blueprint: Blueprint; checkouts?: Checkouts; checkoutKeys?: CheckoutKeys; packs?: TransferPacks; delegations?: Delegations; mirror?: Mirror; ownerScope?: OwnerScope; handovers?: Handovers; taskAttachments?: TaskAttachments; connector?: Connector; vaultSync?: VaultSync; relays?: Relays; /** The hub's own copy of the approved connector release (docs/connector.md). */ releaseCache?: ReleaseCache | null; /** The Assistant (docs/assistant.md). */ assistant?: AssistantService }
+export interface AdminDeps { /** Public or Private certificate mode of the hub. */ hubCertificate?: HubCertificate; /** The module registry (src/modules); default: every module on. */ modules?: ModuleRegistry; /** Switches modules (Hub settings → Modules). */ moduleSwitch?: ModuleSwitch; chiefOfStaff: import('../links/chiefOfStaff.js').ChiefOfStaff; users: OperatorAccounts; additionalAccounts?: () => boolean; routing: Routing; demo?: DemoController; db: Db; keys: Keys; audit: Audit; vault: Vault; store: VaultStore; config: Config; loginLimit: RateLimit; setup: Setup; links: Links; messaging: Messaging; teams: Teams; phase5: Omit<Phase5Deps, 'db' | 'keys' | 'audit' | 'vault'>; graph: Graph; feedback: Feedback; decisions: Decisions; directives: Directives; onboarding: Onboarding; clientFiles: ClientFiles; blueprint: Blueprint; checkouts?: Checkouts; checkoutKeys?: CheckoutKeys; packs?: TransferPacks; delegations?: Delegations; mirror?: Mirror; ownerScope?: OwnerScope; handovers?: Handovers; taskAttachments?: TaskAttachments; connector?: Connector; vaultSync?: VaultSync; relays?: Relays; /** The hub's own copy of the approved connector release (docs/connector.md). */ releaseCache?: ReleaseCache | null; /** The Assistant (docs/assistant.md). */ assistant?: AssistantService }
 interface AdminCtx { id: string; username: string; csrf: string; totp: boolean; role: 'admin' | 'member'; user: UserRow }
 declare module 'fastify' { interface FastifyRequest { admin?: AdminCtx; member?: MemberScope } }
 
@@ -735,11 +735,11 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     if (d.taskAttachments) registerAttachmentApi(api, { attachments: d.taskAttachments, store: d.store, teams: d.teams, routing: d.routing, audit }, actor);
     registerMemberBoard(api, { db, keys, teams: d.teams, attachments: d.taskAttachments });
     registerWorkFeed(api, { db });
-    registerPhase5(api, { db, keys, audit, routing: d.routing, ...d.phase5 }, actor);
+    registerPhase5(api, { db, keys, audit, vault, routing: d.routing, ...d.phase5 }, actor);
     registerResetApi(api, { db, audit, config, loginLimit, users, maintenance: d.phase5.maintenance, modules: d.modules?.all }, actor);
     if (d.phase5.maintenance.health) registerDbHealthApi(api, { db, audit, loginLimit, users, health: d.phase5.maintenance.health }, actor);
     if (d.moduleSwitch) registerModulesApi(api, { db, audit, loginLimit, users, moduleSwitch: d.moduleSwitch, ...(d.modules?.teamModules ? { teamModules: d.modules.teamModules } : {}) }, actor);
-    if (config.demoMode && d.demo) registerDemoApi(api, { demo: d.demo, audit }, actor);
+    if (config.demoMode && d.demo) registerDemoApi(api, { demo: d.demo, audit, moduleSwitch: d.moduleSwitch }, actor);
     registerTelemetryApi(api, { db, audit, ...(d.connector ? { connector: d.connector } : {}) }, actor);
     registerDirectivesApi(api, { directives: d.directives }, actor);
     registerOnboardingApi(api, { keys, onboarding: d.onboarding, files: d.clientFiles, config, connector: d.connector, relays: d.relays, hubCertificate: d.hubCertificate, releases: d.releaseCache ?? null }, actor);

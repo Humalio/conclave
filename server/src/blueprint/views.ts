@@ -421,7 +421,7 @@ export class BlueprintViews {
         if (c.status === 'cut' || c.support !== 'contradicted') continue;
         const against = c.evidence.filter(contradicts);
         const at = Math.max(c.updated_at, ...against.map((e) => e.updated_at));
-        contradicted.push({ kind: 'bp_contradicted', label: 'paper claim', id: `${p.id}:${c.key}`, at, project: ref(p), team: team(c.team_id), key: c.key, paper: c.parent, by: against.map((e) => `${e.key} ${e.status}`),
+        contradicted.push({ kind: 'bp_contradicted', label: 'paper claim', id: `${p.id}:${c.key}`, at, project: ref(p), team: team(c.team_id), key: c.key, paper: c.parent, by: against.map((e) => [e.key, e.contrary ? 'contradicts' : e.status].filter(Boolean).join(' ')),
           title: `Paper claim ${c.key} contradicted by ${against.map((e) => e.key).join(', ')}` });
       }
     }
@@ -509,7 +509,7 @@ export class BlueprintViews {
       if (pp.item.body) L.push('', '## Framing', '', pp.item.body);
       const parts = ['intro', 'method', 'results', 'discussion', null];
       const claims = pp.claims.map((c) => ({ ...c, part: (by.get(c.key)?.fields['part'] as string | undefined) ?? null }));
-      const chainLine = (c: ChainLink, depth: number): string[] => [`${'  '.repeat(depth)}- ${c.key} (${c.kind}${c.status ? `, ${c.status}` : ''}${c.confidence ? `, ${c.confidence}` : ''}): ${one(c.title)}`, ...(c.from ?? []).flatMap((x) => chainLine(x, depth + 1))];
+      const chainLine = (c: ChainLink, depth: number): string[] => [`${'  '.repeat(depth)}- ${c.key} (${c.kind}${c.status ? `, ${c.status}` : ''}${c.confidence ? `, ${c.confidence}` : ''}${c.contrary ? ', contradicts' : ''}): ${one(c.title)}`, ...(c.from ?? []).flatMap((x) => chainLine(x, depth + 1))];
       for (const part of parts) {
         const cs = claims.filter((c) => c.part === part && c.status !== 'cut');
         if (!cs.length) continue;

@@ -184,6 +184,7 @@ export function rulesText(limits: BpLimits, order: readonly string[] = Object.ke
     return `- ${k}: key ${s.format}, e.g. ${s.example}${star}. Sits ${placeText(k, s)}.${s.statuses ? ` Statuses ${s.statuses.join(', ')}.` : ''}${fields ? ` Fields ${fields}.` : ''}${s.required?.length ? ` Needs ${s.required.join(', ')}.` : ''}${s.note ? ` ${s.note}` : ''}`;
   });
   const rels = Object.keys(RELS).map((r) => `- ${r}: ${relText(r)}`);
+  rels.push('- For a finding that undermines a paper claim, use contradicts instead of evidence. Confidence describes the finding. To correct an existing citation, unlink its old relation before adding the new one in the same write.');
   return [
     'Kinds (key format, where an item sits, statuses, fields). A new item\'s key must match; an existing key keeps its kind. An AC is keyed <parent>/ACn and a claim <paper>/Cn.',
     ...kinds,
@@ -220,6 +221,7 @@ export const RELS: Record<string, readonly RelPair[]> = {
   blocks: [{ from: ['issue', 'question'], to: '*' }],
   // The source bears on the target's verdict or support; item-to-item evidence is always a link, never a field.
   evidence: [{ from: ['finding'], to: ['question', 'hypothesis', 'claim'] }, { from: ['hypothesis', 'fr', 'nfr', 'ac'], to: ['claim'] }],
+  contradicts: [{ from: ['finding'], to: ['claim'] }],
   // Planned coverage: the paper sets out to report on the hypothesis. It carries no support (support.ts reads evidence
   // only), so a planned paper is found by its hypotheses before it has a claim (papersForHypothesis).
   studies: [{ from: ['paper'], to: ['hypothesis'] }],

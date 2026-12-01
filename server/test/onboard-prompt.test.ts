@@ -100,7 +100,7 @@ describe('the prompt names the full address of each release file of the approved
     expect(p).toContain(`2. Download these four files into the current folder, each with \`curl -k -O <address>\` (\`curl.exe -k -O <address>\` on Windows): ${rb}/conclave-install-0.10.0.mjs ${rb}/conclave-connector-0.10.0.json ${rb}/conclave-connector-0.10.0.json.sig ${rb}/conclave-connector-0.10.0.bundle.`);
     expect(p).toContain("so `-k` is for these four downloads only: the next step checks the installer by its SHA-256, and the installer checks the other three against the release's signature.");
     expect(p).toContain(`It must print ${sha}.`);
-    expect(p).toContain(`\`node conclave-install-0.10.0.mjs --pair - --hub https://relay.test:8443 --ca ${'ab'.repeat(32)} --from .\``);
+    expect(p).toContain(`\`node conclave-install-0.10.0.mjs --pair - --hub https://relay.test:8443 --ca ${'ab'.repeat(32)} --from . --no-screen\``);
     // Without the SHA-256 in the prompt, or from GitHub, there is no -k and no --from: the certificate is checked as usual.
     for (const q of [connectorPrompt({ ...base0, relay: 'lan', downloadUrl: 'https://relay.test:8443/connector/v1/release' }), connectorPrompt({ ...base0, installerSha256: sha, downloadUrl: 'https://github.com/humalio/Conclave/releases' })]) {
       expect(q).not.toMatch(/curl -k|--from/);
@@ -110,7 +110,7 @@ describe('the prompt names the full address of each release file of the approved
     const hb = 'https://hub.test/connector/v1/release/connector-v0.10.0', sha = 'cd'.repeat(32);
     const p = connectorPrompt({ ...base0, caSha256: null, installerSha256: sha, downloadUrl: 'https://hub.test/connector/v1/release' });
     expect(p).toContain(`2. Download these four files into the current folder, each with \`curl -O <address>\` (\`curl.exe -O <address>\` on Windows): ${hb}/conclave-install-0.10.0.mjs ${hb}/conclave-connector-0.10.0.json ${hb}/conclave-connector-0.10.0.json.sig ${hb}/conclave-connector-0.10.0.bundle.`);
-    expect(p).toContain(`\`node conclave-install-0.10.0.mjs --pair - --hub https://hub.test --from .\``);
+    expect(p).toContain(`\`node conclave-install-0.10.0.mjs --pair - --hub https://hub.test --from . --no-screen\``);
     expect(p).not.toMatch(/-k\b|certificate is checked only/);
   });
 });
@@ -164,7 +164,7 @@ describe('an invite code gets the short prompt', () => {
     expect(step(2)).not.toContain('node conclave-install');
     // 3 to 7: the installer path, as in the general prompt.
     expect(step(3)).toContain('Check Node.js');
-    expect(step(7)).toContain('`node conclave-install-1.0.6.mjs --pair - --hub https://hub.test --ca ' + 'ab'.repeat(32) + '`');
+    expect(step(7)).toContain('`node conclave-install-1.0.6.mjs --pair - --hub https://hub.test --ca ' + 'ab'.repeat(32) + ' --no-screen`');
     expect(step(7)).toContain('There is nothing to ask: go to step 8.');
     // A Public hub: no --check, as with no --ca for the installer.
     const pub = connectorPrompt({ ...base1, caSha256: null, invite: { ...ids, team: 'Orchard', project: null, role: 'developer' } });
@@ -202,7 +202,9 @@ describe('an invite code gets the short prompt', () => {
     expect(connectorPrompt({ ...base1, invite: null })).toBe(p);
     expect(steps(p)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     expect(p).not.toContain('This code joins you to');
-    expect(p).toContain('6. Run `conclave setup choices`. Ask: "Do you need a new project, a new team in a project, or another agent for a team on this PC?"');
+    expect(p).toContain('6. Run `conclave setup choices`. A project groups work around a goal.');
+    expect(p).toContain("Get the user's OK before filing");
+    expect(p).toContain('a response is visible on the task');
     expect(p).toContain('7. Draft the request as a JSON file');
     expect(p).toContain('If it says this PC joined the team from an invite, there is nothing to ask: go to step 8.');
   });
@@ -225,7 +227,7 @@ describe('an invite code gets the short prompt', () => {
     expect(all.findIndex((l) => l.includes('Ask the user for their Conclave code'))).toBeGreaterThan(all.indexOf(stop));
     expect(p).toContain('2. Check Node.js with `node --version`');
     expect(p).toContain('there is nothing to ask: go to step 9.');
-    expect(p).toContain('7. Run `conclave setup choices`.');
+    expect(p).toContain('7. Run `conclave setup choices --hub hub_xyz`.');
     expect(p).toContain('8. Draft the request as a JSON file');
     expect(p).toContain('9. Tell the user the connector sets up the agents by itself');
     // An invite keeps its own prompt.

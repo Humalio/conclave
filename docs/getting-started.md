@@ -2,6 +2,8 @@
 
 Try the sample investigation on your computer, or deploy your own hub and connect a team.
 
+To try the console as a new installation first, open the [fresh demo and setup tour](showcase.md#demo-mode).
+
 ## Try the Early Echo demo
 
 Investigate a fictional case with a sample team and vault.
@@ -35,26 +37,28 @@ Replay replaces the demo’s copied vault and data. Use [container deployment](#
 
 ## Container deployment
 
-On a Linux host, WSL or macOS with Docker, get the repository (`git clone https://github.com/humalio/Conclave.git`) and run from its root:
+On Linux, WSL, macOS or Windows with Git Bash, start Docker and wait for it to be ready. Get the repository (`git clone https://github.com/humalio/Conclave.git`) and run from its root:
 
 ```bash
 deploy/setup.sh
 ```
 
-The script asks for your vault and network mode, starts the hub, and prints the URL and one-time admin password. It removes the bootstrap password from `.env` after creating the account. Use flags to skip the questions.
+The script asks for your vault and network mode, starts the hub, and checks its advertised URL. The initial login is in `.env.first-login`. Open it locally, save the password in your password manager, and remove the file after signing in. The script removes the bootstrap password from `.env` after creating the account. Use `--yes` for the default empty vault and same-PC HTTPS. See [the first-run guide](first-run.md) to set up a connector and verify a task.
 
 | Mode | Command | Console | MCP endpoint |
 |---|---|---|---|
-| This machine only | `deploy/setup.sh --vault ~/Notes --mode local` | `http://localhost:8080` | `http://localhost:8080/mcp` |
-| Your network | `deploy/setup.sh --vault ~/Notes --mode lan --host hub.example.internal` | `https://hub.example.internal:8443` | `https://hub.example.internal:8443/mcp` (recommended), or `http://hub.example.internal:8080/mcp` (unencrypted) |
+| This PC with a connector | `deploy/setup.sh --vault ~/Notes --mode local` | `https://localhost:8443` | `https://localhost:8443/mcp` |
+| HTTP console and MCP only | `deploy/setup.sh --vault ~/Notes --mode http` | `http://localhost:8080` | `http://localhost:8080/mcp` |
+| Your network | `deploy/setup.sh --vault ~/Notes --mode lan --host hub.example.internal` | `https://hub.example.internal:8443` | `https://hub.example.internal:8443/mcp` |
 | Public domain | `deploy/setup.sh --vault /srv/notes --mode domain --host hub.example.com --email you@example.com` | `https://hub.example.com` | `https://hub.example.com/mcp` |
 
-- **Vault.** Use any writable folder, including an Obsidian vault. Use `--demo` to copy the [sample vault](showcase.md) to `./vault`. The container runs as your user.
-- **LAN.** Caddy serves HTTPS on port 8443 for the console, MCP and bridges. Use the hostname on the certificate and [trust the LAN CA](#trusting-the-lan-certificate). Plain HTTP on port 8080 serves only MCP, bridges and health, and refuses OAuth paths. HTTP sends credentials and files unencrypted.
+- **Vault.** Use any writable folder, including an Obsidian vault. Use `--demo` to copy the [sample vault](showcase.md) to `./vault`. Git Bash writes a Windows drive path and uses container UID/GID 1000. On Unix, the script uses your UID and GID.
+- **Local.** This is the default. It binds Caddy to loopback, exports its CA, and configures the hub for pinned HTTPS. Trust the CA in your browser, sign in, and choose **Add → A new PC**. Paste the generated prompt into the agent on the same PC. Keep `PUBLIC_URL` on localhost for this mode.
+- **LAN.** Use a name or address the client PCs can reach. The setup exports and pins Caddy's CA. [Trust the CA](#trusting-the-lan-certificate) in each browser that opens the console. Plain HTTP on port 8080 supports legacy MCP and bridge clients and sends credentials and files unencrypted. Set `HTTPS_BIND` in `.env` to restrict the published Caddy ports to a specific IPv4 interface.
 - **Domain.** Point DNS at the host and open ports 80 and 443. Caddy obtains and renews the certificate.
-- **Local.** The hub listens on loopback. Use LAN or domain mode for remote console access, which requires HTTPS.
+- **HTTP.** This is for the console and direct MCP on this PC. **Add PC** requires HTTPS. Older installations using `http://localhost:8080` can switch modes by backing up `.env`, keeping the existing `KEY_PEPPER` and data, and adding the same-PC HTTPS settings from [`.env.example`](../.env.example). Set `HTTPS_MODE=lan`, `HUB_HOST=localhost`, `HTTPS_BIND=127.0.0.1`, `HTTP_PORT=8080`, `HTTPS_PORT=8443`, and `PUBLIC_URL=https://localhost:8443`. Enable the Compose overlay and follow the manual CA export below.
 
-The script refuses to replace an existing `.env`; use `--force` to start over. After that, manage the service with `docker compose up -d --build`, `docker compose logs -f` and `docker compose down`. To configure by hand instead, copy [`.env.example`](../.env.example) to `.env`; HTTPS is enabled by its `COMPOSE_FILE` and `HTTPS_*` lines. Remove `ADMIN_PASSWORD` once you can sign in.
+After an interrupted setup, use `deploy/setup.sh --resume` to keep your data, configuration and keys. The script only allows `--force` before an admin login or database exists. For daily operation use `docker compose up -d --build`, `docker compose logs -f` and `docker compose down`. To configure by hand instead, copy [`.env.example`](../.env.example) to `.env`. HTTPS is enabled by its `COMPOSE_FILE` and `HTTPS_*` lines. Remove `ADMIN_PASSWORD` once you can sign in.
 
 To clear hub data, open **Lockdown → Danger zone → Delete hub data**. Review what will be removed, then confirm with `RESET`, your password and a two-factor code if enrolled. A full backup must succeed before reset. See [what reset keeps](operations.md#kept-by-reset).
 
@@ -78,16 +82,26 @@ Keep a coordinated backup of the database, vault, blobs and configuration before
 
 ### Trusting the LAN certificate
 
-1. On the host, export the root certificate once: `docker compose exec caddy cat /data/caddy/pki/authorities/local/root.crt > agent-hub-root.crt`. Copy it to each client machine. It is public: it holds no private key.
+1. Setup saves the public root certificate as `data/hub-ca.pem` in local and LAN modes. For a manual setup or `--no-start`, start the Compose stack and export the certificate using one of these commands. Copy the file to the client machines that need it.
+
+   PowerShell, Linux or macOS:
+
+   ```sh
+   docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./data/hub-ca.pem
+   ```
+
+   Git Bash on Windows:
+
+   ```bash
+   MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./data/hub-ca.pem
+   ```
+
+   For a manual setup, set `CA_CERT_FILE=/data/hub-ca.pem` and `PUBLIC_URL` to the HTTPS address in `.env`, then recreate the hub with `docker compose up -d --force-recreate agent-hub`.
 2. Add it to the system store, for browsers and most tools:
-   - Windows: `certutil -user -addstore Root agent-hub-root.crt`
-   - macOS: `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain agent-hub-root.crt`
-   - Linux: `sudo cp agent-hub-root.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates`
-3. The Conclave connector needs none of this: it checks the hub certificate during pairing and pins it for its own connections and its agents'. A direct Node.js client may need its own certificate setting: set `NODE_EXTRA_CA_CERTS=/path/to/agent-hub-root.crt` in its environment.
-4. Switch the clients to HTTPS:
-   - Use `https://<host>:8443/mcp` as the MCP URL.
-   - Pair stand-alone bridges of the [older setup](onboarding.md#the-older-setup-deprecated) with `https://<host>:8443`. A paired bridge keeps its address in `hub` in `~/.agent-hub/bridge.json`; edit it or pair again.
-   - Set `PUBLIC_URL=https://<host>:8443` in `.env` so the console's setup snippets use HTTPS. Apply it with `docker compose up -d --force-recreate agent-hub`.
+   - Windows: `certutil -user -addstore Root data/hub-ca.pem`
+   - macOS: `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain data/hub-ca.pem`
+   - Linux: `sudo cp data/hub-ca.pem /usr/local/share/ca-certificates/conclave-hub.crt && sudo update-ca-certificates`
+3. Use `https://<host>:8443/mcp` for direct MCP. For Node.js clients, set `NODE_EXTRA_CA_CERTS` to the absolute path of the copied PEM if needed. The Conclave connector independently downloads and pins the CA when it pairs.
 
 Plain HTTP is available for direct clients on a trusted network. The connector pairs and connects only over HTTPS; use HTTPS for any connection to a hub on another machine.
 

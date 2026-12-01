@@ -38,7 +38,7 @@ export const REFUSED_CODE_LINE = 'This code was refused. If you just received it
 
 /** What the agent says when Add PC's prompt finds this hub already connected on the PC with a key the hub still accepts: it stops
  *  before asking for the code, so pairing never replaces a working key and the agents already here keep signing in. */
-export const ALREADY_CONNECTED_LINE = 'This PC is already connected to this Conclave hub, so the code was not used and nothing was changed. Ask the operator: if this PC must be connected again, they choose Re-enrol PC.';
+export const ALREADY_CONNECTED_LINE = 'This PC already has a pairing for this hub. The new code was not used. If a team request is waiting or approved, use the existing pairing to continue setup. If the hub cannot be reached, check its address and network first.';
 
 /** What the agent says when this hub is already paired on the PC and the invite's redeem fails: it stops, and never pairs again
  *  (pairing would replace the hub's app key, and the agents already here, bound to the old PC, could no longer sign in). */
@@ -123,10 +123,10 @@ export function connectorPrompt(o: ConnectorPromptIn): string {
     // changes nothing and redeems no invite, so the agent says why and never carries on as if the code had worked.
     `   - If it prints \`already_connected:\`, the code was not used and nothing was changed. If it says this PC is suspended on this hub, tell the user exactly: "${SUSPENDED_PC_LINE}" and stop. If it says this PC's key has expired, tell the user the line it printed and stop. Otherwise ${o.invite ? `run \`conclave setup redeem ${o.invite.id} --hub ${o.invite.hubId}\`, then \`conclave setup continue --wait 30\`, and go to step 8; if the redeem fails for any reason, tell the user exactly: "${ALREADY_PAIRED_LINE}" and stop` : `tell the user exactly: "${ALREADY_CONNECTED_LINE}" and stop`}.`,
   ];
-  const askCode = `Ask the user for their Conclave code. It starts with cnc-pair- and is in their Conclave console. ${CODE_RULE_LINE}`;
+  const askCode = `Ask the user for their Conclave code. It starts with cnc-pair- and is shown next to this prompt in the Add PC window. It authorizes this PC on this hub, works once, and expires after 30 minutes. ${CODE_RULE_LINE}`;
   // Steps n to n+4: Node.js, the download, its check, the code, and the installer with the code on standard input.
   const install = (n: number) => [
-    `${n}. Check Node.js with \`node --version\` (${CONNECTOR_NODE_MIN} or later). If it is missing or older, give the user the install command for this platform and wait: Windows \`winget install OpenJS.NodeJS.LTS\`, macOS \`brew install node\`, Linux the distribution's nodejs package only if it is ${CONNECTOR_NODE_MIN} or later (Ubuntu's is older), else the nodejs.org tarball into ~/.local, as the install page describes.`,
+    `${n}. Check Node.js with \`node --version\` (${CONNECTOR_NODE_MIN} or later). If it is missing or older, explain that Node runs the connector on this PC and ask the user to install it: Windows \`winget install OpenJS.NodeJS.LTS\`, macOS \`brew install node\`, Linux the distribution's nodejs package only if it is ${CONNECTOR_NODE_MIN} or later (Ubuntu's is older), else the nodejs.org tarball into ~/.local, as the install page describes.`,
     viaHub && o.relay
       ? `${n + 1}. Download these four files into the current folder, each with \`curl -k -O <address>\` (\`curl.exe -k -O <address>\` on Windows): ${rel.map((x) => at(x)).join(' ')}. The relay's certificate is checked only when the connector pairs, so \`-k\` is for these four downloads only: the next step checks the installer by its SHA-256, and the installer checks the other three against the release's signature.`
       // A direct prompt never skips the certificate check: the hub's own copy is named only where its certificate is trusted (docs/connector.md, "The download in the prompt").
@@ -135,7 +135,7 @@ export function connectorPrompt(o: ConnectorPromptIn): string {
         : `${n + 1}. Download ${file} ${from} into the current folder.${o.hubCopy === 'unreachable' ? " The hub could not get this release from GitHub just now, so it is named on GitHub itself." : ""}`,
     `${n + 2}. Check the file before running it: Windows \`certutil -hashfile ${file} SHA256\`, macOS \`shasum -a 256 ${file}\`, Linux \`sha256sum ${file}\`. ${want} If it does not match, stop and tell the user.`,
     `${n + 3}. ${askCode}`,
-    `${n + 4}. Install the connector and pair it, with the code on standard input: \`node ${file} --pair - --hub ${o.hubUrl}${o.caSha256 ? ` --ca ${o.caSha256}` : ''}${viaHub ? ' --from .' : ''}\`, writing the code to its standard input. If your tool cannot do that, tell the user exactly: "${NO_PIPE_LINE}" and stop.`,
+    `${n + 4}. Install the connector and pair it, with the code on standard input: \`node ${file} --pair - --hub ${o.hubUrl}${o.caSha256 ? ` --ca ${o.caSha256}` : ''}${viaHub ? ' --from .' : ''} --no-screen\`, writing the code to its standard input. If your tool cannot do that, tell the user exactly: "${NO_PIPE_LINE}" and stop.`,
     ...stops,
   ];
   const close = (n: number) => `${n}. Tell the user the connector sets up the agents by itself, and its screen shows each one with the way to open it. Say this too, in your own words: ${WAKE_CONSENT_LINE}`;
@@ -150,7 +150,7 @@ export function connectorPrompt(o: ConnectorPromptIn): string {
     '',
     WAKE_CONSENT_LINE,
     '',
-    'You are the agent on this PC. Run the commands below as written, one at a time, and stop at the first one that fails. Ask one question at a time, offer a default, and explain only when asked.',
+    'You are helping someone who has never used Conclave. Check what is installed before asking. For each decision, say what it controls, what changes, and which option you recommend and why. Ask one question at a time. When the user must act, say who acts, where to click or type, and what they should see. Follow the branches below. If a command fails outside a listed branch, say which step failed and how to continue without repeating completed steps.',
     '',
   ];
   // A release the hub refused is never sent to a PC, not even from GitHub (docs/connector.md, "The hub fetches the release itself").
@@ -182,6 +182,7 @@ export function connectorPrompt(o: ConnectorPromptIn): string {
   // With the hub's id, a first step stops on a PC already connected to this hub with a key the hub still accepts: pairing again would
   // replace that key, and the agents already there could no longer sign in. A key the hub refuses (after Re-enrol PC) pairs again.
   const s = o.hubId ? 2 : 1;
+  const hubFlag = o.hubId ? ' --hub ' + o.hubId : '';
   return [...head,
     ...(o.hubId ? [
       `1. Check whether this PC is already connected to this hub: run \`conclave setup status --hub ${o.hubId}\`.`,
@@ -192,12 +193,14 @@ export function connectorPrompt(o: ConnectorPromptIn): string {
     ] : []),
     ...install(s),
     `   - If it says this PC joined the team from an invite, there is nothing to ask: go to step ${s + 7}. If it says to finish with \`conclave setup continue --wait 30\`, run that first.`,
-    `${s + 5}. Run \`conclave setup choices\`. Ask: "Do you need a new project, a new team in a project, or another agent for a team on this PC?" and show the projects and teams it lists.`,
-    '   - A new project: ask for its name and its goal in one sentence.',
-    '   - A new team: ask what it should do. Propose the roles and the rules yourself; the user says OK or changes them.',
-    '   - An agent for a team: ask which role.',
-    "   - If the user says which client each agent runs on, put it in that role's `client`, spelled as `conclave setup schema` lists it. Leave it out when they do not say.",
-    `${s + 6}. Draft the request as a JSON file (\`conclave setup schema\` prints its shape), check it with \`conclave setup request --file <path> --check\`, fix what it reports, then file it with \`conclave setup request --file <path>\`. The operator approves it in the Conclave console.`,
+    `${s + 5}. Run \`conclave setup choices${hubFlag}\`. A project groups work around a goal. A team shares a task board and rules. An agent is a member of that team running in a supported AI app on this PC. Show only choices the hub returned and recommend the smallest setup that meets the user's goal.`,
+    '   - With no projects, offer a first project and team. Ask for the goal in one sentence and suggest names. For a first task with review, suggest a coordinator who assigns work, a worker who does it, and a reviewer who checks it. With an existing team, offer to add one agent and explain its proposed role.',
+    '   - For a new project, explain that Implementation tracks things to build and Research tracks questions and evidence. Recommend Implementation for a first task, one team, and supplying requirements later unless the user already has a brief. Explain any different proposed choice before asking.',
+    '   - Show the supported AI apps already installed on this PC. Recommend the one the user already uses and is signed into, and explain that this app supplies the model and uses the signed-in account. If sign-in is needed, tell the user where to do it. Set each role’s client explicitly using the values in conclave setup schema.',
+    '   - Ask where the connector should create the agent folders. Recommend a new folder for the first test, and explain that it will hold each agent’s instructions and work. Default to no repository connection or vault folder grants for the first test. Explain that automatic wake lets this PC start turns and can use the configured model account.',
+    `${s + 6}. Draft the request as a JSON file (\`conclave setup schema\` prints its shape). Check it with \`conclave setup request --file <path> --check\`. Explain the project, team, roles, AI app, folder, and any access in a short summary. Get the user's OK before filing with \`conclave setup request --file <path> --root <agreed folder>${hubFlag}\`.`,
+    `   - Give the request ID. The hub owner opens Work → Home → Needs you, reviews the team setup request and approves it. On this PC, run \`conclave setup continue --wait 30${hubFlag}\` after approval. If it is still waiting, tell the user who acts next. If it says to press Allow, open \`conclave setup\` on this PC and have its user review and allow the folder and key pickup. Check \`conclave setup status${hubFlag}\`.`,
     close(s + 7),
+    '   - Once set up, tell the user which agent folder to open in their selected AI app. Check the first real agent connection, then have the hub owner open the running team and create a harmless test task. Report completion only when a response is visible on the task. If a turn does not start, open the assigned agent in its app and ask it to check its Conclave tasks.',
   ].join('\n');
 }

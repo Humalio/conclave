@@ -25,7 +25,7 @@ const ROW = [part('function mdText(', '\n'), ...['ic', 'esc', 'ago', 'plural', '
   line('NY_EFFECT_MAX'), part('const nyWho = ', '; };\n'), line('nyTeamOf'), line('nyHeadLine'), line('nyHead'), fn('function nyOpsLine('), line('nyReplyBtn'), line('nyReplyBox'), line('nyOpenBtn'), line('nyActBtn'), fn('function nyBody('), fn('function nyQCard('),
   part('const nyCardBox = ', '</article>`;\n'), fn('function nyCard('), fn('function awCard('), fn('function nyBacklogCard(')];
 const ctx0 = (S: unknown) => ({ S, Date, mdPlain, mdDoc: (t: string) => `<p>${t}</p>`, NAV_NAMES: new Map([['prj_c', 'Conclave']]), BP_KIND: { fr: 'Requirement', decision: 'Decision', release_note: 'Release note' }, dt: () => '14 Nov, 10:00',
-  K: () => undefined, AG: () => undefined, keyName: () => '', bpArg: () => '', bpItemArg: () => '', stOf: () => ['', '', ''] });
+  K: () => undefined, AG: () => undefined, keyName: () => '', bpArg: (...parts: string[]) => parts.join('|'), bpItemArg: () => '', stOf: () => ['', '', ''] });
 
 /* Home: three Needs you rows (the oldest goes on the card), one For awareness row and one security alert. */
 const home = () => {
@@ -147,7 +147,32 @@ describe('The Needs you screen: each card leads with its title and is decided fr
     expect(p).toContain('<h3 class="ny-msg">Release notes for 4c</h3><p class="ny-sum">What changes: <b>2 release notes, 1 decision, 1 removal</b></p>');
     expect(p).toContain('data-ny="proposal:bpp_1|open|apply"');
     expect(p).toContain('data-ny="proposal:bpp_1|open|reject"');
+    expect(p).toContain('data-bpv="prj_c|prop|team_a|review|bpp_1"');
     expect(p).toContain('>Review<');
+  });
+
+  it('opens the exact proposal even when its owning team differs from the inbox team', async () => {
+    const proposals = [{ id: 'bpp_1', team_id: 'team_b' }, { id: 'bpp_2', team_id: 'team_b' }];
+    const calls: string[] = [];
+    const ctx = vm.createContext({
+      VIEWS: {}, BP_SCREENS: ['prop'], bpP: (id: string) => `/projects/${id}`, bpPart: Boolean,
+      api: async (url: string) => {
+        calls.push(url);
+        if (url.includes('/summary')) return { project: { id: 'prj_c' }, contributing: 2, parts: [] };
+        if (url.includes('/proposals?')) return { proposals };
+        if (url.endsWith('/replans')) return { open: [] };
+        return null;
+      },
+      bpLoad: async () => ({ items: [] }), bpProposal: (p: { id: string }) => `[${p.id}]`,
+      navName: () => {}, matchMedia: () => ({ matches: false }), placed: async () => [],
+      ic: () => '', esc: String, blLink: () => '', moreBtn: () => '',
+    });
+    vm.runInContext(line('bpPropIn') + part('VIEWS.blueprint = async', '\n};') + '\n', ctx);
+    for (const { id } of proposals) {
+      const view = await ctx.VIEWS.blueprint(`prj_c|prop|team_a|review|${id}`);
+      expect(view.b).toBe(`<div class="bp-main">[${id}]</div>`);
+      expect(calls).toContain(`/projects/prj_c/proposals?status=open&id=${id}`);
+    }
   });
 
   it('the backlog is one row with Open backlog, and For awareness keeps Dismiss', () => {
@@ -166,7 +191,7 @@ describe('The Needs you screen: each card leads with its title and is decided fr
   });
 
   it('the team page\'s Needs you card uses the same expanded row', () => {
-    expect(fn('function teamAttention(')).toContain('const need = nyCards(ny?.items || []);');
+    expect(fn('function teamAttention(')).toMatch(/const need = nyCards\([^\n]*ny\?\.items/);
   });
 
   it('#needs hangs under Home, rooted at a team or project when filtered', () => {

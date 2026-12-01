@@ -97,7 +97,7 @@ describe('the Add PC prompt', () => {
     expect(p).toContain('conclave setup choices');
     expect(p).toContain('If it says this PC joined the team from an invite, there is nothing to ask: go to step 9. If it says to finish with `conclave setup continue --wait 30`, run that first.');
     expect(p).toContain(`1. Check whether this PC is already connected to this hub: run \`conclave setup status --hub ${app.onboarding.hubInfo().id}\`.`); // a PC already connected is never paired again
-    expect(p).toContain('You are the agent on this PC.');
+    expect(p).toContain('You are helping someone who has never used Conclave.');
     const other = (await api('POST', '/pcs/add', { name: 'prompt-pc-2' })).body;
     expect(other.connector_prompt).toBe(p);
     expect(p).not.toMatch(/Claude|Codex/);

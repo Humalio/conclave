@@ -94,6 +94,42 @@ describe('asking for access from a connector turn', () => {
     expect((await call(w.token, 'access_check', { action: 'fs.delete', resource: '/vault/Notes/a.md' })).structuredContent.allowed).toBe(false);
   });
 
+  it('warns an admin about a missing exact read target and allows the pending grant once it is synced', async () => {
+    const w = await turnAgent('read-grant');
+    const path = '/vault/GrantFiles/draft.md';
+    const r = await ask(w.token, { actions: ['fs.read'], resource: path, reason: 'read the draft' });
+    const id = r.structuredContent.request_id;
+    const listed = async () => (await api('GET', '/requests?status=pending')).body.requests.find((row: any) => row.id === id);
+    expect((await listed()).resource_warning).toContain('cannot open this exact vault path');
+    expect((await call(w.token, 'access_status', { request_id: id })).structuredContent.requests[0]).not.toHaveProperty('resource_warning');
+    expect((await api('POST', `/requests/${id}/approve`, {})).status).toBe(400);
+    expect((await listed()).status).toBe('pending');
+    expect(grantsOf(w.cred.id)).toBe(0);
+
+    const dir = join(app.vault.root, 'GrantFiles');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'draft.md'), 'ready\n');
+    expect((await listed()).resource_warning).toBeUndefined();
+    const approvals = await Promise.all([api('POST', `/requests/${id}/approve`, {}), api('POST', `/requests/${id}/approve`, {})]);
+    expect(approvals.filter((r) => r.status === 200)).toHaveLength(1);
+    expect(grantsOf(w.cred.id)).toBe(1);
+    expect((await call(w.token, 'file_read', { path })).structuredContent.content).toBe('ready\n');
+    expect((await call(w.token, 'file_stat', { path })).structuredContent).toMatchObject({ path, type: 'file' });
+  });
+
+  it('checks a narrowed read target without treating a pattern or a creation grant as a missing file', async () => {
+    const w = await turnAgent('narrow-grant');
+    const r = await ask(w.token, { actions: ['fs.read'], resource: '/vault/Notes/**', reason: 'read more notes' });
+    const id = r.structuredContent.request_id;
+    const pending = (await api('GET', '/requests?status=pending')).body.requests;
+    expect(pending.find((row: any) => row.id === id).resource_warning).toBeUndefined();
+    expect((await api('POST', `/requests/${id}/approve`, { narrowed_resource: '/vault/Notes/absent.md' })).status).toBe(400);
+    expect(grantsOf(w.cred.id)).toBe(0);
+    expect((await api('POST', `/requests/${id}/approve`, { narrowed_resource: '/vault/Notes/a.md' })).status).toBe(200);
+    const create = await ask(w.token, { actions: ['fs.read', 'fs.create'], resource: '/vault/Notes/future.md', reason: 'write and read a new note' });
+    expect((await api('POST', `/requests/${create.structuredContent.request_id}/approve`, {})).status).toBe(200);
+  });
+
   it('refuses a sixth pending request and the twenty-first of a day, plainly', async () => {
     const w = await turnAgent('busy');
     for (let i = 0; i < 5; i++) expect((await ask(w.token)).structuredContent.error).toBeUndefined();

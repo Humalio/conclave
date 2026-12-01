@@ -146,7 +146,12 @@ describe('check mode (bp_write check: true)', () => {
     const review = list.body.proposals.find((p: any) => p.id === proposed.proposal_id);
     expect(review.verdicts).toEqual(proposed.ops);
     expect(review.ops).toEqual(ops);
+    const target = `/projects/${P}/proposals?status=open&id=${proposed.proposal_id}`;
+    const focused = await api('GET', target);
+    expect(focused.body).toMatchObject({ proposals: [review], total: 1, next_cursor: null });
+    expect((await api('GET', `/projects/${P}/proposals?status=open&id=bpp_missing`)).body.proposals).toEqual([]);
     expect((await api('POST', `/proposals/${proposed.proposal_id}/reject`, {})).status).toBe(200);
+    expect((await api('GET', target)).body.proposals).toEqual([]);
     // A reason never names who must accept it, in the singular or the plural: `to` says that.
     const term = ok(await CA('bp_write', { version: v(), check: true, ops: [{ op: 'upsert', kind: 'term', key: 'G-clock', title: 'Clock' }] }));
     expect(term.ops[0]).toMatchObject({ result: 'proposed', to: 'the admin', why: 'term items need approval' });
@@ -634,6 +639,7 @@ describe('every link type survives a restore round trip', () => {
   const EXAMPLES: Record<string, [string, string]> = {
     delivers: ['M1', 'FR-FLD-01'], ships: ['REL-9', 'FR-FLD-01'], governs: ['ADR-001', 'FLD'], supersedes: ['ADR-002', 'ADR-001'],
     threatens: ['RK-01', 'FR-FLD-01'], blocks: ['I7', 'FR-FLD-01'], evidence: ['F-L9-01', 'H-L9-01'], studies: ['PAP-9', 'H-L9-01'],
+    contradicts: ['F-L9-01', 'PAP-9/C1'],
   };
   const rels = Object.keys(RELS);
   const unlinkAll = () => put(rels.filter((r) => hasLink(EXAMPLES[r]![0], EXAMPLES[r]![1], r)).map((r) => ({ op: 'unlink', from: EXAMPLES[r]![0], to: EXAMPLES[r]![1], rel: r })));
@@ -651,6 +657,7 @@ describe('every link type survives a restore round trip', () => {
       { op: 'upsert', kind: 'hypothesis', key: 'H-L9-01', parent_key: 'L9', title: 'Folds keep energy' },
       { op: 'upsert', kind: 'finding', key: 'F-L9-01', parent_key: 'L9', title: 'Energy held in 9 of 10 folds' },
       { op: 'upsert', kind: 'paper', key: 'PAP-9', title: 'On folding fields' },
+      { op: 'upsert', kind: 'claim', key: 'PAP-9/C1', parent_key: 'PAP-9', title: 'Energy survives every fold' },
     ]);
     put(rels.filter((r) => !hasLink(EXAMPLES[r]![0], EXAMPLES[r]![1], r)).map((r) => ({ op: 'link', from: EXAMPLES[r]![0], to: EXAMPLES[r]![1], rel: r })));
     expect(rels.filter((r) => !hasLink(EXAMPLES[r]![0], EXAMPLES[r]![1], r))).toEqual([]);

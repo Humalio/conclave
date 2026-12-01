@@ -84,13 +84,14 @@ export interface Job { id: string; kind: 'send' | 'receive'; channel_id: string;
 const JOB_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,99}$/;
 /**
  * Files a task gets from its agent's PC (docs/transfers.md, "Task files from the PC"): a bridge channel opened with
- * `task_attach`, its target `<task id>#<brief|submission|draft>`. TaskAttachments answers both checks (set in app.ts).
+ * `task_attach`. Its target identifies the task and file role, including submissions pending validation.
+ * TaskAttachments answers both checks (set in app.ts).
  */
 export interface TaskAttachHook {
   /** Why the upload may not go on (each chunk, and again as it lands), or null. */
   refusal(c: Uploader & { target: string }): { reason: string; message: string } | null;
-  /** The files, complete and scanned: write the set's next version. Throws a KeyError when a check or limit refuses them. */
-  commit(c: ChannelRow, files: { path: string; bytes: Buffer }[]): Promise<{ task_id: string; role: string; share_id: string; version: number; files: number; total_bytes: number; received?: { name: string; size: number; sha256: string }[] }>;
+  /** The files, complete and scanned: stage them for submission or write the set's next version. */
+  commit(c: ChannelRow, files: { path: string; bytes: Buffer }[]): Promise<Record<string, unknown>>;
   /** The most one upload may carry, and one file. */
   maxBytes: number; fileMax: number;
 }
@@ -162,6 +163,18 @@ export class Channels {
 
   // ───────── lookup, view ─────────
   get(id: string): ChannelRow | null { return (this.db.prepare('SELECT * FROM data_channels WHERE id=?').get(id) as unknown as ChannelRow) ?? null; }
+  /** Wait for a bridge upload to end or for the request's time limit or cancellation. */
+  async waitForEnd(id: string, ms: number, signal?: AbortSignal): Promise<ChannelRow | null> {
+    let c = this.get(id);
+    const deadline = Date.now() + ms;
+    while ((c?.status === 'open' || c?.status === 'offered') && !signal?.aborted) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await this.waitRelay(id, remaining, signal);
+      c = this.get(id);
+    }
+    return c;
+  }
   /** The channel if this agent is on it; otherwise "does not exist". */
   mine(id: string, agentId: string): ChannelRow {
     const c = this.get(id);
@@ -688,7 +701,7 @@ export class Channels {
     return this.ideaAttach.refusal(c);
   }
   /** A task upload's check: the hub has no task attachments at all, or TaskAttachHook.refusal. */
-  private taskRefusal(c: ChannelRow): { reason: string; message: string } | null {
+  taskRefusal(c: ChannelRow): { reason: string; message: string } | null {
     if (!this.taskAttach) return { reason: 'denied', message: 'This hub does not take task attachments.' };
     if (!this.credActive(c.from_credential_id) || (c.from_app_credential_id !== null && !this.credActive(c.from_app_credential_id))) return { reason: 'denied', message: DENIED };
     return this.taskAttach.refusal(c);

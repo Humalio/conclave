@@ -252,6 +252,7 @@ function linkRight(op: Extract<Op, { op: 'link' | 'unlink' }>, c: RightCtx): OpR
   if (!from || !to) return { verdict: A, why: '' }; // the write reports the missing item
   const what = `${op.op} ${op.from} ${op.rel} ${op.to}`;
   switch (op.rel) {
+    case 'contradicts':
     case 'evidence': // evidence is a write on the item it bears on; citing another team's item needs no rights on it
       if (!ours(to.team_id, c)) return { verdict: D, why: `${op.to} is outside your team's part; its evidence is its owner's` };
       return member ? { verdict: P, why: `${what}: members propose evidence` } : { verdict: A, why: '' };

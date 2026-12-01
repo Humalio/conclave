@@ -16,10 +16,14 @@ import type { Channels } from '../channels/channels.js';
 import type { Maintenance } from '../safety/retention.js';
 import type { Routing } from './routing.js';
 import { parseDuration, DEFAULT_GRANT_S, MAX_GRANT_S } from '../access/access.js';
+import { pathMatches } from '../policy/engine.js';
+import { VaultError, type Vault } from '../vault/vault.js';
 
-export interface Phase5Deps { routing?: Routing; db: Db; keys: Keys; audit: Audit; access: Access; lockdown: Lockdown; alerts: Alerts; shares: Shares; channels: Channels; maintenance: Maintenance }
+export interface Phase5Deps { routing?: Routing; db: Db; keys: Keys; audit: Audit; access: Access; vault: Vault; lockdown: Lockdown; alerts: Alerts; shares: Shares; channels: Channels; maintenance: Maintenance }
 
 const dur = z.union([z.string().max(10), z.number()]).optional();
+const READ_ACTIONS = new Set(['fs.read', 'fs.list', 'fs.search', 'fs.download']);
+const UNAVAILABLE_PATH = 'The hub cannot open this exact vault path. Check the name or sync the file, then try again.';
 const q = (req: FastifyRequest) => req.query as Record<string, string | undefined>;
 const when = (v: string | undefined, name: string): number | null => {
   if (v === undefined || v === '') return null;
@@ -29,11 +33,26 @@ const when = (v: string | undefined, name: string): number | null => {
 };
 
 export function registerPhase5(api: FastifyInstance, d: Phase5Deps, actor: (req: FastifyRequest) => Actor): void {
-  const { db, keys, audit, access, lockdown, alerts, shares, channels } = d;
+  const { db, keys, audit, access, vault, lockdown, alerts, shares, channels } = d;
   const idOf = (req: FastifyRequest) => (req.params as { id: string }).id;
   const label = (id: string | null) => (id ? keys.agent(id)?.label ?? id : null);
 
   // ───── access requests and temporary grants ─────
+  // Only an administrator may learn this about an agent-supplied path. Patterns and grants that can create a file
+  // describe future access too. A literal read-only approval should point to something the hub can open now.
+  const targetUnavailable = async (resource: string, actions: string[]) => {
+    if (!resource.startsWith('path:') || resource.includes('*') || !actions.length || !actions.every((a) => READ_ACTIONS.has(a))) return false;
+    try {
+      const requestedPath = resource.slice(5);
+      const { path, rel } = vault.normalise(requestedPath);
+      if (!pathMatches(requestedPath, path)) return true;
+      await vault.resolve(rel);
+      return false;
+    } catch (e) {
+      if (!(e instanceof VaultError)) throw e;
+      return true;
+    }
+  };
   /** A request as the console shows it. A member gets no key id and no console user id: whoever decided shows as `operator`. */
   const reqView = (req: FastifyRequest, r: ReturnType<Access['get']> & object) => ({
     ...r, agent_label: label(r.agent_id), justification_untrusted: true,
@@ -60,7 +79,11 @@ export function registerPhase5(api: FastifyInstance, d: Phase5Deps, actor: (req:
     return d.routing.act(actor(req), undefined, r.team_id && d.routing.withinCeiling(r) ? r.team_id : null);
   };
   api.get('/api/requests', async (req) => {
-    if (!req.member || !d.routing) return { requests: access.list(q(req).status).map((r) => reqView(req, r)) };
+    if (!req.member || !d.routing) return { requests: await Promise.all(access.list(q(req).status).map(async (r) => {
+      const warn = req.admin?.role === 'admin' && r.status === 'pending'
+        && await targetUnavailable(r.resource, r.actions.filter((a) => !r.unknown_actions.includes(a)));
+      return { ...reqView(req, r), ...(warn ? { resource_warning: UNAVAILABLE_PATH } : {}) };
+    })) };
     // A member's list: requests of the teams they decide for (in SQL), inside the ceiling, filtered before the limit.
     access.expirePending();
     return { requests: d.routing.requestsFor(req.member.userId, q(req).status, 200).map((r) => reqView(req, r)) };
@@ -73,7 +96,9 @@ export function registerPhase5(api: FastifyInstance, d: Phase5Deps, actor: (req:
       const seconds = parseDuration(b.duration) ?? Math.min(cur?.requested_duration_s ?? DEFAULT_GRANT_S, MAX_GRANT_S);
       who = requestActor(req, idOf(req), seconds);
     } else who = requestActor(req, idOf(req));
-    const r = access.approve(idOf(req), b, who);
+    const r = await access.approve(idOf(req), b, who, req.admin?.role === 'admin' ? async (resource, actions) => {
+      if (await targetUnavailable(resource, actions)) throw new KeyError('invalid_argument', UNAVAILABLE_PATH);
+    } : undefined);
     return { request: reqView(req, r.request), grant_id: r.grant_id, not_after: r.not_after };
   });
   api.post('/api/requests/:id/deny', async (req) => {

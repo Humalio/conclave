@@ -95,7 +95,8 @@ export class Access {
     return Number(this.db.prepare("UPDATE access_requests SET status='expired', decided_at=? WHERE status='pending' AND created_at<?").run(now, now - REQUEST_TTL_MS).changes);
   }
 
-  approve(id: string, o: { duration?: unknown; narrowed_resource?: string; actions?: string[] }, actor: Actor): { request: RequestRow; grant_id: string; not_after: number } {
+  async approve(id: string, o: { duration?: unknown; narrowed_resource?: string; actions?: string[] }, actor: Actor,
+    validateTarget?: (resource: string, actions: string[]) => Promise<void>): Promise<{ request: RequestRow; grant_id: string; not_after: number }> {
     const r = this.mustPending(id);
     const resource = o.narrowed_resource ? (o.narrowed_resource.startsWith('/') ? `path:${o.narrowed_resource}` : o.narrowed_resource) : r.resource;
     try { parseResource(resource); } catch (e) { throw new KeyError('invalid_argument', (e as Error).message); }
@@ -104,6 +105,10 @@ export class Access {
     assertKnownActions(actions, (m) => new KeyError('invalid_argument', `${m} Approve only the known actions, or deny the request.`));
     if (!actions.length || !actions.every((a) => ACTION_RE.test(a) && r.actions.some((q) => actionMatches(q, a)))) throw new KeyError('invalid_argument', 'actions must be a subset of the requested actions');
     const dur = parseDuration(o.duration) ?? Math.min(r.requested_duration_s ?? DEFAULT_GRANT_S, MAX_GRANT_S);
+    if (validateTarget) {
+      await validateTarget(resource, actions);
+      this.mustPending(id);
+    }
     const partial = resource !== r.resource || actions.length < r.actions.length || (r.requested_duration_s !== null && dur < r.requested_duration_s);
     const now = Date.now(), gid = newId.grant();
     tx(this.db, () => {

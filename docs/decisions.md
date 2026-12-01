@@ -68,7 +68,9 @@ The operator often answers outside the hub, in a chat with the coordinator. With
 
 ## Designs
 
-A design is a **Blueprint decision item** (`ADR-*`, status `proposed`) that the operator decides on its own screen. The coordinator files it with `bp_write` (the design in Markdown as the body; `review`, a field the reviewer writes itself; `mockups`, images attached to one of the team's tasks) and asks with `team_ask {decision: true, refs: [ADR-x], options, recommended}`. Every design goes to the operator this way; a file in the notes folder is only a working copy.
+A design is a **Blueprint decision item** (`ADR-*`, status `proposed`) that the operator decides on its own screen. The coordinator files it with `bp_write` and asks with `team_ask {decision: true, refs: [ADR-x], options, recommended}`. Put the Markdown design in the body. The reviewer writes the `review` field and the `mockups` field names images attached to a team task.
+
+If you are a worker, use `share_create` with the coordinator as a recipient, then publish the Markdown draft with `share_upload {final: true}` before blocking the task. Include the design question and your recommendation so the coordinator can file it and ask the operator.
 
 - **Needs you:** a question that names a decision item is one row, **Design to decide · <title>**, instead of its ordinary question row. It opens the design screen, a large dialog (full screen on a phone).
 - **The screen:** the decision in one sentence and the recommendation; the design rendered from Markdown with its mockups inline (click for full size); "What changed after review". Agent text is marked: "Written by <agent>", "Reviewed by <agent>". The hub takes the reviewer from the item's revisions, never from the field, and says when the reviewer is the writer. Mockups are PNG, JPEG or WebP only; a GIF, an SVG or a document is never shown.

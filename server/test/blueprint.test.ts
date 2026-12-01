@@ -285,6 +285,33 @@ describe('papers, claims and evidence (§2.4)', () => {
     expect(bp.claim(p.id, 'PAP-1/C2')!.evidence.map((e) => e.key)).toEqual(['FR-TEAM-01']);
   });
 
+  it('records a finding against one claim without counting it as support or changing its other citations', () => {
+    const { bp, p, w } = base();
+    const from = 'F-L1-01', to = 'PAP-1/C1';
+    const supporting: Op = { op: 'link', from, to, rel: 'evidence' };
+    const contrary: Op = { op: 'link', from, to, rel: 'contradicts' };
+    w([{ op: 'upsert', kind: 'finding', key: from, fields: { confidence: 'high' } },
+      supporting, { ...supporting, to: 'PAP-1/C2' }]);
+    expect(bp.paper(p.id, 'PAP-1')).toMatchObject({ ready: true, supported: 2 });
+    expect(code(() => w([contrary]))).toMatch(/unlink evidence before adding contradicts/);
+    expect(code(() => w([{ ...contrary, to: 'H-L1-01' }]))).toMatch(/not a finding to a hypothesis/);
+
+    const change: Op[] = [{ ...supporting, op: 'unlink' }, contrary];
+    const watch = bp.supportWatch(p.id, change);
+    const result = w(change);
+    expect(watch(result)).toEqual([{ key: to, was: 'supported', now: 'contradicted' }]);
+    expect(bp.paper(p.id, 'PAP-1')).toMatchObject({ ready: false, supported: 1, holding: [to] });
+    expect(bp.chain(p.id, to)).toMatchObject([{ key: from, confidence: 'high', contrary: true }]);
+    expect(bp.chain(p.id, 'PAP-1/C2')).toEqual([expect.not.objectContaining({ contrary: true })]);
+    expect(bp.standing(p.id, to)).toContain(`Contradicted by ${from} (high confidence)`);
+    const views = new BlueprintViews(app.db, bp);
+    expect(JSON.parse(views.exportJson(p.id).text).links).toContainEqual({ from, to, rel: 'contradicts' });
+
+    w([{ ...contrary, op: 'unlink' }]);
+    expect(bp.claim(p.id, to)?.support).toBe('unsupported');
+    expect(bp.claim(p.id, 'PAP-1/C2')?.support).toBe('supported');
+  });
+
   it('caps papers per project and claims per paper; claims follow their paper\'s team', () => {
     const { bp, p, w } = fresh('implementation', { papers: 1, claimsPerPaper: 1 });
     const t = mkTeam(`Pap ${p.key}`);
@@ -401,7 +428,7 @@ describe('limits', () => {
 
   it('leaves retired items out of the item limits, and the refusal says how many are retired', () => {
     for (const [k, s] of Object.entries(RETIRED)) for (const x of s) expect([k, KINDS[k]?.statuses]).toEqual([k, expect.arrayContaining([x])]);
-    const { p, w } = fresh('implementation', { itemsPerTeam: 3 });
+    const { bp, p, w } = fresh('implementation', { itemsPerTeam: 3 });
     const t = mkTeam(`Retired ${p.key}`), t2 = mkTeam(`Retired B ${p.key}`);
     app.db.prepare('UPDATE teams SET project_id=? WHERE id IN (?,?)').run(p.id, t, t2);
     const fr = (n: number): Op => ({ op: 'upsert', kind: 'fr', key: `FR-TEAM-0${n}`, parent_key: 'TEAM', title: `r${n}` });
@@ -409,6 +436,10 @@ describe('limits', () => {
     expect(code(() => w([fr(3)]))).toMatch(/team's part holds at most 3 items \(limit items_per_team, set by the operator\)\.$/);
     w([{ op: 'upsert', kind: 'fr', key: 'FR-TEAM-02', status: 'dropped' }]);
     w([fr(3)]); // the dropped requirement leaves room
+    expect(bp.capacity(p.id)).toMatchObject({
+      project: { used: 3 },
+      teams: [{ team_id: t, used: 3, limit: 3 }],
+    });
     expect(code(() => w([fr(4)]))).toMatch(/team's part holds at most 3 items .* 1 retired item is not counted\.$/);
     // waived criteria leave room under their requirement too
     const q = fresh('implementation', { acsPerParent: 1 });
