@@ -7,17 +7,17 @@
  *   self     - the signed-in user's own data
  *   admin    - admins only; members get 403 admin_only
  *   filtered - granted projects only, by component
- *   decider  - items routed to the user
+ *   routed   - items the team approvals route to the user (TeamApprovals)
  *
  * A module declares the scopes of its own routes in its manifest (modules/contributions.ts); they are not listed here.
  *
- * Members reach public and self routes (MEMBER_LIVE), and the filtered and decider routes whose handlers filter or
- * route for them (MEMBER_READY). Every other filtered or decider route answers them 403 admin_only, so a route whose
- * handler does not filter yet leaks nothing.
+ * Other people reach public and self routes (MEMBER_LIVE), and the filtered and routed routes the account module lists
+ * as ready for them (People.readyRoutes, modules/people.ts). Every other filtered or routed route answers them 403
+ * admin_only, so a route whose handler does not filter yet leaks nothing.
  */
 import { KeyError } from '../keys/keys.js';
 
-export type Scope = 'public' | 'self' | 'admin' | 'filtered' | 'decider' | 'project_part';
+export type Scope = 'public' | 'self' | 'admin' | 'filtered' | 'routed' | 'project_part';
 
 /** What a member gets on an admin-only route: the scope hook and every second-line admin check answer the same. */
 export const ADMIN_ONLY = { error: 'admin_only', message: 'Only an admin can do this.' } as const;
@@ -68,8 +68,6 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'POST /api/delegations/:id/take-back': 'admin',
   'GET /api/me/delegations': 'self',
   'POST /api/me/delegations/:id/prompt': 'self',
-  // A collaborator's own invites (docs/onboarding.md#an-invite-for-a-collaborator): the handler answers not_found for anyone else's.
-  // Inviting someone to a project (docs/onboarding.md#inviting-someone-to-a-project).
   'GET /api/pairings': 'admin',
   'POST /api/pairings/:id/keep': 'admin',
   'POST /api/pairings/:id/revoke': 'admin',
@@ -83,12 +81,18 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'GET /api/projects/:id/designs': 'admin',
   'GET /api/projects/:id/designs/:key': 'admin',
   'GET /api/projects/:id/designs/:key/mockup/:n': 'admin',
-  'POST /api/decisions/:id/answer': 'decider',
-  'POST /api/decisions/:id/confirm': 'decider',
-  'POST /api/decisions/:id/decline': 'decider',
-  'POST /api/decisions/:id/more-info': 'decider',
-  'POST /api/decisions/:id/overturn': 'decider',
+  'POST /api/decisions/:id/answer': 'routed',
+  'POST /api/decisions/:id/confirm': 'routed',
+  'POST /api/decisions/:id/decline': 'routed',
+  'POST /api/decisions/:id/more-info': 'routed',
+  'POST /api/decisions/:id/overturn': 'routed',
   'GET /api/decisions/counts': 'filtered',
+  // Requests (docs/workflow-reference.md, "Requests"), at /api/asks: members see their teams' threads; asking, closing and reopening are the admin's.
+  'GET /api/asks': 'filtered',
+  'GET /api/asks/:id': 'filtered',
+  'POST /api/asks': 'admin',
+  'POST /api/asks/:id/close': 'admin',
+  'POST /api/asks/:id/reopen': 'admin',
   'GET /api/demo': 'admin',
   'POST /api/demo/modules/:id/state': 'admin',
   'POST /api/demo/replay': 'admin',
@@ -135,12 +139,14 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'PUT /api/graph/budget': 'admin',
   'GET /api/graph/entities': 'filtered',
   'GET /api/graph/flags': 'admin',
+  'GET /api/graph/flags/:id/evidence': 'admin',
   'PUT /api/graph/flag-routing': 'admin',
   'GET /api/graph/flags/:id/routing': 'admin',
   'POST /api/graph/flags/:id/route': 'admin',
   'POST /api/graph/flags/:id/resolve': 'admin',
   'GET /api/graph/health': 'admin',
   'GET /api/graph/jobs': 'admin',
+  'GET /api/graph/neighborhood': 'admin',
   'PUT /api/graph/priority-folders': 'admin',
   'POST /api/graph/refresh': 'admin',
   'PUT /api/graph/tier': 'admin',
@@ -205,6 +211,7 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'GET /api/pcs/:id/actions': 'admin',
   'POST /api/pcs/:id/actions': 'admin',
   'POST /api/pcs/:id/actions/:aid/cancel': 'admin',
+  'POST /api/pcs/:id/cleanup-retired': 'admin',
   'POST /api/pcs/:id/disconnect': 'admin',
   'GET /api/pcs/:id/usage': 'admin',
   'GET /api/agents/:id/usage': 'admin',
@@ -215,6 +222,7 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'GET /api/agents/:id/context': 'admin',
   'GET /api/agents/:id/wake': 'admin',
   'POST /api/agents/:id/wake/stop': 'admin',
+  'POST /api/agents/:id/wake/again': 'admin',
   'GET /api/teams/:id/context': 'admin',
   'POST /api/agents/:id/reset': 'admin',
   'GET /api/connector/versions': 'admin',
@@ -222,6 +230,7 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'PUT /api/connector/auto-approve': 'admin',
   'POST /api/connector/versions/:version/approve': 'admin',
   'POST /api/connector/versions/:version/refuse': 'admin',
+  'PUT /api/connector/versions/:version/files/:name': 'admin',
   'GET /api/agents/:id/message-states': 'admin',
   'GET /api/conversations/:roomId/delivery': 'admin',
   'POST /api/conversations/:roomId/messages': 'admin',
@@ -258,8 +267,6 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'POST /api/projects/:id/task-tags/preview': 'admin',
   'PUT /api/projects/:id/task-tags': 'admin',
   'GET /api/projects/:id/blueprint': 'filtered',
-  'GET /api/projects/:id/board': 'filtered',
-  'GET /api/projects/:id/board/:taskId': 'filtered',
   'GET /api/projects/:id/browse': 'filtered',
   'GET /api/projects/:id/export.md': 'filtered',
   'GET /api/projects/:id/export.json': 'admin',
@@ -269,6 +276,11 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'POST /api/projects/:id/items/:key/archive': 'admin',
   'POST /api/projects/:id/items/:key/ask-unclear': 'admin',
   'POST /api/projects/:id/items/:key/resolve-missed': 'admin',
+  'POST /api/projects/:id/milestones/resolve-missed': 'admin',
+  'POST /api/projects/:id/items/:key/drop-paper': 'admin',
+  'POST /api/projects/:id/items/:key/bring-back-paper': 'admin',
+  'POST /api/projects/:id/items/:key/paper-step': 'admin',
+  'POST /api/projects/:id/items/:key/undo-paper-step': 'admin',
   'GET /api/projects/:id/items/:key/history': 'filtered',
   'POST /api/projects/:id/items/:key/unarchive': 'admin',
   'GET /api/projects/:id/kind-effects': 'admin',
@@ -277,21 +289,21 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'GET /api/projects/:id/rules': 'filtered',
   'PUT /api/projects/:id/rules': 'admin',
   'GET /api/projects/:id/rules/applied': 'filtered',
-  'POST /api/projects/:id/ops': 'decider',
-  // A collaborator's own writes (see the optional module documentation): his own items only, in the teams of his contribute grant.
+  'POST /api/projects/:id/ops': 'routed',
+  // A person's own writes (see the account module's documentation): their own items only, in the teams of their contribute grant.
   'POST /api/projects/:id/member-ops': 'filtered',
   'PUT /api/projects/:id/walls': 'admin',
   'POST /api/projects/:id/walls/preview': 'admin',
   'POST /api/projects/:id/accept-source': 'filtered',
-  'GET /api/projects/:id/proposals': 'decider',
+  'GET /api/projects/:id/proposals': 'routed',
   'POST /api/projects/:id/replan': 'admin',
   'GET /api/projects/:id/replans': 'admin',
-  'POST /api/projects/:id/report-request': 'decider',
+  'POST /api/projects/:id/report-request': 'routed',
   'POST /api/projects/:id/restore': 'admin',
   'GET /api/projects/:id/summary': 'filtered',
-  'POST /api/proposals/:id/apply': 'decider',
-  'POST /api/proposals/:id/ask-fresh': 'decider',
-  'POST /api/proposals/:id/reject': 'decider',
+  'POST /api/proposals/:id/apply': 'routed',
+  'POST /api/proposals/:id/ask-fresh': 'routed',
+  'POST /api/proposals/:id/reject': 'routed',
   'POST /api/proposals/:id/withdraw': 'filtered',
   'GET /api/recruits': 'admin',
   'POST /api/recruits/:id/approve': 'admin',
@@ -300,9 +312,9 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'POST /api/replans/:id/cancel': 'admin',
   'GET /api/replans/:id/snapshot.md': 'admin',
   'POST /api/replans/:id/submit': 'admin',
-  'GET /api/requests': 'decider',
-  'POST /api/requests/:id/approve': 'decider',
-  'POST /api/requests/:id/deny': 'decider',
+  'GET /api/requests': 'routed',
+  'POST /api/requests/:id/approve': 'routed',
+  'POST /api/requests/:id/deny': 'routed',
   'POST /api/reset': 'admin',
   'GET /api/reset/parts': 'admin',
   'GET /api/reset/plan': 'admin',
@@ -365,13 +377,13 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'DELETE /api/teams/:id/members/:agentId': 'admin',
   'PATCH /api/teams/:id/members/:agentId': 'admin',
   'POST /api/teams/:id/pause': 'admin',
-  'POST /api/teams/:id/plan-request': 'decider',
+  'POST /api/teams/:id/plan-request': 'routed',
   'PUT /api/teams/:id/project': 'admin',
   'POST /api/teams/:id/resume': 'admin',
   'PUT /api/teams/:id/roles/:role': 'admin',
-  'POST /api/teams/:id/start': 'decider',
+  'POST /api/teams/:id/start': 'routed',
   'GET /api/teams/:id/status': 'filtered',
-  'POST /api/teams/:id/status-request': 'decider',
+  'POST /api/teams/:id/status-request': 'routed',
   'POST /api/teams/:id/stop': 'admin',
   'POST /api/teams/:id/start-turns': 'admin',
   'GET /api/teams/:id/start-turns': 'admin',
@@ -384,7 +396,7 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'POST /api/teams/:id/preparation/go': 'admin',
   'POST /api/teams/:id/preparation/:taskId/rank': 'admin',
   'POST /api/teams/:id/tasks/:taskId/accept': 'admin',
-  'POST /api/teams/:id/tasks/:taskId/approve': 'decider',
+  'POST /api/teams/:id/tasks/:taskId/approve': 'routed',
   'POST /api/teams/:id/tasks/:taskId/attachments': 'admin',
   'POST /api/teams/:id/tasks/:taskId/block': 'admin',
   'POST /api/teams/:id/tasks/:taskId/cancel': 'admin',
@@ -392,15 +404,15 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'POST /api/teams/:id/tasks/:taskId/discard': 'admin',
   'POST /api/teams/:id/tasks/:taskId/postpone': 'admin',
   'POST /api/teams/:id/tasks/:taskId/restore': 'admin',
-  'POST /api/teams/:id/tasks/:taskId/dismiss': 'decider',
+  'POST /api/teams/:id/tasks/:taskId/dismiss': 'routed',
   'POST /api/teams/:id/tasks/:taskId/reassign': 'admin',
-  'POST /api/teams/:id/tasks/:taskId/review': 'decider',
-  'GET /api/teams/:id/tasks/:taskId/review-files': 'decider',
+  'POST /api/teams/:id/tasks/:taskId/review': 'routed',
+  'GET /api/teams/:id/tasks/:taskId/review-files': 'routed',
   'PUT /api/teams/:id/tasks/:taskId/short-summary': 'admin',
   'PUT /api/teams/:id/tasks/:taskId/tags': 'admin',
-  'POST /api/teams/:id/tasks/:taskId/unblock': 'decider',
-  'POST /api/teams/:id/tasks/:taskId/verdict': 'decider',
-  'POST /api/teams/:id/tasks/dismiss': 'decider',
+  'POST /api/teams/:id/tasks/:taskId/unblock': 'routed',
+  'POST /api/teams/:id/tasks/:taskId/verdict': 'routed',
+  'POST /api/teams/:id/tasks/dismiss': 'routed',
   'PUT /api/teams/:id/attention': 'admin',
   'GET /api/teams/keyword': 'self',
   'PUT /api/teams/keyword': 'self',
@@ -443,8 +455,8 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'POST /api/vault/files/restore': 'admin',
   'POST /api/vault/links': 'filtered',
   'GET /api/vault/media': 'filtered',
-  // A task's attachment bytes (docs/specification.md, Tasks "Attachments"): the operator's console, and a decider while the task waits for their review.
-  'GET /api/tasks/:id/attachments/:role/file': 'decider',
+  // A task's attachment bytes (docs/specification.md, Tasks "Attachments"): the operator's console, and a person who approves for the team while the task waits for their review.
+  'GET /api/tasks/:id/attachments/:role/file': 'routed',
   'POST /api/vault/mirror/import': 'admin',
   'GET /api/vault/preview': 'filtered',
   'GET /api/vault/revisions/:fileId': 'filtered',
@@ -455,41 +467,8 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
 /** Routes registered only in some configurations (the demo routes need demo mode); the registry keeps them declared. */
 export const CONDITIONAL_ROUTES: ReadonlySet<string> = new Set(['GET /api/demo', 'POST /api/demo/modules/:id/state', 'POST /api/demo/replay', 'POST /api/demo/stop']);
 
-/**
- * Filtered and decider routes whose handlers filter or route for members: the scoped reads of granted projects, the
- * decider acts (each handler checks that the member is an active decider of the item's team), and the Blueprint.
- */
-export const MEMBER_READY: ReadonlySet<string> = new Set([
-  // Scoped reads: teams, tasks, decisions, the feed, conversations, the vault, graph entities and topology of granted projects
-  'GET /api/projects/pins', 'PUT /api/projects/pins',
-  'GET /api/agents', 'GET /api/teams', 'GET /api/teams/pins', 'PUT /api/teams/pins', 'GET /api/teams/:id', 'GET /api/teams/:id/status', 'GET /api/teams/:id/tasks', 'GET /api/teams/:id/tasks/:taskId', 'GET /api/teams/:id/tasks/:taskId/questions',
-  'GET /api/decisions', 'GET /api/decisions/:id', 'GET /api/decisions/:id/design', 'GET /api/decisions/:id/mockup/:n', 'GET /api/decisions/counts', 'GET /api/work/recent',
-  'GET /api/conversations', 'GET /api/conversations/:roomId/messages', 'GET /api/messages/search', 'GET /api/conversations/:roomId/export',
-  'GET /api/vault/tree', 'GET /api/vault/activity', 'GET /api/vault/preview', 'GET /api/vault/revisions/:fileId', 'GET /api/vault/diff', 'GET /api/vault/media', 'POST /api/vault/links',
-  // A note created or edited in a folder granted with Contribute (§1.5, docs/vault.md "People writing in the vault"):
-  // the handlers check the grant against the target, again at save. Uploads stay the operator's.
-  'POST /api/vault/files', 'PUT /api/vault/files',
-  'GET /api/graph/entities', 'GET /api/topology',
-  // Decider acts: questions, task approvals and requests, and access requests of the teams the member decides for
-  'POST /api/decisions/:id/answer', 'POST /api/decisions/:id/confirm', 'POST /api/decisions/:id/overturn', 'POST /api/decisions/:id/more-info', 'POST /api/decisions/:id/decline',
-  'POST /api/teams/:id/start',
-  'POST /api/teams/:id/tasks/:taskId/approve', 'POST /api/teams/:id/tasks/:taskId/unblock', 'POST /api/teams/:id/tasks/:taskId/review',
-  'POST /api/teams/:id/tasks/:taskId/verdict',
-  // The files of a task waiting for the decider's review, and their bytes: nothing else, and only while it waits
-  'GET /api/teams/:id/tasks/:taskId/review-files', 'GET /api/tasks/:id/attachments/:role/file',
-  'POST /api/teams/:id/tasks/:taskId/dismiss', 'POST /api/teams/:id/tasks/dismiss', 'POST /api/teams/:id/plan-request', 'POST /api/teams/:id/status-request',
-  'GET /api/requests', 'POST /api/requests/:id/approve', 'POST /api/requests/:id/deny',
-  // The Blueprint: read in granted projects; proposals and operator acts routed to deciders
-  'GET /api/projects', 'GET /api/projects/:id/blueprint', 'GET /api/projects/:id/browse', 'GET /api/projects/:id/items/:key', 'GET /api/projects/:id/items/:key/history', 'GET /api/projects/:id/meetings', 'GET /api/projects/:id/questions', 'GET /api/projects/:id/research', 'GET /api/projects/:id/rules', 'GET /api/projects/:id/rules/applied', 'GET /api/projects/:id/summary',
-  'GET /api/projects/:id/overview', 'GET /api/projects/:id/export.md', 'GET /api/blueprint/attention', 'GET /api/blueprint/views', 'PUT /api/blueprint/views',
-  // The task board, read only, where the operator shares it with members (memberBoard.ts)
-  'GET /api/projects/:id/board', 'GET /api/projects/:id/board/:taskId',
-  'GET /api/projects/:id/proposals', 'POST /api/proposals/:id/apply', 'POST /api/proposals/:id/reject', 'POST /api/proposals/:id/ask-fresh', 'POST /api/projects/:id/report-request', 'POST /api/projects/:id/ops',
-  // A collaborator's own items and requests (§1.5)
-  'POST /api/projects/:id/member-ops', 'POST /api/proposals/:id/withdraw', 'POST /api/projects/:id/accept-source',
-]);
 
-/** Scopes a member may reach on any route of that scope; filtered routes open one by one through MEMBER_READY. */
+/** Scopes another person may reach on any route of that scope; filtered routes open one by one through People.readyRoutes. */
 export const MEMBER_LIVE: ReadonlySet<Scope> = new Set<Scope>(['public', 'self']);
 /** Routes a signed-in user who still has to enrol 2FA may reach (§1.4). */
 export const BEFORE_TOTP: ReadonlySet<string> = new Set(['GET /api/me', 'POST /api/logout', 'POST /api/totp/enroll', 'POST /api/totp/confirm']);

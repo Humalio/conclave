@@ -154,6 +154,20 @@ describe('task_progress until', () => {
     expect(code(await X.W1('task_progress', { task_id: t.id, until: Math.floor(Date.now() / 1000) + 3600 }))).toBe('invalid_argument');
   });
 
+  it('a note without until keeps the check-in time given before, and the deadline stays at it; once it passed, the team\'s lease applies', async () => {
+    const X = await team();
+    const t = await started(X);
+    const two = Date.now() + 2 * DAY;
+    await X.W1('task_progress', { task_id: t.id, until: two });
+    expect((await X.W1('task_progress', { task_id: t.id, note: 'still on it' })).structuredContent.task).toMatchObject({ progress_until: two, lease_expires_at: two });
+    expect(app.teams.task(t.id)).toMatchObject({ progress_until: two, lease_expires_at: two });
+    // A check-in time already past is not kept: the note renews the team's usual lease.
+    app.db.prepare('UPDATE tasks SET progress_until=? WHERE id=?').run(Date.now() - 1000, t.id);
+    const next = (await X.W1('task_progress', { task_id: t.id, note: 'later' })).structuredContent.task;
+    expect(next.progress_until).toBeNull();
+    expect(next.lease_expires_at).toBeGreaterThan(Date.now());
+  });
+
   it('flags a task overdue only once its check-in time has really passed, and never a queued one', async () => {
     const X = await team();
     const t = await started(X);

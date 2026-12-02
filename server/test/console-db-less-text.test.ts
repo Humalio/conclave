@@ -38,7 +38,7 @@ describe('Database page: four sections in order of use, in two columns on large 
   const all = js.slice(js.indexOf('VIEWS.db = async () => {'), js.indexOf('VIEWS.db = async () => {') + 14000);
 
   it('health and actions on top; then Space on the left, Cleanup rules and the History link on the right', () => {
-    expect(db).toContain('<div class="dbh"><div class="dbh-top">${answer}${actions}</div><div class="dbh-cols"><div class="dbh-col">${space}</div><div class="dbh-col">${rulesCard}${history}</div></div></div>');
+    expect(db).toContain('<div class="dbh"><div class="dbh-top">${answer}${actions}</div><div class="dbh-cols"><div class="dbh-col">${space}</div><div class="dbh-col">${rulesCard}${history}</div></div>${dbDanger()}</div>');
     expect(db).not.toMatch(/Maintenance|aria-label="Backups"|aria-label="Run history"/);
     expect(db).toContain("overline('Cleanup rules', own.length,");
   });

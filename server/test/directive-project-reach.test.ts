@@ -218,7 +218,7 @@ describe.runIf(HAS_ACCOUNT_PROVIDER)('project reach under owner enforcement foll
     app.directives.exempt(hub.id, { kind: 'project', ref: prj.id }, admin);
     const reach = (d: { id: string }) => app.directives.reach(app.directives.detail(d.id).directive).map((a) => a.id).filter((id) => [carolsAgent.id, adminsAgent.id].includes(id)).sort();
     const sent = (agentId: string, dirId: string) => (app.db.prepare('SELECT body FROM agent_notices WHERE agent_id=? AND body LIKE ? ORDER BY seq').all(agentId, `%${dirId}%`) as { body: string }[]).map((x) => x.body);
-    const q = app.db.prepare(`SELECT 1 FROM directives d JOIN agents ag ON ag.id=? WHERE d.id=? AND ${inForceSql('d', 'ag', app.users.ownerGrantSql())}`);
+    const q = app.db.prepare(`SELECT 1 FROM directives d JOIN agents ag ON ag.id=? WHERE d.id=? AND ${inForceSql('d', 'ag', { grant: app.users.ownerGrantSql(), sql: app.users.sql })}`);
     const parity = () => { for (const d of [rule, hub]) for (const a of [carolsAgent, adminsAgent]) expect([d.title, a.id, !!q.get(a.id, d.id)]).toEqual([d.title, a.id, app.directives.applies(app.directives.detail(d.id).directive, app.keys.agent(a.id)!)]); };
     const both = [adminsAgent.id, carolsAgent.id].sort();
     // Enforcement off: every live membership counts.

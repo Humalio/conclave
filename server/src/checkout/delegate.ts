@@ -1,5 +1,5 @@
 /**
- * Delegate one agent to a collaborator (docs/checkout.md §9 F1, "Delegate one agent"): a one-agent checkout whose
+ * Delegate one agent to a person (docs/checkout.md §9 F1, "Delegate one agent"): a one-agent checkout whose
  * delegate is a console member. The agent keeps its identity, owner, team, tasks and history; it moves to an ordinary PC
  * from the admin's list (already enrolled with the connector), and while it runs there the delegate's grant is a ceiling on it
  * (policy/ownerScope.ts delegateLayers).
@@ -21,9 +21,10 @@ import type { Onboarding } from '../onboarding/onboarding.js';
 import type { OwnerScope } from '../policy/ownerScope.js';
 import { ownerAllows, withOwners } from '../policy/engine.js';
 import type { Checkouts, CheckoutRow } from './checkout.js';
-import { OPEN } from './checkout.js';
+import { OPEN, checkoutCols } from './checkout.js';
 import type { CheckoutKeys, Choices, RenderInput } from './render.js';
-import type { OperatorAccounts, FolderGrantInput } from '../admin/operatorAccounts.js';
+import { ONE_OPERATOR, type People, type FolderGrantInput } from '../modules/people.js';
+import { peopleOf } from '../modules/people.js';
 
 const err = (code: string, msg: string, extra?: Record<string, unknown>) => new KeyError(code, msg, extra);
 const parse = <T>(s: string | null, d: T): T => { if (s === null) return d; try { return JSON.parse(s) as T; } catch { return d; } };
@@ -41,7 +42,7 @@ export interface DelegateInput {
    */
   drafts_folder?: string | null;
 }
-export interface DelegationDeps { db: Db; keys: Keys; teams: Teams; audit: Audit; onboarding: Onboarding; checkouts: Checkouts; checkoutKeys: CheckoutKeys; ownerScope: OwnerScope; users?: OperatorAccounts }
+export interface DelegationDeps { db: Db; keys: Keys; teams: Teams; audit: Audit; onboarding: Onboarding; checkouts: Checkouts; checkoutKeys: CheckoutKeys; ownerScope: OwnerScope; users?: People }
 
 export class Delegations {
   additionalAccounts = () => false;
@@ -52,7 +53,7 @@ export class Delegations {
   }
 
   private user(id: string): UserRow | null {
-    return (this.db.prepare('SELECT id, username, display_name, role, status, expires_at, external FROM admin_users WHERE id=?').get(id) as UserRow | undefined) ?? null;
+    return peopleOf(this.db).row(id);
   }
   private label(u: UserRow | null): string { return u ? u.display_name || u.username : 'an unknown person'; }
   private usable(u: UserRow | null): u is UserRow { return !!u && u.status === 'active' && (u.expires_at === null || u.expires_at > Date.now()); }
@@ -65,7 +66,7 @@ export class Delegations {
    * access to. An admin delegate (Delegate back) keeps everything.
    */
   preview(agentId: string, userId: string) {
-    if (!this.additionalAccounts()) throw err('denied', 'The optional account provider is unavailable.');
+    if (!this.additionalAccounts()) throw err('denied', ONE_OPERATOR);
     const a = this.keys.agent(agentId);
     if (!a || a.status === 'archived') throw err('not_found', 'agent not found');
     const u = this.user(userId);
@@ -103,7 +104,7 @@ export class Delegations {
    * stored; nothing is rendered until the person opens the prompt in their console.
    */
   delegate(agentId: string, input: DelegateInput, actor: Actor) {
-    if (!this.additionalAccounts()) throw err('denied', 'The optional account provider is unavailable.');
+    if (!this.additionalAccounts()) throw err('denied', ONE_OPERATOR);
     this.requireAdmin(actor);
     if (!input || typeof input.user_id !== 'string') throw err('invalid_argument', 'user_id: the person who will run the agent');
     if (input.new_pc_name) throw err(input.machine_id ? 'invalid_argument' : 'invalid_state', input.machine_id ? 'Give machine_id (an enrolled PC), not new_pc_name too.' : 'Add this PC with the connector first (install it and pair it with Add PC), then approve a destination on it, then render for that enrolled PC.', input.machine_id ? undefined : { reason: 'add_pc_first' });
@@ -149,7 +150,8 @@ export class Delegations {
   /** A delegation of the agent ended: remove the drafts grant Delegate added, if it is still there. */
   private dropDrafts(agentId: string, actor: Actor): void {
     if (!this.d.users) return;
-    const rows = this.db.prepare("SELECT id, delegate_user_id u, drafts_path p FROM checkouts WHERE scope='agent' AND agent_id=? AND drafts_path IS NOT NULL AND released_at IS NOT NULL").all(agentId) as { id: string; u: string; p: string }[];
+    const all = this.db.prepare(`SELECT id, ${peopleOf(this.db).sql.checkoutDelegate('checkouts.id')} u, drafts_path p FROM checkouts WHERE scope='agent' AND agent_id=? AND drafts_path IS NOT NULL AND released_at IS NOT NULL`).all(agentId) as { id: string; u: string | null; p: string }[];
+    const rows = all.filter((r): r is { id: string; u: string; p: string } => !!r.u);
     for (const r of rows) {
       const have = this.d.users.folderGrants(r.u);
       if (have.some((g) => g.path === r.p)) this.d.users.setFolderGrants(r.u, have.filter((g) => g.path !== r.p).map((g) => ({ path: g.path, mode: g.mode, may_export: g.may_export, delegation: g.delegation })), actor);
@@ -190,7 +192,7 @@ export class Delegations {
   /** The person's delegations for their Home: standing ones, and ones that ended in the last week (read-only rows). */
   mine(userId: string) {
     const since = Date.now() - ENDED_SHOWN_MS;
-    const rows = this.db.prepare(`SELECT * FROM checkouts WHERE scope='agent' AND delegate_user_id=? AND (
+    const rows = this.db.prepare(`SELECT ${checkoutCols(this.db)} FROM checkouts WHERE scope='agent' AND ${peopleOf(this.db).sql.checkoutDelegate('checkouts.id')}=? AND (
         (released_at IS NULL AND status IN ('collecting','ready','rendered','restoring','restored')) OR COALESCE(released_at, ended_at, 0) >= ?) ORDER BY created_at DESC LIMIT 20`)
       .all(userId, since) as unknown as CheckoutRow[];
     return rows.map((c) => this.memberRow(c));

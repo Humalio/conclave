@@ -5,10 +5,10 @@ import type { Actor } from '../audit/audit.js';
 import { isAdmin } from '../audit/audit.js';
 import { KeyError } from '../keys/keys.js';
 import type { Decisions, DecisionView } from '../teams/decisions.js';
-import type { Teams } from '../teams/teams.js';
+import type { StatusDelivery, Teams } from '../teams/teams.js';
 import type { Vault } from '../vault/vault.js';
 import type { Db } from '../db/db.js';
-import type { Routing } from './routing.js';
+import type { TeamApprovals } from '../modules/people.js';
 import { adminOnly } from './scopes.js';
 import type { Blueprint, Design } from '../blueprint/blueprint.js';
 import type { Keys } from '../keys/keys.js';
@@ -18,7 +18,7 @@ import type { VaultStore } from '../vault/store.js';
 import { disposition } from '../vault/media.js';
 import { MIRROR_FOLDER, inMirrorFolder } from '../mirror/folder.js';
 
-export interface DecisionsApiDeps { db: Db; decisions: Decisions; teams: Teams; vault: Vault; routing?: Routing; blueprint?: Blueprint; keys?: Keys; attachments?: TaskAttachments; store?: VaultStore }
+export interface DecisionsApiDeps { db: Db; decisions: Decisions; teams: Teams; vault: Vault; approvals?: TeamApprovals; blueprint?: Blueprint; keys?: Keys; attachments?: TaskAttachments; store?: VaultStore }
 /** The routes of the Designs & review module (modules/builtin.ts): they answer 404 module_disabled while it is off. */
 const DESIGN_ROUTE = { config: { module: 'designs' } };
 /** A design's mockups are images only: SVG can carry script, and a GIF or a document is not a mockup. */
@@ -31,24 +31,26 @@ export function registerDecisionsApi(api: FastifyInstance, d: DecisionsApiDeps, 
   /** The admin's own acts; a member gets the scope hook's answer. */
   const admin = (req: FastifyRequest) => { const a = actor(req); if (!isAdmin(a)) throw adminOnly(); return a as Actor & { kind: 'admin' }; };
   /** Teams whose questions a member sees: granted with tasks, plus the teams they decide for (routed items, §2). */
-  const seen = (req: FastifyRequest) => [...new Set([...req.member!.teams('tasks'), ...(d.routing?.decidesFor(req.member!.userId) ?? [])])];
+  const seen = (req: FastifyRequest) => [...new Set([...req.member!.teams('tasks'), ...(d.approvals?.approverTeams(req.member!.userId) ?? [])])];
   /**
-   * A question as a member sees it (§1.4): no key id, and whoever answered (the admin or a decider) shows as plain
+   * A question as a member sees it (§1.4): no key id, and whoever answered (the admin or an approver) shows as plain
    * `operator`, never a console user id or username.
    */
-  const out = (req: FastifyRequest, q: DecisionView): DecisionView => (req.member
-    ? { ...q, credential_id: null, answered_by: q.answered_by ? 'operator' : null, answered_by_name: q.answered_by ? 'operator' : null }
-    : q);
-  /** The actor for an act on a question: the admin (with via when the team has deciders), or one of the team's active deciders. */
-  const decider = (req: FastifyRequest): Actor & { kind: 'admin' } => {
-    if (!d.routing) return admin(req);
+  const out = (req: FastifyRequest, x: DecisionView): DecisionView & { info_delivery: StatusDelivery | null } => {
+    // A request for more detail: how far it got, as for an update request (seen, waiting for the resume, or why not delivered).
+    const q = { ...x, info_delivery: d.teams.infoDelivery(x) };
+    return req.member ? { ...q, credential_id: null, answered_by: q.answered_by ? 'operator' : null, answered_by_name: q.answered_by ? 'operator' : null } : q;
+  };
+  /** The actor for an act on a question, as the team approvals record it: the admin, or one of the team's active approvers. */
+  const approver = (req: FastifyRequest): Actor & { kind: 'admin' } => {
+    if (!d.approvals) return admin(req);
     const q = decisions.get(idOf(req));
-    return d.routing.act(req.member ? actor(req) : admin(req), req.member, q.team_id, 'decision not found') as Actor & { kind: 'admin' };
+    return d.approvals.act(req.member ? actor(req) : admin(req), req.member, q.team_id, 'decision not found') as Actor & { kind: 'admin' };
   };
 
   api.get('/api/decisions', async (req) => {
     const q = z.object({ team: z.string().max(100).optional(), status: z.enum(['open', 'closed', 'all']).optional(), limit: z.coerce.number().int().min(1).max(500).optional() }).parse(req.query ?? {});
-    // Members: questions of teams in granted projects with tasks, filtered before the limit (§2), plus the teams they decide for.
+    // Members: questions of teams in granted projects with tasks, filtered before the limit (§2), plus the teams they approve for.
     return { decisions: decisions.list(req.member ? { ...q, teams: seen(req) } : q).map((x) => out(req, x)) };
   });
   /** For the Work badge and the team list: open questions in all, and per team. */
@@ -138,16 +140,16 @@ export function registerDecisionsApi(api: FastifyInstance, d: DecisionsApiDeps, 
   });
   api.post('/api/decisions/:id/answer', async (req) => {
     const b = body(z.object({ option: z.string().max(8).nullable().optional(), text: z.string().max(4000).nullable().optional(), item_rev: z.number().int().nullable().optional(), options_version: z.number().int().min(1).nullable().optional(), reject: z.boolean().optional() }), req);
-    return { decision: out(req, await decisions.answer(idOf(req), b, decider(req))) };
+    return { decision: out(req, await decisions.answer(idOf(req), b, approver(req))) };
   });
   /** A relayed answer (recorded by the coordinator, L1): confirm it as the operator's, or overturn it with another answer. */
-  api.post('/api/decisions/:id/confirm', async (req) => ({ decision: out(req, await decisions.confirmRelay(idOf(req), decider(req))) }));
+  api.post('/api/decisions/:id/confirm', async (req) => ({ decision: out(req, await decisions.confirmRelay(idOf(req), approver(req))) }));
   api.post('/api/decisions/:id/overturn', async (req) => {
     const b = body(z.object({ option: z.string().max(8).nullable().optional(), text: z.string().max(4000).nullable().optional() }), req);
-    return { decision: out(req, await decisions.overturnRelay(idOf(req), b, decider(req))) };
+    return { decision: out(req, await decisions.overturnRelay(idOf(req), b, approver(req))) };
   });
-  api.post('/api/decisions/:id/more-info', async (req) => ({ decision: out(req, decisions.needInfo(idOf(req), body(z.object({ note: z.string().min(1).max(2000) }), req).note, decider(req))) }));
-  api.post('/api/decisions/:id/decline', async (req) => ({ decision: out(req, await decisions.decline(idOf(req), body(z.object({ note: z.string().max(2000).nullable().optional() }), req).note ?? null, decider(req))) }));
+  api.post('/api/decisions/:id/more-info', async (req) => ({ decision: out(req, decisions.needInfo(idOf(req), body(z.object({ note: z.string().min(1).max(2000) }), req).note, approver(req))) }));
+  api.post('/api/decisions/:id/decline', async (req) => ({ decision: out(req, await decisions.decline(idOf(req), body(z.object({ note: z.string().max(2000).nullable().optional() }), req).note ?? null, approver(req))) }));
   /** The vault note answered decisions are also appended to, or null for none. */
   api.put('/api/teams/:id/decision-log', async (req) => {
     const t = d.teams.mustTeam(idOf(req));

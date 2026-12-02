@@ -94,11 +94,11 @@ describe('the console', () => {
   it('names the kinds next to the flag, and shows no bridge version for a PC that has a connector', () => {
     expect(js).toContain("leftoverText(cn.legacy_leftover_kinds)");
     expect(js).toContain("unfinished_move: 'an unfinished move to the connector (rollback copies)'");
-    expect(js).toContain("(cn.status !== 'never' ? null : 'bridge ' + br.version)");
+    expect(js).toContain("br.version && cn.status === 'never' ? 'bridge ' + br.version : null");
   });
   it('says on the PC page what clears the leftovers, and reads Unknown until reported', () => {
     expect(js).toContain("kv('Old setup', cn.legacy_leftovers === true");
-    expect(js).toContain('<span class="mono">conclave check</span> says what is left and how to clear it');
+    expect(js).toContain('For cleanup steps, run <code>conclave check</code> on this PC.');
     expect(js).toContain("cn.legacy_leftovers === false ? 'Cleared' : CN_UNK");
   });
 });

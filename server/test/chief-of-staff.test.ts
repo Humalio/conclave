@@ -285,7 +285,7 @@ describe.runIf(HAS_ACCOUNT_PROVIDER)('who may hold the role, and owners', () => 
     app.keys.archiveAgent(old.id, sys);
     const refused = await api('PUT', '/settings/chief-of-staff', { agent_id: theirs.id });
     expect(refused.status).toBe(400);
-    expect(refused.body.message).toContain('belongs to a collaborator');
+    expect(refused.body.message).toContain('belongs to another person');
     expect((await api('PUT', '/settings/chief-of-staff', { agent_id: old.id })).status).toBe(400);
     expect((await api('PUT', '/settings/chief-of-staff', { agent_id: 'agent-none' })).status).toBe(404);
     const view = (await api('GET', '/settings/chief-of-staff')).body;
@@ -306,7 +306,7 @@ describe.runIf(HAS_ACCOUNT_PROVIDER)('who may hold the role, and owners', () => 
     expect(hubLinks()).toEqual([]);
     const view = (await api('GET', '/settings/chief-of-staff')).body;
     expect(view).toMatchObject({ agent: { id: chief.id }, coordinators: 0 });
-    expect(view.problem).toContain('belongs to a collaborator');
+    expect(view.problem).toContain('belongs to another person');
     await choose(null);
   });
 

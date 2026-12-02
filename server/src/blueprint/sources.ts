@@ -6,7 +6,7 @@
  * is missing. Commits, URLs and drive paths are outside the vault.
  *
  * Security: every candidate goes through Vault.normalise (hidden names) and Vault.resolve (the realpath check), never
- * Vault.exists. A viewer gets a path only where its canSee allows it (a member's MemberScope, an agent's own fs.read
+ * Vault.exists. A viewer gets a path only where its canSee allows it (a person's PersonScope, an agent's own fs.read
  * rules); anything else answers `missing`, as the vault API does, so nothing tells a viewer that a file outside their
  * grant exists. Only the operator (no viewer) resolves across the whole vault.
  */
@@ -21,7 +21,7 @@ export interface Source { text: string; where: 'vault' | 'missing' | 'outside'; 
 
 const READS = new Set(['fs.read', 'fs.*', '*']);
 
-/** Who a source is resolved for: a console member (MemberScope) or an agent (Sources.agent). */
+/** Who a source is resolved for: a console person (PersonScope) or an agent (Sources.agent). */
 export interface Viewer { canSee(relPath: string): boolean }
 
 export class Sources {

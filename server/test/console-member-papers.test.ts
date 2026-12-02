@@ -131,7 +131,7 @@ describe('where the card sits', () => {
     const body = await run(pageSrc('\n  async home() {', '\n  async projects() {'), {
       MU, muLoadCommon: async () => {}, muAny: () => true, api: async () => ({ events: [] }), muSums: async () => [null], muProjCard: () => '<PROJ>',
       muPapersCard: (P: unknown[], home: boolean) => `<PAPERS ${(P as { id: string }[]).map((p) => p.id).join(',')} home=${home}>`,
-      kd: (t: string) => `<h3>${t}</h3>`, muFeed: () => '', none: () => '', dlgMemberHtml: () => '', dlgMine: async () => null, muPage: (title: string, b: string) => ({ title, body: b }),
+      kd: (t: string) => `<h3>${t}</h3>`, muFeed: () => '', none: () => '', muHomeCards: async () => '', muPage: (title: string, b: string) => ({ title, body: b }),
       row: (r: { title?: string }) => `<row>${r.title ?? ''}</row>`,
       muTeamsCard: (T: { name: string }[]) => `<h3>Teams</h3>${T.map((t) => `<row>${t.name}</row>`).join('')}`,
     });
@@ -146,7 +146,7 @@ describe('where the card sits', () => {
   });
 
   const projectPage = async (needs: number, needsCard: string) => {
-    const pid = 'prj_a', P = { id: pid, name: 'Alpha', key: 'ALP', kind: 'implementation', teams: [], member_board: false, papers: [] };
+    const pid = 'prj_a', P = { id: pid, name: 'Alpha', key: 'ALP', kind: 'implementation', teams: [], board_shared: false, papers: [] };
     return run(pageSrc('\n  async p(arg) {', '\n  async dec(id) {'), {
       MU: { projects: [P], teams: {}, me: {} }, muPid: () => true, muLoadCommon: async () => {}, bpP: (p: string) => '/projects/' + p,
       api: async (u: string) => (u.endsWith('/summary') ? { project: { ecosystem: false }, measures: { bars: {} } } : u.endsWith('/blueprint') ? { items: [] } : null),

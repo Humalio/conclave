@@ -1,5 +1,12 @@
 {
   "0230_core_baseline.sql": "ffdf3064457340efe345abc3ed39af6a0366566dc686ace7f46a68e1d3e28d27",
   "0231_knowledge_section_progress.sql": "206b0dd2d9e5958060919f11b4ee8272703786054d43afac7ea004748d93df2e",
-  "0232_blueprint_contrary_evidence.sql": "5ba481f4514e9799ef8f051bcd2d82846ac6f474d5aaf5b362e58bf17530a8e8"
+  "0232_blueprint_contrary_evidence.sql": "5ba481f4514e9799ef8f051bcd2d82846ac6f474d5aaf5b362e58bf17530a8e8",
+  "0233_connector_hub_releases.sql": "905ad5faf959964c0214446e83737e2ac91a022707e2c8860437c56d1dd7fae0",
+  "0234_account_columns_parked.sql": "f7e674db7ff79b25829b6d91e8c80e03b96ed4a87a446179451a952940616558",
+  "0235_hardware_opt_in_parked.sql": "de89edc7b17617f2a1b04559671d79ad5adfe1c2ce9730ce3f424f13141d8237",
+  "0236_module_work_items.sql": "27158223bb9de58ceafe5f75dce388117baa3db53d27df94cf6236f8a2784a64",
+  "0237_machine_folder_agent.sql": "02229f2605cedcfd326c23d2a98edffe616985ce4a3e4c170ccd22b958b993ad",
+  "0238_task_origin_owner_parked.sql": "432509f075fdb138780d1a6f6d378ca8408814b7b12180c4ba1f984c5a724f56",
+  "0239_requests.sql": "92a4616e6ffda286a93c5274f0c1543fff70090a4e32331340f0fb7d4726a7d9"
 }

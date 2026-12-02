@@ -444,11 +444,11 @@ export class TaskAttachments {
 
   /**
    * The one-time repair of files linked by a module: the hub recorded the
-   * files an idea put on a task's brief as not stored, so they were listed and never opened, though it holds their bytes.
+   * files a module put on a task's brief as not stored, so they were listed and never opened, though it holds their bytes.
    * Only that mark changes, on those brief entries; nothing is deleted, and a second run finds nothing. A set the operator
    * removed stays as it is, and so does a file whose bytes the hub does not hold. Audited once, with the counts.
    */
-  repairIdeaFiles(): { tasks: number; files: number } {
+  repairBriefStoredMarks(): { tasks: number; files: number } {
     return tx(this.db, () => {
       const rows = this.db.prepare(`SELECT s.task_id, v.share_id, v.version, v.manifest FROM shares s JOIN share_versions v ON v.share_id=s.id
         WHERE s.task_role='brief' AND s.status<>'revoked' AND EXISTS (SELECT 1 FROM json_each(v.manifest) j WHERE json_extract(j.value,'$.stored')=0)`)

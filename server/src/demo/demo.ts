@@ -168,8 +168,8 @@ export class DemoController {
         hub: { base: this.host.base, admin: { username: cfg.adminUsername, password: cfg.adminPassword }, vaultDir: cfg.vaultDir, throwaway: false },
         from: o.from, until: o.until, pace: PACES[o.pace], signal, outDir: false, interactive: true, moduleSources: this.moduleSources(),
         setAside: ({ record, episode }: { record: string; episode: string }) => {
-          const { db, routing, blueprint, teams, onboarding } = this.host.app;
-          const needs = new NeedsYou(db, { contrib: this.host.app.modules.contributions, routing, blueprint, teams, onboarding, bpRouting: new BpRouting(db, blueprint, routing) });
+          const { db, approvals, blueprint, teams, onboarding } = this.host.app;
+          const needs = new NeedsYou(db, { contrib: this.host.app.modules.contributions, approvals, blueprint, teams, onboarding, bpRouting: new BpRouting(db, blueprint, approvals) });
           return needs.later({ id: operatorId, isAdmin: true, can: () => false }, record, episode, null);
         },
         onProgress: (e: { type: string; act?: number; title?: string; step?: string; index?: number; total?: number; act_step?: number; act_steps?: number }) => {

@@ -15,8 +15,9 @@ import type { Rule } from '../policy/engine.js';
 import { describeRuleChanges, validateRules } from '../policy/engine.js';
 import type { Audit, Actor } from '../audit/audit.js';
 import { isAdmin } from '../audit/audit.js';
-import { inForceSql } from '../directives/reachSql.js';
+import { inForceSql, type OwnerReach } from '../directives/reachSql.js';
 import { validModel } from '../checkout/fields.js';
+import { peopleOf } from '../modules/people.js';
 
 export type KeyKind = 'app_key' | 'session_key';
 export type KeyStatus = 'active' | 'suspended' | 'revoked';
@@ -84,7 +85,9 @@ export type NoticeRef = { kind: NoticeRefKind; id: string; state?: string | numb
  * - directive_stop: the agent has not called directives_read since the notice was made. Strictly after: a read in the
  *   same millisecond may have come before it, and a stop notice must not be lost.
  */
-const directiveSettler = (ownerGrant?: string) =>
+/** An agent row's columns with its owner, which the account module keeps (People). */
+export const agentCols = (db: Db): string => `agents.*, ${peopleOf(db).sql.agentOwner('agents.id')} AS owner_user_id`;
+const directiveSettler = (ownerGrant?: OwnerReach) =>
   `EXISTS (SELECT 1 FROM directives d JOIN agents ag ON ag.id=n.agent_id WHERE d.id=n.ref_id AND ${inForceSql('d', 'ag', ownerGrant)})
     AND NOT EXISTS (SELECT 1 FROM directive_acks a WHERE a.directive_id=n.ref_id AND a.agent_id=n.agent_id AND a.version>=CAST(n.ref_state AS INTEGER))`;
 export const NOTICE_SETTLERS: Record<NoticeRefKind, string> = {
@@ -104,7 +107,7 @@ const LEGACY_SETTLERS = `(n.ref_kind IS NULL AND n.ref_task_id IS NOT NULL AND E
   OR (n.ref_kind IS NULL AND n.ref_task_id IS NULL AND n.ref_feedback_id IS NOT NULL
     AND EXISTS (SELECT 1 FROM feedback_reports f WHERE f.id=n.ref_feedback_id AND CAST(f.status_rev AS TEXT)=n.ref_state))`;
 /** SQL condition on agent_notices n: no ref (or a kind this hub does not know), or its settler says it is still current. */
-const currentNotice = (ownerGrant?: string) => `((n.ref_kind IS NULL AND n.ref_task_id IS NULL AND n.ref_feedback_id IS NULL)
+const currentNotice = (ownerGrant?: OwnerReach) => `((n.ref_kind IS NULL AND n.ref_task_id IS NULL AND n.ref_feedback_id IS NULL)
   OR n.ref_kind NOT IN (${REF_KINDS.map((k) => `'${k}'`).join(',')})
   OR ${LEGACY_SETTLERS}
   OR ${REF_KINDS.map((k) => {
@@ -116,6 +119,10 @@ const TOKEN_RE = /^ah_tok_([a-z2-7]{40})$/;
 
 export class KeyError extends Error {
   constructor(public readonly code: string, message: string, public readonly extra?: Record<string, unknown>) { super(message); }
+}
+/** A refusal that carries its own HTTP status: for an error code core does not list (a module's own). */
+export class StatusError extends KeyError {
+  constructor(code: string, message: string, public readonly status: number) { super(code, message); }
 }
 /** A bound session key presented through an app key on another PC (or on none). Callers report it as an invalid key. */
 export class BoundElsewhereError extends KeyError {
@@ -144,7 +151,7 @@ export function withoutDuplicateRules<R extends Omit<Rule, 'id'>>(own: R[], team
 export class Keys {
   constructor(private readonly db: Db, private readonly pepper: string, private readonly audit: Audit) {}
   additionalAccounts = () => false;
-  ownerGrantSql: () => string | undefined = () => undefined;
+  ownerGrantSql: () => OwnerReach | undefined = () => undefined;
 
   // ───────────── Agents and PCs ─────────────
   /**
@@ -159,7 +166,10 @@ export class Keys {
     if (!o.carried && actor.kind !== 'system' && !isAdmin(actor)) throw new KeyError('admin_only', 'Only an admin can do this.');
     if (owner && !o.carried) this.checkOwner(owner);
     const id = newId.agent();
-    this.db.prepare('INSERT INTO agents(id,label,project,created_at,owner_user_id) VALUES (?,?,?,?,?)').run(id, label, project, Date.now(), owner);
+    tx(this.db, () => {
+      this.db.prepare('INSERT INTO agents(id,label,project,created_at) VALUES (?,?,?,?)').run(id, label, project, Date.now());
+      if (owner) peopleOf(this.db).setAgentOwner(id, owner);
+    });
     this.audit.event(actor, 'agent.create', { kind: 'agent', id }, { label, project, ...(owner ? { owner } : {}) });
     return this.agent(id)!;
   }
@@ -167,10 +177,11 @@ export class Keys {
   // ───────────── Agent owners (docs/authorization.md#agent-owners) ─────────────
   /** An owner is an active console user that exists: anything else is refused, so an owner is never a guess. */
   checkOwner(userId: string): void {
+    // On core alone only the operator may be named, and nothing is stored: the operator's agents and unowned ones are the same.
     if (!this.additionalAccounts() && this.setting<string>('auth.operator_account') !== userId) {
       throw new KeyError('denied', 'Only the operator account is available.');
     }
-    const u = this.db.prepare('SELECT status, expires_at FROM admin_users WHERE id=?').get(userId) as { status: string; expires_at: number | null } | undefined;
+    const u = peopleOf(this.db).row(userId);
     if (!u) throw new KeyError('invalid_argument', 'The owner must be a console user.');
     if (u.status !== 'active' || (u.expires_at !== null && u.expires_at <= Date.now())) throw new KeyError('invalid_state', 'The owner must be an active console user.');
   }
@@ -187,7 +198,7 @@ export class Keys {
     const a = this.agent(agentId); if (!a) throw new KeyError('not_found', 'agent not found');
     if (owner) this.checkOwner(owner);
     if ((a.owner_user_id ?? null) === owner) return a;
-    this.db.prepare('UPDATE agents SET owner_user_id=? WHERE id=?').run(owner, agentId);
+    peopleOf(this.db).setAgentOwner(agentId, owner);
     this.audit.event(actor, 'agent.owner', { kind: 'agent', id: agentId }, { from: a.owner_user_id ?? null, to: owner });
     return this.agent(agentId)!;
   }
@@ -203,15 +214,14 @@ export class Keys {
    * Agents with an owner keep it. The admin's act only, recorded and audited; it may run again for agents unowned since.
    */
   claimUnowned(actor: Actor): OwnerClaim {
-    const ids = (this.db.prepare('SELECT id FROM agents WHERE owner_user_id IS NULL').all() as { id: string }[]).map((r) => r.id);
-    return this.reached(ids, () => this.claimUnowned_(actor));
+    return this.reached(peopleOf(this.db).unownedAgents(), () => this.claimUnowned_(actor));
   }
   private claimUnowned_(actor: Actor): OwnerClaim {
     if (!isAdmin(actor) || !actor.id) throw new KeyError('admin_only', 'Only an admin can do this.');
     this.checkOwner(actor.id);
     return tx(this.db, () => {
-      const ids = (this.db.prepare('SELECT id FROM agents WHERE owner_user_id IS NULL').all() as { id: string }[]).map((r) => r.id);
-      this.db.prepare('UPDATE agents SET owner_user_id=? WHERE owner_user_id IS NULL').run(actor.id);
+      const people = peopleOf(this.db), ids = people.unownedAgents();
+      for (const agentId of ids) people.setAgentOwner(agentId, actor.id!);
       const claim: OwnerClaim = { by: actor.id!, at: Date.now(), agents: ids.length };
       this.putSetting(CLAIM_KEY, claim);
       this.audit.event(actor, 'agent.owner_claim', { kind: 'system', id: CLAIM_KEY }, { agents: ids.length, ids: ids.slice(0, 20) });
@@ -236,7 +246,8 @@ export class Keys {
   }
   /** The agents a console user owns (archived ones too), for the user's page and before the user is disabled. */
   ownedBy(userId: string): { id: string; label: string; archived: boolean }[] {
-    return (this.db.prepare('SELECT id, label, status FROM agents WHERE owner_user_id=? ORDER BY label').all(userId) as { id: string; label: string; status: string }[])
+    const ids = new Set(peopleOf(this.db).agentsOwnedBy(userId));
+    return (this.db.prepare('SELECT id, label, status FROM agents ORDER BY label').all() as { id: string; label: string; status: string }[]).filter((a) => ids.has(a.id))
       .map((a) => ({ id: a.id, label: a.label, archived: a.status === 'archived' }));
   }
   /**
@@ -250,14 +261,14 @@ export class Keys {
     this.checkOwner(to);
     return tx(this.db, () => {
       const ids = this.ownedBy(from).map((a) => a.id);
-      this.db.prepare('UPDATE agents SET owner_user_id=? WHERE owner_user_id=?').run(to, from);
+      for (const agentId of ids) peopleOf(this.db).setAgentOwner(agentId, to);
       this.audit.event(actor, 'agent.owner_reassign', { kind: 'user', id: from }, { to, agents: ids.length, ids: ids.slice(0, 20) });
       return { agents: ids.length };
     });
   }
-  unownedCount(): number { return (this.db.prepare('SELECT COUNT(*) n FROM agents WHERE owner_user_id IS NULL').get() as { n: number }).n; }
-  agent(id: string): Agent | null { return (this.db.prepare('SELECT * FROM agents WHERE id=?').get(id) as unknown as Agent) ?? null; }
-  agents(): Agent[] { return this.db.prepare('SELECT * FROM agents ORDER BY created_at DESC').all() as unknown as Agent[]; }
+  unownedCount(): number { return peopleOf(this.db).unownedAgents().length; }
+  agent(id: string): Agent | null { return (this.db.prepare(`SELECT ${agentCols(this.db)} FROM agents WHERE id=?`).get(id) as unknown as Agent) ?? null; }
+  agents(): Agent[] { return this.db.prepare(`SELECT ${agentCols(this.db)} FROM agents ORDER BY created_at DESC`).all() as unknown as Agent[]; }
   updateAgent(id: string, patch: { label?: string; project?: string | null; role?: string | null; role_detail?: string | null }, actor: Actor): Agent {
     const a = this.agent(id); if (!a) throw new KeyError('not_found', 'agent not found');
     const next = { ...a, ...patch };

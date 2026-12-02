@@ -11,7 +11,7 @@ import { buildApp, type App } from '../src/app.js';
 import { testConfig, adminLogin } from './hub.js';
 import { ModuleRegistry, defineModule, type ModuleManifest, type ToolKit } from '../src/modules/registry.js';
 import { BUILTIN_MODULES, allModulesOn } from '../src/modules/builtin.js';
-import { NO_BLUEPRINT_FOR_TEAMS, NO_BLUEPRINT_FOR_DECISIONS, NO_HARDWARE_CHECKIN, optionalModulePorts, type OptionalModuleKit } from '../src/modules/fallbacks.js';
+import { NO_BLUEPRINT_FOR_TEAMS, NO_BLUEPRINT_FOR_DECISIONS, optionalModulePorts, type OptionalModuleKit } from '../src/modules/fallbacks.js';
 import { KeyError } from '../src/keys/keys.js';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -93,10 +93,9 @@ describe('the null fallbacks', () => {
       try { call(); expect.unreachable(); } catch (e) { expect(e).toBeInstanceOf(KeyError); expect((e as KeyError).code).toBe('module_disabled'); }
     }
   });
-  it('decisions are kept in the hub only; hardware samples are accepted and dropped', () => {
+  it('decisions are kept in the hub only', () => {
     expect(NO_BLUEPRINT_FOR_DECISIONS.designOf('t1', ['ADR-1'])).toBeNull();
     expect(NO_BLUEPRINT_FOR_DECISIONS.clarify({ id: 'd', team_id: 't', refs: [] }, null, { kind: 'operator', id: 'u' }, null)).toBeNull();
-    expect(NO_HARDWARE_CHECKIN.ingest('pc', [])).toEqual({ accepted: 0, duplicates: 0, skewed: 0 });
   });
 });
 

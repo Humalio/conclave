@@ -148,3 +148,22 @@ describe('the late-milestone function', () => {
     expect(milestoneLate({ status: 'planned' }, now)).toBeNull();
   });
 });
+
+describe('the next milestone on the summary', () => {
+  it('carries its progress: of the live items it delivers, those no longer open', async () => {
+    expect((await call(`/projects/${D}/summary`)).body.next_milestone).toMatchObject({ key: 'M1', delivered: { done: 0, total: 1 } });
+    const P = (await post('/projects', { key: 'SUMM', name: 'Milestone case' })).body.project.id;
+    put(P, [
+      { op: 'upsert', kind: 'module', key: 'MS', title: 'Milestones' },
+      { op: 'upsert', kind: 'fr', key: 'FR-MS-01', parent_key: 'MS', title: 'Done', status: 'verified' },
+      { op: 'upsert', kind: 'fr', key: 'FR-MS-02', parent_key: 'MS', title: 'Open', status: 'agreed' },
+      { op: 'upsert', kind: 'fr', key: 'FR-MS-03', parent_key: 'MS', title: 'Dropped', status: 'dropped' },
+      { op: 'upsert', kind: 'milestone', key: 'M1', title: 'Beta', status: 'planned', fields: { target_at: Date.now() + 10 * DAY } },
+      { op: 'link', from: 'M1', to: 'FR-MS-01', rel: 'delivers' },
+      { op: 'link', from: 'M1', to: 'FR-MS-02', rel: 'delivers' },
+      { op: 'link', from: 'M1', to: 'FR-MS-03', rel: 'delivers' },
+      { op: 'upsert', kind: 'milestone', key: 'M2', title: 'Nothing linked', status: 'planned', fields: { target_at: Date.now() + 40 * DAY } },
+    ]);
+    expect((await call(`/projects/${P}/summary`)).body.next_milestone).toMatchObject({ key: 'M1', delivered: { done: 1, total: 2 } });
+  });
+});

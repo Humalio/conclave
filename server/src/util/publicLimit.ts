@@ -12,7 +12,8 @@ export interface PublicLimitOptions { max: number; windowMs?: number; releaseFac
 const ALWAYS = [/^\/onboard\//, /^\/connector\/v1\/pair(?:[/?]|$)/, /^\/bridge\/pair(?:[/?]|$)/, /^\/vault-sync\/v1\/pair/, /^\/api\/login(?:[/?]|$)/];
 const RELEASE = /^\/connector\/v1\/release\//;
 const HEALTH = /^\/health(?:[/?]|$)/;
-const CREDENTIAL_HEADERS = ['authorization', 'cookie', 'x-agent-hub-session', 'x-conclave-relay-secret'];
+// x-conclave-assistant is the pass of the Assistant's own calls, injected inside the hub (src/assistant/pass.ts).
+const CREDENTIAL_HEADERS = ['authorization', 'cookie', 'x-agent-hub-session', 'x-conclave-relay-secret', 'x-conclave-assistant'];
 
 /** Which bucket a request counts in: the general one, the release-file one, or none. */
 export function publicBucket(url: string, headers: Record<string, unknown>): 'public' | 'release' | null {

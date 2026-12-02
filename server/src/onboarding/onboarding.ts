@@ -1,3 +1,5 @@
+import { ONE_OPERATOR } from '../modules/people.js';
+import { NO_AGENT_LINKS, type AgentLinks, type AgentLinksKit, type JoinIn, type OwnerFolders } from './agentLinks.js';
 /**
  * One-prompt onboarding of a PC, project and team (docs/onboarding.md): Add PC with a single-use enrolment code, the
  * PC's requests (filed by setup.mjs over /onboard/requests), the one approval, and the one-time pickup of session keys.
@@ -23,6 +25,7 @@ import { openCheckout } from '../checkout/checkout.js';
 import { PAIRING_MS, hubIdentity, httpsOrigin } from '../connector/identity.js';
 import { FEEDBACK_HABIT, WRITING } from '../mcp/writing.js';
 import { CATEGORY_IDS } from '../directives/directives.js';
+import { peopleOf } from '../modules/people.js';
 import { NFR_CATEGORIES, REQ_AC_MAX, REQ_ACS_MAX, REQ_TEXT_MAX, REQ_TITLE_MAX, STANDARD_DIRECTIVES, goalHasRules, standardFor, type NfrCategory, type RequirementIn,
   SOURCE_FROM, REF_MAX, NOTE_MAX, BRIEF_TEXT_MAX, LINES_MAX, PER_LINE_MAX, PAPERS_MAX, AUTHORS_MAX, LOCAL_ID_RE, PAPER_STATUSES, PAPER_TYPES, recordCount, setupOf,
   type SourceIn, type ResearchIn, type LineIn, type PaperIn, type FiledItem, type SetupView } from './teamStart.js';
@@ -36,7 +39,7 @@ const CODE_RE = /^cnc-pair-[a-z2-7]{26}$/;
 const NONCE_RE = /^[A-Za-z0-9_-]{16,128}$/;
 const ROLE_RE = /^[a-z][a-z0-9_]{0,29}$/;
 const PROJECT_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/;
-/** The team roles a request, an invite or a checkout may name; a curator indexes vault notes (docs/roles.md#a-curator). */
+/** The team roles a request, an agent link or a checkout may name; a curator indexes vault notes (docs/roles.md#a-curator). */
 export const TEAM_ROLES = ['coordinator', 'worker', 'reviewer', 'stakeholder', 'curator'] as const;
 export type TeamRole = typeof TEAM_ROLES[number];
 /** SQL for a request that is not yet collected, denied, cancelled or withdrawn. */
@@ -129,10 +132,6 @@ const VERSION_TEXT = 40;
 const short = (v: unknown, max: number): string | null => typeof v === 'string' && /^[\w.+-]{1,80}$/.test(v) ? v.slice(0, max) : null;
 const actorId = (a: Actor): string => `${a.kind}:${a.id ?? ''}`;
 /** A redeemed pairing code, as "Paired just now" shows it (migration 0170). */
-/** A collaborator invite (migration 0171). */
-export interface InviteRow { id: string; team_id: string; role: string; team_role: string; owner_user_id: string; folders: string; template_id: string | null; bound: number; relay_id: string | null; created_by: string | null; created_at: number; expires_at: number; status: 'open' | 'redeemed' | 'revoked' | 'expired'; machine_id: string | null; code_opened_at: number | null; request_id: string | null; agent_id: string | null; redeemed_at: number | null; ended_at: number | null; ended_by: string | null }
-export interface InviteView { id: string; team: { id: string; name: string }; project: string | null; role: string; team_role: TeamRole; owner: { id: string; name: string }; folders: FolderIn[]; template_id: string | null; bound: boolean; relay_id: string | null;
-  status: InviteRow['status']; created_at: number; expires_at: number; pc: { id: string; name: string } | null; code_opened_at: number | null; paired: boolean; request_id: string | null; agent_id: string | null; redeemed_at: number | null }
 export interface PairingRow { id: string; machine_id: string; pc_name: string | null; app_credential_id: string; paired_at: number; source: string | null; version: string | null; platform: string | null; status: 'new' | 'kept' | 'revoked' }
 const parse = <T>(s: string | null, d: T): T => { if (s === null) return d; try { return JSON.parse(s) as T; } catch { return d; } };
 const up = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
@@ -187,14 +186,10 @@ export interface OnboardingDeps { db: Db; keys: Keys; teams: Teams; audit: Audit
 
 export class Onboarding {
   additionalAccounts = () => false;
-  accountInvites: import('./inviteRecords.js').InviteRecords | null = null;
+  /** Agent links (agentLinks.ts): the account provider's, made at startup from `linksKit()`; none on core alone. */
+  links: AgentLinks = NO_AGENT_LINKS;
   retainedAccountPc: (pc: string) => boolean = () => false;
-  private get inviteRecords() {
-    if (!this.additionalAccounts() || !this.accountInvites) throw fail('not_found', 'Not allowed, or does not exist.');
-    return this.accountInvites;
-  }
-  accountAccess?: Pick<import('../admin/operatorAccounts.js').OperatorAccounts, 'memberScope' | 'folderGrantRecords' | 'storeFolderDelegation'>;
-  mayRedeem?: (machineId: string, invitation: InviteRow) => boolean;
+  accountAccess?: Pick<import('../modules/people.js').People, 'memberScope' | 'folderGrantRecords' | 'storeFolderDelegation'>;
   private readonly em = new EventEmitter();
   private closed = false;
   /** Set by the checkout service (docs/checkout.md §5). */
@@ -227,7 +222,7 @@ export class Onboarding {
     this.em.setMaxListeners(0);
     // Recruiting delivers keys through this pickup (docs/onboarding.md#recruits-from-a-coordinator).
     d.teams.recruitPickup = (o, actor) => this.recruitFile(o, actor);
-    // A recruit template of an owned coordinator stays within the owner's folders, as an invite's do.
+    // A recruit template of an owned coordinator stays within the owner's folders, as a linked agent's do.
     d.teams.ownerFolderProblems = (owner, folders) => this.ownerFolders(owner, folders).problems;
     d.teams.onRecruitsRetired = (teamId, actor) => this.cancelRecruits(teamId, actor);
     // A recruit's handover that expires or is cancelled ends the onboarding way: its waiting agent is archived.
@@ -366,15 +361,15 @@ export class Onboarding {
     for (const r of open) this.changed(r.id);
     return { id: p.id, status: 'revoked', requests_cancelled: open.length, agent_keys_revoked: agentKeys.length };
   }
-  // ───────────── collaborator invites (docs/onboarding.md#an-invite-for-a-collaborator) ─────────────
+  // ───────────── agent links (docs/modules.md, "Agent links") ─────────────
   /**
    * The owner's folder grants that hold each folder (the most specific grant decides), or the problems that refuse it: a
-   * folder outside every grant, hidden from the owner, or a write under a Read grant. One rule for vault agents and invites.
+   * folder outside every grant, hidden from the owner, or a write under a Read grant. One rule for vault agents and linked agents.
    */
-  private ownerFolders(owner: string, folders: FolderIn[]): { problems: string[]; delegated: { grant: string; path: string; mode: 'read' | 'contribute' }[]; grants: { path: string; mode: string; delegation: string }[] } {
+  private ownerFolders(owner: string, folders: FolderIn[]): OwnerFolders {
     const accounts = this.accountAccess;
-    if (!this.additionalAccounts() || !accounts) return { problems: ['The optional account provider is unavailable.'], delegated: [], grants: [] };
-    const u = this.db.prepare('SELECT external FROM admin_users WHERE id=?').get(owner) as { external: number } | undefined;
+    if (!this.additionalAccounts() || !accounts) return { problems: [ONE_OPERATOR], delegated: [], grants: [] };
+    const u = peopleOf(this.db).row(owner);
     const grants = accounts.folderGrantRecords(owner);
     const scope = accounts.memberScope(owner, !!u?.external);
     const root = `/${this.d.vault.alias}`, problems: string[] = [], delegated: { grant: string; path: string; mode: 'read' | 'contribute' }[] = [];
@@ -402,162 +397,76 @@ export class Onboarding {
       this.accountAccess?.storeFolderDelegation(owner, g.path, JSON.stringify({ folders: cur }));
     }
   }
-  private inviteRow(id: string): InviteRow {
-    const v = typeof id === 'string' ? this.inviteRecords.get(id) : undefined;
-    if (!v) throw fail('not_found', 'Invite not found');
-    return v;
-  }
-  /** An open invite past its end becomes expired the first time anyone looks at it. */
-  private live(v: InviteRow): InviteRow {
-    if (v.status === 'open' && v.expires_at <= Date.now()) {
-      this.inviteRecords.end(v.id, 'expired', Date.now());
-      return { ...v, status: 'expired' };
-    }
-    return v;
-  }
-  inviteView(v: InviteRow): InviteView {
-    const team = this.teams.team(v.team_id), u = this.db.prepare('SELECT username, display_name FROM admin_users WHERE id=?').get(v.owner_user_id) as { username: string; display_name: string | null } | undefined;
-    const pc = v.machine_id ? this.keys.machine(v.machine_id) : null;
-    return { id: v.id, team: { id: v.team_id, name: team?.name ?? v.team_id }, project: team ? this.teams.projectName(team) : null, role: v.role, team_role: v.team_role as TeamRole,
-      owner: { id: v.owner_user_id, name: u?.display_name || u?.username || v.owner_user_id }, folders: parse<FolderIn[]>(v.folders, []), template_id: v.template_id, bound: !!v.bound, relay_id: v.relay_id ?? null,
-      status: v.status, created_at: v.created_at, expires_at: v.expires_at, pc: pc ? { id: pc.id, name: pc.name } : null, code_opened_at: v.code_opened_at,
-      paired: v.machine_id ? !!this.db.prepare("SELECT 1 x FROM enrolment_codes WHERE machine_id=? AND status='confirmed'").get(v.machine_id) : false,
-      request_id: v.request_id, agent_id: v.agent_id, redeemed_at: v.redeemed_at };
-  }
-  /**
-   * Everything an invite needs to stay valid, checked when it is made and again, inside the transaction, when it is used:
-   * the team is live, the role exists in it, the owner is an active collaborator whose grants still hold the folders, the
-   * ceiling's template still exists and no checkout holds the team. Returns the refusal in plain words, or null.
-   */
-  private inviteProblem(v: { team_id: string; team_role: string; owner_user_id: string; folders: FolderIn[]; template_id: string | null }): string | null {
-    const team = this.teams.team(v.team_id);
-    if (!team) return 'The team no longer exists.';
-    if (team.status === 'done' || team.status === 'stopped') return `The team has ${team.status === 'done' ? 'ended' : 'stopped'}.`;
-    if (!this.db.prepare('SELECT 1 x FROM team_roles WHERE team_id=? AND role=?').get(v.team_id, v.team_role)) return `The team has no ${v.team_role} role any more.`;
-    const u = this.db.prepare('SELECT role, status, expires_at FROM admin_users WHERE id=?').get(v.owner_user_id) as { role: string; status: string; expires_at: number | null } | undefined;
-    if (!u || u.role !== 'member') return 'The invited person is not a collaborator on this hub.';
-    if (u.status !== 'active' || (u.expires_at !== null && u.expires_at <= Date.now())) return "The invited person's access has ended.";
-    const f = this.ownerFolders(v.owner_user_id, v.folders);
-    if (f.problems.length) return `The invited person's shared folders no longer cover the invite: ${f.problems.join('; ')}.`;
-    if (v.template_id && !this.keys.templates().some((t) => t.id === v.template_id)) return 'The permission template of the invite was removed.';
-    if (openCheckout(this.db, { teamId: v.team_id })) return 'The team is being checked out, so no agent can join it now.';
-    return null;
-  }
-  /** The invite's ceiling: its template's rules, else the rules its folders give (as an approval would make them). */
-  private inviteCeiling(v: { folders: FolderIn[]; template_id: string | null }): Omit<Rule, 'id'>[] {
-    const t = v.template_id ? this.keys.templates().find((x) => x.id === v.template_id) : null;
-    const rules = t ? t.rules.map(({ id: _i, ...x }) => ({ ...x, from_template: `${t.name}@${t.version}` })) : this.folderRules(v.folders);
-    validateRules(rules);
-    return rules;
-  }
-  /**
-   * The operator invites a collaborator to one team and role. Creating it is the approval: the folders
-   * and the ceiling are checked here as an approval checks them, and nothing the PC sends later can widen them.
-   */
-  createInvite(a: { team_id: string; role?: string | null; team_role: string; owner_id: string; folders?: FolderIn[]; template_id?: string | null; bound?: boolean; days?: number; relay_id?: string | null }, actor: Actor): InviteView {
-    if (!(TEAM_ROLES as readonly string[]).includes(a.team_role)) throw fail('invalid_argument', `team_role: one of ${TEAM_ROLES.join(', ')}`);
-    const role = (a.role ?? a.team_role).trim();
-    if (!ROLE_RE.test(role)) throw fail('invalid_argument', 'role: lowercase letters, digits and _, at most 30 characters, starting with a letter');
-    const problems: string[] = [];
-    const folders = this.foldersIn(a.folders ?? [], 'folders', (field, rule) => problems.push(`${field}: ${rule}`));
-    if (problems.length) throw fail('invalid_argument', problems.join('; '));
-    const days = a.days ?? 7;
-    if (!Number.isInteger(days) || days < 1 || days > 90) throw fail('invalid_argument', 'days: a whole number from 1 to 90');
-    const v = { team_id: a.team_id, team_role: a.team_role, owner_user_id: a.owner_id, folders, template_id: a.template_id ?? null };
-    const why = this.inviteProblem(v);
-    if (why) throw fail('invalid_state', why);
-    this.inviteCeiling(v);
-    const id = `inv_${randomToken(10)}`, now = Date.now();
-    this.inviteRecords.insert({ id, team_id: a.team_id, role, team_role: a.team_role, owner_user_id: a.owner_id,
-      folders: JSON.stringify(folders), template_id: v.template_id, bound: a.bound === false ? 0 : 1,
-      relay_id: a.relay_id ?? null, created_by: actor.id, created_at: now, expires_at: now + days * DAY });
-    this.audit.event(actor, 'onboarding.invite_created', { kind: 'team', id: a.team_id }, { invite: id, role, team_role: a.team_role, owner: a.owner_id, folders: folders.length, template: v.template_id, days, relay: a.relay_id ?? null });
-    return this.inviteView(this.inviteRow(id));
-  }
-  /** The operator's list: newest first, including those that ended. */
-  invites(): InviteView[] {
-    return this.inviteRecords.list().map((v) => this.inviteView(this.live(v)));
-  }
-  /** A collaborator's own invites (GET /api/me/invites): only theirs, and only the ones still open. */
-  myInvites(userId: string): InviteView[] {
-    return this.inviteRecords.list(userId)
-      .map((v) => this.live(v)).filter((v) => v.status === 'open').map((v) => this.inviteView(v));
-  }
-  /**
-   * The operator withdraws an invite: its unused code is void and its PC record's key revoked, unless the agent already
-   * joined. A PC that has taken another invite on that key keeps it.
-   */
-  revokeInvite(id: string, actor: Actor): InviteView {
-    const v = this.live(this.inviteRow(id));
-    if (v.status !== 'open') throw fail('invalid_state', `The invite is already ${v.status}.`);
-    tx(this.db, () => {
-      this.inviteRecords.end(v.id, 'revoked', Date.now(), actor.id);
-      if (v.machine_id) {
-        this.revokeCodes(v.machine_id, ['unused']);
-        const taken = this.inviteRecords.byMachine(v.machine_id, 'redeemed', v.id);
-        const key = taken ? null : this.pcKey(v.machine_id);
-        if (key && key.status !== 'revoked') this.keys.setStatus(key.id, 'revoked', 'invite_revoked', actor);
-      }
-    });
-    this.audit.event(actor, 'onboarding.invite_revoked', { kind: 'team', id: v.team_id }, { invite: v.id, owner: v.owner_user_id });
-    return this.inviteView(this.inviteRow(v.id));
-  }
-  /**
-   * The collaborator opens the pairing code (POST /api/me/invites/:id/code), in their own console behind sign-in, and
-   * behind two-factor when their account asks for it (see the optional module documentation). The first opening makes the invite's PC record and its onboarding key; each opening makes a new code that
-   * works for 30 minutes from now, and voids the one before. Once the PC has paired, no code is shown again.
-   */
-  openInviteCode(id: string, userId: string): { invite: InviteView; pc: Machine; code: string } {
-    const v = this.live(this.inviteRow(id));
-    if (v.owner_user_id !== userId) throw fail('not_found', 'Invite not found');
-    if (v.status !== 'open') throw fail('invalid_state', `This invite is ${v.status}. Ask the operator for a new one.`);
-    const u = this.db.prepare('SELECT totp_required, totp_secret FROM admin_users WHERE id=?').get(userId) as { totp_required: number; totp_secret: string | null } | undefined;
-    if (u?.totp_required && !u.totp_secret) throw fail('totp_required', 'Set up two-factor sign-in first: your account asks for it before the pairing code is shown.');
-    const why = this.inviteProblem({ ...v, folders: parse<FolderIn[]>(v.folders, []) });
-    if (why) throw fail('invalid_state', why);
-    const actor: Actor = { kind: 'admin', id: userId };
-    const out = tx(this.db, () => {
-      let pc = v.machine_id ? this.keys.machine(v.machine_id) : null;
-      if (pc && this.db.prepare("SELECT 1 x FROM enrolment_codes WHERE machine_id=? AND status='confirmed'").get(pc.id)) throw fail('invalid_state', 'Your PC has paired with this invite already, so there is no code to show.');
-      let key = pc ? this.pcKey(pc.id) : null;
-      if (!pc) {
-        const owner = this.db.prepare('SELECT username, display_name FROM admin_users WHERE id=?').get(userId) as { username: string; display_name: string | null };
-        const team = this.teams.team(v.team_id)!;
-        // The PC name rule (lowercase letters, digits and dashes, at most 63): the collaborator, the team and the role.
-        const base = (slug(`${owner.username}-${team.name}-${v.role}`).slice(0, 56).replace(/-+$/, '')) || 'invite';
-        let name = base;
-        for (let i = 2; this.db.prepare('SELECT 1 x FROM machines WHERE name=?').get(name); i++) name = `${base}-${i}`;
-        pc = this.keys.createMachine(name, `Invite ${v.id} for ${owner.display_name || owner.username}: ${team.name}, ${v.role}`, actor);
-        this.inviteRecords.assignPc(v.id, pc.id);
-      }
-      if (!key || key.status !== 'active') key = this.newPcKey(pc, actor);
-      this.revokeCodes(pc.id, ['unused']);
-      const code = this.newCode(pc.id, key.id);
-      this.inviteRecords.codeOpened(v.id, this.now());
-      return { pc, code };
-    });
-    this.audit.event({ kind: 'admin', id: userId }, 'onboarding.invite_code_opened', { kind: 'pc', id: out.pc.id }, { invite: v.id });
-    return { invite: this.inviteView(this.inviteRow(v.id)), ...out };
-  }
-  /** The open invite a PC was paired for, or null for a PC the operator added (an operator code). */
-  private inviteOf(app: Credential): InviteRow | null {
-    if (!this.additionalAccounts()) return null;
-    return app.machine_id ? this.inviteRecords.byMachine(app.machine_id) ?? null : null;
-  }
-
-  retainedInvitePc(machineId: string | null): boolean {
+  /** A PC record a link made, while the account provider that made it is off: nothing may use it until it is back. */
+  retainedLinkPc(machineId: string | null): boolean {
     if (!machineId || this.additionalAccounts()) return false;
     return this.retainedAccountPc(machineId);
   }
+  /** What a link needs from onboarding (agentLinks.ts), handed once to the account provider at startup. */
+  linksKit(): AgentLinksKit {
+    return {
+      db: this.db, keys: this.keys, teams: this.teams, audit: this.audit, enabled: () => this.additionalAccounts(), now: () => this.now(),
+      foldersIn: (v, field, bad) => this.foldersIn(v, field, bad),
+      ceiling: (folders, templateId) => this.ceiling(folders, templateId),
+      ownerFolders: (owner, folders) => this.ownerFolders(owner, folders),
+      teamCheckedOut: (teamId) => !!openCheckout(this.db, { teamId }),
+      newPc: (base, fallback, description, actor) => {
+        // The PC name rule: lowercase letters, digits and dashes, at most 63.
+        const b = slug(base).slice(0, 56).replace(/-+$/, '') || fallback;
+        let name = b;
+        for (let i = 2; this.db.prepare('SELECT 1 x FROM machines WHERE name=?').get(name); i++) name = `${b}-${i}`;
+        return this.keys.createMachine(name, description, actor);
+      },
+      pcKey: (id) => this.pcKey(id), newPcKey: (pc, actor) => this.newPcKey(pc, actor),
+      revokeCodes: (id, statuses) => this.revokeCodes(id, statuses), newCode: (id, keyId) => this.newCode(id, keyId),
+      codePaired: (id) => !!this.db.prepare("SELECT 1 x FROM enrolment_codes WHERE machine_id=? AND status='confirmed'").get(id),
+      requireCapability: (app, what) => this.requireCapability(app, what),
+      fileJoin: (app, pc, j) => this.fileJoin(app, pc, j),
+      history: (id, actor, action, details) => this.history(id, actor, action, details),
+      changed: (id) => this.changed(id),
+      statusView: (id) => this.statusView(this.request(id)!),
+    };
+  }
+  /** The ceiling an approval gives: its template's rules, else the rules its folders give. */
+  private ceiling(folders: FolderIn[], templateId: string | null): Omit<Rule, 'id'>[] {
+    const t = templateId ? this.keys.templates().find((x) => x.id === templateId) : null;
+    const rules = t ? t.rules.map(({ id: _i, ...x }) => ({ ...x, from_template: `${t.name}@${t.version}` })) : this.folderRules(folders);
+    validateRules(rules);
+    return rules;
+  }
+  /** A linked agent joins: created, its folders delegated, and its approved add_agents request with one slot filed for the PC. */
+  private fileJoin(app: Credential, pc: Machine, j: JoinIn): { requestId: string; agentId: string } {
+    const team = this.teams.team(j.teamId);
+    if (!team) throw fail('not_found', 'Team not found');
+    validateRules(j.rules);
+    // The project the team lives in now.
+    const project = this.teams.projectName(team) ?? team.name;
+    const n = (this.db.prepare('SELECT COUNT(*) n FROM team_members m JOIN agents a ON a.id=m.agent_id WHERE m.team_id=? AND a.role=?').get(team.id, j.role) as { n: number }).n;
+    // The label is the role in words; the folder keeps the team-and-key form, so the PC side does not change.
+    const label = `${roleWords(j.role)}${n ? ` ${n + 1}` : ''}`;
+    const names = this.uniqueOnPc(pc.id, `${up(project)}_${up(team.name)}_${up(j.role)}${n ? `_${n + 1}` : ''}`, slug(`${team.name} ${j.role}${n ? ` ${n + 1}` : ''}`) || 'agent');
+    const body: RequestIn = { kind: 'add_agents', project: { name: project, existing: true }, team: { id: team.id }, roles: [{ name: j.role, team_role: j.teamRole, count: 1, job: j.job, ...(j.folders.length ? { folders: j.folders } : {}) }], prompt: j.prompt };
+    const agent = this.keys.createAgent(label, project, sys, j.owner);
+    this.db.prepare("UPDATE agents SET role=?, role_detail=?, role_source='admin' WHERE id=?").run(j.role, j.job, agent.id);
+    // The folders are delegated within the owner's grants, as a vault agent's approval does.
+    this.delegate(j.owner, this.ownerFolders(j.owner, j.folders));
+    this.teams.createRolePlaybook(team.id, j.teamRole);
+    const rid = `obr_${randomToken(10)}`, now = this.now();
+    this.db.prepare(`INSERT INTO onboarding_requests(id,app_credential_id,machine_id,kind,state,version,body,approved_body,team_id,start_when_set_up,filed_at,updated_at,waiting_since,decided_at) VALUES (?,?,?,'add_agents','approved',1,?,?,?,0,?,?,?,?)`)
+      .run(rid, app.id, pc.id, JSON.stringify(body), JSON.stringify(body), team.id, now, now, now, now);
+    this.db.prepare(`INSERT INTO onboarding_slots(id,request_id,slot,agent_id,role,team_role,label,session_var,folder,bound,template_id,ceiling,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?)`)
+      .run(`obs_${randomToken(8)}`, rid, j.role, agent.id, j.role, j.teamRole, label, names.session_var, names.folder, j.bound, j.templateId, JSON.stringify(j.rules), now);
+    return { requestId: rid, agentId: agent.id };
+  }
   /**
    * GET /onboard/choices (the PC's app key, after pairing): what the agent may ask about. A PC the operator added gets the
-   * projects and their live teams with their roles, for its first question. An invite's PC gets its one team and role, and no
-   * list. Before pairing there is no app key, so an unused code reveals nothing.
+   * projects and their live teams with their roles, for its first question. A linked PC gets what its link names (agentLinks.ts),
+   * and no list. Before pairing there is no app key, so an unused code reveals nothing.
    */
-  choices(app: Credential): { kind: 'pc'; projects: { name: string; teams: { id: string; name: string; roles: string[] }[] }[] } | { kind: 'invite'; invite: { id: string; project: string | null; team: { id: string; name: string }; role: string; status: string } } {
+  choices(app: Credential): { kind: 'pc'; projects: { name: string; teams: { id: string; name: string; roles: string[] }[] }[] } | ({ kind: string } & Record<string, unknown>) {
     this.requireCapability(app, 'listing choices');
-    const inv = this.inviteOf(app);
-    if (inv) { const v = this.inviteView(this.live(inv)); return { kind: 'invite', invite: { id: v.id, project: v.project, team: v.team, role: v.role, status: v.status } }; }
+    const linked = this.links.choices(app);
+    if (linked) return linked;
     // Every project (a new team may go into any of them), but only the teams onboarded from this PC: add_agents takes no other (onboardedTeam).
     const teams = this.db.prepare("SELECT t.id, t.name, COALESCE((SELECT p.name FROM projects p WHERE p.id=t.project_id), t.project) project FROM teams t WHERE t.status IN ('draft','running','paused') AND EXISTS (SELECT 1 FROM onboarding_requests r WHERE r.team_id=t.id AND r.state='collected' AND r.machine_id=? AND r.kind IN ('new_team','checkout')) ORDER BY t.name").all(app.machine_id ?? '') as { id: string; name: string; project: string | null }[];
     const roles = this.db.prepare('SELECT team_id, role FROM team_roles ORDER BY role').all() as { team_id: string; role: string }[];
@@ -570,71 +479,6 @@ export class Onboarding {
     }
     return { kind: 'pc', projects: [...byProject].filter(([n]) => n).map(([name, ts]) => ({ name, teams: ts })) };
   }
-  /**
-   * The invite's PC after pairing, or a PC its owner previously paired through an invite, can join without pairing again.
-   * In one transaction the invite is checked, the agent is created (owned by the
-   * collaborator, with the invite's role) and an approved add_agents request with one slot is filed for this PC, which the
-   * connector picks up by itself. The PC sends nothing that could widen it: no goal, job, rules or folders. A refusal
-   * creates nothing and the console shows why.
-   */
-  redeemInvite(app: Credential, id: string, source: string): ReturnType<Onboarding['statusView']> {
-    if (!this.additionalAccounts()) throw fail('not_found', 'Not allowed, or does not exist.');
-    this.requireCapability(app, 'joining');
-    const inv = this.inviteRecords.get(id);
-    if (!inv || !app.machine_id || !this.mayRedeem?.(app.machine_id, inv)) throw fail('not_found', 'Not allowed, or does not exist.');
-    if (inv.status === 'redeemed' && inv.request_id && inv.machine_id === app.machine_id) return this.statusView(this.request(inv.request_id)!);
-    // The refusal is audited after the transaction rolled back, so the audit row is kept.
-    let refused: string | null = null;
-    const refuse = (reason: string): never => { refused = reason; throw fail('invite_refused', reason); };
-    let reqId: string;
-    try { reqId = tx(this.db, () => {
-      const v = this.live(this.inviteRow(inv.id));
-      if (v.status !== 'open') return refuse(`The invite is ${v.status}.`);
-      const folders = parse<FolderIn[]>(v.folders, []);
-      const why = this.inviteProblem({ ...v, folders });
-      if (why) return refuse(why);
-      const team = this.teams.team(v.team_id)!, pc = this.keys.machine(app.machine_id!)!;
-      const rules = this.inviteCeiling({ folders, template_id: v.template_id });
-      // Redeemed on a PC its owner already had: a code made for this invite and not used is void, with its PC record's key.
-      if (v.machine_id !== pc.id) {
-        if (v.machine_id) {
-          if (this.db.prepare("SELECT 1 x FROM enrolment_codes WHERE machine_id=? AND status='confirmed'").get(v.machine_id)) return refuse("The invite's code has already paired another PC, so it is redeemed there.");
-          this.revokeCodes(v.machine_id, ['unused', 'issued']);
-          const key = this.pcKey(v.machine_id);
-          if (key && key.status !== 'revoked') this.keys.setStatus(key.id, 'revoked', 'invite_redeemed_elsewhere', sys);
-        }
-        this.inviteRecords.assignPc(v.id, pc.id);
-      }
-      // The project the team lives in now, not the one it had when the invite was made.
-      const project = this.teams.projectName(team) ?? team.name;
-      const n = (this.db.prepare('SELECT COUNT(*) n FROM team_members m JOIN agents a ON a.id=m.agent_id WHERE m.team_id=? AND a.role=?').get(team.id, v.role) as { n: number }).n;
-      // The label is the role in words; the folder keeps the team-and-key form, so the PC side does not change.
-      const label = `${roleWords(v.role)}${n ? ` ${n + 1}` : ''}`;
-      const names = this.uniqueOnPc(pc.id, `${up(project)}_${up(team.name)}_${up(v.role)}${n ? `_${n + 1}` : ''}`, slug(`${team.name} ${v.role}${n ? ` ${n + 1}` : ''}`) || 'agent');
-      const job = `Invited as ${v.role} of team ${team.name}.`;
-      const body: RequestIn = { kind: 'add_agents', project: { name: project, existing: true }, team: { id: team.id }, roles: [{ name: v.role, team_role: v.team_role as TeamRole, count: 1, job, ...(folders.length ? { folders } : {}) }], prompt: `Invite ${v.id}.` };
-      const agent = this.keys.createAgent(label, project, sys, v.owner_user_id);
-      this.db.prepare("UPDATE agents SET role=?, role_detail=?, role_source='admin' WHERE id=?").run(v.role, job, agent.id);
-      // The folders are delegated within the owner's grants, as a vault agent's approval does.
-      this.delegate(v.owner_user_id, this.ownerFolders(v.owner_user_id, folders));
-      this.teams.createRolePlaybook(team.id, v.team_role);
-      const rid = `obr_${randomToken(10)}`, now = this.now();
-      this.db.prepare(`INSERT INTO onboarding_requests(id,app_credential_id,machine_id,kind,state,version,body,approved_body,team_id,start_when_set_up,filed_at,updated_at,waiting_since,decided_at) VALUES (?,?,?,'add_agents','approved',1,?,?,?,0,?,?,?,?)`)
-        .run(rid, app.id, pc.id, JSON.stringify(body), JSON.stringify(body), team.id, now, now, now, now);
-      this.db.prepare(`INSERT INTO onboarding_slots(id,request_id,slot,agent_id,role,team_role,label,session_var,folder,bound,template_id,ceiling,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?)`)
-        .run(`obs_${randomToken(8)}`, rid, v.role, agent.id, v.role, v.team_role, label, names.session_var, names.folder, v.bound, v.template_id, JSON.stringify(rules), now);
-      this.inviteRecords.redeem(v.id, rid, agent.id, now);
-      this.history(rid, sys, 'invite_redeemed', { invite: v.id, agent: agent.id, owner: v.owner_user_id });
-      return rid;
-    }); } catch (e) {
-      if (refused) this.audit.event(sys, 'onboarding.invite_refused', { kind: 'team', id: inv.team_id }, { invite: inv.id, reason: refused, source });
-      throw e;
-    }
-    this.audit.event(sys, 'onboarding.invite_redeemed', { kind: 'onboarding_request', id: reqId }, { invite: inv.id, team: inv.team_id, owner: inv.owner_user_id, pc: app.machine_id, source });
-    this.changed(reqId);
-    return this.statusView(this.request(reqId)!);
-  }
-
   enrolment(machineId: string): { status: string; created_at: number; used_at: number | null; confirmed_at: number | null } | null {
     return (this.db.prepare("SELECT status, created_at, used_at, confirmed_at FROM enrolment_codes WHERE machine_id=? AND expires_at IS NULL AND status<>'revoked' ORDER BY created_at DESC LIMIT 1").get(machineId) as never) ?? null;
   }
@@ -899,7 +743,7 @@ export class Onboarding {
    * for the app key, once, within 30 minutes, and only for this hub's origin and CA. A binding that names another hub
    * voids the code. Every refusal is the same 401 sentence; the audit keeps the real reason.
    */
-  pair(code: unknown, given: { origin: unknown; caSha256: unknown }, hub: { id: string; origin: string | null; caSha256: string | null }, source: string, reported: { version?: unknown; platform?: unknown } = {}): { app_key: string; hub: { id: string; origin: string }; pc: { id: string; name: string }; code_kind: 'pc' | 'invite'; invite?: { id: string; project: string | null; team: { id: string; name: string }; role: string } } {
+  pair(code: unknown, given: { origin: unknown; caSha256: unknown }, hub: { id: string; origin: string | null; caSha256: string | null }, source: string, reported: { version?: unknown; platform?: unknown } = {}): { app_key: string; hub: { id: string; origin: string }; pc: { id: string; name: string }; code_kind: string } & Record<string, unknown> {
     const lim = this.enrolLimit(), scope = `ip:${source}`;
     const b = lim.blocked(scope, 'enrol_fail');
     if (b.blocked) throw fail('rate_limited', 'Too many failed pairing attempts from this address. Try again later.', { retry_after_s: Math.ceil(b.retryAfterMs / 1000) });
@@ -916,7 +760,7 @@ export class Onboarding {
       throw fail('invalid_pairing_code', 'This pairing code is not valid, has expired or was already used. Make a new code in the console.');
     };
     if (!row) return refuse('unknown_code');
-    if (this.retainedInvitePc(row.machine_id)) return refuse('invite_service_unavailable');
+    if (this.retainedLinkPc(row.machine_id)) return refuse('invite_service_unavailable'); // the audit reason it has always had
     if (row.expires_at !== null) return refuse('checkout_code'); // an old checkout code (the connector restores by order now; no code is issued for a checkout)
     if (row.status === 'revoked') return refuse('revoked');
     if (row.status !== 'unused') return refuse('used');
@@ -937,12 +781,9 @@ export class Onboarding {
       return r;
     });
     this.audit.event(sys, 'connector.paired', { kind: 'pc', id: pc.id }, { app_key: key.id, hub_id: hub.id, source, version: short(reported.version, VERSION_TEXT), platform: short(reported.platform, 20) });
-    // The code knows what it is for (docs/onboarding.md#the-code): an invite's PC joins its one team and role and asks nothing.
-    const inv = this.additionalAccounts()
-      ? this.inviteRecords.byMachine(pc.id, 'open')
-      : undefined;
-    const iv = inv ? this.inviteView(inv) : null;
-    return { app_key: issued.secret, hub: { id: hub.id, origin: hub.origin }, pc: { id: pc.id, name: pc.name }, code_kind: iv ? 'invite' : 'pc', ...(iv ? { invite: { id: iv.id, project: iv.project, team: iv.team, role: iv.role } } : {}) };
+    // The code knows what it is for (docs/onboarding.md#the-code): a linked PC joins what its link names and asks nothing.
+    const linked = this.links.paired(pc.id);
+    return { ...linked, app_key: issued.secret, hub: { id: hub.id, origin: hub.origin }, pc: { id: pc.id, name: pc.name }, code_kind: linked?.code_kind ?? 'pc' };
   }
 
   // ───────────── the PC key ─────────────
@@ -980,7 +821,7 @@ export class Onboarding {
     throw fail('connector_outdated', 'Update this connector: this hub takes an invite from connector 1.0.9 on. Run conclave update on this PC, then the same conclave setup redeem command again.', { min_version: '1.0.9' });
   }
   private requireCapability(app: Credential, what: string): void {
-    if (this.retainedInvitePc(app.machine_id)) throw fail('not_found', 'Not allowed, or does not exist.');
+    if (this.retainedLinkPc(app.machine_id)) throw fail('not_found', 'Not allowed, or does not exist.');
     if (!app.onboarding_enabled_at) throw fail('capability_off', `Onboarding is turned off for this PC key; ${what} is refused. Ask the administrator.`);
     if (this.d.lockdown.writes() || this.d.lockdown.pc(app.machine_id)) throw fail('lockdown', `Onboarding is locked down by the administrator; ${what} is refused.`);
   }
@@ -1368,8 +1209,9 @@ export class Onboarding {
 
   file(app: Credential, raw: unknown): ReturnType<Onboarding['statusView']> {
     this.requireCapability(app, 'filing');
-    // A PC paired with an invite joins its one team and role. It cannot ask for a goal, rules or folders.
-    if (this.inviteOf(app)) throw fail('invalid_state', 'This PC was paired with an invite: it joins the invited team and role, and files no requests of its own.');
+    // A linked PC joins what its link names. It cannot ask for a goal, rules or folders.
+    const linked = this.links.requestRefusal(app);
+    if (linked) throw fail('invalid_state', linked);
     this.fileLimit(app);
     this.scan(app, raw);
     const pend = this.pendingOf(app.id);
@@ -1388,7 +1230,7 @@ export class Onboarding {
     }
     const v = this.validate(raw, app.machine_id);
     if (!v.req) throw fail('invalid_argument', v.problems.map((p) => `${p.field}: ${p.rule}`).join('; '), { problems: v.problems });
-    if (v.req.kind === 'vault_agent' && !this.additionalAccounts()) throw fail('invalid_state', 'This request requires the optional account provider.');
+    if (v.req.kind === 'vault_agent' && !this.additionalAccounts()) throw fail('invalid_state', 'This request needs the Users module, which is not installed or not switched on.');
     if (v.req.kind === 'add_agents') this.checkoutGuard({ teamId: v.req.team.id! }, { kind: 'agent', id: app.id }, 'add_agents');
     const id = `obr_${randomToken(10)}`, now = Date.now();
     tx(this.db, () => {
@@ -1861,11 +1703,11 @@ export class Onboarding {
   }
   /**
    * A vault agent's approval (docs/onboarding.md#a-vault-agent): no project, team or Blueprint. The operator names the
-   * owner, a collaborator whose folder grants hold every folder (Contribute for a write, never a restricted folder); the
+   * owner, a person whose folder grants hold every folder (Contribute for a write, never a restricted folder); the
    * approval delegates those folders to the owner's agents within each grant, and creates the agent and its slot.
    */
   private approveVault(r: RequestRow, p: ApproveIn, body: RequestIn, actor: Actor): void {
-    if (!this.additionalAccounts()) throw fail('invalid_state', 'This request requires the optional account provider.');
+    if (!this.additionalAccounts()) throw fail('invalid_state', 'This request needs the Users module, which is not installed or not switched on.');
     const role = body.roles[0]!;
     // The operator may edit the agent's name, job and folders (edits.team.name, edits.roles[0]); validated as a new request.
     const er = p.edits?.roles?.[0];
@@ -1874,10 +1716,10 @@ export class Onboarding {
     if (!v.req) throw fail('invalid_argument', v.problems.map((x) => `${x.field}: ${x.rule}`).join('; '), { problems: v.problems });
     const req = v.req, folders = req.roles[0]!.folders ?? [];
     const owner = p.owner_id ?? null;
-    if (!owner) throw fail('invalid_argument', 'owner_id: a vault agent needs an owner, the collaborator whose shared folders bound it.');
+    if (!owner) throw fail('invalid_argument', 'owner_id: a vault agent needs an owner, the person whose shared folders bound it.');
     this.keys.checkOwner(owner);
-    const u = this.db.prepare('SELECT role FROM admin_users WHERE id=?').get(owner) as { role: string };
-    if (u.role !== 'member') throw fail('invalid_argument', 'owner_id: the owner of a vault agent is a collaborator with shared folders; an admin has no folder grant to bound it.');
+    const u = peopleOf(this.db).facts(owner);
+    if (u.role !== 'member') throw fail('invalid_argument', 'owner_id: the owner of a vault agent is a person with shared folders; an admin has no folder grant to bound it.');
     // The most specific grant decides: with Read on a parent and Contribute on an inner folder, the inner folder is Contribute.
     const { problems, delegated, grants } = this.ownerFolders(owner, folders);
     if (problems.length) throw fail('invalid_argument', `folders: ${problems.join('; ')}`, { problems: problems.map((rule) => ({ field: 'folders', rule })) });
@@ -1906,7 +1748,7 @@ export class Onboarding {
   }
   /** The CLAUDE.md of a vault agent: no team, no polling, notes revised with their base revision. */
   private vaultInstructions(s: SlotRow, req: RequestIn): string {
-    const owner = (this.db.prepare('SELECT u.display_name, u.username FROM agents a JOIN admin_users u ON u.id=a.owner_user_id WHERE a.id=?').get(s.agent_id) as { display_name: string | null; username: string } | undefined);
+    const owner = (this.db.prepare('SELECT display_name, username FROM admin_users WHERE id=?').get(peopleOf(this.db).agentOwner(s.agent_id) ?? '') as { display_name: string | null; username: string } | undefined);
     const folders = (req.roles[0]?.folders ?? []).map((f) => `- \`${f.path}/\`: ${f.access === 'write' ? 'read, create and revise notes' : 'read only'}`);
     return [
       `# ${s.label}`,

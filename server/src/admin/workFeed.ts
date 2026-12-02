@@ -71,9 +71,9 @@ export function workFeed(db: Db, o: { limit: number; before?: string; since?: nu
     FROM bp_events p JOIN projects j ON j.id=p.project_id LEFT JOIN teams t ON t.id=p.team_id LEFT JOIN agents a ON a.id=p.actor_id
     WHERE (p.created_at<? OR (p.created_at=? AND p.id<?)) AND p.created_at>=?${pp.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ?`).all(top, top, planBelow, floor, ...pp.args, take) as unknown as PlanEv[];
   const arr = (s: string | null) => { try { const v = JSON.parse(s || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
-  /** A console user's id (the admin's or a decider's) is not shown to a member. */
+  /** A console user's id (the admin's or an approver's) is not shown to a member. */
   const who = (kind: string, id: string | null) => (o.member && (kind === 'admin' || kind === 'operator') ? null : id);
-  /** An agent's event while it ran for a collaborator carries their name ("via Lena", docs/checkout.md §9.1). */
+  /** An agent's event while it ran for a person carries their name ("via Lena", docs/checkout.md §9.1). */
   const via = (kind: string, id: string | null, at: number) => { const v = kind === 'agent' ? delegateAt(db, id, at) : null; return v ? { via: v } : {}; };
   const all: WorkEvent[] = [
     ...tasks.map((e): WorkEvent => ({

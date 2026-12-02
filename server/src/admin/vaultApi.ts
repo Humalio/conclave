@@ -10,7 +10,7 @@ import type { Vault } from '../vault/vault.js';
 import type { VaultStore } from '../vault/store.js';
 import { authorize, canReach } from '../policy/engine.js';
 import { VaultError } from '../vault/vault.js';
-import type { MemberScope } from './memberScope.js';
+import type { PersonScope } from '../modules/people.js';
 import { EDITABLE, READ_ONLY } from './vaultWrite.js';
 import { promises as fs } from 'node:fs';
 import { Readable } from 'node:stream';
@@ -34,7 +34,7 @@ export function registerVaultApi(api: FastifyInstance, d: VaultApiDeps, actor: (
     agent_id: r.agent_id, agent_label: label(r.agent_id), credential_id: r.credential_id, admin_id: r.admin_id, author: store.personLabel(r.author_kind ?? null, r.user_id ?? null), size: r.size, created_at: r.created_at,
   });
   /** For a member, a file outside the grant answers exactly like a missing one (§2). */
-  const fileOr404 = (id: string, m?: MemberScope) => { const f = store.fileById(id); if (!f || (m && !m.canSee(f.path))) throw new KeyError('not_found', 'file not found'); return f; };
+  const fileOr404 = (id: string, m?: PersonScope) => { const f = store.fileById(id); if (!f || (m && !m.canSee(f.path))) throw new KeyError('not_found', 'file not found'); return f; };
   const noPath = () => new VaultError('not_found', 'no such file');
   /** A member's view of a path: missing and not granted look the same. */
   const memberPath = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -43,7 +43,7 @@ export function registerVaultApi(api: FastifyInstance, d: VaultApiDeps, actor: (
   /** Revisions as a member sees them: no credential or admin ids, and no path outside the grant. */
   const memberRev = (r: ReturnType<typeof revView>) => ({ ...r, credential_id: null, admin_id: null });
   /** A member's folder listing: only what the grant shows, counts from visible files only, no exposure (keys are admin data). */
-  const memberTree = async (m: MemberScope, raw: string | undefined) => {
+  const memberTree = async (m: PersonScope, raw: string | undefined) => {
     const { path, rel } = vault.normalise(raw ?? `/${vault.alias}`);
     const relStr = rel.join('/');
     // Visible files and bytes per child folder, walked once (at most 20,000 files per listing, like the admin tree).

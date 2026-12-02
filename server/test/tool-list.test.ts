@@ -45,10 +45,10 @@ beforeAll(async () => {
     policy[label] = k.credential.policy_id;
     return { id: a.id, cred: k.credential.id, secret: k.secret, policy: k.credential.policy_id };
   };
-  const c = agent('coord'), w = agent('worker'), lone = agent('lone');
-  team = app.teams.create({ name: 'Tool Lab', goal: 'g', members: [{ agent_id: c.id, role: 'coordinator', credential_id: c.cred }, { agent_id: w.id, role: 'worker', credential_id: w.cred }] }, sys).id;
+  const c = agent('coord'), w = agent('worker'), r = agent('reviewer'), lone = agent('lone');
+  team = app.teams.create({ name: 'Tool Lab', goal: 'g', members: [{ agent_id: c.id, role: 'coordinator', credential_id: c.cred }, { agent_id: w.id, role: 'worker', credential_id: w.cred }, { agent_id: r.id, role: 'reviewer', credential_id: r.cred }] }, sys).id;
   app.teams.start(team, sys);
-  for (const [k, a] of Object.entries({ coord: c, worker: w, lone })) {
+  for (const [k, a] of Object.entries({ coord: c, worker: w, reviewer: r, lone })) {
     const r = await rpc('tools/call', { name: 'session_login', arguments: { session_key: a.secret } });
     tok[k] = r.body.result.structuredContent.session_token;
   }
@@ -85,6 +85,17 @@ describe('the tool list follows the session', () => {
     expect(all.length).toBeGreaterThan(c.length);
     for (const t of [...COORDINATOR_ONLY, 'graph_query', 'channel_open']) expect(all).toContain(t);
     expect((await list()).digest).toBeNull();
+  });
+  it('a reviewer lists task_update, to record a Preparation review, and may change nothing else with it', async () => {
+    const r = await names(tok.reviewer);
+    for (const t of ['task_review', 'task_update']) expect(r, t).toContain(t);
+    for (const t of ['task_create', 'task_assign', 'task_complete']) expect(r, t).not.toContain(t);
+    const t = (await rpc('tools/call', { name: 'task_create', arguments: { team_id: team, title: 'Card', found_from: 'team' } }, tok.coord)).body.result.structuredContent.task;
+    const edit = await rpc('tools/call', { name: 'task_update', arguments: { task_id: t.id, version: t.version, title: 'Renamed' } }, tok.reviewer);
+    expect(edit.body.result.isError).toBe(true);
+    expect(edit.body.result.structuredContent.error).toBe('denied');
+    expect(edit.body.result.structuredContent.message).toContain('As a reviewer you can only record the review of a card in Preparation');
+    expect(app.teams.task(t.id)!.title).toBe('Card');
   });
   it('a tool left out of the list answers a call with the same refusal as before', async () => {
     const graph = await rpc('tools/call', { name: 'graph_query', arguments: {} }, tok.worker);

@@ -1,6 +1,6 @@
 /**
  * The team page's Setup (docs/onboarding.md#setup-progress): the setup is one row in the Project popup in every state,
- * "<state> · <the source, in short>" in the state's tone, opening the setup details; a team with no Blueprint to show, or a
+ * the state alone in the state's tone (the source in its tooltip), opening the setup details; a team with no Blueprint to show, or a
  * setup with no request id, keeps the card. Static, like console-nav.test.ts: the functions from public/app.js run in vm.
  */
 import { describe, it, expect } from 'vitest';
@@ -13,7 +13,7 @@ const at = (s: string) => { const i = js.indexOf(`\n${s}`); if (i < 0) throw new
 const part = (s: string, end: string) => { const i = at(s); return js.slice(i, js.indexOf(end, i) + end.length); };
 const line = (name: string) => part(`const ${name} = `, '\n');
 
-const SRC = [...['esc', 'cap', 'pill', 'OB_SRC', 'OB_SETUP', 'obSrcText', 'OB_NOACCESS', 'obSetBtn', 'obSetupFolds', 'OB_SETUP_OF', 'obPathShort', 'obSrcShort', 'OB_TONE_T'].map(line),
+const SRC = [...['esc', 'cap', 'pill', 'OB_SRC', 'OB_SETUP', 'obSrcText', 'OB_NOACCESS', 'obSetBtn', 'obSetupFolds', 'OB_SETUP_OF', 'OB_TONE_T'].map(line),
   part('const obSetupRows = ', '\n};\n'), part('const obSetupCard = ', '\n};\n'), part('const obSetupLine = ', '\n};\n'), part('async function obSetupSheet(', '\n}\n'),
   part('const bpLine = ', '</button>`;\n'), part('function nyOpenAttr(', '\n}\n')].join('');
 const sheets: { html: string }[] = [];
@@ -23,7 +23,7 @@ const ctx = vm.createContext({
   bpArg: () => 'arg', bpItemArg: () => 'item', bpTrack: () => '', openSheet: (o: { html: string }) => sheets.push(o), toast: () => {},
   api: async (p: string) => teams[decodeURIComponent(p.split('/')[2]!)],
 });
-vm.runInContext(SRC + '\nthis.F = { obSetupFolds, obSrcShort, obPathShort, obSetupLine, obSetupCard, obSetupSheet, nyOpenAttr, OB_SETUP_OF };', ctx);
+vm.runInContext(SRC + '\nthis.F = { obSetupFolds, obSetupLine, obSetupCard, obSetupSheet, nyOpenAttr, OB_SETUP_OF };', ctx);
 const F = (ctx as unknown as { F: Record<string, any> }).F;
 const STATES = ['not_asked', 'from_source', 'coordinator_derives', 'operator_supplies', 'in_review', 'done', 'returned'] as const;
 const LONG = 'C:/Users/someone/Vault/Projects/Project Tracking.md';
@@ -39,11 +39,11 @@ describe('the setup is one row in the Project popup in every state', () => {
     expect(F.obSetupFolds(null, { project: {} })).toBe(false);
   });
 
-  it('reads "<state> · <short source>" with the state\'s tone; Source not asked and Coordinator derives alone; info and Done plain', () => {
+  it('reads the state alone, in the state\'s tone; info and Done plain', () => {
     const want: Record<string, [string, string]> = {
-      not_asked: ['Source not asked', ' warn-t'], from_source: ['From a source · …/Project Tracking.md', ''], coordinator_derives: ['Coordinator derives', ''],
-      operator_supplies: ['Waiting for you · …/Project Tracking.md', ' warn-t'], in_review: ['Proposal to review · …/Project Tracking.md', ' warn-t'],
-      done: ['Done · …/Project Tracking.md', ''], returned: ['Returned · …/Project Tracking.md', ' bad-t'],
+      not_asked: ['Source not asked', ' warn-t'], from_source: ['From a source', ''], coordinator_derives: ['Coordinator derives', ''],
+      operator_supplies: ['Waiting for you', ' warn-t'], in_review: ['Proposal to review', ' warn-t'],
+      done: ['Done', ''], returned: ['Returned', ' bad-t'],
     };
     for (const st of STATES) {
       const r = F.obSetupLine(setup(st), 'prj_1'), [, cls, val] = value(r);
@@ -51,18 +51,25 @@ describe('the setup is one row in the Project popup in every state', () => {
       expect(r).toContain('>Setup<');
       expect(r).toContain('data-ob-setup="obr_1"');
     }
-    expect(value(F.obSetupLine(setup('coordinator_derives', { from: 'coordinator' }), 'prj_1'))[2]).toBe('Coordinator derives');
-    expect(value(F.obSetupLine(setup('operator_supplies', { from: 'operator' }), 'prj_1'))[2]).toBe('Waiting for you · you supply them');
+    expect(value(F.obSetupLine(setup('operator_supplies', { from: 'operator' }), 'prj_1'))[2]).toBe('Waiting for you');
     expect(value(F.obSetupLine(setup('done', null), 'prj_1'))[2]).toBe('Done');
   });
 
-  it('holds the full source in its tooltip and cuts only a long path to its last part', () => {
+  it('holds the full source in its tooltip and in its sheet, never in the value', async () => {
+    const r = F.obSetupLine(setup('done', { from: 'existing', ref: 'C:/Users/someone/Vault/TWINARK-HANDOVER-2026-11-26.md' }), 'prj_1');
+    expect(value(r)[2]).toBe('Done');
+    expect(r).toContain('title="Setup · An existing source · C:/Users/someone/Vault/TWINARK-HANDOVER-2026-11-26.md"');
     expect(F.obSetupLine(setup('done'), 'prj_1')).toContain(`title="Setup · An existing source · ${LONG}"`);
     expect(F.obSetupLine(setup('not_asked', null), 'prj_1')).toContain('title="Setup · Not asked: the onboarding client did not ask"');
-    expect(F.obPathShort('docs/specification.md')).toBe('docs/specification.md');
-    expect(F.obPathShort('C:\\Users\\someone\\Vault\\Project Tracking.md')).toBe('…/Project Tracking.md');
-    expect(F.obPathShort('https://example.org/specs/the-long-one/')).toBe('…/the-long-one/');
-    expect(F.obPathShort('a-very-long-reference-without-any-slash')).toBe('a-very-long-reference-without-any-slash');
+    expect(await sheet(setup('done'), 'prj_1')).toContain(LONG);
+  });
+
+  it('keeps every popup row\'s title whole: the value gives way with an ellipsis, at most 45% of the row', () => {
+    const css = readFileSync(join(process.cwd(), 'public', 'style.css'), 'utf8').replace(/\r\n/g, '\n');
+    expect(css).toContain('.lrow.bp-li .lrow-main{flex:1 0 auto}');
+    expect(css).toContain('.lrow.bp-li .lrow-trail{flex:0 1 auto;min-width:0;max-width:45%}');
+    expect(css).toContain('.bp-li-v{min-width:80px;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}');
+    expect(css).toContain('.lrow.bp-li .lrow-trail .chev{flex:none}');
   });
 
   it('the sheet shows the state\'s pill and the rows; Set the source in every state but a proposal in review, and only with a project', async () => {

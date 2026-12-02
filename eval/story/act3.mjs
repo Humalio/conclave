@@ -118,6 +118,17 @@ export default [
     c.expect(ev.every((e, i) => i === 0 || ev[i - 1].at >= e.at), 'newest first');
   }),
 
+  s('3.11d', 'The operator asks Relay Engineering for the dish status; Brannoc answers in the thread', async (c) => {
+    const r = (await c.op.post('/api/asks', { team_id: c.T('pc'), text: 'Where does the dish array stand while the Firmware 7 or Q-9 question is open?' })).request;
+    const B = c.as('Brannoc');
+    c.expect((await B.ok('request_list', {})).requests.some((x) => x.id === r.id), 'the coordinator sees the request');
+    c.eq((await B.ok('request_reply', { request_id: r.id, text: 'The dish task waits for your answer on Q-9; the rest of the array is on plan.', final: true })).state, 'done', 'a final reply with no task makes it done');
+    c.eq((await c.op.get(`/api/asks/${r.id}`)).request.state, 'done', 'the thread shows it done');
+    c.eq((await c.op.post(`/api/asks/${r.id}/reopen`, {})).request.state === 'done', false, 'the operator reopens it');
+    c.eq((await c.op.post(`/api/asks/${r.id}/close`, {})).request.state, 'done', 'and closes it again');
+    c.expect((await c.op.get(`/api/asks?team=${c.T('pc')}`)).requests.some((x) => x.id === r.id), 'the list has it');
+  }),
+
   s('3.12', 'Two writers on one base: the second write is refused', async (c) => {
     const p = `${V}/Theories/Firmware 7.md`;
     const a = await c.as('Vesna').ok('file_read', { path: p }), b = await c.as('Rafi').ok('file_read', { path: p });

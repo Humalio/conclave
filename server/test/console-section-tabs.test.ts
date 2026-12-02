@@ -14,7 +14,7 @@ const doc = text('..', 'docs', 'design-guidelines.md');
 const stmt = (start: string, end: string) => { const a = js.indexOf(start), b = js.indexOf(end, a); if (a < 0 || b < 0) throw new Error('missing ' + start); return js.slice(a, b); };
 const BARS = ['agentsBar', 'securityBar', 'vaultBar', 'auditBar'];
 
-const ctx: Record<string, any> = { $: (q: string) => ({ id: q }), ADM_NAV: [], moduleScreens: new Map() };
+const ctx: Record<string, any> = { $: (q: string) => ({ id: q }), ADM_NAV: [], moduleScreens: new Map(), settingsTabMoves: new Map() };
 vm.createContext(ctx);
 vm.runInContext(stmt('const SECTION_BARS', 'const AREA_TITLE') + '\nthis.sectionBar = sectionBar; this.SECTION_BARS = SECTION_BARS;', ctx);
 

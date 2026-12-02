@@ -80,7 +80,7 @@ export const KINDS: Record<string, KindSpec> = {
   release: { key: /^REL-[0-9A-Za-z.]+$/, format: 'REL-<version>', example: 'REL-1.4', statuses: ['planned', 'released', 'cancelled'], fields: { version: 'str', target_at: 'num', notes: 'str' } }, // scope is its ships links
   report: {
     key: /^SR-\d{3,}$/, format: 'SR-nnn', example: 'SR-012', pad: 3,
-    fields: { health: ['on_track', 'at_risk', 'off_track', 'unknown'], done: 'strs', next: 'strs', blockers: 'strs', escalate: 'bool', refs: 'strs', auto: 'obj', requested: 'str' },
+    fields: { health: ['on_track', 'at_risk', 'off_track', 'unknown'], done: 'strs', next: 'strs', blockers: 'strs', escalate: 'bool', refs: 'strs', auto: 'obj', requested: 'str', answer: 'str' },
   },
   risk: {
     key: /^RK-\d{2,}$/, format: 'RK-nn', example: 'RK-03', pad: 2, statuses: ['open', 'mitigated', 'accepted', 'closed'],
@@ -107,7 +107,7 @@ export const RETIRED_SQL = `(${Object.entries(RETIRED).map(([k, s]) => `(kind='$
 /**
  * The operator's status moves (docs/blueprint.md §4). The statuses of these kinds fall into groups: a move inside one
  * group is the owner's, a move between groups is the operator's. A status in no group is a group of its own, so every
- * status move of a decision is the operator's. The rights matrix (rights.ts) and the decider routing (bpRouting.ts)
+ * status move of a decision is the operator's. The rights matrix (rights.ts) and the proposal routing (bpRouting.ts)
  * both read this one table.
  */
 const STATUS_GROUPS: Record<string, readonly (readonly string[])[]> = {

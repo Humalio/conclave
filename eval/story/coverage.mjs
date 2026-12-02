@@ -17,7 +17,7 @@ export const TOOLS = [
   'channel_close', 'file_download', 'directives_list', 'directives_read', 'directives_report', 'feedback_find',
   'feedback_file', 'feedback_read', 'feedback_add', 'feedback_resolve', 'bp_read', 'bp_write', 'bp_proposals', 'bp_report',
   'checkout_status', 'checkout_progress', 'checkout_handout', 'checkout_resume',
-  'task_question_read', 'task_question_reply', 'agent_set_model',
+  'task_question_read', 'task_question_reply', 'agent_set_model', 'request_list', 'request_reply',
 ];
 
 /**
@@ -64,6 +64,7 @@ export const ADMIN_AREAS = {
   'Keywords': ['GET /api/settings/keywords', 'PUT /api/settings/keywords', 'GET /api/teams/keyword', 'PUT /api/teams/keyword'],
   'Vault copy': ['GET /api/settings/vault', 'PUT /api/settings/vault', 'POST /api/vault/mirror/import'],
   'Needs you': ['GET /api/needs-you'],
+  'Operator requests': ['POST /api/asks', 'GET /api/asks', 'GET /api/asks/:id', 'POST /api/asks/:id/close', 'POST /api/asks/:id/reopen'],
   'Blueprint re-plan': ['POST /api/projects/:id/replan', 'GET /api/projects/:id/replans', 'GET /api/replans/:id', 'GET /api/replans/:id/snapshot.md', 'POST /api/replans/:id/submit', 'POST /api/replans/:id/cancel'],
 };
 

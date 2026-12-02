@@ -10,6 +10,7 @@ import type { Config } from '../config.js';
 import type { Setup } from '../setup/setup.js';
 import type { Links } from '../links/links.js';
 import type { ChiefOfStaff } from '../links/chiefOfStaff.js';
+import { peopleOf } from '../modules/people.js';
 
 export interface Phase2Deps { db: Db; keys: Keys; setup: Setup; links: Links; chiefOfStaff: ChiefOfStaff; config: Config; audit: Audit; connector?: import('../connector/connector.js').Connector }
 
@@ -102,7 +103,7 @@ export function registerPhase2(api: FastifyInstance, d: Phase2Deps, actor: (r: F
       notices_acked_seq: (db.prepare('SELECT COALESCE(MAX(t.notice_acked_seq),0) s FROM session_tokens t JOIN credentials c ON c.id=t.session_credential_id WHERE c.agent_id=?').get(id) as { s: number }).s,
       role_note: keys.agent(id)!.role_note ?? null,
       // The console user who owns the agent (docs/authorization.md#agent-owners); null: unowned.
-      owner: ((o) => o ? { id: o.id, label: o.display_name || o.username, status: o.status } : null)(db.prepare('SELECT u.id, u.username, u.display_name, u.status FROM agents a JOIN admin_users u ON u.id=a.owner_user_id WHERE a.id=?').get(id) as { id: string; username: string; display_name: string | null; status: string } | undefined),
+      owner: ((o) => o ? { id: o.id, label: o.display_name || o.username, status: o.status } : null)(db.prepare('SELECT id, username, display_name, status FROM admin_users WHERE id=?').get(peopleOf(db).agentOwner(id) ?? '') as { id: string; username: string; display_name: string | null; status: string } | undefined),
       // Standing instructions from teams: the playbook of each team role this agent holds (agents read it with team_info).
       playbooks: db.prepare(`SELECT t.id team_id, t.name team_name, t.status team_status, m.role, r.playbook FROM team_members m JOIN teams t ON t.id=m.team_id
         LEFT JOIN team_roles r ON r.team_id=m.team_id AND r.role=m.role WHERE m.agent_id=? ORDER BY t.name`).all(id),

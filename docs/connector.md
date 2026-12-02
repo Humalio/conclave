@@ -26,7 +26,7 @@ are redacted, as for reviews. The console shows it as plain text only, never as 
 | Caller | Authenticates with | Routes |
 |---|---|---|
 | The console (admin) | console session with CSRF, scope `admin` in `scopes.ts` | PCs: `/api/pcs/:id/setup-timeline`, `/api/pcs/:id/actions`, `/api/pcs/:id/disconnect`, `/api/pcs/:id/suspend` and `/reactivate`, `/api/pcs/:id/usage`, and `/api/connector/versions…`. Agents on a PC: `/api/agents/:id/message-states`, `/api/agents/:id/context`, `/api/agents/:id/reset`, `/api/agents/:id/usage`; per team, `/api/teams/:id/context` and `/api/teams/:id/usage`. None is open to a member. |
-| The connector | the PC's app key (`Authorization: Bearer ah_app_…`) | every other `/connector/v1/…` route: `check-in`, `orders` (with `/:id/result` and `/:id/progress`), `stream`, `versions/approved`, `setup`, `messages/unread`, `messages/shown`, `usage`, `agent-model`, `agent-role`, and `hardware` (compute machines only) |
+| The connector | the PC's app key (`Authorization: Bearer ah_app_…`) | every other `/connector/v1/…` route: `check-in`, `orders` (with `/:id/result` and `/:id/progress`), `stream`, `versions/approved`, `update-result`, `setup`, `messages/unread`, `messages/shown`, `usage`, `agent-model`, `agent-role`, `short-login` ([Short-lived task logins](#short-lived-task-logins)), and `hardware` (compute machines only) |
 | The connector, before it has an app key | the pairing code, once | `GET /connector/v1/hub`, `POST /connector/v1/pair` (served; see "Pairing") |
 | The connector, during the transition | the PC's bridge key (`ah_brg_…`) | `POST /connector/v1/check-in` only, besides the bridge's own transfer routes. Never orders, versions, messages, usage or the disconnect receipt. |
 | The connector, disconnect only | the disconnect order's receipt credential (`Authorization: Bearer ah_dsc_…`) | `/connector/v1/disconnect`, `/connector/v1/disconnect/result` |
@@ -51,7 +51,7 @@ start, an update or a check:
   "remote_cleanup": true | false | null,    // the PC user's local switch: false means Disconnect only revokes access
   "remove_connector_with_last_hub": true | false | null,
   "usage_opt_in": true | false | null,     // the PC user's local switch for usage reports; the connector sends true unless they ran `usage off`
-  "hardware_opt_in": true | false | null,  // on a compute machine: the user's switch for measuring (conclave hardware on|off)
+  "hardware_opt_in": true | false | null,  // on a compute machine: the user's switch for measuring (conclave hardware on|off); a module's switch, see below
   "agents": [{ "agent_id": "agent-…", "state": "open" | "repair_connection" | "chat_in_use",
                "profile"?: "work", "profile_hidden"?: true }],  // a run on an account profile: its name, or only that it is hidden
   "destinations": [{ "id": "dst_…", "label": "Projects on D:" }],  // restore destinations the PC's user approved there
@@ -64,9 +64,13 @@ start, an update or a check:
 Answer: `{ "ok": true, "orders": n, "handovers": n, "ignored_agents": n, "measure_only"?: true }` (`measure_only` only for a PC with a
 compute role, see [Measure-only mode](#measure-only-mode)), where `orders` is the number of orders waiting (fetched with
 `GET /connector/v1/orders`) and `handovers` the number of [key handovers](#receiving-a-rotated-key-or-a-recruit) open for this app key.
+When a module grants [short-lived task logins](#short-lived-task-logins), the answer also carries `short_logins`, the holds this PC should keep a login for.
 
 Every field is checked: a version is `^\d+\.\d+\.\d+(-[a-z0-9.]+)?$` and at most 40 characters; an unknown key, client
-or state is refused with `invalid_argument`. The PC reports only what it sees for its own agents: an `agent_id` whose
+or state is refused with `invalid_argument`. The one exception is a **module's switch**: a field named `<word>_opt_in` whose
+value is `true`, `false` or `null` (at most 20 of them). Core keeps none of these. It passes each to the loaded module that
+declares it (the manifest's `contributes.checkInSwitches`), in the same transaction as the report, with `null` for a switch the
+check-in left out; a switch no loaded module declares is dropped, and the check-in still answers ok. The PC reports only what it sees for its own agents: an `agent_id` whose
 session key is not bound to this PC is dropped and counted in `ignored_agents`. Waiting for approval and Ready to open are
 the hub's states and cannot be reported. The hub stores the latest report per PC and the time of the first and the
 latest check-in.
@@ -92,7 +96,7 @@ label is display text that passes the leak guard. A check-in without `destinatio
 { "online": bool, "status": "online" | "offline" | "never" | "suspended" | "disconnected",
   "first_check_in_at", "last_check_in_at",
   "version", "platform", "node", "git", "clients": [...],
-  "auto_update", "remote_cleanup", "remove_connector_with_last_hub", "usage_opt_in", "hardware_opt_in",
+  "auto_update", "remote_cleanup", "remove_connector_with_last_hub", "usage_opt_in",
   "destinations": [{ id, label }] | null,
   "legacy_leftovers": bool | null,
   "version_status": "approved" | "pending" | "refused" | null,     // of the version it runs
@@ -128,6 +132,28 @@ The agent states (review v2 §3, and Key refused):
 
 Each step that waits or failed has one next action and names who takes it. For example: "Enter the pairing code on the
 PC" (the PC's user), "Approve the team request" (you), "Open the agent on the PC" (the PC's user).
+
+**Only current agents count.** An agent that is archived, or whose keys the PC confirmed for a team and that is no longer a
+member of any live team (removed, or its teams are done or stopped), is **retired** here. It is not in `agents`, it never
+makes `keys_collected` or `agents_connected` wait or fail, and a refused key of a retired agent is no problem: nobody needs
+it any more. A vault agent, which belongs to no team, stays current until it is archived. The answer lists them apart:
+```
+"retired": { "agents": [{ "agent_id", "label" }], "cleanup": { "id", "state": "queued" | "fetched" | "done" | "failed" | "expired",
+             "finished_at": ms | null, "removed": n, "kept": n,
+             "kept_agents": [{ "agent_id", "label", "reason" }] } | null, "can_clean_up": true | false }
+```
+`agents` holds the retired agents whose folder entries are still on the PC (none that a finished clean-up took out). For a week after a clean-up finishes, the Setup card says what it did: "The last clean-up removed 2 agents and kept 1.", with the kept agents and why behind **Show which were kept** (a kept agent keeps its folder, so it is no longer offered for clean-up). A clean-up that failed or expired says "The last clean-up did not finish on the PC."
+The step reasons are counts, never a list of names: "1 agent can't sign in", "2 agents can't reach the hub",
+"3 of 5 agents have not made their first call yet". The console shows the names, by label, behind **Show which**.
+
+**Clean up retired agents.** `POST /api/pcs/:id/cleanup-retired` (admin) queues one `release` order (below, [PC actions](#pc-actions))
+for every retired agent listed, with the key each one had on this PC, and returns `{ action, agents }`. It is the same
+order a move away from a PC uses (docs/checkout.md §8), so the connector does the same, and no more: it stops the agent's
+runs, takes the Conclave entries, the registration and the key out of each of its folders, and removes a folder only when
+the connector made it, nothing else uses it, and it holds no work that is not on a remote. Any other folder stays, with
+its reason. While one clean-up is open a second is refused (`409 invalid_state`); a PC that is retired, disconnected or
+whose connector is too old for `release` (`can_clean_up: false`) gets none. The console asks first and says what goes and
+what stays. The audit log records `pc.cleanup_retired` (by you) and `pc.action_create`, each with the agents.
 
 ## PC actions
 
@@ -235,6 +261,8 @@ hand.
 | `POST /api/connector/versions` `{version}` | Adds a version by hand (pending) |
 | `POST /api/connector/versions/:version/approve`, `/refuse` | Decides it; audited `connector.version_approve`, `…_refuse` |
 | `GET /connector/v1/versions/approved` (app key) | The approved versions, for the connector's update check |
+| `PUT /api/connector/versions/:version/files/:name` (raw bytes) | The release script uploads one file of a signed release; see [Releases on the hub](#releases-on-the-hub) |
+| `POST /connector/v1/update-result` (app key) `{version, ok, reason?, source?}` | The connector reports how its last update went; see [Releases on the hub](#releases-on-the-hub) |
 
 Only the newest approved version is supported. Approving a version retires every older approved one (status `retired`, audited as one `connector.version_retire` event naming them); the hub also retires them once when it upgrades. The row stays for the record. An update order is accepted only for an approved version, never a retired one, and `/versions/approved` lists only the newest. A PC that still runs a retired version keeps working: its status has `update_needed: true`, its row says **Update needed**, and Needs you shows "PC X runs an old connector". The Connector versions card lists the supported version, versions waiting for approval and retired versions a PC still runs ("Old · on N PCs · update"); the rest are under History.
 
@@ -245,6 +273,48 @@ The hub watches its Releases page itself (`server/src/connector/releaseWatch.ts`
 A reported version becomes pending only when it is well formed, above the newest approved version, and fewer than 5
 versions are pending; otherwise the report is stored and no entry is made. A pending version raises one
 `connector_version_pending` alert (info) until it is decided.
+
+### Releases on the hub
+
+A release can go live with no GitHub release: the release script uploads the five signed files to the hub, and the hub
+serves them to PCs and installers itself (`server/src/connector/hubReleases.ts`).
+
+**Upload.** `node deploy/release/connector-release.mjs upload --dir <folder sign wrote> --hub <address>` checks the folder
+as a PC would, logs in with the admin account (`ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_TOTP`, or `--env <file>`; never
+printed), and sends each file as raw bytes to `PUT /api/connector/versions/:version/files/:name`: admin session and CSRF
+token, as every console route, never open to the Assistant. The names are the release's own (`conclave-connector-<v>.json`,
+`.json.sig`, `.bundle`, `conclave-install-<v>.mjs`, `SHA256SUMS`), each with a size limit (the bundle 25 MB, the installer
+1 MB, the manifest 64 KB, the signature and `SHA256SUMS` 4 KB). Each file goes into the hub's content-addressed blob store
+and is audited `connector.release_upload`. When the five are there the hub checks them with the connector's own check
+(`deploy/client/connector/release.mjs`) against the keys in `release-keys.json`: the signature, the version, the bundle's
+and the installer's size and SHA-256 against the signed manifest (which must sign the installer), and `SHA256SUMS` listing
+exactly the four files with their hashes. A release that checks out is recorded as checked (audited
+`connector.release_checked`) and handled like a release the hub found on GitHub: a new version is added and, with
+**Approve signed connector releases automatically** on, approved. A release that does not check out is refused, all of its
+uploaded files are dropped, and the upload answers `409 release_refused` with the reason (audited
+`connector.release_upload_refused`). A checked release never changes: uploading other bytes under its name is refused, the
+same bytes are accepted again. Last, the script reads every file back from the public route and compares it with the
+folder byte for byte. Old releases stay on the hub.
+
+**Serving.** `GET /connector/v1/release/connector-v<version>/<name>` (no key, rate limited like every public route) serves
+a checked uploaded release first, byte for byte as uploaded, for any version the hub holds; then the release folder
+(`CONNECTOR_RELEASE_DIR`), then the hub's own copy of the approved GitHub release. A prompt for a version whose installer
+the hub holds names the hub's copy and its SHA-256.
+
+**PCs fetch from the hub first.** The connector's update ([Self-update](#self-update)) asks its hub's release route for
+each file, over its pinned connection, and asks the Releases page only for a file the hub does not give (not there, the hub
+unreachable, an error). A file the hub gives is checked like any other and is never replaced from GitHub: a changed file
+is refused. The installer does the same when it is given `--hub`. After each update the connector reports
+`POST /connector/v1/update-result {version, ok, reason, source}` (`source`: `hub`, `github` or `hub+github`; an older hub
+answers 404 and nothing changes). The PC page shows it as **Last update** (Updated or Refused, from this hub or GitHub,
+and the reason). A release refused because it could not be trusted (unsigned, an unknown key, a bad signature, a changed
+file) raises one `connector_update_refused` alert (warning) naming the PC, the version, where the files came from and the
+reason; it clears when the PC next updates. The Connector versions card marks an uploaded release "Signature checked · on
+this hub" with its release date, the PCs that run it, and any PC that refused it with the reason.
+
+**GitHub later.** `node deploy/release/connector-release.mjs fetch --hub <address> --out <empty folder>` writes the hub's
+set into a folder and verifies it, so the same files, byte for byte, can be published with
+`gh release create connector-v<version> <folder>/*`; see [connector releases](connector-release.md#upload-to-the-hub).
 
 ## Messages: delivery states
 
@@ -290,7 +360,7 @@ answer says `measure_only: true`, and then:
 - **Orders.** The hub refuses every PC action but `update` for it with `invalid_state` ("its connector only measures it"), and never picks it to check other machines (`reach`);
   Disconnect works as for any PC. The connector also refuses `check` and `restore` from that hub with a fixed reason.
 - **Opt-in.** `conclave hardware on|off` (also `conclave settings hardware on|off`) sets `hardware_opt_in` in
-  `preferences.json`; `conclave hardware` shows it. Never set reads as **on** (a compute machine works with no step after setup, and the check-in reports `hardware_opt_in: true`); `conclave hardware off` is kept and nothing is measured then. This default is the operator's rule of 22 November, set by the coordinator: "Wakes should be on by default. By default a full workflow as you are testing should work without configuration. Not enable things here and there." A hardware report carries only numbers, no content, and an explicit off is never turned on.
+  `preferences.json`; `conclave hardware` shows it. The check-in passes it on to the module that measures, which keeps it; core keeps nothing of it. When a hub upgrades (core migration 0235), each PC's last reported value, on or off, is parked for that module until the module's own migration takes it over; while values are parked, a hub without that module starts only with `--without hardware`. A hub where no PC reported the switch parks nothing. The upgrade is forward-only: the way back is the backup taken before it. Never set reads as **on** (a compute machine works with no step after setup, and the check-in reports `hardware_opt_in: true`); `conclave hardware off` is kept and nothing is measured then. This default is the operator's rule of 22 November, set by the coordinator: "Wakes should be on by default. By default a full workflow as you are testing should work without configuration. Not enable things here and there." A hardware report carries only numbers, no content, and an explicit off is never turned on.
 - **Samples.** While opted in, the worker samples the whole machine every 15 seconds (CPU % from the CPU times since the
   last sample, memory from the OS, GPUs from `nvidia-smi` when present, asked once and not again when missing) and
   sends each measure-only hub its samples after each check-in: `POST /connector/v1/hardware` with the app key,
@@ -598,8 +668,10 @@ When the hub has work for an agent on this PC (a `deliver` order), the connector
 - **Completion is the hub's word.** `delivered_at` is set when the turn starts (the order is answered `done`). When a run ends the connector asks the hub (`POST /connector/v1/wake/check`) what the agent still holds (`held`, and `pending`, the unconfirmed work): a task still queued on the agent is continued once, a task the hub closed has its session dropped. A process exit alone proves nothing. The same call tells the hub that a turn ended: the Assistant's holder is then woken again for a request it has not received ([assistant.md](assistant.md#requests)).
 - **Records.** The run's state, task, session id and last activity time go to the hub (`POST /connector/v1/wake/report`, table `wake_runs`). Transcripts stay on the PC. **One run is one clean record:** it starts once (one `started_at`, one `connector.wake_running` entry), and a heartbeat changes only the activity time. **Waiting is a field, not a state:** an item queued behind the run sets `waiting_on`; the run keeps its state, task and start time, and nothing is audited, however often it waits and resumes. A usage pause or a needed approval is audited once when it begins; going back to running in the same run is not a new start. A report may name its run (`run`, an id); without one the hub matches the task and session. A report that ends an earlier run (a late `ended` or `stopped`) never ends the run that followed it: the hub drops it.
 - **Run problems.** A report may carry one `problem` in fixed words. From Hermes runs: `model_credentials` (a 401: "Model credentials missing or invalid"), `model_unavailable` (a 400: "Last run failed: the model isn't served (400)") or `rate_limited` (a 429: "Rate limited, paused 10 min", sent with the `paused_usage` state and its `resumes_at`). From Claude Code runs: `claude_signed_out` ("Claude Code not signed in", below). The hub keeps it in `wake_runs.problem` until the next report without one. The agent page's Status card, the PC page's agent rows and the Start team lines show it; the PC page's Connector card lists the Hermes version from the check-in. A failed turn also leaves one line in the connector's log with the exit code and the reason the program gave, shortened and with anything shaped like a key taken out.
-- **Claude Code must be signed in for woken turns.** A woken turn has only the sign-in that Claude Code itself keeps for the user the connector runs as. A session opened from Claude Desktop, a remote session included, gets its sign-in from the desktop app; a woken turn does not. So a PC that uses the Desktop remote builds (`~/.claude/remote/ccd-cli/`) needs its own Claude Code sign-in, once. On that PC, as that user, run the program the connector starts with `auth login` and follow its prompts. The connector's log gives the exact command, for example `'/home/you/.claude/remote/ccd-cli/<version>' auth login`, or `claude auth login` where Claude Code is installed. For an [account profile](#account-profiles) the command sets `CLAUDE_CONFIG_DIR` to that profile's folder. The connector never signs in and never reads a login. (Not yet confirmed on a PC that has only the Desktop remote builds.)
+- **Claude Code must be signed in for woken turns.** A woken turn has only the sign-in that Claude Code itself keeps for the user the connector runs as. A session opened from Claude Desktop, a remote session included, gets its sign-in from the desktop app; a woken turn does not. So a PC that uses the Desktop remote builds (`~/.claude/remote/ccd-cli/`) needs its own Claude Code sign-in, once. On that PC, as that user, run the program the connector starts with `auth login` and follow its prompts. The connector's log gives the exact command, for example `'/home/you/.claude/remote/ccd-cli/<version>' auth login`, or `claude auth login` where Claude Code is installed. For an [account profile](#account-profiles) the command sets `CLAUDE_CONFIG_DIR` to that profile's folder. The connector never signs in and never reads a login. The same holds for the CLI bundled with the Microsoft Store Claude Desktop: started outside the app, it is signed out until it is signed in once on its own. This is seen on Windows PCs whose agents work in Claude Desktop: every woken turn ends within seconds while the agents' own Desktop sessions run normally.
 - **A signed-out turn is the PC's problem.** The connector knows it from the run's own events (`authentication_failed`, or a failed result that says "Not logged in"). It logs the reason and the sign-in command, reports `claude_signed_out`, and keeps the work at the head of that agent's queue: no retry, and nothing is counted against the task. One new try is made when new work arrives for the agent, and one after the connector restarts. A turn that works on the same account profile releases the other agents held on it. If the task ended or the team is paused, nothing waits; after a restart, an agent with nothing left to try is reported without the problem, and its next run reports it again if it still applies. The hub raises one `claude_signed_out` alert per PC, naming the agents; the PC page's Connector card says that Claude Code is not signed in and what to run. The alert closes once a run on that PC ends and no agent there reports the problem. A hub that does not know the word gets the report without it.
+- **"Logged in" never stands alone while wakes fail.** An agent's "Logged in" is its hub login, which a Claude Desktop session keeps while woken turns fail, so the console also says where the agent's wakes stop. The state is the outcome of the agent's last woken run: while that run reported `claude_signed_out` (the hub's `wake_block`, with the PC and the time, on the admin agent list and on a task's turn not yet seen by its holder), the console shows it in four places. The agent page shows a **Last wake failed** pill beside the name and a **Wakes** row on the Status card with the time (and the day, when it was not today) and the PC, then a note: "The last wake of this agent, at hh:mm, failed on <PC>: the Claude Code the connector starts there is signed out, even while Claude Desktop is signed in", followed by the step and a **Wake again** button for admins. The team's member rows show the same pill, and the status dot's tooltip reads "Logged in · last wake failed". The task's delivery line reads "Last wake hh:mm failed: Claude Code signed out on <PC>" in place of "Delivered" or "Not delivered yet", with the same note under it. The assign and reassign sheet marks such an agent in the list and shows the note when it is chosen. The step: on that PC, as the user the connector runs as, run `claude auth login`. The hub never receives the PC's paths, so when the connector starts another copy of Claude Code (the one bundled with Claude Desktop, say), its log line "Claude Code is not signed in on this PC" gives the longer command for that copy, and the note says to run that one instead. Then **Wake again**. It all clears with the next woken run that reports without the problem, which is the first report after the wake: a running run clears it.
+- **Wake again** is the operator's way to start a turn now for work an agent already holds. Re-sending a task to its own holder is refused ("already with that worker"), and the connector holds an agent whose Claude Code was signed out until new work or a restart, so the hub sends that new work: one `deliver` order with the turn's own notice (review requested, changes requested, or assigned) for the held task (`POST /api/agents/:id/wake/again`, admins, optional `task_id`, else the first task the agent holds; audited as `connector.wake_again`). It is on the task's delivery line beside Reassign and Stop while its holder holds it and has not read it (once read, the agent's own session may be working on it, and a second turn beside it is not wanted), in the agent page's ⋯ while no woken run lives, and in the Wakes note. It is refused while a woken run lives, when the agent holds nothing (or not that task), and when the agent's PC has no access or is too old for the order; the answer says which.
 - **Nothing is capped by length.** A run's turn token is renewed while it lives. A pause, lockdown or key suspension refuses renewal and ends the run as described above. After 30 minutes with no activity the console shows "No activity for 30 min"; nothing stops by itself. **Stop** is the operator's: **Stop the woken run** in the agent page's ⋯ (admins only) asks once, saying what is lost (anything the hub and git don't hold, such as uncommitted files and unsent words), then sends one `deliver` order with reason `stop` and no items to the PC the run reported from (`POST /api/agents/:id/wake/stop`, audited as `connector.wake_stop`; a second click while it is open is the same order). It ends the run and keeps its session: the next turn on the task resumes it, also when the stopped turn was the one that began it. The exception is a Codex turn stopped before Codex named its session: there is nothing to resume, so the next turn on the task starts a new one. The agent page's Status card shows the run (`GET /api/agents/:id/wake`): its state, task and last activity.
 - **Usage limits** are read from the run's structured events, never from the agent's words: a rejected rate-limit event with its reset time (Claude Code, and Codex when it emits one), or, for `codex exec`, the run's own error event for a usage limit, with its reset time or "try again in" delay, or one hour when it gives none. A reset is never taken as later than 8 days from now. Every run on that account profile pauses ("Usage limit, resumes at hh:mm"), resumes are spread over a few minutes after the reset, and paid extra usage is never turned on.
 - **Restarts.** Each run writes its output to a file under the connector's state, and the record keeps its process id and start time. After a restart a run is taken up again only if the same process (id and start time) still runs, so a reused id is never adopted. A PC that is offline shows "PC offline since hh:mm"; nothing fails.
@@ -785,7 +857,7 @@ hook adds the line as context (`hookSpecificOutput.additionalContext`).
 
 ## Folders
 
-A PC with only the connector (no `setup_pc`) still needs approved folders to receive file transfers. At each check-in the connector sends the folders of its bound agents to `POST /connector/v1/folders` (app key; body `{folders: [{agent, agent_id?, path}]}`, at most 200). `agent` is the connector's name for the agent and `agent_id` is the hub id the connector holds for it. The hub goes by the id when one is sent (an id that is not an agent of this PC refuses the folder). Without an id it knows the agent by exact label, then by the slug of the label against the slug of the name when only one agent of the PC has it (so "Acme-cad_flex" finds "Acme · cad_flex"); a folder naming none of them is refused as `unknown_agent`. **Folders from an older `conclave migrate`** were bound by the old bridge's name with no agent id, which is not always the label ("Orbit-Developers-coordinator" for "Dev · Coordinator"), and the hub refused them all at every start. The connector now learns the id from the folder's own key (one sign-in answers with it), writes it into the registry once and sends it from then on; a folder that cannot sign in is tried again after ten minutes and is left as it is meanwhile. `conclave migrate` records the id when it checks each key. It sends again only when the list changes, and retries at the next check-in after an error.
+A PC with only the connector (no `setup_pc`) still needs approved folders to receive file transfers. At each check-in the connector sends the folders of its bound agents to `POST /connector/v1/folders` (app key; body `{folders: [{agent, agent_id?, path}]}`, at most 200). `agent` is the connector's name for the agent and `agent_id` is the hub id the connector holds for it. The hub goes by the id when one is sent (an id that is not an agent of this PC refuses the folder). Without an id it knows the agent by exact label, then by the slug of the label against the slug of the name when only one agent of the PC has it (so "Acme-cad_flex" finds "Acme · cad_flex"); a folder naming none of them is refused as `unknown_agent`. The hub keeps which agent each folder is for (`machine_folders.agent_id`; a row proposed at bridge setup learns it the first time the connector sends that path, and keeps its decision), so a share upload from outside the calling agent's own folders is refused at once (transfers.md). **Folders from an older `conclave migrate`** were bound by the old bridge's name with no agent id, which is not always the label ("Orbit-Developers-coordinator" for "Dev · Coordinator"), and the hub refused them all at every start. The connector now learns the id from the folder's own key (one sign-in answers with it), writes it into the registry once and sends it from then on; a folder that cannot sign in is tried again after ten minutes and is left as it is meanwhile. `conclave migrate` records the id when it checks each key. It sends again only when the list changes, and retries at the next check-in after an error.
 
 The hub stores each new path as a `proposed` row in `machine_folders`, the same row `setup_pc` makes; the operator approves or rejects it with the usual folder approval. Nothing is approved by the connector. A path is refused when:
 
@@ -903,6 +975,7 @@ and none takes a key or a pairing code as an argument.
 | `conclave restores` | How to open each agent of the teams restored on this PC |
 | `conclave usage [on \| off] [--json] [--days n]` | Usage reports: on or off on this PC, or what would be sent ([Usage stats on the PC](#usage-stats-on-the-pc)) |
 | `conclave hardware [on \| off]` | On a compute machine: measuring its CPU, memory and GPU for the hub ([Measure-only mode](#measure-only-mode)) |
+| `conclave short-login <agent> <hold>` | Prints the SSH command for that agent's current short login on a held machine, or exits with 2 when there is none ([Short-lived task logins](#short-lived-task-logins)) |
 | `conclave checks [on \| off]` | Whether a hub may ask this PC to check that machines on its network answer (`reach`); on unless turned off, and the same as **Don't check machines from this PC** on the connector's screen, which also lists the last checks |
 | `conclave service install \| remove \| status \| run` | The logon service (above) |
 | `conclave stop`, `conclave start` | Stops the service, which then stays stopped, and starts it again ([Restarts](#restarts)) |
@@ -942,7 +1015,7 @@ never set reports `null` and reads **Unknown** in the console. The hub cannot ch
 | `remote-cleanup` | `remote_cleanup` | A disconnect order only revokes access; nothing is removed from the disk ([Disconnect](#disconnect-this-hub-from-this-pc)) |
 | `remove-connector-with-last-hub` | `remove_connector_with_last_hub` | The connector stays installed when its last hub is disconnected |
 | `usage` | `usage_opt_in` | No usage or context numbers are read or sent; on is the default when never set; the same as `conclave usage off` |
-| `hardware` | `hardware_opt_in` | A compute machine sends no samples; the same as `conclave hardware off` |
+| `hardware` | `hardware_opt_in` | A compute machine sends no samples; the same as `conclave hardware off`. A module's switch: the PC page does not show it |
 
 One switch is not reported, so that an older hub's check-in still takes the report: **Don't check machines from this PC**
 (`conclave checks off`, `machine_checks_off` in `preferences.json`). A `reach` order fails with `checks_off` while it is
@@ -1185,8 +1258,14 @@ decision answered, a backlog task accepted, a task the operator opened for the t
 standby (`standby_stop`, the one wake a member gets for writing its handout) and coming back with tasks waiting
 (`standby_resumed`). A curator is woken when knowledge jobs wait for it (`knowledge_jobs`,
 [vault.md](vault.md#who-wakes-curators)). A directive change and a pause make no order: they show at the agent's next turn.
-The other coordinator notices (re-plan, blueprint proposal, status request, overdue) still make none; they show at the next
-turn.
+The operator's update request wakes the coordinators (`status_request`), and the operator's request for more detail on a
+question wakes the agent that asked (`decision_needs_info`). Connectors up to 1.0.10 do not know those two kinds and refuse a whole order with one kind they do not know, so the order
+carries them as kinds every connector knows (`NOTICE_WIRE`): an update request as `plan_request`, more detail as `decision`;
+the notice itself, read at the turn, says what was asked. From 1.0.11 (`NOTICE_NATIVE_FROM`) the PC is sent the two kinds
+themselves, and a kind the connector does not know yet no longer costs the whole order: the agent is woken for the items it
+knows, the unknown ones in general words ("other work waits for you", "1 other item"), and the prompt sends it to
+`session_whoami`, whose notices say what they are. On a paused team both wait and the resume wakes for them. The other
+coordinator notices (re-plan, blueprint proposal, overdue) still make none; they show at the next turn.
 
 - Items for the same agent fold into the order still queued. A message an agent wrote (it is L2) wakes the agent at most once per
   10 minutes; one that arrives inside that window is **not dropped**: it makes (or folds into) an order that is held until the
@@ -1237,6 +1316,9 @@ turn.
   `paused`, so a `resume` that could not run waits, or is run once more, like any other turn; it still reports nothing
   held or pending. While the agent writes its standby handout, of the other orders only one carrying `standby_stop`
   goes.
+- **An agent that runs somewhere else is not woken on this PC.** While an agent's session key on this PC is not active (a
+  GPU lease suspended it, see the GPU leases module), the hub makes it no order for this PC and hands out none that was
+  already queued. The queued one waits and still expires; once the key is active again, the PC is handed it as before.
 - **Why the order was sent** (`reason`, a fixed word, never text; none means `item`): `item` (items wait, as above) and
   `reset` (a fresh context, no items; [Reset](#reset)) are made today. The connector also accepts `team_start`,
   `write_handout` and `resume`, kept for the wake and for moving a team ([checkout.md](checkout.md)); the hub makes none of
@@ -1352,6 +1434,9 @@ report. Open **Teams → Run members → Check in on current PCs** to see each m
 On a paused team the connector starts nothing more for the agent: the turn that was running ends as it is, and every order
 still waiting fails with the code `team_paused` and its fixed sentence. Nothing is ended mid-turn; the operator's Stop on one
 run does that.
+While the team is paused the hub makes no new item order for its agents and issues no turn token to their PCs
+(`paused`), a team paused for a move included, except the move's own turns. On resume each member with waiting work gets one
+order that carries all of it ([Writing to a paused team](workflow-reference.md#writing-to-a-paused-team)).
 
 **Transfer with data** (`transfer_stop`, [checkout](checkout.md) §2.2). A Soul and data member of a transfer gets one turn: "Conclave woke you: you are being moved to another PC with your work. Stop at a clean point now: save what you are editing, do not push, merge or delete anything. Then call checkout_progress {status: "stopped"} and end your turn; your folder is packed as it is." Only a connector of 1.0.6 or later is handed one; the hub goes on without the report after 10 minutes, and the `pack` order stops any run still going.
 
@@ -1389,9 +1474,11 @@ whole, before any file is written, and the reason names the kind of file.
 
 **Node.js.** The connector needs Node.js 22 or later (the same number in the installer, the self-test and the hub's setup prompt). An update whose new build refuses to start only because this PC's Node.js is older than the build needs is refused with the reason `new_needs_node`, and the order result and the log say "The new version needs Node N, this PC has M; update stays off. Fix: …" with the one command for the platform (`winget install OpenJS.NodeJS.LTS`, `brew install node`, or the nodejs.org tarball on Linux), not only that the build "did not start".
 
-The hub never sends code. It only says which versions the operator approved (`GET /connector/v1/versions/approved`).
-The code comes from the Conclave repository's [Releases page](https://github.com/humalio/Conclave/releases), and the connector trusts it only after its own
-checks, independently of the hub:
+The hub says which versions the operator approved (`GET /connector/v1/versions/approved`).
+The code comes from the hub's own release route first ([Releases on the hub](#releases-on-the-hub)) and, for any file the hub
+does not give, from the Conclave repository's [Releases page](https://github.com/humalio/Conclave/releases). Wherever it
+comes from, the connector trusts it only after its own checks, independently of the hub; a file the hub gave that fails them
+is refused, not fetched again from GitHub:
 
 1. **Approved.** The version is in the hub's approved list.
 2. **Signed.** The release's manifest (`conclave-connector-<version>.json`) has a valid Ed25519 signature
@@ -1433,6 +1520,41 @@ starts with; the folder's `.claude/settings.json` is read too late. So, with the
   manifest, so uninstall removes it.
 
 This lets Claude Code run `git status` using the private installation. For Codex, use Git for Windows. See the [setup guide](onboarding.md#setting-up-the-folders).
+
+## Short-lived task logins
+
+A short login lets an agent open an SSH session on a machine it holds for a task, without a long-lived SSH key. It is offered only when a hub module provides it (for example one that books compute machines for teams) and the hub's administrator has turned it on; otherwise the hub answers `not_found` and the connector does nothing. The connector's part is the same whichever module grants the login.
+
+**What a short login is.** An OpenSSH user certificate for a throwaway key:
+- **The key is made on the PC and never leaves it.** For each task's hold on a machine the connector makes one Ed25519 key pair and sends the hub only its public half. The same key is reused for that hold's renewals, and the hub refuses a public half that another hold already used.
+- **The hub signs the certificate** with its signing key ([operations](operations.md#the-secrets-folder)). A certificate is valid for 30 minutes from when it is signed, starting up to one minute earlier to allow for clock drift. It names the machine (principal `conclave-<machine id>`) and, in its key id, the task and the agent. It allows a terminal and nothing else: no agent, port or X11 forwarding.
+- **The machine decides who may log in.** Its administrator installs the hub's public signing line once and a principals file that names the machine and the source addresses allowed (`from="…"`). Logins from elsewhere, or for another machine, fail on the machine itself.
+
+**How it flows.**
+1. The agent asks the hub, during its turn, for a login on the machine it holds. The hub records the request for that hold and for this PC: it must be the agent's own PC, and the agent's session key must be bound to it.
+2. Each check-in answer then carries `short_logins`: per hold, the agent, the host, the login user and whether a certificate is due (`ready`, when there is none or the current one has 10 minutes or less left). A hold the hub stopped allowing for now (a lockdown, an operator stop, a machine outside its window) comes as `paused`: its files are kept and nothing is renewed.
+3. For a hold that is due, the connector sends `POST /connector/v1/short-login {hold, public_key}` with the PC's app key. The hub checks again that the hold, the task, the team, the agent, the PC, its keys and its connector version are all current, then signs and answers `{certificate, valid_from, valid_until}`. A measure-only or locked PC is refused. A renewal that the hub signs early starts when the current certificate ends, so it is kept as the next certificate until then.
+4. `conclave short-login <agent> <hold>` prints the SSH command for the current certificate: `ssh -F none -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -i <identity> -o CertificateFile=<certificate> <user>@<host>`. It ignores the user's SSH configuration and agent, so no other key is offered. It prints nothing, and exits with 2, when there is no current certificate or more than one hub has one for that agent and hold.
+
+Every certificate signed, renewed or refused is audited on the hub; five refusals for one agent within 10 minutes raise a warning alert.
+
+**The local folder.** Everything lives under `short-logins/` in the connector folder: one folder per hub (a short hash of the hub's identity), and in it one folder per hold (`<agent>--<hold>`) with
+- `identity`, the private half (OpenSSH format, unencrypted, readable by the PC user only);
+- `identity.pub`, its public half;
+- `identity-cert.pub`, the current certificate, and `next-cert.pub`, a renewal that starts later;
+- `state.json`: the host, the login user and the times each certificate is valid.
+
+Folders are created owner-only (0700) and files owner-only (0600), each written through a temporary file and a rename. A link in place of a folder is refused, and so, on Linux and macOS, is a folder that group or others can read: nothing is written there. A `state.json` that is a link or larger than 2 KB is not read. **On Windows** the connector sets no access list of its own: the folders inherit the connector folder's, which in the user's profile grants the PC user, SYSTEM and administrators. Keep the connector folder in the profile, or give it an access list that is as narrow.
+
+**Clean-up.**
+- At every check-in, a hold the hub no longer lists (its task ended, the machine was released, the request was withdrawn) has its folder and every file in it removed.
+- When the hub refuses the PC's app key (the PC is suspended, the key revoked or the hub disconnected this PC), every short login of that hub is removed at once.
+- At every start the worker removes each hold folder whose certificates have all expired, also for a hub that no longer answers. This needs connector 1.0.11 or later; an older one leaves those folders until a check-in clears them.
+- A certificate stops working on its own 30 minutes after it was signed, whether or not the connector runs. An SSH session already open is not ended by that: the certificate is checked only when a login starts. When the hold ends the agent gets a notice to close its sessions.
+- While the hub cannot be reached, or answers without a list (a measure-only or locked PC), nothing is renewed and only the start-up sweep above removes anything: other files stay until a check-in brings a list again, and the certificate lapses meanwhile.
+- `conclave uninstall` does not remove `short-logins/` yet, so the connector folder stays when it holds one; delete it by hand. Its keys are useless without a current certificate.
+
+**Hardened isolation does not cover short logins.** At [Hardened](#hardened-isolation-admin-optional) the key service holds the agents' long-lived keys, but short logins are made and kept by the connector's worker, which runs as the PC user, in the PC user's connector folder. A process of the PC user can read the throwaway key and its certificate, and use them until the certificate ends. That exposure is bounded by the certificate's 30 minutes, the machine's principal and source range, and the hold: no new certificate is signed once the hold, the task or the agent stops being current. The request to sign goes through the key service's relay like every other `/connector/v1/` call, so the app key itself stays out of reach.
 
 ## Uninstall and disconnect
 

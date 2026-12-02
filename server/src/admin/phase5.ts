@@ -14,12 +14,12 @@ import type { Alerts } from '../safety/alerts.js';
 import type { Shares } from '../shares/shares.js';
 import type { Channels } from '../channels/channels.js';
 import type { Maintenance } from '../safety/retention.js';
-import type { Routing } from './routing.js';
+import type { TeamApprovals } from '../modules/people.js';
 import { parseDuration, DEFAULT_GRANT_S, MAX_GRANT_S } from '../access/access.js';
 import { pathMatches } from '../policy/engine.js';
 import { VaultError, type Vault } from '../vault/vault.js';
 
-export interface Phase5Deps { routing?: Routing; db: Db; keys: Keys; audit: Audit; access: Access; vault: Vault; lockdown: Lockdown; alerts: Alerts; shares: Shares; channels: Channels; maintenance: Maintenance }
+export interface Phase5Deps { approvals?: TeamApprovals; db: Db; keys: Keys; audit: Audit; access: Access; vault: Vault; lockdown: Lockdown; alerts: Alerts; shares: Shares; channels: Channels; maintenance: Maintenance }
 
 const dur = z.union([z.string().max(10), z.number()]).optional();
 const READ_ACTIONS = new Set(['fs.read', 'fs.list', 'fs.search', 'fs.download']);
@@ -56,37 +56,37 @@ export function registerPhase5(api: FastifyInstance, d: Phase5Deps, actor: (req:
   /** A request as the console shows it. A member gets no key id and no console user id: whoever decided shows as `operator`. */
   const reqView = (req: FastifyRequest, r: ReturnType<Access['get']> & object) => ({
     ...r, agent_label: label(r.agent_id), justification_untrusted: true,
-    // Where it was asked from, for the decider: a connector turn names its PC.
+    // Where it was asked from, for the approver: a connector turn names its PC.
     machine_name: r.machine_id ? keys.machine(r.machine_id)?.name ?? null : null,
     ...(req.member ? { credential_id: null, decided_by: r.decided_by ? 'operator' : null } : {}),
   });
   /**
-   * Who decides a request (see the optional module documentation): the deciders of its team, inside the team's ceiling, checked again at decision time
+   * Who decides a request (TeamApprovals): the approvers of its team, inside the team's ceiling, checked again at decision time
    * with the grant the approval would create; anything else is the admin's. A member sees only requests routed to them.
    */
   const requestActor = (req: FastifyRequest, id: string, seconds?: number): Actor => {
     const r = access.get(id);
     if (!r) throw new KeyError('not_found', 'request not found');
-    if (!d.routing) return actor(req);
+    if (!d.approvals) return actor(req);
     if (req.member) {
-      if (!d.routing.mayDecideRequest(req.member.userId, r, seconds)) {
+      if (!d.approvals.mayApproveRequest(req.member.userId, r, seconds)) {
         // Visible (routed to them) but the approval asked for more than the ceiling: refuse plainly; anything else reads as unknown.
-        if (seconds !== undefined && d.routing.mayDecideRequest(req.member.userId, r)) throw new KeyError('not_decider', 'That duration is beyond the team ceiling: only an admin can approve it.');
+        if (seconds !== undefined && d.approvals.mayApproveRequest(req.member.userId, r)) throw d.approvals.refusal('That duration is beyond the team ceiling: only an admin can approve it.');
         throw new KeyError('not_found', 'request not found');
       }
-      return d.routing.act(actor(req), req.member, r.team_id ?? null, 'request not found');
+      return d.approvals.act(actor(req), req.member, r.team_id ?? null, 'request not found');
     }
-    return d.routing.act(actor(req), undefined, r.team_id && d.routing.withinCeiling(r) ? r.team_id : null);
+    return d.approvals.act(actor(req), undefined, r.team_id && d.approvals.withinCeiling(r) ? r.team_id : null);
   };
   api.get('/api/requests', async (req) => {
-    if (!req.member || !d.routing) return { requests: await Promise.all(access.list(q(req).status).map(async (r) => {
+    if (!req.member || !d.approvals) return { requests: await Promise.all(access.list(q(req).status).map(async (r) => {
       const warn = req.admin?.role === 'admin' && r.status === 'pending'
         && await targetUnavailable(r.resource, r.actions.filter((a) => !r.unknown_actions.includes(a)));
       return { ...reqView(req, r), ...(warn ? { resource_warning: UNAVAILABLE_PATH } : {}) };
     })) };
     // A member's list: requests of the teams they decide for (in SQL), inside the ceiling, filtered before the limit.
     access.expirePending();
-    return { requests: d.routing.requestsFor(req.member.userId, q(req).status, 200).map((r) => reqView(req, r)) };
+    return { requests: d.approvals.requestsFor(req.member.userId, q(req).status, 200).map((r) => reqView(req, r)) };
   });
   api.post('/api/requests/:id/approve', async (req) => {
     const b = z.object({ duration: dur, narrowed_resource: z.string().max(1024).optional(), actions: z.array(z.string().max(60)).min(1).optional() }).parse(req.body ?? {});

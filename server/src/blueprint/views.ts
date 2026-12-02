@@ -11,7 +11,7 @@ import { projectRequests } from './requests.js';
 import { contradicts, papersForHypothesis, papersForMilestone, resultsOf, isRun, reasonText, type MatchReason } from './support.js';
 import { issueText, type Warning } from './plain.js';
 import { NOT_COUNTED } from '../teams/teams.js';
-import { isRetired, isOpen } from './browse.js';
+import { isRetired, isOpen, paperDrop, paperStep } from './browse.js';
 import { parseSystems } from './external.js';
 import { coverage, type Coverage, type TasksSeen } from './coverage.js';
 import { questions, blockingCount } from './questions.js';
@@ -34,12 +34,12 @@ const ref = (p: ProjectRow): ProjectRef => ({ id: p.id, key: p.key, name: p.name
 const parse = <T>(s: string | null | undefined, d: T): T => { try { return s ? JSON.parse(s) as T : d; } catch { return d; } };
 const count = (xs: Item[], f: (i: Item) => boolean) => xs.filter(f).length;
 const liveOf = (i: Item) => !isRetired(i.kind, i.status);
-/** A writer as the console reads it; a collaborator carries his name (`member:<user id>|<name>`): the api's member pass keeps it for his own items and drops it for everyone else's (see the optional module documentation). */
+/** A writer as the console reads it; a person carries their name (`member:<user id>|<name>`): the api's member pass keeps it for their own items and drops it for everyone else's (see the account module's documentation). */
 const actorLabel = (kind: string, id: string | null, db?: Db) => {
-  if (kind === 'member' && id && db) { const u = db.prepare('SELECT username, display_name FROM admin_users WHERE id=?').get(id) as { username: string; display_name: string | null } | undefined; return `member:${id}|${u?.display_name || u?.username || 'a collaborator'}`; }
+  if (kind === 'member' && id && db) { const u = db.prepare('SELECT username, display_name FROM admin_users WHERE id=?').get(id) as { username: string; display_name: string | null } | undefined; return `member:${id}|${u?.display_name || u?.username || 'a person'}`; }
   return `${kind}${id ? `:${id}` : ''}`;
 };
-/** The signed-in user an operator revision names (a decider or an admin), so history reads their name and not just "operator". */
+/** The signed-in user an operator revision names (an approver or an admin), so history reads their name and not just "operator". */
 const userName = (db: Db, kind: string, id: string | null): string | null => kind === 'operator' && id ? (db.prepare('SELECT username FROM admin_users WHERE id=?').get(id) as { username: string } | undefined)?.username ?? null : null;
 
 export interface Bar { done: number; total: number }
@@ -162,6 +162,13 @@ export class BlueprintViews {
     return { papers, results, runs, changes: changes.reverse() };
   }
 
+  /** A milestone's progress (the team page's Delivery card): of the live items it delivers, how many are no longer open. */
+  private delivered(projectId: string, key: string, items: Item[]): { done: number; total: number } {
+    const by = new Map(items.map((i) => [i.key, i]));
+    const to = this.bp.links(projectId).filter((l) => l.rel === 'delivers' && l.from_key === key).map((l) => by.get(l.to_key)).filter((i): i is Item => !!i && liveOf(i));
+    return { done: count(to, (i) => !isOpen(i.kind, i.status)), total: to.length };
+  }
+
   /** What needs the operator in these items: open proposals, unclear FRs/NFRs, failing ACs, claims not supported. */
   private needsMe(projectId: string, items: Item[], teamId?: string, shared = false): Record<string, number> {
     const proposals = (this.db.prepare(`SELECT COUNT(*) n FROM bp_proposals WHERE project_id=? AND status='open' ${teamId ? (shared ? 'AND (team_id=? OR team_id IS NULL)' : 'AND team_id=?') : ''}`).get(...(teamId ? [projectId, teamId] : [projectId])) as { n: number }).n;
@@ -203,7 +210,8 @@ export class BlueprintViews {
     const IMPACT: Record<string, number> = { high: 0, medium: 1, low: 2 };
     const risks = items.filter((i) => i.kind === 'risk' && i.status === 'open')
       .sort((a, b) => (IMPACT[String(a.fields['impact'])] ?? 3) - (IMPACT[String(b.fields['impact'])] ?? 3) || a.key.localeCompare(b.key));
-    const papers = this.papers(p.id, items);
+    // A published paper is done: it leaves the card's papers and their deadlines; the card counts it, and Research lists it.
+    const allPapers = this.papers(p.id, items), papers = allPapers.filter((x) => x.status !== 'published');
     const teams = this.teamsOf(p.id);
     const requests = projectRequests(this.db, p.id, team?.id);
     return {
@@ -218,10 +226,14 @@ export class BlueprintViews {
       by_kind: items.reduce<Record<string, number>>((a, i) => { a[i.kind] = (a[i.kind] ?? 0) + 1; return a; }, {}),
       // A team's summary also counts the project-level items (null for the project's own): a team's foundation and appendix show them too.
       shared_by_kind: part && !shared ? all.filter((i) => i.team_id === null).reduce<Record<string, number>>((a, i) => { a[i.kind] = (a[i.kind] ?? 0) + 1; return a; }, {}) : null,
+      // The Delivery card's Design button count (§9): the Design page's Open filter (a proposed design, not archived) over the
+      // rows GET …/designs lists for the same team and `shared`, so the two always match. Every proposed decision is a design.
+      open_designs: count(all, (i) => i.kind === 'decision' && i.status === 'proposed' && (!team || i.team_id === team.id || (!!o.shared && i.team_id === null))),
       measures: this.measures(p.kind, items, now),
       health: this.health(own, now),
-      next_milestone: ms ? { key: ms.key, title: ms.title, status: ms.status, target_at: (ms.fields['target_at'] as number | undefined) ?? null } : null,
-      papers, nearest_paper: papers[0] ?? null,
+      next_milestone: ms ? { key: ms.key, title: ms.title, status: ms.status, target_at: (ms.fields['target_at'] as number | undefined) ?? null, delivered: this.delivered(p.id, ms.key, all) } : null,
+      // The nearest deadline is a paper still being written or under review: an accepted or rejected one has none to meet.
+      papers, published_papers: allPapers.length - papers.length, nearest_paper: papers.find((x) => isOpen('paper', x.status)) ?? null,
       plain,
       // The card's Dropped row: the retired items of this part (§6.1, selection `dropped`).
       dropped: count(items, (i) => isRetired(i.kind, i.status)),
@@ -231,7 +243,7 @@ export class BlueprintViews {
       needs_me: this.needsMe(p.id, items, part ? team!.id : undefined, shared),
       parts: team ? undefined : teams.map((t) => {
         const mine = all.filter((i) => i.team_id === t.id);
-        return { team: { id: t.id, name: t.name, status: t.status }, items: mine.length, measures: this.measures(p.kind, mine, now), health: this.health(mine, now), papers: this.papers(p.id, mine).map((x) => ({ key: x.key, ready: x.ready, supported: x.supported, total: x.total })) };
+        return { team: { id: t.id, name: t.name, status: t.status }, items: mine.length, measures: this.measures(p.kind, mine, now), health: this.health(mine, now), papers: this.papers(p.id, mine).filter((x) => x.status !== 'published').map((x) => ({ key: x.key, ready: x.ready, supported: x.supported, total: x.total })) };
       }),
     };
   }
@@ -270,7 +282,7 @@ export class BlueprintViews {
       for (const i of items) byKind[i.kind] = (byKind[i.kind] ?? 0) + 1;
       const proposals = (this.db.prepare("SELECT COUNT(*) n FROM bp_proposals WHERE project_id=? AND status='open'").get(p.id) as { n: number }).n;
       return {
-        ...ref(p), kind: p.kind, status: p.status, review_policy: p.review_policy, task_intake: p.task_intake, task_tags: (() => { try { const v = JSON.parse(p.task_tags || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } })(), member_board: !!p.member_board, version: p.version, updated_at: p.updated_at,
+        ...ref(p), kind: p.kind, status: p.status, review_policy: p.review_policy, task_intake: p.task_intake, task_tags: (() => { try { const v = JSON.parse(p.task_tags || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } })(), board_shared: !!p.board_shared, version: p.version, updated_at: p.updated_at,
         single_team: !!p.single_team, lead_team_id: p.lead_team_id, parent_id: p.parent_id && (!o.only || o.only.has(p.parent_id)) ? p.parent_id : null, ecosystem: this.bp.isEcosystem(p.id), status_meanings: statusMeanings(p),
         external_systems: parseSystems(p.external_systems),
         teams: this.teamsOf(p.id).map((t) => ({ id: t.id, name: t.name })),
@@ -344,6 +356,12 @@ export class BlueprintViews {
     if (!it.deleted_at && it.kind === 'paper') {
       const pp = this.bp.paper(p.id, key)!;
       out['paper'] = { ready: pp.ready, supported: pp.supported, total: pp.total, holding: pp.holding, claims: pp.claims.map((c) => ({ ...c, part: this.bp.item(p.id, c.key)?.fields['part'] ?? null, chain: this.bp.chain(p.id, c.key) })) };
+      // A dropped paper: the status it had, the operator's reason and when, read from all its revisions (history keeps ten).
+      const drop = paperDrop(revs.map((r) => ({ rev: r.rev, at: r.at, note: r.change_note, snapshot: r.snapshot })));
+      if (drop) out['dropped'] = drop;
+      // The operator's last step after submission (accepted, rejected, published, back to drafting): when, the note and what Undo restores.
+      const step = paperStep(revs.map((r) => ({ rev: r.rev, at: r.at, note: r.change_note, snapshot: r.snapshot })));
+      if (step) out['step'] = step;
     }
     return out;
   }
@@ -402,7 +420,7 @@ export class BlueprintViews {
         const title = r.type === 'replan'
           ? `Blueprint re-plan ${r.replan_id ?? ''} submitted: ${team(r.team_id) ? `${team(r.team_id)!.name}'s part` : 'the whole project'}, reviewed as a whole`
           : `Blueprint proposal: ${ops.length} change${ops.length === 1 ? '' : 's'} (${keys.slice(0, 4).join(', ')}${keys.length > 4 ? ` and ${keys.length - 4} more` : ''})`;
-        return { kind: 'bp_proposal', id: r.id, at: r.created_at, project: ref(projects.get(r.project_id)!), team: team(r.team_id), agent: { id: r.agent_id, label: r.member_user_id ? 'a collaborator' : agentLabel(r.agent_id) },
+        return { kind: 'bp_proposal', id: r.id, at: r.created_at, project: ref(projects.get(r.project_id)!), team: team(r.team_id), agent: { id: r.agent_id, label: r.member_user_id ? 'a person' : agentLabel(r.agent_id) },
           title, type: r.type, ...(r.type === 'replan' ? { replan_id: r.replan_id } : {}), ops: ops.length, keys: keys.slice(0, 10), age_days: Math.floor((now - r.created_at) / DAY) };
       });
     // A team's newest report decides: a later report without escalate clears it.
@@ -417,8 +435,10 @@ export class BlueprintViews {
     const withClaims = new Set((this.db.prepare("SELECT DISTINCT project_id FROM bp_items WHERE kind='claim' AND deleted_at IS NULL").all() as { project_id: string }[]).map((r) => r.project_id));
     for (const p of projects.values()) {
       if (!withClaims.has(p.id)) continue;
+      // A dropped or published paper's claims no longer need the operator: the paper is out of play.
+      const done = new Set(this.bp.items(p.id, { kinds: ['paper'] }).filter((x) => x.status === 'dropped' || x.status === 'published').map((x) => x.key));
       for (const c of this.bp.claimStates(p.id)) {
-        if (c.status === 'cut' || c.support !== 'contradicted') continue;
+        if (c.status === 'cut' || c.support !== 'contradicted' || (c.parent && done.has(c.parent))) continue;
         const against = c.evidence.filter(contradicts);
         const at = Math.max(c.updated_at, ...against.map((e) => e.updated_at));
         contradicted.push({ kind: 'bp_contradicted', label: 'paper claim', id: `${p.id}:${c.key}`, at, project: ref(p), team: team(c.team_id), key: c.key, paper: c.parent, by: against.map((e) => [e.key, e.contrary ? 'contradicts' : e.status].filter(Boolean).join(' ')),

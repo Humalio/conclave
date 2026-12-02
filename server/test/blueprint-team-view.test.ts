@@ -166,6 +166,24 @@ describe('two teams', () => {
     const act = await api('POST', '/needs-you/act', { id: 'proposal:none', version: 'open', action: 'apply', filter: { project: R, team: RA, review: true, shared: true } });
     expect(act.status, act.text).toBe(409);
   });
+
+  // Last in this block: it decides two designs.
+  it('counts the open designs for the Delivery card\'s Design button as the Design page\'s Open filter does', async () => {
+    const open = (L: { status: string; archived: boolean }[]) => L.filter((x) => x.status === 'proposed' && !x.archived).length;
+    const check = async (q: string) => {
+      const n = (await get(`/projects/${P}/summary${q}`)).open_designs;
+      expect(n, q).toBe(open((await get(`/projects/${P}/designs${q}`)).designs));
+      return n;
+    };
+    expect(await check(`?team=${A}&shared=1`)).toBe(2);
+    expect(await check(`?team=${A}`)).toBe(1);
+    expect(await check('')).toBe(3);
+    // A decided design leaves the count; the Accepted and Rejected filters list it instead.
+    put(P, [{ op: 'upsert', kind: 'decision', key: 'ADR-002', title: 'Design 2', status: 'accepted' }, { op: 'upsert', kind: 'decision', key: 'ADR-003', title: 'Design 3', status: 'rejected' }]);
+    expect(await check(`?team=${A}&shared=1`)).toBe(1);
+    expect(await check(`?team=${A}`)).toBe(0);
+    expect(await check('')).toBe(1);
+  });
 });
 
 describe('one team', () => {

@@ -21,6 +21,7 @@ import { isTeamCopy, withoutDuplicateRules } from '../keys/keys.js';
 import type { Lockdown } from './lockdown.js';
 import { KEEP, RESET_PARTS, Reset } from './reset.js';
 import { DEFAULT_RETENTION, type RetentionConfig } from './retention.js';
+import { peopleOf } from '../modules/people.js';
 
 const DAY = 86400_000;
 export const AUDIT_MIN_DAYS = 365;
@@ -87,7 +88,7 @@ export const RULES: RuleDef[] = [
     keeps: 'Any agent with a record it wrote: it stays as a named record.',
     tables: {
       machines: (a, c) => `${a}.status='retired' AND COALESCE(${a}.bridge_last_seen_at, ${a}.created_at)<${c}`,
-      machine_folders: null, connector_reports: null, connector_usage: null, message_shown: null, agent_context: null, agent_context_history: null,
+      machine_folders: null, connector_reports: null, connector_update_results: null, connector_usage: null, message_shown: null, agent_context: null, agent_context_history: null,
       pc_actions: (a) => `${a}.state IN ('done','failed','expired','removed')`,
       agents: (a, c) => `${a}.status='archived' AND COALESCE(${a}.archived_at, ${a}.last_seen_at, ${a}.created_at)<${c} AND COALESCE(${a}.last_seen_at, 0)<${c}`,
       agent_notices: null, agent_links: null, directive_acks: null, directive_reads: null, room_memberships: null,
@@ -136,7 +137,7 @@ const PC_FOLLOWERS = ['session_tokens', 'message_delivery_cursors', 'message_ack
 const ONLINE_MS = 90_000;
 const lit = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
-export interface DbHealthDeps { db: Db; audit: Audit; keys: Keys; lockdown: Lockdown; dbFile: string; backupDir: string; blobsDir?: string; retention?: RetentionConfig; pcStorage?: readonly NonNullable<ModuleManifest['pcStorage']>[] }
+export interface DbHealthDeps { db: Db; audit: Audit; keys: Keys; lockdown: Lockdown; dbFile: string; backupDir: string; blobsDir?: string; retention?: RetentionConfig; pcStorage?: readonly NonNullable<ModuleManifest['pcStorage']>[]; /** Modules that are not loaded but whose data is kept, so a refusal can name them. */ retained?: () => readonly { id: string; name: string; tables: readonly string[] }[] }
 
 export class DbHealth {
   private readonly reset: Reset;
@@ -385,7 +386,16 @@ export class DbHealth {
       { table: 'permission_policies', where: `${def.tables!.permission_policies!('"permission_policies"', now, now)} AND ${g('permission_policies')}` },
     ]);
     const outside = [...counts].filter(([t, n]) => n > 0 && def.tables![t] === undefined).map(([t]) => t);
-    return { counts, refused: outside.length ? `It would also remove rows from ${outside.join(', ')}, which removing a PC never touches, so it was refused.` : null };
+    if (!outside.length) return { counts, refused: null };
+    // Records a module that is not loaded keeps for this PC: only that module may remove them, so say which one to load.
+    const kept = (this.d.retained?.() ?? []).filter((m) => m.tables.some((t) => outside.includes(t)));
+    const rest = outside.filter((t) => !kept.some((m) => m.tables.includes(t)));
+    const names = kept.map((m) => m.name);
+    const who = names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+    return { counts, refused: [
+      ...(kept.length ? [`${who} ${kept.length === 1 ? 'is' : 'are'} not loaded and ${kept.length === 1 ? 'keeps' : 'keep'} records for this PC. Load ${kept.length === 1 ? 'it' : 'them'}, then remove the PC.`] : []),
+      ...(rest.length ? [`It would also remove rows from ${rest.join(', ')}, which removing a PC never touches, so it was refused.`] : []),
+    ].join(' ') };
   }
 
   /** Connected: a check-in, a bridge poll or a login through one of its app keys in the last 90 seconds. */
@@ -589,7 +599,9 @@ export class DbHealth {
   private async trimAudit(pre: Preview, cutoff: number, actor: Actor, backup: string | null): Promise<RunResult> {
     const horizon = (this.db.prepare('SELECT horizon FROM audit_horizon WHERE id=1').get() as { horizon: number }).horizon;
     if (cutoff <= horizon || pre.total === 0) return { ...pre, total: 0, tables: [], backup, preview_total: null, difference: null, archive: null };
-    const rows = this.db.prepare("SELECT * FROM audit_events WHERE created_at<? AND action<>'audit.trimmed' ORDER BY id").all(cutoff) as Record<string, unknown>[];
+    // The archive keeps a console user's role on each row as before unjp; the Users module now holds which rows were a member's.
+    const role = `CASE WHEN r.actor_kind<>'admin' THEN NULL WHEN ${peopleOf(this.db).sql.memberEvent('r')} THEN 'member' ELSE 'admin' END`;
+    const rows = this.db.prepare(`SELECT r.id, r.actor_kind, r.actor_id, r.action, r.target_kind, r.target_id, r.details, r.created_at, ${role} AS actor_role FROM audit_events r WHERE r.created_at<? AND r.action<>'audit.trimmed' ORDER BY r.id`).all(cutoff) as Record<string, unknown>[];
     const last = this.db.prepare("SELECT details FROM audit_events WHERE action='audit.trimmed' ORDER BY id DESC LIMIT 1").get() as { details: string } | undefined;
     let prev = (last ? (JSON.parse(last.details) as { chain_last?: string }).chain_last : null) ?? '0'.repeat(64);
     const first = prev;

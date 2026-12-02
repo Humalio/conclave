@@ -4,12 +4,14 @@ import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { moduleRoots } from './module-roots.mjs';
+import { describeViolations, moduleImportViolations } from './module-imports.mjs';
 
 const repo = resolve(process.argv[2]);
 const core = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const scratch = mkdtempSync(join(tmpdir(), 'conclave-modules-test-'));
 const server = join(scratch, 'server');
-const roots = (process.env.CONCLAVE_MODULE_SOURCE_DIRS || repo).split(delimiter).filter(Boolean).map((folder) => resolve(folder));
+const roots = moduleRoots(process.env.CONCLAVE_MODULE_SOURCE_DIRS || repo, { absolute: true });
 const modules = new Map();
 for (const root of new Set(roots)) {
   for (const id of readdirSync(root).sort()) {
@@ -18,6 +20,14 @@ for (const root of new Set(roots)) {
     if (modules.has(id)) throw new Error('Duplicate module source: ' + id);
     modules.set(id, path);
   }
+}
+// A module reaches core only through the module API and its tests only through the module test API (docs/modules.md).
+const broken = describeViolations(moduleImportViolations([...new Set(roots)]));
+if (broken.length) {
+  for (const line of broken) console.error(line);
+  console.error(broken.length + ' import(s) of core files outside the module API; no tests were run.');
+  rmSync(scratch, { recursive: true, force: true });
+  process.exit(1);
 }
 // These integration suites run their ordinary cases in core and enable the account-scoped cases in this overlay.
 const accountIntegrationTests = [
@@ -35,13 +45,15 @@ try {
   for (const name of ['src', 'public', 'vitest.config.ts', 'package.json']) copy(join(core, 'server'), server, name);
   symlinkSync(join(core, 'server', 'node_modules'), join(server, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
   mkdirSync(join(server, 'scripts'));
-  copy(join(core, 'server', 'scripts'), join(server, 'scripts'), 'test-tmp.mjs');
+  for (const name of ['test-tmp.mjs', 'module-imports.mjs']) copy(join(core, 'server', 'scripts'), join(server, 'scripts'), name);
   mkdirSync(join(scratch, 'docs'));
   copy(join(core, 'docs'), join(scratch, 'docs'), 'design-guidelines.md');
   for (const tree of ['deploy', 'bridge']) symlinkSync(join(core, tree), join(scratch, tree), process.platform === 'win32' ? 'junction' : 'dir');
   const tests = join(server, 'test');
   mkdirSync(tests);
-  for (const name of ['builtins.ts', 'headless-browser.ts', 'hub.ts', 'intake.ts', 'global-tmp.ts', 'test-ca.mjs', 'restoreTemplate.ts']) copy(join(core, 'server', 'test'), tests, name);
+  for (const name of ['builtins.ts', 'headless-browser.ts', 'hub.ts', 'intake.ts', 'global-tmp.ts', 'test-ca.mjs', 'restoreTemplate.ts', 'moduleTestApi.ts']) copy(join(core, 'server', 'test'), tests, name);
+  // The module API rule, checked on every module source of this run (CONCLAVE_MODULE_SOURCE_DIRS, set below).
+  copy(join(core, 'server', 'test'), tests, 'module-imports.test.ts');
   for (const name of modules.has('users') ? accountIntegrationTests : []) copy(join(core, 'server', 'test'), tests, name + '.test.ts');
   for (const [id, source] of modules) {
     if (existsSync(join(source, 'docs', id + '.md'))) copy(join(source, 'docs'), join(scratch, 'docs'), id + '.md');
@@ -57,9 +69,12 @@ try {
   if (!source.includes(old)) throw new Error('CONCLAVE_CORE_DIR must point to the core checkout for this module interface.');
   const ids = [...modules.keys()];
   const imports = ids.map((id, at) => "import extra" + at + " from '../" + id + "/module.js';").join('\n');
+  // Each module's console files as the folder loader sets them (consoleFiles in src/modules/registry.ts), on the same instance.
+  const consoles = ids.length ? "import { existsSync as moduleFileExists } from 'node:fs';\nimport { consoleFiles as moduleConsoleFiles } from './registry.js';\n" +
+    ids.map((id, at) => "Object.assign(extra" + at + ", moduleConsoleFiles(new URL('../" + id + "/', import.meta.url), (name) => moduleFileExists(new URL('../" + id + "/' + name, import.meta.url))));").join('\n') + '\n' : '';
   const expanded = ids.length ? old.replace('];', ', ' + ids.map((_, at) => 'extra' + at).join(', ') + '];') : old;
-  writeFileSync(builtin, imports + '\n' + source.replace(old, expanded));
-  const run = spawnSync(process.execPath, [join(server, 'node_modules', 'vitest', 'vitest.mjs'), 'run', ...process.argv.slice(3)], { cwd: server, stdio: 'inherit' });
+  writeFileSync(builtin, imports + '\n' + consoles + source.replace(old, expanded));
+  const run = spawnSync(process.execPath, [join(server, 'node_modules', 'vitest', 'vitest.mjs'), 'run', ...process.argv.slice(3)], { cwd: server, stdio: 'inherit', env: { ...process.env, CONCLAVE_MODULE_SOURCE_DIRS: [...new Set(roots)].join(delimiter) } });
   if (run.error) throw run.error;
   process.exitCode = run.status ?? 1;
 } finally {

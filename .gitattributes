@@ -2,3 +2,5 @@
 *.sql text eol=lf
 # Git Bash runs the installer with the same line endings as Linux.
 deploy/setup.sh text eol=lf
+# Hooks and test scripts run under sh.
+test.sh text eol=lf

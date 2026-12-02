@@ -10,13 +10,73 @@ When a team grants messaging, the hub links these pairs, and each pair may send 
 
 A message in a team room wakes a member through their PC only when it concerns them: it names them (their label or @label), replies to their message, or names a task they hold or review. A message that concerns no one wakes only the team's coordinator. Everyone else reads it unread at their next turn. The team setting "Wake everyone on every room message" (off by default) wakes every member. See [the operator posts in a team room](connector.md#the-operator-posts-in-a-team-room).
 
+## Writing to a paused team
+
+A pause stops the team's work, not its mail. While a team is paused, what the operator sends is stored, but nothing wakes the team's agents and no agent can act on team work until the team is resumed:
+
+- **No wakes.** The hub queues no wake for a paused team's agents, for a task, a question, a request or a message, and it issues no turn to their PCs (`paused`), a team paused for a move included; only the move's own turns (the handout and the resume after the move) run then. Wake again is refused the same way.
+- **A new task** is created and its coordinator is told; nobody can assign or start it.
+- **Assigning a task** tells the assignee that the task is "held until the team resumes" and sends no start instruction; `task_start` is refused until resume.
+- **A room message** is stored; nobody can reply, and nobody is woken for it.
+- **A question on a task** is stored on the task. An agent that is already running may read and answer it; the work on the task waits.
+- **Ask for an update** is stored for the coordinator; the report (`bp_report`) is refused until resume.
+- **A request** (see [Requests](#requests)) is stored and shows as waiting, "team paused"; the resume wakes its recipient for it.
+- **A message or directive to one agent** arrives with its next hub call; it cannot act on team work.
+
+**Resume** wakes every member that has waiting work, once each, with all of it in that one wake: the tasks it holds (assigned, sent back, in review, or in progress with no check-in time still ahead), the team-room messages that name it and it has not read, the operator's open questions to it, the requests sent to it while the team was paused, and for the coordinator an open update request. The coordinator is always woken; a member with nothing waiting is only told the team resumed (`team_resumed_note`).
+
+The console says this where each is written (the assign step, New task, the room composer, the question and update boxes, an agent's message box), with **Resume team** beside it for an administrator. After sending, the toast ends with "Waiting: team paused", and the task page and its row say the same. A team paused for a move (a checkout) is resumed by the move, so the note has no button there.
+
+## Requests
+
+A request is one thread for one thing the operator asks a team. The operator writes it to a running or paused team; it goes to the coordinator unless the operator names another member. Every answer comes back linked to it, so the operator follows one ask from start to finish in one place.
+
+**The wake.** Creating a request wakes the recipient at once. The wake carries the words, the request's id and how to answer. A paused team holds it, as above. On connector 1.0.10 the wake goes out as `plan_request`, which that connector knows; from 1.0.11 it goes out as `request`. Hub tools need no connector release.
+
+**How an agent answers.** With the real thing, carrying `request_id`:
+
+- a task for work (`task_create`);
+- a question when it needs a decision (`team_ask`);
+- a status report (`bp_report`);
+- `request_reply {request_id, text, final?}` only for a short answer. `final: true` says the ask is answered.
+
+`request_list` lists the agent's open requests. Every team member may call both tools, a team the hub started before them included (it gets the rule when the hub starts). Only the recipient may reply. A task, question or report may name a request sent to the agent, or, for the coordinator, any request of the team. A done request takes no more links.
+
+**Linking without an id.** On a connector turn the request woke, a task, question or report made without `request_id` is linked to the request. This holds only when exactly one request was open for the agent when the turn began, and its wake reached the agent in that turn. Nothing is linked in these cases, and the agent names the request instead:
+
+- two or more requests were open;
+- the turn was woken for something else, and the request was seen in an earlier turn;
+- the agent is on its own login.
+
+**State.** The hub works it out from the links, first match wins:
+
+1. **Done**: the operator closed it, a final reply came and no linked task is open, or every linked task is done and a reply or report came. While a linked task is open, a final reply leaves the request Working.
+2. **Needs you**: a linked question waits on the operator. They answer it where they answer any question.
+3. **Working**: a linked task is open.
+4. **Waiting**: the team is paused, or the recipient's last wake failed. The reason says which.
+5. **Seen**: the wake reached the agent, or something already came back.
+6. **Sent**: not yet.
+
+**Close and reopen.** The operator closes a request when they are done with it. Reopening asks again: the recipient is woken, and what came before no longer makes it done. Only tasks made since the reopen count toward done.
+
+**Who sees what.** An administrator sees and writes every request. A member sees the requests of teams granted to them with tasks. Creating, closing and reopening are the administrator's.
+
+The console's routes are under `/api/asks`, because `/api/requests` is the access requests':
+
+- `POST /api/asks` creates a request.
+- `GET /api/asks` lists them. It takes `state`, `team` and `limit`. The answer carries the counts per state, each request with its latest items, and whether each team shown is paused.
+- `GET /api/asks/:id` gives the request with all its items in time order.
+- `POST /api/asks/:id/close` and `/reopen` close and reopen one.
+
+A linked question is answered with `POST /api/decisions/:id/answer`. Each needs-you entry carries the `options_version` that route checks. For a question the coordinator answered on the operator's behalf (relayed), the entry's `relayed` field holds what was recorded: the option and its label, the text, where it was given, and who recorded it. The operator confirms or overturns it with the decisions routes.
+
 ## Creating a team
 
 The operator creates a team with a name and a goal (**New team** in the console, `POST /api/teams`).
 
 - **Members are optional.** A team may start with no agent, for example a collaborator's own workspace: it has a coordinator role with nobody in it, and the operator answers for it. Until a coordinator joins, Needs you shows the operator the team's stuck work, blocked tasks, approvals and backlog, as for any team; a task released when its agent leaves, and a team-room message that names nobody, reach no one. In a project that requires review (the default), a team with only workers can submit work only when it has an active Decider, who then reviews it ([Task lifecycle](#task-lifecycle), No agent can review); otherwise add a reviewer or a Decider, or change the project's review setting, first. A team made with members has a coordinator among them.
 - **Roles.** Every new team has a coordinator role and a worker role, filled or not, so an [invite](https://github.com/Humalio/conclave-modules/blob/main/users/docs/onboarding.md#an-invite-for-a-collaborator) for a worker works at once.
-- **Inside a project.** From a project's page, from a person's access screen (**New team for <name>**), or with the Project field of New team (`project_id`), the team is made inside that project: it joins it at creation and no project of its own is made. A closed project, an ecosystem and a single-team project that already has a team refuse it, and nothing is created. Without a project the team gets one of its own, named after it ([Blueprint §3](blueprint.md)).
+- **Inside a project.** From a project's page, from a person's access screen (**New team for <name>** under their teams, or **Create a separate team** when the team they would take over already holds other people's work), or with the Project field of New team (`project_id`), the team is made inside that project: it joins it at creation and no project of its own is made. A closed project, an ecosystem and a single-team project that already has a team refuse it, and nothing is created. Without a project the team gets one of its own, named after it ([Blueprint §3](blueprint.md)).
 - **Moving.** A team moved to another project takes its open invites and its agents' project with it: both are read from the team when they are used.
 
 ## Renaming a team
@@ -133,7 +193,7 @@ Work that does not reach its holder is handled in this order: the hub, then the 
 - <a id="spec-attention-03"></a>**SPEC-ATTENTION-03 · Missed-milestone notices.** Missed-milestone notifications default to off and are set per project. When one is shown for awareness, the operator can dismiss it.
 - <a id="spec-attention-04"></a>**SPEC-ATTENTION-04 · Actionable review queue.** **Needs you → Review** opens the entries represented by the count. Each entry explains what needs attention and provides the actions available to the operator. A resolved entry leaves both the queue and its count.
 - <a id="spec-attention-06"></a>**SPEC-ATTENTION-06 · Unclear requirements.** A team marks a requirement unclear by asking the operator one question that names it. Needs you shows that question once, to the person it is routed to, and answering it with **Clarify** also clears the mark. A requirement marked unclear with no question is the administrator's, who can ask the team what is unclear, edit it or drop it.
-- <a id="spec-attention-05"></a>**SPEC-ATTENTION-05 · Later.** A decision that waits for the operator can be set aside for later, per viewer, for at most a week or until it changes. It still waits, it stays listed under **Later**, and it returns by itself.
+- <a id="spec-attention-05"></a>**SPEC-ATTENTION-05 · Later.** A decision that waits for the operator can be set aside for later, per viewer, for at most a week or until it changes. It still waits, it stays listed under **Later**, and it returns by itself. The same holds for every row the operator cannot act on now: a **For awareness** row, and on the team page an unclear requirement or an overdue task. Later changes nothing for the team, only this viewer's list; each choice is audited (`attention.later`, `attention.bring_back`). A row set aside returns when its item changes (a requirement's revision, a task's version or news from its holder, a For awareness row's episode) or when its time comes, marked **Back from Later** for a week; after that the mark and its Later entry are gone. On the team page a card left with no row is not drawn, and **Later · N** holds what was set aside; each row there has **Bring back**. In a row Later is a quiet button shown on hover or focus; on a touch screen a long press or a swipe to the left opens it; its toast has **Undo**.
 - <a id="spec-backlog-01"></a>**SPEC-BACKLOG-01 · Backlog discovery.** The operator can use project and tag filters together. Backlog rows render supported Markdown and show the full **In short** summary when it fits within four lines. The task detail makes the full summary available.
 - <a id="spec-backlog-02"></a>**SPEC-BACKLOG-02 · Backlog postponement.** The operator can accept, discard, or postpone a backlog item. A postponed item remains pending and is available under **Postponed** in the backlog list. Home shows active backlog items, so postponed work stays out of the immediate intake queue.
 
@@ -208,5 +268,7 @@ See [dashboard UX](design-guidelines.md#screen-guidance) for the console.
 ### Preparation and Delivery
 
 Preparation uses the backlog status with Request, Design, Review and Ready stages. The operator releases Ready work. A coordinator marks a finding’s source. Feedback, messages and shares wait in Request. Eligible team findings can open up to the project’s unstarted limit and always need independent review. Relayed requests start at Request unless the operator explicitly asked to start now.
+
+**Ready in Needs you.** Needs you (Decide) holds one row per team with Ready cards, never one per card, and none for Request, Design or Review. The row names its team, "Preparation · 3 ready in Console Studio", because Home's list shows rows from several teams side by side; **Open** goes to that team's Preparation board.
 
 **The review floor.** A card moves to Review only with a named reviewer who is not the task's creator, and only that reviewer links the review (`review_ref`); the creator is refused even when named. A change to the card's content after its review (title, description, summary, Blueprint refs, reviewer, or the brief's files) clears the linked review and returns a Review or Ready card to Review, so the operator never releases a card whose content its reviewer did not see. The task's history records why.

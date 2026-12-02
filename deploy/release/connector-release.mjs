@@ -7,6 +7,8 @@
  *   node deploy/release/connector-release.mjs sign --key <private key .pem> --out <empty folder> [--rollover <statement.json>]
  *   node deploy/release/connector-release.mjs rollover --old-key <old .pem> --new-key <new .pem> [--out <statement.json>]
  *   node deploy/release/connector-release.mjs verify --dir <folder with the three files>
+ *   node deploy/release/connector-release.mjs upload --dir <folder sign wrote> --hub <address> [--version <v>] [--env <file>]
+ *   node deploy/release/connector-release.mjs fetch --hub <address> --out <empty folder> [--version <v>]
  */
 import { generateKeyPairSync, createPrivateKey, createPublicKey, sign as edSign } from 'node:crypto';
 import { writeFileSync, readFileSync, mkdirSync, readdirSync, existsSync } from 'node:fs';
@@ -89,4 +91,25 @@ if (cmd === 'keygen') {
   const inst = existsSync(join(o.dir, n.installer)) ? installerMatches(v.manifest, readFileSync(join(o.dir, n.installer))) : null;
   if (inst === false) die('refused: installer_mismatch');
   process.stdout.write(`Release ${CONNECTOR_VERSION} verifies: key ${v.signer}, ${u.files.length} files${inst ? ', installer signed' : ''}.\n`);
-} else die('usage: keygen --out <folder> | sign --key <pem> --out <folder> [--rollover <file>] | rollover --old-key <pem> --new-key <pem> [--out <file>] | verify --dir <folder>');
+} else if (cmd === 'upload' || cmd === 'fetch') {
+  // The hub keeps and serves the release itself, so it can go live with no GitHub release (docs/connector-release.md, "Upload to the hub").
+  const { uploadRelease, fetchRelease, readReleaseFolder } = await import('./hub-release.mjs');
+  const version = o.version ?? CONNECTOR_VERSION;
+  const trust = loadTrust(join(REPO, 'deploy', 'client', 'connector', 'release-keys.json'));
+  try {
+    if (cmd === 'upload') {
+      if (!o.dir || !o.hub) die('upload needs --dir <folder sign wrote> and --hub <address>');
+      // The admin account: ADMIN_USERNAME, ADMIN_PASSWORD, ADMIN_TOTP in the environment, or --env <file> (never printed).
+      const env = { ...process.env };
+      if (o.env) for (const l of readFileSync(o.env, 'utf8').split(/\r?\n/)) { const i = l.indexOf('='); if (i > 0 && !env[l.slice(0, i)]) env[l.slice(0, i)] = l.slice(i + 1); }
+      const r = await uploadRelease({ dir: o.dir, hub: o.hub, version, trust, credentials: { username: env.ADMIN_USERNAME, password: env.ADMIN_PASSWORD, totp: env.ADMIN_TOTP }, log: (l) => process.stdout.write(`${l}\n`) });
+      process.stdout.write(`Release ${r.version} is on the hub, checked against key ${r.signer}, and the hub serves the same bytes as ${o.dir}.\nApprove it in the console (PCs, Connector versions) unless the hub approves new signed releases itself.\nTo publish the same files on GitHub: gh release create connector-v${r.version} ${r.files.map((f) => join(o.dir, f.name)).join(' ')}\n`);
+    } else {
+      if (!o.hub || !o.out) die('fetch needs --hub <address> and --out <empty folder>');
+      const names = await fetchRelease({ hub: o.hub, version, out: o.out });
+      readReleaseFolder(resolve(o.out), version, trust);
+      process.stdout.write(`Release ${version} from the hub is in ${resolve(o.out)} and verifies: ${names.join(', ')}.\nTo publish the same files on GitHub: gh release create connector-v${version} ${names.map((n) => join(o.out, n)).join(' ')}\n`);
+    }
+  // process.exitCode, not process.exit: on Windows, exiting with a fetch socket still open trips a libuv assertion.
+  } catch (e) { process.stderr.write(`connector-release: ${e.message}\n`); process.exitCode = 1; }
+} else die('usage: keygen --out <folder> | sign --key <pem> --out <folder> [--rollover <file>] | rollover --old-key <pem> --new-key <pem> [--out <file>] | verify --dir <folder> | upload --dir <folder> --hub <address> [--version <v>] [--env <file>] | fetch --hub <address> --out <empty folder> [--version <v>]');

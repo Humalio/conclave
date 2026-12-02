@@ -102,7 +102,7 @@ export default [
     await writePlan(c, 'int', 'Saoirse', { milestones: [{ key: 'M6', status: 'reached', evidence: 'Disclosure order issued by the Disclosure Board.' }, { key: 'M7', status: 'in_progress', detail: 'First deliberate reply scheduled after CAP-015 block B.' }], requirements: [{ key: 'R10', status: 'met', evidence: 'Independent review by Hollis and Ezra.' }, { key: 'R12', status: 'met', evidence: 'Order condition 3: no frost in the relay loop.' }] });
     await movePlans(c, 5); // every team records what the disclosure order settled (plans.mjs)
     await c.op.post(`/api/teams/${c.T('int')}/status-request`, { note: 'The disclosure order is in: report.' });
-    await S.ok('bp_report', { team_id: c.T('int'), health: 'on_track', done: ['Disclosure order issued with three conditions', 'Receivers are Q-9; M6 reached'], next: ['M7 after CAP-015 block B'], refs: ['M6', 'M7'] });
+    await S.ok('bp_report', { team_id: c.T('int'), health: 'on_track', done: ['Disclosure order issued with three conditions', 'Receivers are Q-9; M6 reached'], next: ['M7 after CAP-015 block B'], refs: ['M6', 'M7'], answer: 'The disclosure order is issued with three conditions; the receivers are Q-9, so M6 is reached and M7 follows CAP-015 block B.' });
     const h = await S.ok('graph_health', {});
     c.expect(h && typeof h === 'object', 'graph health answers');
   }),

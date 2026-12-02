@@ -272,7 +272,8 @@ describe('Transfer members, Soul and data', () => {
     const d1 = s.devs[0]!;
     if (HAS_ACCOUNT_PROVIDER) {
       // B was paired by a collaborator's invite: another person owns it.
-      app.db.prepare("INSERT INTO admin_users(id,username,password_hash,created_at,role) VALUES ('usr_packowner','pack-owner','x',1,'member')").run();
+      app.db.prepare("INSERT INTO admin_users(id,username,password_hash,created_at) VALUES ('usr_packowner','pack-owner','x',1)").run();
+      app.db.prepare("INSERT INTO user_accounts(user_id,role) VALUES ('usr_packowner','member')").run();
       accountFixture.invitePc(app.db, s.teamId, b.pc);
     }
     const m = await api('POST', `/teams/${s.teamId}/transfer`, { machine_id: b.pc, members: [data(d1.agent_id)] });

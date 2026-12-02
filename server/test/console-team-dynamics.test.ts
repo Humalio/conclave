@@ -172,8 +172,11 @@ describe('the team page', () => {
     // On touch both are 44 px; the menu button is square.
     expect(css).toContain('\n@media (pointer:coarse){.bh-acts .btn{height:var(--h-touch)}.bh-acts .btn.ic{width:var(--h-touch)}}\n');
     expect(page).toContain("const canSwitch = S.me?.role === 'admin' && !!t.project_id && ['draft', 'running', 'paused'].includes(t.status);");
-    expect(page).toContain("attrs: { 'data-tdyn': id, title: 'Change the way of working' }");
-    expect(page).toContain("else if (r.matches('[data-tdyn]')) waySheet();");
+    // Way of working is a row of the team's Members screen (teamLinkRows), not of the Teams menu; there it opens the same sheet.
+    expect(fn('function teamLinkRows(')).toContain("attrs: { 'data-tdyn': id, title: 'Change the way of working' }");
+    expect(fn('function teamLinkRows(')).toContain("const canSwitch = S.me?.role === 'admin' && !!t.project_id && ['draft', 'running', 'paused'].includes(t.status);");
+    expect(fn('VIEWS.members = async')).toContain("$('[data-tdyn]')?.addEventListener('click', () => dynSheet(t, tp,");
+    expect(page).not.toContain("'data-tdyn'");
   });
 
   it('says who still writes a handout, then how many are on standby with their held tasks, and what was changed by hand', async () => {

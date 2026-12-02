@@ -761,7 +761,7 @@ export class GraphExt {
     this.markDirty();
   }
 
-  /** graph_decide (reviewers): a merge proposal, a disputed claim or a flag. The decider is never the proposer/producer. */
+  /** graph_decide (reviewers): a merge proposal, a disputed claim or a flag. Whoever decides is never the proposer/producer. */
   decide(agentId: string, id: string, decision: string): Row {
     if (id.startsWith('kmp_')) {
       const m = this.db.prepare("SELECT * FROM kg_merge_proposals WHERE id=? AND state='pending'").get(id) as Row | undefined;

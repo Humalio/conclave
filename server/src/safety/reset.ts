@@ -4,6 +4,9 @@
  * Each part names the rows it owns. Removing them also removes every row that depends on them,
  * following the schema's own foreign keys row by row, so a partial reset never leaves dangling
  * references: resetting PCs removes those PCs' app keys and their logins, not every key.
+ * A link the schema declares ON DELETE SET NULL (or SET DEFAULT) is not followed: the row that holds it stays, and the
+ * database clears the link. An Inbox idea once completed against a task keeps living after that task is reset.
+ * The plan names those cleared links with counts ("2 widget records lose their agent and task"), so the preview shows them before confirming.
  * The plan reports exactly what will go, including rows pulled in from other parts.
  *
  * Never touched: permission templates, the audit trail (append-only by design; each reset is recorded in it) and its horizon,
@@ -13,6 +16,7 @@
 import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
 import type { ModuleManifest } from '../modules/registry.js';
+import type { RetainedModule } from '../modules/moduleData.js';
 
 export interface ResetPart { key: string; label: string; detail: string; seeds: { table: string; where?: string }[] }
 
@@ -49,27 +53,43 @@ export interface ResetPlan {
   /** The same counts with the part each table is charged to, so a preview can show what a part's number is made of. */
   byTable: { table: string; part: string; rows: number }[];
   total: number;
+  /** Modules that are not loaded whose kept data this reset removes with its part, with the rows each loses. */
+  retained?: { id: string; name: string; rows: number }[];
+  /** Records this reset keeps but whose links to removed rows the database clears (ON DELETE SET NULL), per table. */
+  cleared?: ClearedLinks[];
 }
 
-export type Fk = { child: string; from: string[]; to: string[] };
+/** Kept records of one table that lose links: `links` names what they lose ("agent", "task"); `text` is the preview line. */
+export interface ClearedLinks { table: string; rows: number; links: string[]; text: string }
+
+/** What a link to a row of a core table is called in the preview; other tables use a module's resetNames, or their own name. */
+const LINK_NOUNS: Record<string, string> = {
+  agents: 'agent', tasks: 'task', teams: 'team', credentials: 'key', machines: 'PC', projects: 'project', rooms: 'room', messages: 'message',
+  shares: 'share', files: 'file', session_tokens: 'login', decisions: 'decision', work_items: 'work item', bp_items: 'blueprint item',
+};
+const listing = (words: string[]) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`);
+
+/** A foreign key pointing at a table. `clears`: ON DELETE SET NULL or SET DEFAULT, so removing the parent clears the link instead of removing the child. */
+export type Fk = { child: string; from: string[]; to: string[]; clears?: true };
 
 export class Reset {
   private kgTables: string[];
   private tables: Set<string>;
   private children = new Map<string, Fk[]>();
 
-  constructor(private db: Db, private modules: readonly Pick<ModuleManifest, 'resetPart' | 'tables'>[] = []) {
+  /** `retained`: modules that are not loaded but whose data the database keeps; their tables follow their reset part like a loaded module's. */
+  constructor(private db: Db, private modules: readonly (Pick<ModuleManifest, 'resetPart' | 'tables'> & Partial<Pick<ModuleManifest, 'resetNames'>>)[] = [], private retained: readonly RetainedModule[] = []) {
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[]).map((r) => r.name);
     this.tables = new Set(tables);
     this.kgTables = tables.filter((t) => t.startsWith('kg_') && !KEEP.has(t));
     for (const child of tables) {
-      const rows = db.prepare(`PRAGMA foreign_key_list("${child}")`).all() as { id: number; table: string; from: string; to: string | null }[];
-      const byId = new Map<number, { table: string; from: string[]; to: (string | null)[] }>();
-      for (const r of rows) { const f = byId.get(r.id) ?? { table: r.table, from: [], to: [] }; f.from.push(r.from); f.to.push(r.to); byId.set(r.id, f); }
+      const rows = db.prepare(`PRAGMA foreign_key_list("${child}")`).all() as { id: number; table: string; from: string; to: string | null; on_delete: string }[];
+      const byId = new Map<number, { table: string; from: string[]; to: (string | null)[]; clears: boolean }>();
+      for (const r of rows) { const f = byId.get(r.id) ?? { table: r.table, from: [], to: [], clears: /^SET (NULL|DEFAULT)$/i.test(r.on_delete) }; f.from.push(r.from); f.to.push(r.to); byId.set(r.id, f); }
       for (const f of byId.values()) {
         const to = f.to.every((c) => c) ? (f.to as string[]) : this.pk(f.table);
         const list = this.children.get(f.table) ?? [];
-        list.push({ child, from: f.from, to });
+        list.push({ child, from: f.from, to, ...(f.clears ? { clears: true as const } : {}) });
         this.children.set(f.table, list);
       }
     }
@@ -80,7 +100,7 @@ export class Reset {
   }
 
   private seedsOf(part: ResetPart): { table: string; where?: string }[] {
-    const extra = this.modules.flatMap((module) => module.resetPart === part.key ? module.tables : []);
+    const extra = [...this.modules, ...this.retained].flatMap((module) => module.resetPart === part.key ? module.tables : []);
     if (part.key === 'vault') extra.push(...this.kgTables);
     return [...part.seeds, ...ALL(extra)].filter(({ table }) => this.tables.has(table) && !KEEP.has(table));
   }
@@ -112,7 +132,7 @@ export class Reset {
       grew = false;
       for (const parent of [...marked]) {
         for (const fk of this.children.get(parent) ?? []) {
-          if (KEEP.has(fk.child)) continue;
+          if (KEEP.has(fk.child) || fk.clears) continue; // a SET NULL link is cleared by the delete, not followed
           ensure(fk.child);
           const cols = (c: string[]) => (c.length === 1 ? `"${c[0]}"` : `(${c.map((x) => `"${x}"`).join(',')})`);
           const changes = Number(this.db.prepare(`INSERT OR IGNORE INTO "_rs_${fk.child}" SELECT rowid FROM "${fk.child}" WHERE ${cols(fk.from)} IN (SELECT ${fk.to.map((x) => `"${x}"`).join(',')} FROM "${parent}" WHERE rowid IN (SELECT rid FROM "_rs_${parent}"))`).run().changes);
@@ -125,11 +145,50 @@ export class Reset {
     return counts;
   }
 
+  /** A table's name in the preview, singular and plural: a loaded module's resetNames, a module that is not loaded by its name, or the table's own. */
+  private nameOf(table: string): readonly [string, string] {
+    const named = this.modules.find((m) => m.resetNames?.[table])?.resetNames?.[table];
+    if (named) return named;
+    const kept = this.retained.find((m) => m.tables.includes(table));
+    if (kept) return [`record of ${kept.name}`, `records of ${kept.name}`];
+    const t = table.replace(/_/g, ' ');
+    return [`${t} record`, `${t} records`];
+  }
+
+  /**
+   * Kept rows that point at marked rows through a link the database clears (ON DELETE SET NULL or SET DEFAULT), per child
+   * table, with what they lose. Read while the walk's temp tables hold the marked rows, before anything is deleted.
+   */
+  private clearedLinks(counts: Map<string, number>): ClearedLinks[] {
+    type Link = { parent: string; from: string[]; to: string[] };
+    const byChild = new Map<string, Link[]>();
+    for (const [parent, n] of counts) {
+      if (!n) continue;
+      for (const fk of this.children.get(parent) ?? []) if (fk.clears) byChild.set(fk.child, [...(byChild.get(fk.child) ?? []), { parent, from: fk.from, to: fk.to }]);
+    }
+    const cols = (c: string[]) => (c.length === 1 ? `"${c[0]}"` : `(${c.map((x) => `"${x}"`).join(',')})`);
+    const hit = (l: Link) => `${cols(l.from)} IN (SELECT ${l.to.map((x) => `"${x}"`).join(',')} FROM "${l.parent}" WHERE rowid IN (SELECT rid FROM "_rs_${l.parent}"))`;
+    const out: ClearedLinks[] = [];
+    for (const [child, links] of byChild) {
+      const kept = counts.has(child) ? ` AND rowid NOT IN (SELECT rid FROM "_rs_${child}")` : '';
+      const rows = (this.db.prepare(`SELECT COUNT(*) n FROM "${child}" WHERE (${links.map(hit).join(' OR ')})${kept}`).get() as { n: number }).n;
+      if (!rows) continue;
+      // What the records lose, in the order of the child's columns, each named once.
+      const order = new Map((this.db.prepare(`PRAGMA table_info("${child}")`).all() as { cid: number; name: string }[]).map((c) => [c.name, c.cid]));
+      const nouns = [...new Set(links.filter((l) => this.db.prepare(`SELECT 1 FROM "${child}" WHERE ${hit(l)}${kept} LIMIT 1`).get())
+        .sort((a, b) => (order.get(a.from[0]!) ?? 0) - (order.get(b.from[0]!) ?? 0))
+        .map((l) => LINK_NOUNS[l.parent] ?? this.nameOf(l.parent)[0]))];
+      const [one, many] = this.nameOf(child);
+      out.push({ table: child, rows, links: nouns, text: `${rows.toLocaleString('en')} ${rows === 1 ? `${one} loses its` : `${many} lose their`} ${listing(nouns)}` });
+    }
+    return out.sort((a, b) => b.rows - a.rows || a.table.localeCompare(b.table));
+  }
+
   private ownerOf(table: string): string | null {
     return RESET_PARTS.find((part) => this.seedsOf(part).some((s) => s.table === table))?.key ?? null;
   }
 
-  private summarize(parts: string[], counts: Map<string, number>): ResetPlan {
+  private summarize(parts: string[], counts: Map<string, number>, cleared: ClearedLinks[]): ResetPlan {
     const byPart = new Map<string, number>();
     const tables: Record<string, number> = {};
     const byTable: ResetPlan['byTable'] = [];
@@ -143,12 +202,13 @@ export class Reset {
       byTable.push({ table: t, part: owner, rows: n });
     }
     byTable.sort((a, b) => b.rows - a.rows);
+    const kept = this.retained.map((m) => ({ id: m.id, name: m.name, rows: m.tables.reduce((n, t) => n + (tables[t] ?? 0), 0) })).filter((m) => m.rows);
     return {
       parts,
       implied: [...byPart.keys()].filter((k) => !parts.includes(k)),
       byPart: [...RESET_PARTS.map((p) => ({ key: p.key, label: p.label, rows: byPart.get(p.key) ?? 0, selected: parts.includes(p.key) })),
         ...(byPart.has('other') ? [{ key: 'other', label: 'Other linked records', rows: byPart.get('other')!, selected: false }] : [])],
-      tables, byTable, total,
+      tables, byTable, total, ...(kept.length ? { retained: kept } : {}), ...(cleared.length ? { cleared } : {}),
     };
   }
 
@@ -163,7 +223,7 @@ export class Reset {
   /** What a reset of these parts would remove. Nothing changes. */
   plan(requested: string[]): ResetPlan {
     const parts = Reset.normalize(requested);
-    return tx(this.db, () => this.summarize(parts, this.mark(parts)));
+    return tx(this.db, () => { const counts = this.mark(parts); return this.summarize(parts, counts, this.clearedLinks(counts)); });
   }
 
   /** Remove the rows in one transaction; foreign keys are checked at commit. */
@@ -172,8 +232,9 @@ export class Reset {
     return tx(this.db, () => {
       this.db.exec('PRAGMA defer_foreign_keys=ON');
       const counts = this.mark(parts);
+      const cleared = this.clearedLinks(counts);
       this.deleteMarked(counts, 'reset');
-      return this.summarize(parts, counts);
+      return this.summarize(parts, counts, cleared);
     });
   }
 }

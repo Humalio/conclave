@@ -256,6 +256,31 @@ describe('an item not yet delivered', () => {
     expect(k.turn.waiting_behind).toEqual({ id: other, title: app.teams.task(other)!.title });
     app.db.prepare('DELETE FROM wake_runs WHERE agent_id=?').run(X.w.id);
   });
+  it('says the holder\'s wakes fail while Claude Code is signed out on its PC, even once delivered, and stops saying so after a run that works', async () => {
+    const X = await team();
+    const id = await assigned(X);
+    const pc = `pc-od-${n}`, at = Date.now();
+    app.db.prepare("INSERT INTO machines (id, name, status, created_at) VALUES (?, 'cpu-desk', 'active', ?)").run(pc, at);
+    const k = async () => (await api('GET', `/teams/${X.id}`)).body.team.board.find((b: any) => b.id === id);
+    const listed = async (agent: string) => ((await api('GET', '/agents')).body.agents as any[]).find((a) => a.id === agent);
+    expect((await k()).turn.wake_block).toBeNull();
+    expect((await listed(X.w.id)).wake_block).toBeNull();
+    // The woken turn started (delivered) and ended at once, signed out: "Delivered" alone would hide it.
+    app.teams.turns.delivered(id, X.w.id, at);
+    app.db.prepare("INSERT INTO wake_runs (agent_id, machine_id, state, task_id, problem, updated_at) VALUES (?, ?, 'ended', ?, 'claude_signed_out', ?)").run(X.w.id, pc, id, at);
+    expect((await k()).turn).toMatchObject({ delivered_at: at, wake_block: { problem: 'claude_signed_out', pc, pc_name: 'cpu-desk', since: at } });
+    expect((await listed(X.w.id)).wake_block).toMatchObject({ problem: 'claude_signed_out', pc_name: 'cpu-desk' });
+    expect((await listed(X.w2.id)).wake_block).toBeNull(); // only that agent
+    // Fixed: the next run reports without the problem, and both clear.
+    app.db.prepare('UPDATE wake_runs SET problem=NULL, updated_at=? WHERE agent_id=?').run(Date.now(), X.w.id);
+    expect((await k()).turn.wake_block).toBeNull();
+    expect((await listed(X.w.id)).wake_block).toBeNull();
+    // A turn its holder has read is not marked: the agent has the work in its own session.
+    app.db.prepare("UPDATE wake_runs SET problem='claude_signed_out' WHERE agent_id=?").run(X.w.id);
+    ok(await X.w.call('task_list', { task_id: id }));
+    expect((await k()).turn.wake_block).toBeNull();
+    app.db.prepare('DELETE FROM wake_runs WHERE agent_id=?').run(X.w.id);
+  });
   it('a waiting review shows too, without Reassign (the reviewer is changed on the task)', async () => {
     const X = await team();
     const id = await started(X);

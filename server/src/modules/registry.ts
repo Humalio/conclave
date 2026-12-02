@@ -22,16 +22,22 @@ import type { Db } from '../db/db.js';
 import { KeyError } from '../keys/keys.js';
 import type { OptionalModuleKit, OptionalModulePorts } from './fallbacks.js';
 import type { TeamModules } from './teamModules.js';
-import { contributionsOf, type Contributes, type Contributions } from './contributions.js';
+import { contributionsOf, type ConnectorRoute, type Contributes, type Contributions } from './contributions.js';
 
 /** The ids of the modules in this repository: core code names a module only by one of these. */
-export type CoreModuleId = 'vault' | 'blueprint' | 'graph' | 'hardware' | 'feedback' | 'designs' | 'ideas' | 'skills' | 'assistant';
+export type CoreModuleId = 'vault' | 'blueprint' | 'graph' | 'feedback' | 'designs' | 'assistant';
 declare const external: unique symbol;
 /** The id of a module loaded from a folder: any string, cast by the loader. */
 export type ExternalModuleId = string & { readonly [external]: true };
 export type ModuleId = CoreModuleId | ExternalModuleId;
-/** The version of the module interface (docs/architecture.md): a manifest built for another one is refused. */
-export const MODULE_API = 1;
+/**
+ * The version of the module interface (docs/architecture.md): the manifest and the module API (api.ts), the only core file a
+ * module imports. A module built for another one is refused. Version 2: a module imports core through api.ts alone.
+ * Version 3: agent links (People.agentLinks) replace the account module's own link records on People and in this API.
+ */
+export const MODULE_API = 3;
+/** The version of the console module interface (window.conclave.moduleApi in public/app.js), sent to the console as console_api. */
+export const CONSOLE_API = 1;
 /** What the hub knows of a module it loaded from a folder. */
 export interface ModuleSource { dir: string; hash: string }
 /** Which modules a mount takes: the built-in ones, or those loaded from a folder. */
@@ -44,7 +50,7 @@ export interface RefusedModule { name: string; reason: string }
  * list keeps one fixed order: within a stage, modules follow the registry's order.
  * - files: after the access tools (the vault's read tools);
  * - work: after the team and checkout tools (blueprint, vault writes and shares, graph);
- * - extras: after the channel and directive tools (hardware, feedback).
+ * - extras: after the channel and directive tools (feedback, and every folder module's).
  */
 export type ToolStage = 'files' | 'work' | 'extras';
 /** Where a module's job runs: once at start, or in the hub's upkeep round (every 30 s, after the core steps of that stage). */
@@ -120,12 +126,14 @@ export interface ConsolePlacements {
   memberRunLocation?: boolean;
   projectOverview?: boolean;
   settings?: boolean;
-  memberProject?: import('../admin/operatorAccounts.js').Component;
+  memberProject?: import('./people.js').Component;
 }
 
 export interface ModuleManifest {
   /** Include the module's owned tables when this category of data is reset. */
   resetPart?: string;
+  /** Names for its tables, singular and plural, when a reset preview says which kept records lose links ("2 widget records lose their agent"). */
+  resetNames?: Readonly<Record<string, readonly [singular: string, plural: string]>>;
   afterReset?(db:Db,parts:readonly string[]):void;
   taskPanel?(db:Db,task:string): { label:string; detail:string }[];
   /** Stored PC relationships that remain relevant even when a module's routes are switched off. */
@@ -174,7 +182,7 @@ export interface ModuleManifest {
   legacyMigrations?: { first: string; last: string };
   /** Optional services a bundled module supplies to core when it is registered. */
   setup?(kit: OptionalModuleKit): OptionalModulePorts;
-  accounts?(kit: { db: import('../db/db.js').Db; audit: import('../audit/audit.js').Audit }): import('../admin/operatorAccounts.js').OperatorAccounts;
+  accounts?(kit: { db: import('../db/db.js').Db; audit: import('../audit/audit.js').Audit }): import('./people.js').People;
   jobs: JobSpec[];
   /** Open work that a switch off would strand (a booking, an upload); reads only. */
   inFlight?(db: any): InFlight[];
@@ -187,6 +195,13 @@ export interface ModuleManifest {
 }
 
 export const defineModule = (m: ModuleManifest): ModuleManifest => m;
+
+/** The console files a module folder offers, as the hub serves them: console.js, and console.css only beside it. The folder
+ * loader and the module test run (scripts/test-folder-modules.mjs) both take them from here. */
+export function consoleFiles(dir: URL, has: (name: string) => boolean): Pick<ModuleManifest, 'consoleAsset' | 'consoleStyle'> {
+  const script = has('console.js');
+  return { consoleAsset: script ? new URL('console.js', dir) : undefined, consoleStyle: script && has('console.css') ? new URL('console.css', dir) : undefined };
+}
 
 /** A module's state as the console reads it (GET /api/me): its nav and screens, and whether it is on. */
 export interface ModuleView { id: ModuleId; name: string; on: boolean; nav: string[]; screens: string[]; placements?: ConsolePlacements; cardSurfaces?: ModuleManifest['cardSurfaces']; /** Sub-features that are off (keys), with the nav and screens they hide. */ features_off: string[]; hidden_nav: string[]; hidden_screens: string[]; console_script?: true; console_style?: true; console_api?: number }
@@ -316,6 +331,19 @@ export class ModuleRegistry {
   toolLine(name: string): string { return this.toolLines.get(name) ?? ''; }
   /** The tool names a module registers; empty until an MCP server has been built (see knowsTools()). */
   toolsOf(id: ModuleId): string[] { return [...(this.toolsBy.get(id) ?? [])]; }
+  /**
+   * Whether a session of this agent lists a tool, by its module's `listsTools`: asked at most once per module for one
+   * list, only for a module that is on; an error lists the tools.
+   */
+  toolListing(agentId: string, hub: unknown): (tool: string) => boolean {
+    const asked = new Map<ModuleId, boolean>();
+    return (tool) => {
+      const m = this.all.find((x) => x.contributes?.listsTools && this.on.has(x.id) && this.toolsOf(x.id).includes(tool));
+      if (!m) return true;
+      if (!asked.has(m.id)) asked.set(m.id, (() => { try { return m.contributes!.listsTools!(hub, agentId) !== false; } catch { return true; } })());
+      return asked.get(m.id)!;
+    };
+  }
   readOnlyTool(tool: string): boolean {
     return this.all.some((m) => this.on.has(m.id) && m.contributes?.tools?.readOnly?.includes(tool) && this.toolsOf(m.id).includes(tool));
   }
@@ -392,6 +420,13 @@ export class ModuleRegistry {
    */
   adminRoutes(k: RouteKit, from: ModuleFrom): void { this.mount(k.api, from, (m) => m.routes.admin?.(k)); }
   hubRoutes(k: HubKit, from: ModuleFrom): void { this.mount(k.fastify, from, (m) => m.routes.hub?.(k)); }
+  /**
+   * Mounts every module's connector routes (contributes.connectorRoutes), each tagged with its module like a hub route;
+   * `route` adds one behind the connector's PC authentication (connector/http.ts).
+   */
+  connectorRoutes(f: FastifyInstance, from: ModuleFrom, route: (m: ModuleManifest, r: ConnectorRoute) => void): void {
+    this.mount(f, from, (m) => { for (const r of m.contributes?.connectorRoutes ?? []) route(m, r); });
+  }
   private mount(f: FastifyInstance, from: ModuleFrom, each: (m: ModuleManifest) => void): void {
     let current: ModuleId | null = null;
     f.addHook('onRoute', (r) => { if (current) r.config = { ...(r.config as object ?? {}), module: current } as never; });
@@ -402,10 +437,10 @@ export class ModuleRegistry {
     }
   }
   /** The module a route belongs to when it is off, from its config tag; null when the route may answer. */
-  /** (a module that is off; for one of its sub-features that is off, see featureOffFor) */
+  /** (a module that is off; for one of its sub-features that is off, see featureOffFor). A route tagged `answersWhenOff` (a connector route with whenOff) answers for itself. */
   offFor(req: FastifyRequest): ModuleId | null {
-    const id = (req.routeOptions?.config as { module?: ModuleId } | undefined)?.module;
-    return id && this.module(id) && !this.on.has(id) ? id : null;
+    const config = req.routeOptions?.config as { module?: ModuleId; answersWhenOff?: boolean } | undefined, id = config?.module;
+    return id && !config?.answersWhenOff && this.module(id) && !this.on.has(id) ? id : null;
   }
 
   /** The jobs to run for one stage: those of modules that are on, and every job that protects data. */
@@ -413,7 +448,7 @@ export class ModuleRegistry {
   views(): ModuleView[] {
     return this.all.map((m) => {
       const fo = this.featuresOff(m.id);
-      return { id: m.id, name: m.name, on: this.on.has(m.id), ...(m.consoleAsset ? { console_script: true as const, console_api: m.moduleApi } : {}), ...(m.consoleStyle ? { console_style: true as const } : {}), nav: (m.placements?.sidebar === false || (m.consoleAsset && m.placements?.sidebar !== true) ? [] : m.console.nav).map((n) => n.id), screens: [...m.console.screens],
+      return { id: m.id, name: m.name, on: this.on.has(m.id), ...(m.consoleAsset ? { console_script: true as const, console_api: CONSOLE_API } : {}), ...(m.consoleStyle ? { console_style: true as const } : {}), nav: (m.placements?.sidebar === false || (m.consoleAsset && m.placements?.sidebar !== true) ? [] : m.console.nav).map((n) => n.id), screens: [...m.console.screens],
         ...(m.placements ? { placements: m.placements } : {}),
         ...(m.cardSurfaces ? { cardSurfaces: m.cardSurfaces } : {}),
         features_off: fo, hidden_nav: fo.flatMap((k) => m.settings[k]!.nav ?? []), hidden_screens: fo.flatMap((k) => m.settings[k]!.screens ?? []) };

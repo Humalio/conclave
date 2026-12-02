@@ -147,7 +147,7 @@ describe('item actions', () => {
     expect(itemActions(it0, revs, true)).toEqual([{ id: 'undo', rev: 3, to: 'draft' }]);
     expect(itemActions({ ...it0, status: 'built' }, revs, true)).toEqual([]);
     expect(itemActions(it0, revs, false)).toEqual([]);
-    expect(itemActions({ kind: 'paper', status: 'drafting', fields: {}, deleted_at: null, archived: 0 }, [], true)).toEqual([{ id: 'mark_submitted' }]);
+    expect(itemActions({ kind: 'paper', status: 'drafting', fields: {}, deleted_at: null, archived: 0 }, [], true)).toEqual([{ id: 'mark_submitted' }, { id: 'drop_paper' }]);
     expect(itemActions({ kind: 'claim', status: 'draft', fields: {}, deleted_at: null, archived: 0 }, [], true)).toEqual([{ id: 'add_evidence' }, { id: 'cut_claim' }]);
     expect(itemActions({ kind: 'claim', status: 'cut', fields: {}, deleted_at: null, archived: 0 }, [], true)).toEqual([{ id: 'archive' }]);
   });
@@ -294,7 +294,24 @@ describe('browse follow-ups (review notes on slice 3a)', () => {
   it('a section read carries its list counts, so the filter row needs no request of its own', async () => {
     const r = (await get(`/projects/${P}/blueprint?section=2&detail=full`)).body;
     const b = (await get(`/projects/${P}/browse?section=2&limit=1`)).body;
-    expect(r.browse).toEqual({ counts: b.counts, statuses: b.statuses });
+    // With the status chips' counts, so the chips have them on the section's first screen too.
+    expect(r.browse).toEqual({ counts: b.counts, statuses: b.statuses, status_counts: b.status_counts });
+    // The chips ignore the selection: the Open view (the section's default) still offers Verified, with every verified item,
+    // and that chip's list (a status, no selection) is exactly those.
+    const open = (await get(`/projects/${P}/browse?section=2&sel=open&limit=1`)).body;
+    expect(open.status_counts).toEqual(b.status_counts);
+    expect(open.facets.find((x: { id: string }) => x.id === 'status').values.some((x: { value: string }) => x.value === 'verified')).toBe(false);
+    const ver = open.status_counts.find((x: { value: string }) => x.value === 'verified');
+    expect(ver.count).toBeGreaterThan(0);
+    expect((await get(`/projects/${P}/browse?section=2&status=verified&limit=1`)).body.total).toBe(ver.count);
+    // Two statuses at once (the chips' Ctrl-click) list exactly the items of either, and each chip's count is its own list.
+    const sf = r.browse.status_counts as { value: string; count: number }[];
+    if (sf.length >= 2) {
+      const two = (await get(`/projects/${P}/browse?section=2&f=status:${sf[0].value},status:${sf[1].value}&limit=1`)).body;
+      expect(two.total).toBe(sf[0].count + sf[1].count);
+      expect(two.filters.status.sort()).toEqual([sf[0].value, sf[1].value].sort());
+      expect((await get(`/projects/${P}/browse?section=2&status=${sf[0].value}&limit=1`)).body.total).toBe(sf[0].count);
+    }
     const t = (await get(`/projects/${P}/blueprint?section=2&team=${T}`)).body;
     expect(t.browse.counts).toEqual((await get(`/projects/${P}/browse?section=2&team=${T}&limit=1`)).body.counts);
     expect((await get(`/projects/${P}/blueprint`)).body.browse).toBeUndefined();
@@ -338,7 +355,7 @@ describe('console: Dropped rows and section counts', () => {
     expect(js).toContain('const acFull = it.archived ? acs : ');
   });
   it('asks the hub for a page of the browse list only when a filter is set', () => {
-    expect(js).toContain("filtered ? bpBrowse(pid, { ...fq, ...bpShared(team), x: la && f.x !== '-' ? f.x || bpLaX(tab, f.kind) : '', limit: 25, cursor: f.at }) : null");
+    expect(js).toContain("filtered ? bpBrowse(pid, { ...fq, ...bpShared(team), x: la && f.x !== '-' ? f.x || bpLaX(tab, f.kind) : '', limit: 25, cursor: f.at }).catch((e) => { if (kept.length) bpStKeep(pid, tab, []); throw e; }) : null");
     expect(js).toContain('counts: r.browse?.counts');
   });
 });

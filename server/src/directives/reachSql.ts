@@ -20,14 +20,16 @@ const liveMember = (ag: string, cond: string) =>
  * off, or the agent's owner is an active, unexpired console user who is an admin or whose grant on the team's project
  * delegates the team. The same rule as OwnerScope's team work and Directives.resolver()'s eligible().
  */
-const eligibleSql = (ag: string, grant: string) => `(NOT (EXISTS (SELECT 1 FROM system_settings s WHERE s.key='agent_owner.claim')
+/** The account module's grant SQL and its People SQL (modules/people.ts), passed in so this file keeps no imports. */
+export interface OwnerReach { grant: string; sql: { role(userId: string): string; expiresAt(userId: string): string; agentOwner(agentId: string): string } }
+const eligibleSql = (ag: string, { grant, sql }: OwnerReach) => `(NOT (EXISTS (SELECT 1 FROM system_settings s WHERE s.key='agent_owner.claim')
       AND EXISTS (SELECT 1 FROM system_settings s WHERE s.key='agent_owner.enforcement' AND s.value='true'))
-    OR EXISTS (SELECT 1 FROM admin_users u WHERE u.id=${ag}.owner_user_id AND u.status='active'
-      AND (u.expires_at IS NULL OR u.expires_at>CAST(unixepoch('subsec')*1000 AS INTEGER))
-      AND (u.role='admin' OR (${grant}))))`;
+    OR EXISTS (SELECT 1 FROM admin_users u WHERE u.id=${sql.agentOwner(`${ag}.id`)} AND u.status='active'
+      AND (${sql.expiresAt('u.id')} IS NULL OR ${sql.expiresAt('u.id')}>CAST(unixepoch('subsec')*1000 AS INTEGER))
+      AND (${sql.role('u.id')}='admin' OR (${grant}))))`;
 
 /** SQL condition: directive row `d` is in force for agent row `ag` (both already joined by the caller). */
-export const inForceSql = (d: string, ag: string, ownerGrant?: string): string => `(${d}.status='active' AND ${ag}.archived_at IS NULL AND ${ag}.status<>'archived'
+export const inForceSql = (d: string, ag: string, ownerGrant?: OwnerReach): string => `(${d}.status='active' AND ${ag}.archived_at IS NULL AND ${ag}.status<>'archived'
   AND (${d}.scope_kind='hub'
     OR (${d}.scope_kind='project' AND ${liveMember(ag, `t.project_id=${d}.scope_ref${ownerGrant ? ' AND ' + eligibleSql(ag, ownerGrant) : ''}`)})
     OR (${d}.scope_kind='agent' AND ${d}.scope_ref=${ag}.id)

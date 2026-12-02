@@ -58,6 +58,8 @@ describe('isPublicRequest', () => {
     expect(isPublicRequest('/mcp', { authorization: 'Bearer ah_x' })).toBe(false);
     expect(isPublicRequest('/api/pcs', { cookie: 'sid=1' })).toBe(false);
     expect(isPublicRequest('/bridge/poll', { 'x-agent-hub-session': 's' })).toBe(false);
+    // The Assistant's calls are injected inside the hub with a pass; a sweep of reads must not use up the console's sign-in.
+    expect(isPublicRequest('/api/teams', { 'x-conclave-assistant': 'pass' })).toBe(false);
   });
 });
 

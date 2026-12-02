@@ -9,12 +9,12 @@ import { KeyError } from '../keys/keys.js';
 import type { Keys } from '../keys/keys.js';
 import type { Setup } from '../setup/setup.js';
 import type { Db } from '../db/db.js';
-import { SAMPLE_MAX, type HardwareCheckin, type SkillsConnectorPort } from '../modules/fallbacks.js';
+import type { ConnectorCall, ConnectorRoute } from '../modules/contributions.js';
 import { LONG_POLL_MAX_S } from './stream.js';
 import { SUSPENDED_PC_LINE } from './identity.js';
 import type { TransferPacks } from '../checkout/packs.js';
 import { PACK_CHUNK_MAX, PACK_CHUNKS_MAX, PACK_MEMBER_MAX, PACK_ERRORS } from '../checkout/packs.js';
-import { Connector, CLIENTS, WAKE_PROBLEMS, DELIVER_REASONS, WAKE_STATES, ISOLATION, LEFTOVER_KIND_WORDS, KEY_STORES, DESTINATION_RE, PC_REPORTED, RESET_RESULT_CODES, VERSION_RE } from './connector.js';
+import { Connector, CLIENTS, WAKE_PROBLEMS, DELIVER_REASONS, WAKE_STATES, ISOLATION, LEFTOVER_KIND_WORDS, KEY_STORES, DESTINATION_RE, PC_REPORTED, RESET_RESULT_CODES, VERSION_RE, MODULE_SWITCH_RE } from './connector.js';
 
 const STATUS: Record<string, number> = { invalid_argument: 400, contains_key: 400, forbidden: 403, not_found: 404, conflict: 409, invalid_state: 409, too_large: 413, lockdown: 423 };
 const version = z.string().max(40).regex(VERSION_RE);
@@ -32,7 +32,6 @@ const CheckInBody = z.object({
   clients: z.array(z.object({ client: z.enum(CLIENTS), version: z.string().max(40).nullable() }).strict()).max(10).optional(),
   auto_update: z.boolean().nullable().optional(), remote_cleanup: z.boolean().nullable().optional(),
   remove_connector_with_last_hub: z.boolean().nullable().optional(), usage_opt_in: z.boolean().nullable().optional(),
-  hardware_opt_in: z.boolean().nullable().optional(),
   isolation: z.enum(ISOLATION).nullable().optional(), key_store: z.enum(KEY_STORES).nullable().optional(),
   // Only a yes or no: the PC never says which pieces or where.
   legacy_leftovers: z.boolean().nullable().optional(),
@@ -47,6 +46,21 @@ const CheckInBody = z.object({
   // How full each agent's context is (design 3c): numbers and a model id only, never text.
   context: z.array(ContextRow).max(100).optional(),
 }).strict();
+/**
+ * A field the check-in schema does not name is refused, except a PC user's switch for a module (`<word>_opt_in`, true, false
+ * or null): it is taken out and passed on to the loaded modules, and dropped when none declares it (docs/connector.md, "Check-in").
+ */
+const SWITCHES_MAX = 20;
+const takeSwitches =(body: unknown): { body: unknown; switches: Record<string, boolean | null> } => {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { body, switches: {} };
+  const rest: Record<string, unknown> = {}, switches: Record<string, boolean | null> = {};
+  for (const [k, v] of Object.entries(body)) {
+    // At most SWITCHES_MAX: one more is left in, so the schema refuses it.
+    if (!Object.hasOwn(CheckInBody.shape, k) && MODULE_SWITCH_RE.test(k) && (v === null || typeof v === 'boolean') && Object.keys(switches).length < SWITCHES_MAX) switches[k] = v;
+    else rest[k] = v;
+  }
+  return { body: rest, switches };
+};
 const line = z.string().max(200);
 /** A restore's result: a reason when it failed, and the line that starts each restored agent (a PC's own folder in it). */
 const RestoreResult = z.object({ reason: line.optional(), start_lines: z.array(z.string().max(400)).max(40).optional(), notes: z.array(line).max(40).optional() }).strict();
@@ -65,7 +79,10 @@ const PackDone = z.object({ size: z.number().int().min(1).max(PACK_MEMBER_MAX + 
   memory_names: z.array(z.string().max(200)).max(50).optional(), left: z.array(z.string().max(200)).max(50).optional(), left_count: z.number().int().min(0).max(1_000_000).optional() }).strict();
 const PackFailed = z.object({ code: z.enum(PACK_ERRORS).optional(), size: count.optional(), reason: line.optional() }).strict();
 
-export function registerConnector(f: FastifyInstance, db: Db, connector: Connector, keys: Keys, setup: Setup, directives?: { unreadIds(agentId: string): string[] }, hardware?: HardwareCheckin, skills?: SkillsConnectorPort, packs?: TransferPacks, roles?: { roleFile(agentId: string): string | null }): void {
+/** Adds one module's connector route (modules/contributions.ts): `on` says whether its module is on, `name` names it in the off answer. */
+export type ModuleConnectorRoute = (r: ConnectorRoute, on: () => boolean, name: string) => void;
+
+export function registerConnector(f: FastifyInstance, db: Db, connector: Connector, keys: Keys, setup: Setup, directives?: { unreadIds(agentId: string): string[] }, packs?: TransferPacks, roles?: { roleFile(agentId: string): string | null }): ModuleConnectorRoute {
   // A delivery order's result: done means a turn started; failed carries the fixed code (and its sentence) for why none did.
   // team_paused: Stop team dropped the waiting work (docs/connector.md, "Reason orders"); it is not a delivery state of a task turn.
   // The reason is longer than a `line`: released connectors say why a wake was held in 257 characters, and a refused answer is lost.
@@ -122,15 +139,15 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     return !!s && !(s.machineId && connector.disconnected(s.machineId));
   };
   /** `saysSuspended`: a suspended PC or app key is told so, apart from a refused key (docs/connector.md, "Pairing"). */
-  const withPc = (fn: (pc: string, req: FastifyRequest, credential: string | null) => unknown, bridge = false, saysSuspended = false) => async (req: FastifyRequest, reply: FastifyReply) => {
+  const withPc = (fn: (pc: string, req: FastifyRequest, credential: string | null, reply: FastifyReply) => unknown, bridge = false, saysSuspended = false) => async (req: FastifyRequest, reply: FastifyReply) => {
     const who = pcOf(req, bridge);
     if ('refused' in who) {
       if (who.receipt) return reply.code(401).send({ error: 'disconnected', message: 'This hub was disconnected from this PC. Fetch the cleanup order with the receipt credential.', receipt: who.receipt, disconnect_url: '/connector/v1/disconnect' });
-      // Neither 401 nor 403: every released connector reads those as a refused key, which an invite's prompt pairs again.
+      // Neither 401 nor 403: every released connector reads those as a refused key, which a linked PC's short prompt pairs again.
       if (saysSuspended && suspensionHolds(req)) return reply.code(423).send({ error: 'suspended', message: SUSPENDED_PC_LINE });
       return refuse(reply, who.held);
     }
-    return run(reply, () => fn(who.pc, req, who.credential ?? null));
+    return run(reply, () => fn(who.pc, req, who.credential ?? null, reply));
   };
 
   const LocalLoginBody = z.object({hold:z.number().int().positive(),public_key:z.string().max(300)}).strict();
@@ -141,30 +158,11 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     return connector.localLoginIssue(pc,cred,item.hold,item.public_key);
   }));
   f.post('/connector/v1/check-in', withPc((pc, req, cred) => {
-    const report = CheckInBody.parse(req.body ?? {});
-    return connector.checkIn(pc, report, cred);
+    const { body, switches } = takeSwitches(req.body ?? {});
+    return connector.checkIn(pc, { ...CheckInBody.parse(body), switches }, cred);
   }, true));
   // Key handovers waiting for this app key (docs/connector.md, "Receiving a rotated key or a recruit"): descriptions and public key ids, no secret.
   // The app key only: a bridge key or a turn token gets nothing here.
-  // Skills (see the optional module documentation): a file only for an agent of this PC that gets the skill at that version, and the connector's reports.
-  if (skills) {
-    f.get('/connector/v1/skills/:skill/files', async (req, reply) => {
-      const who = pcOf(req, false);
-      if ('refused' in who) return refuse(reply, who.held);
-      if (connector.isLocked(who.pc)) return reply.code(423).send({ error: 'lockdown', message: 'This PC is locked down: it gets no skill files until the lockdown is lifted.' });
-      return run(reply, async () => {
-        const q = z.object({ version: z.coerce.number().int().min(1).max(1_000_000), path: z.string().min(1).max(600), agent: z.string().min(1).max(100) }).strict().parse(req.query ?? {});
-        const r = await skills.download(who.pc, connector.agentsOf(who.pc), q.agent, (req.params as { skill: string }).skill, q.version, q.path);
-        if ('error' in r) return reply.code(r.error === 'skill_not_assigned' ? 403 : r.error === 'stale_manifest' ? 409 : 404).send({ error: r.error, message: r.message });
-        return reply.code(200).type('application/octet-stream').header('x-conclave-sha256', r.sha256).header('Cache-Control', 'no-store').send(r.bytes);
-      });
-    });
-    f.post('/connector/v1/skills/report', withPc((pc, req) => {
-      const b = z.object({ events: z.array(z.object({ agent_id: z.string().min(1).max(100), skill_id: z.string().min(1).max(100), version: z.number().int().min(1).max(1_000_000),
-        state: z.enum(['installed', 'removed', 'quarantined', 'refused']), reason: z.string().max(500).optional(), files: z.array(z.string().max(600)).max(64).optional() }).strict()).max(100) }).strict().parse(req.body ?? {});
-      return skills.report(pc, connector.agentsOf(pc), connector.scrubReport(pc, b.events));
-    }));
-  }
   f.get('/connector/v1/handovers', withPc((pc, _req, cred) => {
     const app = cred ? keys.credential(cred) : null;
     // Under a lockdown of all writes or of this PC the list is refused like the pickup (423), not answered empty.
@@ -213,14 +211,6 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     reply.hijack();
     connector.streams.attach(who.pc, reply.raw, { installation, address: req.ip, credential: who.credential ?? null });
   });
-  // A compute machine's samples (see the optional module documentation): the whole machine's use, numbers only, batched once a minute.
-  if (hardware) f.post('/connector/v1/hardware', withPc((pc, req) => {
-    const pct = z.number().min(0).max(100), gb = z.number().min(0).max(100_000);
-    const gpu = z.object({ util_pct: pct, mem_used_gb: gb, mem_total_gb: gb }).strict();
-    const sample = z.object({ at: z.number().int().min(0), cpu_pct: pct, cpu_count: z.number().int().min(1).max(100_000).optional(), mem_used_gb: gb, mem_total_gb: gb, gpus: z.array(gpu).max(16).optional() }).strict();
-    const b = z.object({ samples: z.array(sample).min(1).max(SAMPLE_MAX) }).strict().parse(req.body ?? {});
-    return hardware.ingest(pc, b.samples);
-  }));
   f.post('/connector/v1/orders/:id/result', withPc(async (pc, req) => {
     const b = z.object({ state: z.enum(['done', 'failed']), result: z.unknown().optional() }).strict().parse(req.body ?? {});
     const id = (req.params as { id: string }).id;
@@ -296,8 +286,13 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   f.post('/connector/v1/agent-model', withPc((pc, req) => connector.agentModel(pc, z.object({ agent_id: wakeId }).strict().parse(req.body ?? {}).agent_id)));
   f.post('/connector/v1/agent-role', withPc((pc, req) => connector.agentRole(pc, z.object({ agent_id: wakeId }).strict().parse(req.body ?? {}).agent_id, (id) => roles?.roleFile(id) ?? null)));
   f.get('/connector/v1/versions/approved', withPc(() => ({ versions: connector.approvedVersions() })));
+  // The update the connector just tried (docs/connector.md, "Releases on the hub"): fixed codes only, never text; the hub has its own sentences.
+  f.post('/connector/v1/update-result', withPc((pc, req) => {
+    const b = z.object({ version, ok: z.boolean(), reason: z.string().regex(/^[a-z_]{1,40}$/).nullable().optional(), source: z.enum(['hub', 'github', 'hub+github']).nullable().optional() }).strict().parse(req.body ?? {});
+    return connector.reportUpdate(pc, b);
+  }));
   // The PC's own setup timeline, for the connector's local screen (docs/connector.md, "Pairing").
-  f.get('/connector/v1/setup', withPc((pc) => connector.timeline(pc), false, true));
+  f.get('/connector/v1/setup', withPc((pc) => { const { retired: _retired, ...t } = connector.timeline(pc); return t; }, false, true));
   f.post('/connector/v1/messages/shown', withPc((pc, req) => {
     const b = z.object({ agent_id: z.string().max(100), room_id: z.string().max(100), seq: count }).strict().parse(req.body ?? {});
     return connector.reportShown(pc, b.agent_id, b.room_id, b.seq);
@@ -333,4 +328,24 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
       return connector.reportDisconnect(a, b.state, b.left ?? []);
     });
   });
+
+  // A module's connector route (docs/modules.md, "Connector routes"): the same PC authentication and answers as core's own.
+  return (r, on, name) => {
+    const answer = (pc: string, req: FastifyRequest, reply: FastifyReply) => {
+      const call: ConnectorCall = { pc, params: (req.params ?? {}) as Record<string, string>, query: req.query, body: req.body, reply,
+        agents: () => connector.agentsOf(pc), scrub: (v) => connector.scrubReport(pc, v) };
+      if (r.lockdown && connector.isLocked(pc)) return reply.code(423).send({ error: 'lockdown', message: r.lockdown });
+      if (on()) return r.handler(connector.hub, call);
+      // The hub's gate answers first for a route without whenOff; this holds wherever the route was mounted.
+      return r.whenOff ? r.whenOff(connector.hub, call) : reply.code(404).send({ error: 'module_disabled', message: `The ${name} module is off on this hub.` });
+    };
+    f.route({ method: r.method, url: r.url, ...(r.whenOff ? { config: { answersWhenOff: true } } : {}),
+      handler: r.receipt === false
+        ? async (req, reply) => {
+          const who = pcOf(req, false);
+          if ('refused' in who) return refuse(reply, who.held);
+          return run(reply, () => answer(who.pc, req, reply));
+        }
+        : withPc((pc, req, _credential, reply) => answer(pc, req, reply)) });
+  };
 }

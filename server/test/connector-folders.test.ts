@@ -114,6 +114,20 @@ describe('a folder the connector sends', () => {
     expect(r.body).toMatchObject({ proposed: 6 });
     expect(r.body.refused.map((x: { path: string }) => x.path)).toEqual(['C:\\Users\\b\\Orbit\\noid', 'C:\\Users\\b\\Acme\\wrongid']);
   });
+  it('keeps whose folder it is, and a setup-proposed row learns it once without losing its decision', async () => {
+    const w = await world('fold-owner', 'owner agent');
+    const id = (app.db.prepare('SELECT id FROM agents WHERE label=?').get('owner agent') as { id: string }).id;
+    const setupPath = 'C:\\Users\\b\\FromSetup';
+    app.db.prepare("INSERT INTO machine_folders(machine_id,path,status,proposed_at,decided_at) VALUES (?,?,'approved',1,2)").run(w.pc, setupPath);
+    expect((await send(w, [{ agent: w.label, path: 'C:\\Users\\b\\Owned' }, { agent: w.label, path: setupPath }])).body).toMatchObject({ proposed: 1, known: 1 });
+    const owners = () => app.db.prepare('SELECT path,status,agent_id FROM machine_folders WHERE machine_id=? ORDER BY path').all(w.pc);
+    expect(owners()).toEqual([{ path: setupPath, status: 'approved', agent_id: id }, { path: 'C:\\Users\\b\\Owned', status: 'proposed', agent_id: id }]);
+    // A later report from another agent of this PC does not take a row over.
+    const b = app.keys.createAgent('second agent', null, sys);
+    app.keys.createSessionKey({ agentId: b.id, label: 'k', machineId: w.pc }, sys);
+    await send(w, [{ agent: 'second agent', path: setupPath }]);
+    expect(owners()).toEqual([{ path: setupPath, status: 'approved', agent_id: id }, { path: 'C:\\Users\\b\\Owned', status: 'proposed', agent_id: id }]);
+  });
   it('is refused for an agent of another PC', async () => {
     const w = await world('fold-own', 'own agent'), other = await world('fold-foreign', 'foreign agent');
     expect((await send(w, [{ agent: other.label, path: 'C:\\Users\\b\\Foreign' }])).body.proposed).toBe(0);

@@ -9,6 +9,7 @@ import type { Audit, Actor } from '../audit/audit.js';
 import { KeyError, type Keys } from '../keys/keys.js';
 import type { OwnerScope } from '../policy/ownerScope.js';
 import { CHIEF_LINK_KIND, hubMade, type Links } from './links.js';
+import { peopleOf } from '../modules/people.js';
 
 const SETTING = 'chief_of_staff.agent_id';
 const SYSTEM: Actor = { kind: 'system', id: null };
@@ -32,16 +33,17 @@ export class ChiefOfStaff {
     return r ? JSON.parse(r.value) as string : null;
   }
   /**
-   * Why this agent cannot hold the role. It is the operator's own agent: one a collaborator owns or borrows would give that
+   * Why this agent cannot hold the role. It is the operator's own agent: one another person owns or borrows would give that
    * person a line to every coordinator, and one its owner ceiling empties could send nothing.
    */
   private problem(id: string): string | null {
-    const a = this.db.prepare('SELECT a.status, a.owner_user_id o, u.role FROM agents a LEFT JOIN admin_users u ON u.id=a.owner_user_id WHERE a.id=?')
-      .get(id) as { status: string; o: string | null; role: string | null } | undefined;
+    const people = peopleOf(this.db), row = this.db.prepare('SELECT status FROM agents WHERE id=?').get(id) as { status: string } | undefined;
+    const o = row ? people.agentOwner(id) : null;
+    const a = row ? { status: row.status, o, role: o ? people.row(o)?.role ?? null : null } : undefined;
     if (!a) return 'This agent no longer exists.';
     if (a.status === 'archived') return 'This agent is archived.';
-    if (a.o && a.role !== 'admin') return 'This agent belongs to a collaborator. Choose one of your own agents.';
-    if (this.owners.delegateLayers(id).length) return 'This agent is lent to a collaborator. Take it back first, or choose another.';
+    if (a.o && a.role !== 'admin') return 'This agent belongs to another person. Choose one of your own agents.';
+    if (this.owners.delegateLayers(id).length) return 'This agent is lent to another person. Take it back first, or choose another.';
     if (!a.o && this.owners.enforced()) return 'Owner enforcement is on and this agent has no owner, so it may do nothing. Claim it first.';
     return null;
   }

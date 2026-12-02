@@ -1,7 +1,9 @@
 /**
- * Self-update (docs/connector.md "Self-update"). The hub says only which versions the operator approved; the code comes
- * from the GitHub Releases page named in this build's own signed `release-keys.json`, and is trusted only after
- * `verifyManifest` and `unpackBundle` (release.mjs) pass. Then the build is unpacked beside the current one, started once
+ * Self-update (docs/connector.md "Self-update"). The hub says which versions the operator approved; the code comes from
+ * the hub's own release route first (a release the release script uploaded, docs/connector.md "Releases on the hub"), and
+ * from the GitHub Releases page named in this build's own signed `release-keys.json` when the hub cannot give a file.
+ * Wherever it comes from, it is trusted only after `verifyManifest` and `unpackBundle` (release.mjs) pass: a file the hub
+ * gave that fails them is refused, never replaced from GitHub. Then the build is unpacked beside the current one, started once
  * to confirm it reports its version, and made current. The previous build stays for a rollback.
  */
 import https from 'node:https';
@@ -10,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { loadTrust, verifyManifest, unpackBundle, releaseNames, compareVersions, platformId, sha256, MAX_BUNDLE } from './release.mjs';
 import { installVerified, activate, readBuilds, appDir, discard } from './builds.mjs';
 import { CONNECTOR_VERSION, MIN_NODE } from './version.mjs';
+import { download } from './hubclient.mjs';
 
 const ASSET_HOSTS = /^(?:github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com|[a-z0-9-]+\.githubusercontent\.com)$/;
 
@@ -36,6 +39,39 @@ export function githubAsset(base, tag) {
 }
 
 /**
+ * Fetches one release file from the hub's public release route (`/connector/v1/release/<tag>/<name>`) over this PC's own pinned
+ * connection to it. Every failure is marked `hub: true`: the hub did not give the file (not there, unreachable, an error), so the
+ * update may ask GitHub for it. A file the hub did give is checked like any other and never replaced. `dl` is for tests.
+ */
+export function hubAsset(hub, tag, dl = download) {
+  return async (name, max) => {
+    let r;
+    try { r = await dl(hub, `/connector/v1/release/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`, { maxBytes: max, timeoutMs: 60_000 }); }
+    catch (e) { throw Object.assign(new Error(e?.message ?? 'the hub did not answer'), { reason: 'download_failed', hub: true }); }
+    if (r.status !== 200) throw Object.assign(new Error(`HTTP ${r.status}`), { reason: r.status === 404 ? 'not_published' : 'download_failed', hub: true });
+    return r.body;
+  };
+}
+
+/**
+ * One getter over the hub and GitHub: each file from the hub first, and from GitHub only when the hub did not give it (an error
+ * marked `hub`). `from` collects where the files came from and `tried` where they were asked for, for the update's `source`.
+ */
+export function hubFirst(fromHub, fromGithub, from = new Set(), tried = new Set()) {
+  return async (name, max) => {
+    if (fromHub) {
+      tried.add('hub');
+      try { const b = await fromHub(name, max); from.add('hub'); return b; } catch (e) { if (!e?.hub || !fromGithub) throw e; }
+    }
+    if (!fromGithub) throw Object.assign(new Error('no release source'), { reason: 'no_release_source' });
+    tried.add('github');
+    const b = await fromGithub(name, max); from.add('github'); return b;
+  };
+}
+/** Where an update's files came from: 'hub', 'github' or 'hub+github' (where they were asked for, when none came); null when none was asked. */
+const sourceOf = (from, tried) => { const s = from.size ? from : tried; return s.size ? ['hub', 'github'].filter((x) => s.has(x)).join('+') : null; };
+
+/**
  * Starts the new build once, in its own folder: it must print the version it claims and exit 0 within 20 s. True, or false, or
  * `{ok: false, needs_node}` when the build refused to start only because this PC's Node.js is older than the one it needs (the
  * build says so in its own words, "The connector needs Node.js N or later"), so the update can say that and not only "did not start".
@@ -54,14 +90,27 @@ export function pickUpdate(approved, current = CONNECTOR_VERSION, failed = []) {
 }
 
 /**
- * Updates this installation to `version`: `{ok: true, version, signer}` or `{ok: false, reason}`. `approved` is the hub's
- * list. `getAsset(name, maxBytes)` and `selfTest(home, version)` are for tests; by default they are GitHub and a real start.
+ * Updates this installation to `version`: `{ok: true, version, signer, source}` or `{ok: false, reason, source}`. `approved` is
+ * the hub's list; `hub` the pinned connection to it (hubclient.mjs connect), whose release route is asked first. `source` says
+ * where the files came from ('hub', 'github', 'hub+github'). `hubGet(name, maxBytes)`, `githubGet`, `getAsset` (one source for
+ * everything, no `source` in the result) and `selfTest(home, version)` are for tests; by default they are the hub, GitHub and a real start.
  */
-export async function updateTo(home, { version, approved, current = CONNECTOR_VERSION, platform = platformId(), trust = loadTrust(), getAsset, selfTest = selfTestDefault, node = process.versions.node }) {
+export async function updateTo(home, { version, approved, current = CONNECTOR_VERSION, platform = platformId(), trust = loadTrust(), hub = null, hubGet, githubGet, getAsset, selfTest = selfTestDefault, node = process.versions.node }) {
+  const from = new Set(), tried = new Set();
+  const names = releaseNames(version);
+  let get = getAsset;
+  if (!get) {
+    const h = hubGet ?? (hub ? hubAsset(hub, names.tag) : null);
+    const g = githubGet ?? (trust.release_base ? githubAsset(trust.release_base, names.tag) : null);
+    get = h || g ? hubFirst(h, g, from, tried) : null;
+  }
+  const r = await updateWith(home, { version, approved, current, platform, trust, get, names, selfTest, node });
+  return getAsset ? r : { ...r, source: sourceOf(from, tried) };
+}
+
+async function updateWith(home, { version, approved, current, platform, trust, get, names, selfTest, node }) {
   // A PC whose Node.js is too old would end up with a connector that refuses to start: leave the running one in place.
   if (Number(String(node).split('.')[0]) < MIN_NODE) return { ok: false, reason: 'old_node' };
-  const names = releaseNames(version);
-  const get = getAsset ?? (trust.release_base ? githubAsset(trust.release_base, names.tag) : null);
   if (!get) return { ok: false, reason: 'no_release_source' };
   let manifestText, signature = null;
   try { manifestText = (await get(names.manifest, 64 * 1024)).toString('utf8'); } catch (e) { return { ok: false, reason: e.reason ?? 'download_failed' }; }
@@ -99,9 +148,9 @@ export const UPDATE_REASONS = {
   bundle_path: 'The bundle names a file outside the connector, so it was refused.',
   self_test_failed: 'The new version did not start, so this PC stays on the current one.',
   new_needs_node: 'The new version needs a newer Node.js than this PC has, so this PC stays on the current one. Install a newer Node.js, then update.',
-  not_published: 'The release is not on the Releases page yet.',
+  not_published: 'The release is not on the hub or the Releases page yet.',
   download_failed: 'The release could not be downloaded.',
-  no_release_source: 'This connector names no Releases page, so it cannot update.',
+  no_release_source: 'This connector has no hub to ask and names no Releases page, so it cannot update.',
 };
 /** The one command (or page) that fixes an old Node.js on this platform. */
 const nodeFix = (n, platform) => (platform === 'win32' ? 'winget install OpenJS.NodeJS.LTS' : platform === 'darwin' ? 'brew install node' : `install Node ${n} or later from nodejs.org (a tarball in your home folder needs no root)`);

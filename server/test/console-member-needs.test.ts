@@ -109,7 +109,7 @@ describe('Home', () => {
     const MU = { me: { grants: [] }, ndErr, projects: [{ id: 'prj_a', name: 'Alpha', teams: [] }], teams: { team_own: { id: 'team_own', name: 'Own', project_id: 'prj_a' } } };
     return (await runPage(page('\n  async home() {', '\n  async projects() {'), {
       MU, muAny: () => true, muHas: () => tasks, muNeeds: () => Array(waiting).fill('<row>'), muNeedsCard: () => '<NEEDS>', muChannels: () => '<CHANNELS>',
-      muProjCard: () => '<PROJ>', muSums: async () => [null], dlgMine: async () => null, invMine: async () => null, kd, row, api: async () => ({ events: [] }),
+      muProjCard: () => '<PROJ>', muSums: async () => [null], muHomeCards: async () => '', kd, row, api: async () => ({ events: [] }),
       muTeamsCard: teamsCard({ muAny: () => true, muHas: () => tasks, kd, row }),
     })).body;
   };

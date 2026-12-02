@@ -9,7 +9,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Vault } from '../vault/vault.js';
 import { hasExt, nearest, resolveLinks, tailMatch, type LinkLookup } from '../vault/links.js';
-import type { MemberScope } from './memberScope.js';
+import type { PersonScope } from '../modules/people.js';
 
 export interface VaultLinksDeps { vault: Vault }
 
@@ -32,7 +32,7 @@ export function registerVaultLinksApi(api: FastifyInstance, d: VaultLinksDeps): 
   const { vault } = d;
 
   /** The canonical vault-relative path of a file the viewer may open at exactly this path, or null for every other case. */
-  const visible = async (rel: string[], m?: MemberScope): Promise<string[] | null> => {
+  const visible = async (rel: string[], m?: PersonScope): Promise<string[] | null> => {
     let n: string[];
     try { n = vault.normalise(vault.virtual(rel)).rel; } catch { return null; }
     if (!n.length || (m && !m.canSee(n.join('/')))) return null;
@@ -40,7 +40,7 @@ export function registerVaultLinksApi(api: FastifyInstance, d: VaultLinksDeps): 
   };
 
   /** The same for a folder: a member sees a folder their grant opens, as the vault tree shows it. */
-  const visibleDir = async (rel: string[], m?: MemberScope): Promise<string[] | null> => {
+  const visibleDir = async (rel: string[], m?: PersonScope): Promise<string[] | null> => {
     let n: string[];
     try { n = vault.normalise(vault.virtual(rel)).rel; } catch { return null; }
     if (!n.length || (m && !m.canSee(n.join('/'), true))) return null;
@@ -48,7 +48,7 @@ export function registerVaultLinksApi(api: FastifyInstance, d: VaultLinksDeps): 
   };
 
   /** Where to look for a shortest-path link: the whole vault for the operator, each granted folder once for a member. */
-  const roots = (m?: MemberScope): string[][] => {
+  const roots = (m?: PersonScope): string[][] => {
     if (!m) return [[]];
     const out: string[] = [];
     for (const f of m.folders()) if (!out.some((o) => f.startsWith(o))) out.push(f);
@@ -56,7 +56,7 @@ export function registerVaultLinksApi(api: FastifyInstance, d: VaultLinksDeps): 
   };
 
   /** One walk for every wanted tail, visible files only. */
-  const tails = async (wanted: string[][], m?: MemberScope): Promise<string[][][]> => {
+  const tails = async (wanted: string[][], m?: PersonScope): Promise<string[][][]> => {
     const found: string[][][] = wanted.map(() => []);
     let seen = 0;
     walk: for (const root of roots(m)) {

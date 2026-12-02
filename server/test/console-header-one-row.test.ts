@@ -61,7 +61,7 @@ describe('one-row page header', () => {
 
   it('never cuts the team page\'s Backlog link: the member text shortens, then the row makes room for the link', () => {
     // The link is its own part of the title, after the muted line that shortens.
-    expect(fnSrc('VIEWS.team = async')).toContain("<span class=\"tmeta\">${esc(`${plural(nMem, 'member')}${stalled ? ` · ${stalled} stalled` : ''}`)}</span>${blLink('team=' + id, t.counts?.backlog ?? S.teams.find((x) => x.id === id)?.counts?.backlog, 'tmeta tm-bl')}");
+    expect(fnSrc('VIEWS.team = async')).toContain("<span class=\"tmeta\">${esc(`${plural(nMem, 'member')}${stalled ? ` · ${stalled} stalled` : ''}`)}</span>${blLink('team=' + id, null, 'tmeta tm-bl')}");
     expect(rule('.dh.one h2 .tmeta.tm-bl')).toBe('flex:none;overflow:visible');
     // fitHeader() run on a stand-in header, `need` being how many of the three stages it takes before the title's end fits. The
     // header holds the Backlog link, the status pill, both or neither, and the Teams button or not.

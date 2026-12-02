@@ -17,7 +17,8 @@
  * keys it carries, that the manifest is for exactly its version and this platform, and that the bundle's size, hash and
  * file paths match the signed manifest. An unsigned, changed or older release is refused and nothing is installed.
  * `--from` takes the three release files from a folder (a PC that only reaches the LAN gets them from the hub); without
- * it they are downloaded from the Releases page. Then it installs the build into the connector's folder, installs the
+ * it they are downloaded from the hub named by `--hub` when it holds the release (docs/connector.md, "Releases on the hub"),
+ * and from the Releases page for any file it does not. Then it installs the build into the connector's folder, installs the
  * logon service as the user, and opens the local pairing screen. It prints the release key's id, for the user to compare
  * with the one on the Releases page. CONCLAVE_HOME overrides ~/.config/conclave.
  */
@@ -139,12 +140,19 @@ function ownFile() {
   try { return readFileSync(fileURLToPath(import.meta.url)); } catch { return null; }
 }
 
-/** Reads the three release files, from `--from` or the Releases page. Missing files read as null. */
-async function readRelease(embed, from) {
+/**
+ * Reads the three release files, from `--from`, or from the hub named by `--hub` (its public release route, which serves a release
+ * the release script uploaded) with the Releases page for any file the hub cannot give, or from the Releases page alone. Missing
+ * files read as null. Wherever they come from, `checkRelease` decides. `fetch` is for tests.
+ */
+export async function readRelease(embed, from, hub = null, fetch = get) {
   const n = names(embed.version);
+  const origin = typeof hub === 'string' && /^https:\/\/[^/\s?#]+$/.test(hub.replace(/\/+$/, '')) ? hub.replace(/\/+$/, '') : null;
   const one = async (name) => {
     if (from) { const p = join(from, name); return existsSync(p) ? readFileSync(p) : null; }
-    try { return await get(`${embed.release_base}/connector-v${embed.version}/${name}`); } catch { return null; }
+    if (origin) { try { return await fetch(`${origin}/connector/v1/release/connector-v${encodeURIComponent(embed.version)}/${encodeURIComponent(name)}`); } catch { /* not on the hub: the Releases page */ } }
+    if (!embed.release_base) return null;
+    try { return await fetch(`${embed.release_base}/connector-v${embed.version}/${name}`); } catch { return null; }
   };
   const [m, s, b] = [await one(n.manifest), await one(n.signature), await one(n.bundle)];
   return { manifestText: m ? m.toString('utf8') : null, signature: s ? s.toString('utf8') : null, bundle: b };
@@ -164,10 +172,10 @@ export async function waitForCheckIn(home, since, { waitMs = 60_000, intervalMs 
   }
 }
 
-export async function install({ embed = EMBED, self = ownFile(), from, home, service = true, shim = true, screen = true, browser = true, pair = null, out = (s) => process.stdout.write(s + '\n'), handover = {} } = {}) {
+export async function install({ embed = EMBED, self = ownFile(), from, hub = null, fetch = get, home, service = true, shim = true, screen = true, browser = true, pair = null, out = (s) => process.stdout.write(s + '\n'), handover = {} } = {}) {
   if (Number(process.versions.node.split('.')[0]) < MIN_NODE) return { ok: false, reason: 'old_node' };
   if (!embed) return { ok: false, reason: 'not_built' };
-  const rel = await readRelease(embed, from);
+  const rel = await readRelease(embed, from, hub ?? pair?.hub ?? null, fetch);
   if (!rel.manifestText || !rel.bundle) return { ok: false, reason: 'missing' };
   const c = checkRelease({ ...rel, installer: self }, embed);
   if (!c.ok) return c;
@@ -256,7 +264,7 @@ if (isMain) {
     if (!code) fail('no_code');
     pair = { hub: val('--hub'), ca: has('--ca') ? val('--ca') : undefined, code, replaceKey: has('--replace-key') };
   }
-  const r = await install({ from, home, service: !has('--no-service'), shim: !has('--no-shim'), screen: !has('--no-screen'), browser: !has('--no-browser'), pair });
+  const r = await install({ from, hub: val('--hub') ?? null, home, service: !has('--no-service'), shim: !has('--no-shim'), screen: !has('--no-screen'), browser: !has('--no-browser'), pair });
   // Exit 3: the hub's CA or origin did not match (nothing was sent); 4: the code was refused or the hub could not be reached; 5: paired, but the invite was refused.
   if (r.ok) process.exit(0);
   if (!r.ok) { process.stderr.write(`conclave installer: ${LINES[r.reason] ?? r.reason}\n`); process.exit(r.reason === 'pair_failed' ? (r.pairStatus === 3 ? 3 : 4) : r.reason === 'invite_failed' ? 5 : 1); }

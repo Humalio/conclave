@@ -27,7 +27,7 @@ export interface RightCtx {
   /** The rules that are on for the caller's team in this project (bp_rules, not paused); only its coordinator uses them. */
   rules?: ReadonlySet<BpRule>;
   /**
-   * The caller is delegated to a collaborator (docs/authorization.md, delegation): contributor mode narrows every verdict.
+   * The caller is delegated to a person (docs/authorization.md, delegation): contributor mode narrows every verdict.
    * `since` is when the delegation started: items the agent created after it are its own.
    */
   contributor?: { agentId: string; since: number; delegate: string } | null;

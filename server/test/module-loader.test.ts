@@ -11,10 +11,10 @@ import { delimiter, dirname, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { buildApp, type App } from '../src/app.js';
-import { loadConfig } from '../src/config.js';
+import { loadConfig, type Config } from '../src/config.js';
 import { BUILTIN_MODULES } from '../src/modules/builtin.js';
-import { CORE_NOTICES, loadModules, unsafe, type LoadOptions, type Loaded, type PathStat } from '../src/modules/loader.js';
-import { ModuleRegistry } from '../src/modules/registry.js';
+import { CORE_NOTICES, devModules, loadModules, loopbackHost, unsafe, type LoadOptions, type Loaded, type PathStat } from '../src/modules/loader.js';
+import { MODULE_API, ModuleRegistry } from '../src/modules/registry.js';
 import { testConfig, adminLogin } from './hub.js';
 
 const HUB = 1000, OTHER = 2000;
@@ -24,7 +24,7 @@ const sys = { kind: 'system' as const, id: null };
 /** A module's index.mjs: the smallest manifest, with `extra` source text for further fields. */
 const source = (id: string, extra = '', before = '') => `${before}
 export default {
-  id: '${id}', name: '${id}', summary: 'A test module.', version: '0.1.0', moduleApi: 1, tables: [], dependsOn: [], settings: {},
+  id: '${id}', name: '${id}', summary: 'A test module.', version: '0.1.0', moduleApi: ${MODULE_API}, tables: [], dependsOn: [], settings: {},
   tools: [], routes: {}, console: { nav: [], screens: [] }, instructions: [], migrations: [], jobs: [],
   ${extra}
 };
@@ -67,11 +67,11 @@ const reasons = (l: Loaded) => Object.fromEntries(l.refused.map((r) => [r.name, 
 const apps: App[] = [];
 afterAll(async () => { for (const a of apps) await a.close(); });
 /** A hub with these loaded modules beside the built-ins (or the folder its config names), signed in as the admin. */
-async function hub(loaded?: Loaded, modulesDir?: string, enabled?: string[]) {
+async function hub(loaded?: Loaded, modulesDir?: string, enabled?: string[], over: Partial<Config> = {}) {
   const dir = temp('hub');
   mkdirSync(join(dir, 'vault'), { recursive: true });
   const all = [...BUILTIN_MODULES, ...(loaded?.modules ?? [])];
-  const app = await buildApp(testConfig(dir, { modulesDir }), loaded ? { modules: new ModuleRegistry(all, enabled as never, loaded) } : {});
+  const app = await buildApp(testConfig(dir, { modulesDir, ...over }),loaded ? { modules: new ModuleRegistry(all, enabled as never, loaded) } : {});
   apps.push(app);
   await app.store.ready;
   await app.fastify.listen({ port: 0, host: '127.0.0.1' });
@@ -193,9 +193,9 @@ describe('a module in a protected folder', () => {
 
     const screen = (await get('/modules')).body;
     expect(screen.refused).toBeUndefined();
-    expect(screen.modules.find((m: any) => m.id === 'probe')).toMatchObject({ on: true, version: '0.1.0', folder: { module_api: 1, hash } });
+    expect(screen.modules.find((m: any) => m.id === 'probe')).toMatchObject({ on: true, version: '0.1.0', folder: { module_api: MODULE_API, hash } });
     expect(screen.modules.filter((m: any) => m.folder).map((m: any) => m.id)).toEqual(['probe']);
-    expect((await get('/modules/probe')).body.module).toMatchObject({ folder: { module_api: 1, hash } });
+    expect((await get('/modules/probe')).body.module).toMatchObject({ folder: { module_api: MODULE_API, hash } });
     expect(errors).toEqual([]);
   });
 
@@ -222,6 +222,29 @@ describe('a module in a protected folder', () => {
     expect((await get('/needs-you')).status).toBe(200);
     expect((await get('/needs-you')).status).toBe(200);
     expect(errors).toEqual(['Module bad: building its Needs you rows failed: boom']);
+  });
+
+  it('is passed its own check-in switches, with null for one left out; a switch no module declares is taken and dropped', async () => {
+    errors.length = 0;
+    const seen = ((globalThis as { __switchesSeen?: unknown[] }).__switchesSeen = []);
+    const loaded = await load(folder({
+      probe: source('probe', "contributes: { checkInSwitches: { fields: ['probe_opt_in'], report: (kit, pc, values) => { globalThis.__switchesSeen.push([pc, values, typeof kit.db.prepare]); } } },"),
+      bad: source('bad', "contributes: { checkInSwitches: { fields: ['bad_opt_in'], report: () => { throw new Error('boom'); } } },"),
+      word: source('word', "contributes: { checkInSwitches: { fields: ['probe'], report: () => {} } },"),
+    }));
+    expect(reasons(loaded).word).toMatch(/^Its manifest is incomplete: contributes\.checkInSwitches\.fields/);
+    const { app, base } = await hub(loaded);
+    const id = (app.db.prepare("INSERT INTO machines(id,name,created_at) VALUES ('pc-switch','switch',1) RETURNING id").get() as { id: string }).id;
+    const key = app.keys.createAppKey({ machineId: id, appName: 'claude-code', maxLiveSessions: 5 }, sys).secret;
+    const checkIn = (body: Record<string, unknown>) => fetch(`${base}/connector/v1/check-in`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      body: JSON.stringify({ version: '1.4.0', ...body }) }).then(async (r) => ({ status: r.status, body: (await r.json()) as any }));
+    expect(await checkIn({ probe_opt_in: false, other_opt_in: true })).toMatchObject({ status: 200, body: { ok: true } });
+    expect(await checkIn({})).toMatchObject({ status: 200, body: { ok: true } });
+    expect(seen).toEqual([[id, { probe_opt_in: false }, 'function'], [id, { probe_opt_in: null }, 'function']]);
+    // Only a switch's shape is taken: anything else core does not name is still refused.
+    expect((await checkIn({ probe_opt_in: 'yes' })).status).toBe(400);
+    expect((await checkIn({ probe: true })).status).toBe(400);
+    expect(errors).toEqual(['Module bad: taking the check-in failed: boom']); // logged once
   });
 });
 
@@ -280,12 +303,15 @@ describe('what is refused', () => {
   });
 
   it('another moduleApi, and the rest of the hub runs', async () => {
-    const root = folder({ later: source('later').replace('moduleApi: 1', 'moduleApi: 2'), none: source('none').replace('moduleApi: 1, ', ''), safe: source('safe') });
+    const at = `moduleApi: ${MODULE_API}`;
+    const root = folder({ later: source('later').replace(at, `moduleApi: ${MODULE_API + 1}`), earlier: source('earlier').replace(at, `moduleApi: ${MODULE_API - 1}`),
+      none: source('none').replace(`${at}, `, ''), safe: source('safe') });
     const loaded = await load(root);
     expect(loaded.modules.map((m) => m.id)).toEqual(['safe']);
     expect(reasons(loaded)).toEqual({
-      later: 'It is built for module interface 2; this hub takes 1 (moduleApi).',
-      none: 'It is built for module interface (none given); this hub takes 1 (moduleApi).',
+      later: `It is built for module interface ${MODULE_API + 1}; this hub takes ${MODULE_API} (moduleApi).`,
+      earlier: `It is built for module interface ${MODULE_API - 1}; this hub takes ${MODULE_API} (moduleApi).`,
+      none: `It is built for module interface (none given); this hub takes ${MODULE_API} (moduleApi).`,
     });
     const { get } = await hub(loaded);
     const screen = (await get('/modules')).body;
@@ -293,11 +319,28 @@ describe('what is refused', () => {
     expect(screen.modules.map((m: any) => m.id)).toEqual([...BUILTIN_MODULES.map((m) => m.id), 'safe']);
   });
 
+  it('a built module that asks for a core file other than the module API, or is built for another moduleApi', async () => {
+    // What build.sh writes: a factory that receives importCore, and its moduleApi beside it.
+    const built = (id: string, core: string, version: number = MODULE_API) => `export const moduleApi = ${version};
+export default async function load({ importCore }) {
+  const [api, zod] = await Promise.all([importCore('${core}'), importCore('zod')]);
+  return { id: '${id}', name: '${id}', summary: typeof api.defineModule + ' ' + typeof zod.z, version: '0.1.0', moduleApi: ${version}, tables: [], dependsOn: [], settings: {},
+    tools: [], routes: {}, console: { nav: [], screens: [] }, instructions: [], migrations: [], jobs: [] };
+}
+`;
+    const loaded = await load(folder({ through: built('through', 'modules/api.js'), inside: built('inside', 'db/db.js'), older: built('older', 'modules/api.js', 1) }));
+    expect(loaded.modules.map((m) => [m.id, m.summary])).toEqual([['through', 'function object']]);
+    expect(reasons(loaded)).toEqual({
+      inside: 'It could not be imported: Invalid core import: db/db.js. A module imports core through modules/api.js alone.',
+      older: `It is built for module interface 1; this hub takes ${MODULE_API} (moduleApi).`,
+    });
+  });
+
   it('a broken folder, and a manifest that asks for what a folder module may not have', async () => {
     const loaded = await load(folder({
       empty: '',
       broken: 'export default {',
-      partial: 'export default { moduleApi: 1, id: "partial" };',
+      partial: `export default { moduleApi: ${MODULE_API}, id: "partial" };`,
       migrates: source('migrates').replace('migrations: []', "migrations: ['0001']"),
       wakes: source('wakes', "contributes: { notices: { wakes_now: { wake: true } } },"),
       orders: source('orders', "contributes: { orderKinds: { probe_run: { minConnector: '1.0.0', result: (s, r) => r, onResult: () => {} } } },"),
@@ -339,9 +382,11 @@ describe('what is refused', () => {
       e: source('notices', "contributes: { notices: { message: {} } },"),
       f: source('core', "contributes: { notices: { task_assigned: {} } },"),
       g: source('routes', "contributes: { adminScopes: { 'GET /api/me': 'admin' } },"),
+      h: source('switches', "contributes: { checkInSwitches: { fields: ['usage_opt_in'], report: () => {} } },"),
     }));
     expect(loaded.modules.map((m) => m.id)).toEqual(['first']);
     expect(reasons(loaded)).toEqual({
+      h: 'The check-in switch usage_opt_in is already in use by the hub or another module.',
       b: 'The notice shared_note is already in use by the hub or another module.',
       c: 'Another module has the id feedback.',
       d: 'The tool session_whoami is already in use by the hub or another module.',
@@ -595,7 +640,7 @@ describe('with real owners and write bits', () => {
     const root = real({ probe: PROBE });
     const first = await (await hub(undefined, root)).get('/modules');
     expect(first.body.refused).toBeUndefined();
-    expect(first.body.modules.find((m: any) => m.id === 'probe')).toMatchObject({ on: true, folder: { module_api: 1 } });
+    expect(first.body.modules.find((m: any) => m.id === 'probe')).toMatchObject({ on: true, folder: { module_api: MODULE_API } });
     chmodSync(join(root, 'probe'), 0o777);
     const second = (await (await hub(undefined, root)).get('/modules')).body;
     expect(second.modules.some((m: any) => m.id === 'probe')).toBe(false);
@@ -606,6 +651,63 @@ describe('with real owners and write bits', () => {
     const root = folder({ probe: PROBE });
     const screen = (await (await hub(undefined, root)).get('/modules')).body;
     expect(screen.modules.some((m: any) => m.id === 'probe')).toBe(false);
-    expect(screen.refused).toEqual([{ name: root, reason: 'A hub on Windows cannot check who may write the folder, so it loads no modules from it.' }]);
+    expect(screen.refused).toEqual([{ name: root, reason: expect.stringContaining('A hub on Windows cannot check who may write the folder, so it loads no modules from it.') }]);
+    expect(screen.refused[0].reason).toContain('CONCLAVE_MODULES_UNSAFE_DEV=1');
+  });
+});
+
+describe('a developer hub on loopback (CONCLAVE_MODULES_UNSAFE_DEV)', () => {
+  it('the setting is read only when it is exactly 1', () => {
+    const dir = temp('cfg');
+    mkdirSync(join(dir, 'vault'));
+    mkdirSync(join(dir, 'data'));
+    const cfg = (v?: string) => loadConfig({ VAULT_DIR: join(dir, 'vault'), DATA_DIR: join(dir, 'data'), KEY_PEPPER: 'p', ...(v === undefined ? {} : { CONCLAVE_MODULES_UNSAFE_DEV: v }) }).modulesUnsafeDev;
+    expect(cfg('1')).toBe(true);
+    expect(cfg(' 1 ')).toBe(true);
+    for (const v of [undefined, '', '0', 'true', 'yes']) expect(cfg(v)).toBeUndefined();
+  });
+
+  it('is honoured on a loopback address only', () => {
+    for (const h of ['127.0.0.1', '127.1.2.3', 'localhost', 'LOCALHOST', '::1', '[::1]', '::ffff:127.0.0.1']) expect(loopbackHost(h), h).toBe(true);
+    for (const h of ['0.0.0.0', '::', '192.168.1.10', '10.0.0.5', 'hub.example', '', '128.0.0.1', '127.0.0.1.example']) expect(loopbackHost(h), h).toBe(false);
+    expect(devModules(undefined, '127.0.0.1')).toBeNull();
+    expect(devModules(false, '0.0.0.0')).toBeNull();
+    expect(devModules(true, '127.0.0.1')).toMatchObject({ on: true, line: expect.stringContaining('WITHOUT the owner and write checks') });
+    expect(devModules(true, '0.0.0.0')).toMatchObject({ on: false, line: expect.stringContaining('is ignored: this hub listens on 0.0.0.0') });
+  });
+
+  it('with the opt-in, a hub that cannot read owners loads the folder, and links and the data folder are still refused', async () => {
+    const root = folder({ probe: PROBE });
+    // Another owner and group-writable modes everywhere: the opt-in skips those checks.
+    const loose = stats({ [root]: { uid: OTHER, mode: 0o40777 }, [join(root, 'probe')]: { mode: 0o40777 }, [join(root, 'probe', 'index.mjs')]: { uid: OTHER, mode: 0o100666 } });
+    const on = await load(root, { user: null, unsafeDev: true, stat: loose });
+    expect(on.refused).toEqual([]);
+    expect(on.modules.map((m) => m.id)).toEqual(['probe']);
+    // A hub that can read owners skips them too when the opt-in is on.
+    expect((await load(root, { unsafeDev: true, stat: loose })).modules.map((m) => m.id)).toEqual(['probe']);
+    expect((await load(root, { user: null, unsafeDev: true, stat: stats({ [root]: { symlink: true } }) })).refused[0]!.reason).toContain('is a symbolic link');
+    expect((await load(root, { user: null, unsafeDev: true, never: [root] })).refused[0]!.reason).toContain('may not be inside, or contain, the data folder');
+    // Without it, as before.
+    expect((await load(root, { user: null })).modules).toEqual([]);
+    expect((await load(root, { stat: loose })).modules).toEqual([]);
+  });
+
+  it('a hub on 127.0.0.1 with the opt-in shows the module; on 0.0.0.0 the opt-in is ignored and the folder is refused', async () => {
+    const root = folder({ probe: PROBE });
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (...a: unknown[]) => { warned.push(a.join(' ')); };
+    try {
+      const on = (await (await hub(undefined, root, undefined, { modulesUnsafeDev: true, host: '127.0.0.1' })).get('/modules')).body;
+      expect(on.refused).toBeUndefined();
+      expect(on.modules.find((m: any) => m.id === 'probe')).toMatchObject({ on: true, folder: { module_api: MODULE_API } });
+      expect(warned.filter((l) => l.includes('CONCLAVE_MODULES_UNSAFE_DEV is set'))).toHaveLength(1);
+      const off = (await (await hub(undefined, root, undefined, { modulesUnsafeDev: true, host: '0.0.0.0' })).get('/modules')).body;
+      expect(off.modules.some((m: any) => m.id === 'probe')).toBe(false);
+      expect(off.refused).toHaveLength(1);
+      expect(warned.some((l) => l.includes('CONCLAVE_MODULES_UNSAFE_DEV is ignored'))).toBe(true);
+      // No opt-in: refused as before (Windows: no owners; Linux: the temporary folder anyone can write).
+      expect((await (await hub(undefined, root)).get('/modules')).body.refused).toHaveLength(1);
+    } finally { console.warn = warn; }
   });
 });

@@ -73,6 +73,9 @@ describe('the audit trail', () => {
     for (const l of lines) { expect(l.prev).toBe(prev); prev = createHash('sha256').update(prev + JSON.stringify(l.row)).digest('hex'); expect(l.hash).toBe(prev); }
     expect(prev).toBe(d.chain_last);
     expect(lines.map((l) => l.row.action)).toEqual(['x.a', 'x.b']);
+    // Each row keeps the shape archives had before the role left the table: actor_role last, null for the system.
+    expect(Object.keys(lines[0].row)).toEqual(['id', 'actor_kind', 'actor_id', 'action', 'target_kind', 'target_id', 'details', 'created_at', 'actor_role']);
+    expect(lines[0].row.actor_role).toBeNull();
     // The horizon moved; audit.trimmed itself is never removed, and a run is audited.
     expect((app.db.prepare('SELECT horizon FROM audit_horizon').get() as { horizon: number }).horizon).toBe(d.horizon);
     expect(() => app.db.prepare('DELETE FROM audit_events WHERE id=?').run(trimmed.id)).toThrow(/append-only/);

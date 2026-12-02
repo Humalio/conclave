@@ -94,11 +94,11 @@ export const BLUEPRINT = defineModule({
   },
   summary: 'Projects with their requirements, proposals, status reports, plans, meetings and papers.',
   tables: ['projects', 'bp_*'],
-  tools: [{ stage: 'work', register: (k) => registerBlueprintTools(k.reg, { blueprint: k.deps.blueprint, teams: k.deps.teams, ToolError: k.ToolError, messageBudget: k.charge, lockdown: k.deps.lockdown, sources: new Sources(k.deps.db, k.deps.vault), ownerScope: k.deps.ownerScope }) }],
+  tools: [{ stage: 'work', register: (k) => registerBlueprintTools(k.reg, { blueprint: k.deps.blueprint, teams: k.deps.teams, ToolError: k.ToolError, messageBudget: k.charge, lockdown: k.deps.lockdown, sources: new Sources(k.deps.db, k.deps.vault), ownerScope: k.deps.ownerScope, requests: k.deps.requests }) }],
   routes: {
     admin: ({ api, d, actor }) => {
       const sources = new Sources(d.db, d.vault);
-      registerBlueprintApi(api, { featureOn: (key) => d.modules?.featureOn('blueprint', key) ?? true, db: d.db, config: d.config, modules: d.modules?.all, blueprint: d.blueprint, teams: d.teams, routing: d.routing, bpRouting: d.bpRouting, sources, meetings: new Meetings(d.db, d.vault, sources) }, actor);
+      registerBlueprintApi(api, { featureOn: (key) => d.modules?.featureOn('blueprint', key) ?? true, db: d.db, config: d.config, modules: d.modules?.all, blueprint: d.blueprint, teams: d.teams, approvals: d.approvals, bpRouting: d.bpRouting, sources, meetings: new Meetings(d.db, d.vault, sources) }, actor);
     },
   },
   console: { nav: [{ id: 'projects', label: 'Projects' }], screens: ['blueprint', 'bp', 'projects', 'replan'] },

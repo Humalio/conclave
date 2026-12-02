@@ -11,13 +11,14 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'no
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
-import { CORE_CARD_SURFACES, MODULE_API, type ModuleId, type ModuleManifest, type ModuleSource, type RefusedModule } from './registry.js';
+import { consoleFiles, CORE_CARD_SURFACES, MODULE_API, type ModuleId, type ModuleManifest, type ModuleSource, type RefusedModule } from './registry.js';
 import type { Contributes, ModuleNeedsRow } from './contributions.js';
 import { BASE_TOOLS, DEFAULT_TOOLS, GRANTED_TOOLS } from '../policy/catalogue.js';
 import { ROUTE_SCOPES } from '../admin/scopes.js';
-import { COMPONENTS } from '../admin/operatorAccounts.js';
+import { COMPONENTS } from './people.js';
 import { TIER, type AwareRow } from '../admin/needsYou.js';
-import { CORE_ORDER_KINDS, CONTRIBUTED_CORE_ORDER_KINDS, DELIVER_REASONS, RESET_RESULT_CODES, TURN_NOTICES } from '../connector/connector.js';
+import { CHECK_IN_FIELDS, CORE_ORDER_KINDS, CONTRIBUTED_CORE_ORDER_KINDS, CORE_SWITCHES, DELIVER_REASONS, MODULE_SWITCH_RE, RESET_RESULT_CODES, TURN_NOTICES } from '../connector/connector.js';
+import { CORE_CHANNEL_KINDS } from '../channels/channels.js';
 import { DELIVERY_REASONS } from '../teams/turns.js';
 
 /** What the permission check reads of one file or folder (lstat). */
@@ -26,10 +27,9 @@ export interface PathStat { uid: number; mode: number; symlink: boolean; dir: bo
 /** Every notice kind core sends: a folder module may not declare one of them. */
 export const CORE_NOTICES: readonly string[] = [...new Set([...TURN_NOTICES,
   'access_decision', 'author_left', 'bp_proposal', 'checkout_ended', 'checkout_leftovers', 'checkout_requested', 'decision_asked', 'decision_needs_info',
-  'decision_update', 'directive', 'directive_changed', 'dynamic_changed', 'feedback_assigned', 'feedback_unassigned', 'feedback_update', 'hardware_allowance_ending',
-  'hardware_flagged', 'hardware_hold', 'hardware_removed', 'hardware_window_ending', 'key_rotated', 'knowledge_flag', 'link_added', 'link_removed',
+  'decision_update', 'directive', 'directive_changed', 'dynamic_changed', 'feedback_assigned', 'feedback_unassigned', 'feedback_update', 'key_rotated', 'knowledge_flag', 'link_added', 'link_removed',
   'logins_ended', 'message', 'module_changed', 'permissions_changed', 'project_changed', 'project_paused', 'recruit_decision', 'replan_requested',
-  'review_cancelled', 'reviewer_missing', 'role_changed', 'room_invite', 'setup_source', 'share_revoked', 'skill', 'standby_ended', 'standby_note', 'status_report', 'status_request',
+  'review_cancelled', 'reviewer_missing', 'role_changed', 'room_invite', 'setup_source', 'share_revoked', 'standby_ended', 'standby_note', 'status_report', 'status_request',
   'submission_updated', 'submission_withdrawn', 'task_auto_reassigned', 'task_awaiting_approval', 'task_cancelled', 'task_demoted', 'task_discarded',
   'task_done', 'task_open', 'task_preparation', 'task_overdue', 'task_refs_dropped', 'task_undelivered', 'team_ended', 'team_joined', 'team_left', 'team_paused', 'team_renamed',
   'team_resumed_note', 'team_started', 'unclear_ask'])];
@@ -38,9 +38,13 @@ export const CORE_NEEDS_SOURCES: readonly string[] = ['agent', 'attachments', 'b
   'delivery', 'design', 'directive', 'feedback', 'folders', 'handover', 'key', 'keys', 'leak', 'missed', 'onboarding', 'paired', 'pause', 'paused', 'proposal', 'question', 'refine',
   'request', 'rules', 'runfail', 'setup', 'stalled', 'suggestion', 'task', 'taskq', 'team', 'unclear'];
 
-/** Why this file or folder may not be loaded from, or kept above the modules folder, or null. `user` is the hub's service user. */
-export function unsafe(path: string, s: PathStat, user: number): string | null {
+/**
+ * Why this file or folder may not be loaded from, or kept above the modules folder, or null. `user` is the hub's service
+ * user; null skips the owner and mode checks (a loopback dev hub's opt-in, devModules) and keeps the link check.
+ */
+export function unsafe(path: string, s: PathStat, user: number | null): string | null {
   if (s.symlink) return `${path} is a symbolic link.`;
+  if (user === null) return null;
   if (s.uid !== user && s.uid !== 0) return `${path} is owned by another user (user id ${s.uid}); only the hub's service user or root may own it.`;
   if (s.mode & 0o022) return `${path} can be written by its group or by everyone (mode ${(s.mode & 0o7777).toString(8)}).`;
   return null;
@@ -64,19 +68,25 @@ const NEEDS_SOURCE = z.looseObject({
 const CONTRIBUTES = z.strictObject({
   roleTools: fn.optional(),
   tools: z.strictObject({ default: z.array(name).optional(), granted: z.array(name).optional(), readOnly: z.array(name).optional() }).optional(),
-  adminScopes: z.record(z.string().regex(/^[A-Z]+ \/api\/\S+$/), z.enum(['self', 'admin', 'filtered', 'decider', 'project_part'])).optional(),
+  adminScopes: z.record(z.string().regex(/^[A-Z]+ \/api\/\S+$/), z.enum(['self', 'admin', 'filtered', 'routed', 'project_part'])).optional(),
   memberRoutes: z.record(z.string().regex(/^[A-Z]+ \/api\/projects\/:project\/\S+$/), z.enum(COMPONENTS)).optional(),
   assistantTags: z.record(z.string().regex(/^[A-Z]+ \/api\/\S+$/), z.enum(['never', 'read', 'read_request', 'undo', 'confirm'])).optional(),
   assistantCardStates: z.record(z.string().regex(/^[A-Z]+ \/api\/\S+$/), z.strictObject({ need: z.boolean(), queries: fn })).optional(),
   assistantThings: z.array(z.strictObject({ kind: name, prefix: z.string().regex(/^\/api\/\S+$/), query: text.optional(), referenced: z.boolean().optional() })).optional(),
   needsYou: NEEDS_SOURCE.optional(),
   needsSources: z.array(NEEDS_SOURCE).optional(),
-  notices: z.record(name, z.looseObject({ wake: z.boolean().optional(), minConnector: version.optional(), delivered: fn.optional() })).optional(),
+  listsTools: fn.optional(),
+  connectorRoutes: z.array(z.looseObject({ method: z.enum(['GET', 'POST', 'PUT', 'DELETE']), url: z.string().regex(/^\/connector\/v1\/[a-z][a-z0-9-]*(\/[A-Za-z0-9:_.-]+)*$/),
+    handler: fn, whenOff: fn.optional(), lockdown: text.optional(), receipt: z.boolean().optional() })).optional(),
+  checkIn: z.record(name, fn).optional(),
+  channelTargets: z.record(name, z.looseObject({ describe: fn, refusal: fn, commit: fn, maxBytes: z.number().int().positive(), fileMax: z.number().int().positive() })).optional(),
+  notices: z.record(name, z.looseObject({ wake: z.boolean().optional(), minConnector: version.optional(), anyConnector: z.boolean().optional(), delivered: fn.optional() })).optional(),
   deliveryReasons: z.array(name).optional(),
   onboardingRequests: z.record(name, fn).optional(),
   orderKinds: z.record(name, z.looseObject({ minConnector: version, fetched: z.looseObject({ ms: z.number().int().positive(), why: text }).optional(), result: fn, onResult: fn })).optional(),
   auditEvents: z.array(z.string().regex(/^[a-z][a-z0-9_.]{0,59}$/)).optional(),
   taskOrigin: z.looseObject({ event: name, note: fn, link: fn.optional(), view: fn.optional(), notATask: z.looseObject({ prefix: z.string().regex(/^[a-z][a-z0-9]*_$/), message: fn }).optional() }).optional(),
+  checkInSwitches: z.strictObject({ fields: z.array(z.string().regex(MODULE_SWITCH_RE, 'must be a switch named <word>_opt_in')).min(1).max(10), report: fn }).optional(),
 });
 const MANIFEST = z.looseObject({
   id: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/, 'must be lower-case letters, digits and -'),
@@ -93,6 +103,7 @@ const MANIFEST = z.looseObject({
   instructions: z.array(z.union([z.string(), z.looseObject({ text, roles: words })])),
   migrations: words,
   resetPart: text.optional(),
+  resetNames: z.record(name, z.tuple([text, text])).optional(),
   afterReset:fn.optional(),
   taskPanel:fn.optional(),
   pcStorage: z.strictObject({ followsRemoval: words.optional(), restrictsConnector: fn.optional(), removalWarning: fn.optional(), clearSoftReferences: fn.optional() }).optional(),
@@ -119,6 +130,9 @@ class Taken {
     this.add('order kind', CORE_ORDER_KINDS.filter((kind) => !CONTRIBUTED_CORE_ORDER_KINDS.has(kind)));
     this.add('task prefix', ['task_']);
     this.add('card surface', CORE_CARD_SURFACES);
+    this.add('check-in field', CHECK_IN_FIELDS);
+    this.add('channel target', CORE_CHANNEL_KINDS);
+    this.add('check-in switch', CORE_SWITCHES);
     for (const m of builtins) this.take(m);
   }
   private add(list: string, names: Iterable<string>): void {
@@ -132,7 +146,9 @@ class Taken {
     return [['id', [m.id]], ['tool', [...(c.tools?.default ?? []), ...(c.tools?.granted ?? [])]], ['route', Object.keys(c.adminScopes ?? {})],
       ['Needs you source', sources.map((entry) => entry.source)], ['Needs you kind', sources.flatMap((entry) => Object.keys(entry.kinds))], ['notice', Object.keys(c.notices ?? {})],
       ['delivery reason', [...(c.deliveryReasons ?? [])]], ['order kind', Object.keys(c.orderKinds ?? {})], ['onboarding request', Object.keys(c.onboardingRequests ?? {})], ['audit event', [...(c.auditEvents ?? [])]],
-      ['task prefix', c.taskOrigin?.notATask ? [c.taskOrigin.notATask.prefix] : []], ['card surface', [...(m.cardSurfaces?.offers ?? [])]]];
+      ['task prefix', c.taskOrigin?.notATask ? [c.taskOrigin.notATask.prefix] : []], ['card surface', [...(m.cardSurfaces?.offers ?? [])]],
+      ['connector route', (c.connectorRoutes ?? []).map((r) => `${r.method} ${r.url}`)], ['check-in field', Object.keys(c.checkIn ?? {})], ['channel target', Object.keys(c.channelTargets ?? {})],
+      ['check-in switch', [...(c.checkInSwitches?.fields ?? [])]]];
   }
   /** The first of the module's names that is in use, in words, or null. */
   clash(m: ModuleManifest): string | null {
@@ -164,10 +180,12 @@ function refusal(m: unknown, files: Set<string>): string | null {
     if (migrations.has(version)) return `It declares more than one migration with version ${version}.`;
     migrations.add(version);
   }
-  // Already understood by deployed connectors before these notices moved to a folder manifest.
-  const compatibleWake = new Set(['idea_comment', 'idea_promoted']);
-  const wakes = Object.entries(x.contributes?.notices ?? {}).find(([kind, n]) => n.wake && !n.minConnector && !compatibleWake.has(kind));
+  // A notice deployed connectors already take (anyConnector: it was core's before it moved into a module) needs no minimum.
+  const wakes = Object.entries(x.contributes?.notices ?? {}).find(([, n]) => n.wake && !n.minConnector && !n.anyConnector);
   if (wakes) return `Its notice ${wakes[0]} asks to start a turn (wake), which requires a minimum connector version.`;
+  // A module's connector routes live under its own /connector/v1/<id>, so no two modules, and no core route, share one.
+  const outside = (x.contributes?.connectorRoutes ?? []).find((r) => r.url !== `/connector/v1/${x.id}` && !r.url.startsWith(`/connector/v1/${x.id}/`));
+  if (outside) return `Its connector route ${outside.url} is outside /connector/v1/${x.id}.`;
   // The pc_actions table takes core's order kinds and `reach`; an order of any other kind could not be queued.
   const order = Object.keys(x.contributes?.orderKinds ?? {}).find((k) => k !== 'reach' && !CORE_ORDER_KINDS.includes(k));
   if (order) return `It declares the order kind ${order}, which this hub cannot queue yet.`;
@@ -284,12 +302,23 @@ function guarded(m: ModuleManifest, report: Report): ModuleManifest {
     }])) } : {}),
     ...(c.roleTools ? { roleTools: (role: string) => answer<string[]>(report, 'naming a role\'s tools', [], () => c.roleTools!(role),
       (out) => (Array.isArray(out) ? out.filter((r): r is string => typeof r === 'string' && ROLE_RULE.test(r)) : [])) } : {}),
+    ...(c.listsTools ? { listsTools: (hub: unknown, agentId: string) => answer(report, 'deciding which agents list its tools', true, () => c.listsTools!(hub, agentId), (out) => out !== false) } : {}),
+    // A failing check-in field is left out of the answer; the rest of the check-in goes on.
+    ...(c.checkIn ? { checkIn: Object.fromEntries(Object.entries(c.checkIn).map(([field, f]) => [field,
+      (...a: Parameters<typeof f>) => answer<unknown>(report, `adding ${field} to a check-in`, undefined, () => f(...a), (out) => out)])) } : {}),
+    ...(c.channelTargets ? { channelTargets: Object.fromEntries(Object.entries(c.channelTargets).map(([kind, t]) => [kind, { ...t,
+      describe: (target: string) => answer(report, `naming a ${kind} channel`, `${kind}:${target}`, () => t.describe(target), String),
+      refusal: (...a: Parameters<typeof t.refusal>) => answer<{ reason: string; message: string } | null>(report, `checking a ${kind} upload`, { reason: 'denied', message: 'This upload could not be checked.' },
+        () => t.refusal(...a), (out) => (out == null ? null : z.object({ reason: z.string(), message: z.string() }).parse(out))),
+    }])) } : {}),
     ...(c.needsYou ? { needsYou: guardedNeeds(c.needsYou) } : {}),
     ...(c.needsSources ? { needsSources: c.needsSources.map(guardedNeeds) } : {}),
     ...(c.notices ? { notices: Object.fromEntries(Object.entries(c.notices).map(([kind, n]) => [kind, { ...n,
       ...(n.delivered ? { delivered: (...a: Parameters<NonNullable<typeof n.delivered>>) => run(`taking the delivery of ${kind}`, () => n.delivered!(...a)) } : {}) }])) } : {}),
     ...(c.orderKinds ? { orderKinds: Object.fromEntries(Object.entries(c.orderKinds).map(([kind, o]) => [kind, { ...o,
       onResult: (...a: Parameters<typeof o.onResult>) => run(`taking the result of a ${kind} order`, () => o.onResult(...a)) }])) } : {}),
+    // A module's error never fails the check-in: core's report is kept and the hub's log says why.
+    ...(c.checkInSwitches ? { checkInSwitches: { fields: [...c.checkInSwitches.fields], report: (...a: Parameters<typeof c.checkInSwitches.report>) => run('taking the check-in', () => c.checkInSwitches!.report(...a)) } } : {}),
     ...(origin ? { taskOrigin: { ...origin,
       note: (...a: Parameters<typeof origin.note>) => must(report, 'writing a task\'s history line', () => origin.note(...a)),
       ...(origin.link ? { link: (...a: Parameters<NonNullable<typeof origin.link>>) => must(report, 'linking a task to its record', () => origin.link!(...a)) } : {}),
@@ -331,7 +360,7 @@ function guarded(m: ModuleManifest, report: Report): ModuleManifest {
 }
 
 /** Every file under a folder (relative paths), after checking each entry; the first unsafe one is thrown. */
-function walk(root: string, user: number, stat: (p: string) => PathStat): string[] {
+function walk(root: string, user: number | null, stat: (p: string) => PathStat): string[] {
   const files: string[] = [];
   const visit = (dir: string) => {
     for (const entry of readdirSync(dir).sort()) {
@@ -359,7 +388,7 @@ const real = (p: string): string => { try { return realpathSync(p); } catch { re
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split('\n')[0]!.slice(0, 300);
 
 /** Why the modules folder as a whole is not loaded from, or null. */
-function folderRefusal(dir: string, user: number, stat: (p: string) => PathStat, never: readonly string[]): string | null {
+function folderRefusal(dir: string, user: number | null, stat: (p: string) => PathStat, never: readonly string[]): string | null {
   if (!isAbsolute(dir)) return 'CONCLAVE_MODULES_DIR must be an absolute path.';
   const path = resolve(dir);
   let s: PathStat;
@@ -390,6 +419,25 @@ export interface LoadOptions {
   /** The hub's service user; null where files have no owner and write bits (Windows). Tests give their own, with `stat`. */
   user?: number | null;
   stat?: (path: string) => PathStat;
+  /** The loopback dev hub's opt-in (devModules): load without the owner and mode checks. Links and the never-folders are still refused. */
+  unsafeDev?: boolean;
+}
+
+/** Whether the hub listens on this machine only: 127.x, ::1 or localhost. 0.0.0.0, :: and any other address are not. */
+export function loopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h) || h === '::ffff:127.0.0.1';
+}
+/**
+ * CONCLAVE_MODULES_UNSAFE_DEV=1 (docs/modules.md, "A dev hub on Windows"): honoured only when the hub listens on loopback, so a
+ * developer's Windows hub can load folder modules, which it cannot check for owner and write bits. Every other hub ignores it.
+ * Returns whether it applies and the one line the hub logs at start, or null when it is not set.
+ */
+export function devModules(set: boolean | undefined, host: string): { on: boolean; line: string } | null {
+  if (!set) return null;
+  return loopbackHost(host)
+    ? { on: true, line: `CONCLAVE_MODULES_UNSAFE_DEV is set and this hub listens on ${host} only: folder modules load WITHOUT the owner and write checks. Use this on a developer's own machine only.` }
+    : { on: false, line: `CONCLAVE_MODULES_UNSAFE_DEV is ignored: this hub listens on ${host}, not on loopback, so folder modules keep their owner and write checks.` };
 }
 export interface Loaded {
   modules: ModuleManifest[];
@@ -397,10 +445,12 @@ export interface Loaded {
   refused: RefusedModule[];
 }
 
+/** The core files a built module may ask for: the module API (api.ts), which MODULE_API versions. */
+const CORE_IMPORTS: ReadonlySet<string> = new Set(['modules/api.js']);
 /** A built module uses the same core instance as the hub for classes, helpers and Zod. */
 async function importCore(name: string): Promise<unknown> {
   if (name === 'zod') return import('zod');
-  if (!/^[a-z][a-z0-9_-]*(\/[a-z][a-z0-9_-]*)*\.js$/i.test(name)) throw new Error(`Invalid core import: ${name}`);
+  if (!CORE_IMPORTS.has(name)) throw new Error(`Invalid core import: ${name}. A module imports core through modules/api.js alone.`);
   const ext = import.meta.url.endsWith('.ts') ? '.ts' : '.js';
   return import(/* @vite-ignore */ new URL('../' + name.replace(/\.js$/, ext), import.meta.url).href);
 }
@@ -421,8 +471,10 @@ async function discover(dir: string, o: LoadOptions, out: Loaded): Promise<Modul
     out.refused.push({ name: dir, reason });
     return [];
   };
-  const user = o.user !== undefined ? o.user : process.getuid?.() ?? null;
-  if (user === null) return refuseAll('A hub on Windows cannot check who may write the folder, so it loads no modules from it.');
+  const own = o.user !== undefined ? o.user : process.getuid?.() ?? null;
+  if (own === null && !o.unsafeDev) return refuseAll('A hub on Windows cannot check who may write the folder, so it loads no modules from it. On a developer\'s hub that listens on loopback only, CONCLAVE_MODULES_UNSAFE_DEV=1 loads them without that check.');
+  // The dev opt-in skips the owner and write checks (unsafe() with no user); links and the never-folders are still refused.
+  const user = o.unsafeDev ? null : own;
   const stat = o.stat ?? statOf;
   const whole = folderRefusal(dir, user, stat, o.never);
   if (whole) return refuseAll(whole);
@@ -464,8 +516,7 @@ async function discover(dir: string, o: LoadOptions, out: Loaded): Promise<Modul
       found.push({ folder, path, hash, manifest: {
         ...module,
         migrationDirectory: module.migrations.length ? new URL('migrations/', dir) : undefined,
-        consoleAsset: present.has('console.js') ? new URL('console.js', dir) : undefined,
-        consoleStyle: present.has('console.js') && present.has('console.css') ? new URL('console.css', dir) : undefined,
+        ...consoleFiles(dir, (name) => present.has(name)),
       } });
     } catch (e) { refuse(message(e)); }
   }

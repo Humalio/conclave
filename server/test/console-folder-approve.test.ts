@@ -14,7 +14,7 @@ const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '
 const ic = (n: string) => `<i data-ic="${n}"></i>`;
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const rows = () => `${at('const raw = (html) => ({ html });', '/* Key-value row')}
-${at('const kv = (label, valueHtml', '/* A danger-zone row')}
+${at('const kv = (label, valueHtml', '/* Card header row')}
 ${at('const overline = (text, count, extra', "/* A list's overline")}`;
 
 type Waiting = { kind: string; pc_id: string; pc_name: string; text: string; agents: number; paths?: { path: string; agent?: string }[] };
@@ -139,11 +139,11 @@ describe('the agent page', () => {
 type Folder = { path: string; status: string; proposed_at?: number };
 const pcCard = (folderList: Folder[], S: { pcFd?: { id: string; lit?: boolean } | null } = {}) => {
   const card = new Function('esc', 'ic', 'S', 'id', 'p', 'folders', 'pcNeeds', 'kd', 'info', 'ago', 'midTrunc', 'fi', 'fdDecideUnused',
-    `${rows()}\n${at('const FD_DOES = ', 'const fdDecide =')}\n${at('if (S.pcFd && S.pcFd.id !== id) S.pcFd = null;', 'const dangerCard =')}\nreturn { fdCard, fdTop };`)(
+    `${rows()}\n${at('const FD_DOES = ', 'const fdDecide =')}\n${at('if (S.pcFd && S.pcFd.id !== id) S.pcFd = null;', 'const dangerCard =')}\nreturn { fdCard };`)(
     esc, ic, S, 'pc_1', { id: 'pc_1', folders: folderList }, folderList, (p: { folders: Folder[] }) => p.folders.filter((f) => f.status === 'proposed').length,
     (t: string) => `<h3>${t}</h3>`, () => '', () => '2 h', (s: string) => s,
     { approved: ['check', 'approved', 'Approved'], rejected: ['x', 'rejected', 'Rejected'], proposed: ['clock', 'proposed', 'Proposed'] },
-  ) as { fdCard: string; fdTop: string };
+  ) as { fdCard: string };
   return { ...card, S };
 };
 const list: Folder[] = [{ path: '/srv/a/done', status: 'approved' }, { path: '/srv/b/new', status: 'proposed', proposed_at: 1 }, { path: '/srv/c/no', status: 'rejected' }];
@@ -205,29 +205,27 @@ describe('the PC page after a decision', () => {
 });
 
 describe('the PC page', () => {
-  it('lists proposed folders first, with what approving does, and puts the card at the top', () => {
-    const { fdCard, fdTop } = pcCard(list);
+  it('lists proposed folders first, with what approving does, and puts the card first in the Access tab', () => {
+    const { fdCard } = pcCard(list);
     expect(['/srv/b/new', '/srv/a/done', '/srv/c/no'].map((x) => fdCard.indexOf(x))).toEqual([...['/srv/b/new', '/srv/a/done', '/srv/c/no'].map((x) => fdCard.indexOf(x))].sort((a, b) => a - b));
     expect(fdCard).toContain('Approving a folder lets files be saved into it.');
     expect(fdCard).toContain('Proposed 2 h ago');
     expect(buttons(fdCard).map((b) => b.word)).toEqual(['Approve', 'Reject']);
     expect(fdCard).toContain('id="pcFolders" tabindex="-1"');
     expect(fdCard).not.toContain('is-target');
-    expect(fdTop).toBe(fdCard);
-    expect(app).toContain('<div class="kd-col">${offCard}${fdTop}${dscCard}');
-    expect(app).toContain("${tmCard}${modCards}${fdTop ? '' : fdCard}${dangerCard}");
+    expect(app).toContain("['access', 'Access', fdCard + appCard");
+    expect(app).toContain("const active = S.pcFd?.scroll && fdCard ? 'access' : requestedTab;");
   });
   it('keeps the card in its usual place when nothing is proposed', () => {
-    const { fdCard, fdTop } = pcCard(decided);
-    expect(fdTop).toBe('');
+    const { fdCard } = pcCard(decided);
     expect(fdCard).not.toContain('Approving a folder');
   });
   it('highlights it when opened from an alert, keeps it first after the last decision, and forgets it on another PC', () => {
     expect(pcCard(list, { pcFd: { id: 'pc_1', lit: true } }).fdCard).toContain('class="pcard kd-card is-target"');
     const after = pcCard(decided, { pcFd: { id: 'pc_1', lit: true } });
-    expect(after.fdTop).toBe(after.fdCard);
+    expect(after.S.pcFd).toEqual({ id: 'pc_1', lit: true });
     const other = pcCard(decided, { pcFd: { id: 'pc_2', lit: true } });
-    expect([other.fdTop, other.S.pcFd]).toEqual(['', null]);
+    expect(other.S.pcFd).toBeNull();
   });
   it('scrolls to the card opened from an alert, and the page-wide click handler decides a folder before anything opens', () => {
     expect(app).toContain("S.pcFd = p.dataset.pcFocus ? { id: p.dataset.pc, lit: true, scroll: true } : null; openD('pc', p.dataset.pc);");

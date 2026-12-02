@@ -1,7 +1,7 @@
 /**
  * The console's routes for a task's attachments (docs/specification.md, Tasks "Attachments"; docs/threat-model.md): the
- * list a review shows and the byte route. The operator, and a member only while the task waits for their review as a
- * decider (see the optional module documentation); agents read through the share tools. The hub decides
+ * list a review shows and the byte route. The operator, and a member only while the task waits for their review as an
+ * approver (TeamApprovals); agents read through the share tools. The hub decides
  * how a file is shown from its bytes, never from its name or a type an author gave: PNG, JPEG, GIF and WebP inline;
  * HTML inline only for `as=mockup`, under a CSP that allows no script, network or form; everything else (SVG
  * included) and HTML without `as=mockup` as a download. Every answer carries nosniff, a same-origin resource policy, a
@@ -11,7 +11,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Actor, Audit } from '../audit/audit.js';
 import { KeyError } from '../keys/keys.js';
 import type { Teams } from '../teams/teams.js';
-import type { Routing } from './routing.js';
+import type { TeamApprovals } from '../modules/people.js';
 import type { TaskAttachments } from '../shares/taskAttachments.js';
 import { IMAGE_TYPES, sniff } from '../shares/taskAttachments.js';
 import type { VaultStore } from '../vault/store.js';
@@ -23,20 +23,20 @@ const SANDBOX = "sandbox; default-src 'none'";
 /** A mockup is static: inline styles, and images and fonts that are data in the file itself. Never script, network, forms or a base URL. */
 const MOCKUP_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'";
 
-export interface AttachmentApiDeps { attachments: TaskAttachments; store: VaultStore; teams: Teams; routing: Routing; audit: Audit }
+export interface AttachmentApiDeps { attachments: TaskAttachments; store: VaultStore; teams: Teams; approvals: TeamApprovals; audit: Audit }
 
 export function registerAttachmentApi(api: FastifyInstance, d: AttachmentApiDeps, actor: (req: FastifyRequest) => Actor): void {
   /**
    * A member reads a task's files only while the task waits for their review: in review, no agent reviewer, and the
-   * member an active decider of its team. Checked on every request, so a verdict or a removed seat ends it at once;
-   * anything else answers like an unknown task. Returns the actor the read is recorded with (via decider), or null for
+   * member an active approver of its team. Checked on every request, so a verdict or a removed seat ends it at once;
+   * anything else answers like an unknown task. Returns the actor the read is recorded with (routed), or null for
    * the operator, whose reads are not recorded.
    */
   const reader = (req: FastifyRequest, taskId: string, missing = NOT_FOUND): Actor | null => {
     if (!req.member) return null;
     const t = d.teams.task(taskId);
-    if (!t?.team_id || t.status !== 'in_review' || t.reviewer_agent_id || !d.routing.isDecider(req.member.userId, t.team_id) || d.teams.operatorsReview(taskId)) throw missing();
-    return d.routing.act(actor(req), req.member, t.team_id);
+    if (!t?.team_id || t.status !== 'in_review' || t.reviewer_agent_id || !d.approvals.isApprover(req.member.userId, t.team_id) || d.teams.operatorsReview(taskId)) throw missing();
+    return d.approvals.act(actor(req), req.member, t.team_id);
   };
 
   // Both sets as the review shows them. A member gets no name of the share a version was copied from: it is not theirs to read.

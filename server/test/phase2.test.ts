@@ -251,7 +251,7 @@ describe('links, whoami, sessions, topology, metrics, archive', () => {
     app.db.prepare("INSERT INTO admin_users(id,username,password_hash,created_at) VALUES ('adm_other','alice','x',?)").run(Date.now());
     app.keys.notify(A.agent.id, 'message', 'From Alice.');
     const aliceSeq = (app.db.prepare('SELECT MAX(seq) s FROM agent_notices WHERE agent_id=?').get(A.agent.id) as { s: number }).s;
-    app.db.prepare("INSERT INTO audit_events(actor_kind,actor_id,actor_role,action,target_kind,target_id,details,created_at) VALUES ('admin','adm_other','admin','agent.notice','agent',?,?,?)")
+    app.db.prepare("INSERT INTO audit_events(actor_kind,actor_id,action,target_kind,target_id,details,created_at) VALUES ('admin','adm_other','agent.notice','agent',?,?,?)")
       .run(A.agent.id, JSON.stringify({ kind: 'message', seq: aliceSeq }), Date.now());
     app.keys.notify(A.agent.id, 'message', 'Sent before senders were recorded.');
     const named = (await api('GET', `/sessions/${A.agent.id}`)).body.notices as any[];

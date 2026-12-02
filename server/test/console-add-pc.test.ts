@@ -62,9 +62,10 @@ describe('Add dialog', () => {
     expect(sheet).toContain("title: 'What do you want to add?'");
     expect(sheet).toContain('<b>A new PC</b><span>Connect a computer and request its first team or agent.</span>');
     expect(sheet).toContain("<b>A team</b><span>On a PC that's already connected${known}</span>");
-    expect(sheet).toContain("<b>A collaborator's agent</b>");
-    expect(sheet).toContain('projectPeople() ? `<button type="button" class="jn-opt" id="jnOptInv"');
-    expect(sheet).toContain('if (agentOption) agentOption.onclick = () => { closeSheet(); run(invSheet); };');
+    expect(sheet).toContain("<b>Someone else's agent</b>");
+    // Inviting someone's agent is the Users module's sheet (project.people's inviteAgent): core alone does not offer it.
+    expect(sheet).toContain('projectPeople()?.inviteAgent ? `<button type="button" class="jn-opt" id="jnOptInv"');
+    expect(sheet).toContain('if (agentOption) agentOption.onclick = () => { closeSheet(); run(() => projectPeople()?.inviteAgent()); };');
     // A team opens the existing New team screen.
     expect(sheet).toContain("$('#jnOptTeam', sh).onclick = () => { closeSheet(); go('tbuild'); };");
   });
@@ -210,27 +211,12 @@ describe('onboarding prompt', () => {
   });
 });
 
-/* Invites (docs/onboarding.md#an-invite-for-a-collaborator): the operator makes and withdraws them; the collaborator opens the
-   code on their own Home, with the hub's one prompt beside it, held in the page only. */
-describe('collaborator invites', () => {
-  const sheet = fn('invSheet'), mine = fn('invMemberHtml'), act = fn('invMemberAct');
-  it('the operator invites to one team and role and never sees the code', () => {
-    expect(sheet).toContain("await post('/invites', { owner_id: $('#invUser', sh).value, team_id: $('#invTeam', sh).value, team_role: $('#invKind', sh).value");
-    expect(sheet).toContain("await api(`/invites/${encodeURIComponent(b.dataset.invRm)}`, 'DELETE');");
-    expect(sheet).toContain('Making the invite approves it');
-    expect(sheet).not.toMatch(/\.code\b/);
-  });
-  it('the collaborator opens the code on Home, behind their own sign-in, and a new one voids the old', () => {
-    expect(act).toContain('await post(`/me/invites/${encodeURIComponent(id)}/code`, {})');
-    expect(mine).toContain('Show the code');
-    expect(mine).toContain('Connect your PC'); // the Home card a new person is pointed to (the Welcome card names it)
-    expect(mine).toContain('New code');
-    expect(mine).toContain("Pass it only to the installer; don't share it.");
-    expect(js).toContain('const im = invMemberHtml(await invMine());');
-    expect(js).toContain("return muPage('Home', `${st}${dm}${im}<div");
-    expect(js).toContain("if ((await invMine()).length) return ''; // so does an invite");
-    expect(js).toContain("const im = t.closest('[data-inv-mu]'); if (im) { run(() => invMemberAct(im.dataset.id)); return; }");
-    expect(mine + sheet).not.toMatch(/Claude/);
+/* Invites (docs/onboarding.md#an-invite-for-a-collaborator) are the Users module's: its sheet under Add, and its Join card
+   on a member's Home through the member.home slot (both tested in users/test/console-member-home.test.ts). */
+describe('invites in core', () => {
+  it('core alone has no invite sheet, Join card or invite routes', () => {
+    for (const gone of ['invSheet', 'invMine', 'invMemberHtml', 'invMemberAct', 'data-inv-mu', "'/invites'", '/me/invites', 'INV_ROLES']) expect(js).not.toContain(gone);
+    expect(js).toContain("return muPage('Home', `${st}${dm}<div");
   });
 });
 

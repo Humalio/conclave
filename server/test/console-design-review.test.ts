@@ -47,6 +47,17 @@ describe('the design screen', () => {
     expect(fn).toMatch(/\/items\/\$\{encodeURIComponent\(g\.key\)\}\/\$\{a\}/);
     expect(fn).toContain('MU.on');
   });
+  it('says "Design to decide" only while a decision waits, says "not reviewed" once, and keeps its text and bar plain', () => {
+    const draw = js.slice(js.indexOf('function designDraw('), js.indexOf('function urgent() {'));
+    expect(draw).toContain("title: `${open || relay ? 'Design to decide' : 'Design'} · ${g.title}`");
+    expect(draw).toContain('<div class="ds-meta">${rv ? designPill(rv) : \'\'}');
+    expect(draw).toContain('Nobody has reviewed this design.');
+    expect(css).toContain('.ds-sec h3 .meta{font:var(--t-meta);text-transform:none;letter-spacing:normal');
+    expect(css).toContain('.ds-doc :not(pre)>code{white-space:nowrap;padding:0;background:none}');
+    // The bar is the sheet's own surface.
+    const sheetBg = css.match(/\n\.sheet\{[^}]*background:(var\(--[\w-]+\))/)?.[1];
+    expect(css.match(/\n\.ds-bar\{[^}]*background:(var\(--[\w-]+\))/)?.[1]).toBe(sheetBg);
+  });
   it('is a full-screen sheet on a phone', () => {
     expect(css).toMatch(/@media \(max-width:767px\)\{\.sheet\.ds\{height:100dvh/);
   });
@@ -58,6 +69,13 @@ describe('the Blueprint Designs filter', () => {
     for (const l of ['Open', 'Accepted', 'Rejected', 'Archived', 'All']) expect(js).toContain(`'${l}', (x) =>`.replace("'All', (x) =>", "'All', () =>"));
     expect(js).toContain('data-design-item=');
     expect(js).toContain('designDraw(r.design, null,');
+  });
+  it('the team page\'s Design button counts the open designs from the summary, as a square count, none at 0', () => {
+    const card = js.slice(js.indexOf('function teamDeliveryCard('), js.indexOf('const tiles = [', js.indexOf('function teamDeliveryCard(')));
+    expect(card).toContain('const nDes = summary.open_designs || 0;');
+    expect(card).toContain("Design${nDes ? `<span class=\"n\" aria-hidden=\"true\">${nDes}</span>` : ''}</a>");
+    expect(card).not.toMatch(/api\(/);
+    expect(css).toMatch(/\.tm-go \.n\{font:var\(--t-cap\)[^}]*border-radius:var\(--r-chip\)\}/);
   });
 });
 

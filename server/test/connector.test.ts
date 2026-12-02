@@ -74,6 +74,16 @@ describe('check-in and PC status', () => {
     app.db.prepare('UPDATE connector_reports SET last_check_in_at=? WHERE machine_id=?').run(Date.now() - 91_000, pc.id);
     expect((await pcOf(pc.id)).connector).toMatchObject({ online: false, status: 'offline' });
   });
+  it('takes a module switch no loaded module declares, answers ok and keeps nothing of it', async () => {
+    const pc = await newPc('conn-switch');
+    const r = await cn('POST', '/check-in', pc.key, { ...report, hardware_opt_in: false, other_opt_in: null });
+    expect(r).toMatchObject({ status: 200, body: { ok: true } });
+    // Core's report has no column for it (0235 parked the old one's values for the module and dropped it).
+    const row = app.db.prepare('SELECT * FROM connector_reports WHERE machine_id=?').get(pc.id) as Record<string, unknown>;
+    expect(Object.keys(row).filter((k) => /opt_in/.test(k))).toEqual(['usage_opt_in']);
+    const st = (await pcOf(pc.id)).connector;
+    expect(Object.keys(st).filter((k) => /opt_in/.test(k))).toEqual(['usage_opt_in']);
+  });
   it('refuses a missing or wrong key, an unknown field and a malformed version', async () => {
     const pc = await newPc('conn-refuse');
     expect((await cn('POST', '/check-in', null, report)).status).toBe(401);

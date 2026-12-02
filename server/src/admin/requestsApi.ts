@@ -1,0 +1,32 @@
+/**
+ * Admin routes for requests (docs/workflow-reference.md, "Requests"), under /api/asks since /api/requests is the access
+ * requests': the operator asks a team, and every answer (a task, a question, a report, a reply) comes back linked to that
+ * one thread. Answering a linked question uses the decisions route.
+ */
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import type { Actor } from '../audit/audit.js';
+import { isAdmin } from '../audit/audit.js';
+import type { Requests } from '../teams/requests.js';
+import { adminOnly } from './scopes.js';
+
+export function registerRequestsApi(api: FastifyInstance, d: { requests: Requests }, actor: (req: FastifyRequest) => Actor): void {
+  const { requests } = d;
+  const idOf = (req: FastifyRequest) => (req.params as { id: string }).id;
+  const admin = (req: FastifyRequest) => { const a = actor(req); if (!isAdmin(a)) throw adminOnly(); return a; };
+  /** A member sees the requests of teams granted to them with tasks; an admin sees all. */
+  const seen = (req: FastifyRequest) => (req.member ? req.member.teams('tasks') : undefined);
+
+  api.post('/api/asks', async (req) => {
+    const a = admin(req);
+    const b = z.object({ team_id: z.string().min(1).max(100), agent_id: z.string().min(1).max(100).optional(), text: z.string().trim().min(1).max(4000) }).parse(req.body ?? {});
+    return { request: requests.create(b, a) };
+  });
+  api.get('/api/asks', async (req) => {
+    const q = z.object({ state: z.enum(['done_today', 'waiting', 'sent', 'seen', 'working', 'needs_you', 'done']).optional(), team: z.string().max(100).optional(), limit: z.coerce.number().int().min(1).max(500).optional() }).parse(req.query ?? {});
+    return requests.list({ ...q, teams: seen(req) });
+  });
+  api.get('/api/asks/:id', async (req) => ({ request: requests.get(idOf(req), seen(req)) }));
+  api.post('/api/asks/:id/close', async (req) => ({ request: requests.close(idOf(req), admin(req)) }));
+  api.post('/api/asks/:id/reopen', async (req) => ({ request: requests.reopen(idOf(req), admin(req)) }));
+}

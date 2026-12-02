@@ -52,7 +52,7 @@ describe('console: a team\'s tasks toolbar', () => {
   });
 
   it('draws one toolbar row (the search with the tag chip, then Filters) over the status tabs, with no tag chip row', () => {
-    expect(view).toContain('<div class="ltb">${chipSearch({ attrs: \'id="tkQ"\', label: \'Search tasks\', value: q, chips, clear: clearTo, more: \'data-cs-filt="tkF"\' })}${filterBtn(\'tkF\', chips.length)}${S.me?.role === \'admin\' && [\'running\', \'paused\'].includes(t0.status) ? `<button type="button" class="btn sm" data-new-task="${esc(teamId)}">${ic(\'plus\')}New task</button>` : \'\'}</div>');
+    expect(view).toContain('<div class="ltb">${chipSearch({ attrs: \'id="tkQ"\', label: \'Search tasks\', value: q, chips, clear: clearTo, more: \'data-cs-filt="tkF"\' })}${filterBtn(\'tkF\', chips.length)}${S.me?.role === \'admin\' && [\'running\', \'paused\'].includes(t0.status) ? `<button type="button" class="btn sm pri" data-new-task="${esc(teamId)}">${ic(\'plus\')}New task</button>` : \'\'}</div>');
     // The tag by its display name (Project settings, Tags) in the chip, its Remove label and the Tag select.
     expect(view).toContain("const tgName = (g) => (t0.task_tags || []).find((x) => x.tag === g)?.name || '#' + g;");
     expect(view).toContain("const chips = tg ? [{ label: tgName(tg), name: `Remove tag ${tgName(tg)}`, attrs: go('', q) }] : [];");
@@ -67,5 +67,15 @@ describe('console: a team\'s tasks toolbar', () => {
     expect(view).toContain("selField('tkTag', 'Tag', [['', 'All tags']");
     expect(view).toContain("openD('tasks', tkArg(teamId, fl, tg, form.q.value.trim()), true); $('#dB .csrch-in')?.focus();");
     expect(js).not.toContain("list.startsWith('tasks:')");
+  });
+});
+
+describe("console: the board's main action", () => {
+  it('is New task on the tasks view, and Ask on the team board with New task beside it (docs/design-guidelines.md, Requests)', () => {
+    const team = (() => { const i = js.indexOf('VIEWS.team = async'); return js.slice(i, js.indexOf('\nVIEWS.', i + 1)); })();
+    expect(view).toContain(`class="btn sm pri" data-new-task="\${esc(teamId)}">\${ic('plus')}New task</button>`);
+    expect(team).toContain(`class="btn sm pri" data-ask-team="\${esc(id)}">\${ic('chat')}Ask</button><button type="button" class="btn sm" data-new-task="\${esc(id)}">\${ic('plus')}New task</button>`);
+    // The one accent button in each view: nothing else in it is primary.
+    for (const src of [team, view]) expect(src.match(/class="btn[^"]*\bpri\b[^"]*"/g)).toHaveLength(1);
   });
 });

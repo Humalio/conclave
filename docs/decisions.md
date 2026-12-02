@@ -73,7 +73,7 @@ A design is a **Blueprint decision item** (`ADR-*`, status `proposed`) that the 
 If you are a worker, use `share_create` with the coordinator as a recipient, then publish the Markdown draft with `share_upload {final: true}` before blocking the task. Include the design question and your recommendation so the coordinator can file it and ask the operator.
 
 - **Needs you:** a question that names a decision item is one row, **Design to decide · <title>**, instead of its ordinary question row. It opens the design screen, a large dialog (full screen on a phone).
-- **The screen:** the decision in one sentence and the recommendation; the design rendered from Markdown with its mockups inline (click for full size); "What changed after review". Agent text is marked: "Written by <agent>", "Reviewed by <agent>". The hub takes the reviewer from the item's revisions, never from the field, and says when the reviewer is the writer. Mockups are PNG, JPEG or WebP only; a GIF, an SVG or a document is never shown.
+- **The screen:** titled **Design to decide · <title>** while a decision waits on the operator, and **Design · <title>** when it is opened from the Blueprint or its decision is settled. The decision in one sentence and the recommendation; the design rendered from Markdown with its mockups inline (click for full size); "What changed after review". Agent text is marked: "Written by <agent>", "Reviewed by <agent>". The hub takes the reviewer from the item's revisions, never from the field, and says when the reviewer is the writer. Mockups are PNG, JPEG or WebP only; a GIF, an SVG or a document is never shown.
 - **The bottom bar:** the options (the recommended one first) are the ordinary answer. **Change…** is "ask for more" (`needs_info`; the decision stays `proposed`). **Reject** needs a reason and records the item as `rejected`, the reason in `consequences`. A relayed answer shows **Confirm** and **Overturn** instead.
 - **After answering:** one more step, **Keep the design** (the default) or **Archive the design**. Archive is the Blueprint's own archive: the item leaves the lists but keeps its key, links and history, and **Unarchive** brings it back. The answer stays in the team question and the audit either way. Archive is the administrator's.
 
@@ -90,7 +90,7 @@ If you are a worker, use `share_create` with the coordinator as a recipient, the
   - `GET /api/decisions/counts`;
   - `GET /api/decisions/:id`;
   - `POST /api/decisions/:id/answer {option?, text?}`;
-  - `POST /api/decisions/:id/more-info {note}`;
+  - `POST /api/decisions/:id/more-info {note}`: the `decision_needs_info` notice wakes the agent that asked at once on a running team (on a paused one, at the resume). While the question waits, the decision's `info_delivery` says how far the request got, as an update request's does (`waiting`, `seen`, `held`, `not_delivered` with the PC's reason, `no_reply`), and the question page shows it under "You asked";
   - `POST /api/decisions/:id/decline {note?}`;
   - `POST /api/decisions/:id/confirm` and `POST /api/decisions/:id/overturn {option?, text?}` for a relayed answer;
   - `PUT /api/teams/:id/decision-log {path|null}`.

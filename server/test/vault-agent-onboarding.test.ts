@@ -134,7 +134,7 @@ describe.runIf(HAS_ACCOUNT_PROVIDER)('a vault agent, from request to a denied ed
     const slot = r.body.slots[0];
     const agent = app.keys.agent(slot.agent_id)!;
     expect(agent.project).toBeNull();
-    expect((app.db.prepare('SELECT owner_user_id o FROM agents WHERE id=?').get(agent.id) as { o: string }).o).toBe(dana);
+    expect(app.users.agentOwner(agent.id)).toBe(dana);
   });
 
   it('picks up one bounded key with a teamless playbook, joins no team, and is cut off when the owner\'s grant goes', async () => {

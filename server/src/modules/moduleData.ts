@@ -15,7 +15,7 @@ const tableNames = (db: Db): string[] => (db.prepare(`SELECT name FROM pragma_ta
   AND substr(name, 1, 7) <> 'sqlite_' AND name <> 'schema_migrations' ORDER BY name`).all() as { name: string }[]).map((r) => r.name);
 
 const RECORD = 'modules.tables';
-type Owners = Record<string, { name: string; tables: readonly string[] }>;
+type Owners = Record<string, { name: string; tables: readonly string[]; resetPart?: string }>;
 const hasTable = (db: Db, name: string) => !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
 /** Whether a manifest's tables ("prefix_*" for a family) include this one. */
 const claims = (owned: readonly string[], table: string) => owned.some((o) => (o.endsWith('*') ? table.startsWith(o.slice(0, -1)) : table === o));
@@ -29,10 +29,28 @@ function recorded(db: Db): Owners {
 /** Keeps what each loaded module says it owns, so a later start without one can tell whose a table is. */
 export function recordModuleTables(db: Db, loaded: readonly ModuleManifest[]): void {
   const before = recorded(db);
-  const next: Owners = { ...before, ...Object.fromEntries(loaded.map((m) => [m.id, { name: m.name, tables: m.tables }])) };
+  const next: Owners = { ...before, ...Object.fromEntries(loaded.map((m) => [m.id, { name: m.name, tables: m.tables, ...(m.resetPart ? { resetPart: m.resetPart } : {}) }])) };
   if (JSON.stringify(next) === JSON.stringify(before)) return;
   db.prepare(`INSERT INTO system_settings(key,value,updated_at) VALUES (?,?,?)
     ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`).run(RECORD, JSON.stringify(next), Date.now());
+}
+
+/** A module that is not loaded and whose recorded tables are still in the database. */
+export interface RetainedModule { id: string; name: string; tables: string[]; resetPart?: string }
+
+/**
+ * The modules a previous start recorded that are not loaded now (a hub started with --without, or a folder left out),
+ * with the tables they own that still exist. Reset and the PC removal use this to include, or to name, the data core keeps
+ * for a module it cannot ask. A module recorded before its reset part was kept has none, so a reset leaves its tables.
+ * Reads only.
+ */
+export function retainedModules(db: Db, loaded: readonly Pick<ModuleManifest, 'id'>[]): RetainedModule[] {
+  const have = new Set<string>(loaded.map((m) => m.id));
+  const present = tableNames(db);
+  return Object.entries(recorded(db)).filter(([id]) => !have.has(id)).flatMap(([id, o]) => {
+    const tables = present.filter((t) => claims(o.tables, t));
+    return tables.length ? [{ id, name: o.name, tables, ...(o.resetPart ? { resetPart: o.resetPart } : {}) }] : [];
+  });
 }
 
 /** The modules the database has had, by its record or its ledger, that are not among the loaded ones. */
@@ -75,6 +93,34 @@ export function checkModuleData(db: Db, loaded: readonly ModuleManifest[], o: { 
   }
   return holding;
 }
+
+/**
+ * Runs after core migrates: values a core migration parked for a module (module_parking) wait there until that module's
+ * own migration adopts them. Throws when a module that has parked values is not loaded, unless the hub was started with
+ * --without for it; the values stay parked. Reads only.
+ *
+ * A module's switch from a connector report (a connector_reports column named `<word>_opt_in`) never holds a start: a
+ * hub must not refuse to start over a preference. Those values stay parked too, and `log` gets one line per module that
+ * has only such values.
+ */
+export function checkParkedData(db: Db, loaded: readonly Pick<ModuleManifest, 'id' | 'name'>[], o: { modulesDir?: string; without?: readonly string[]; refused?: readonly RefusedModule[]; log?: (line: string) => void }): MissingModule[] {
+  if (!hasTable(db, 'module_parking')) return [];
+  const have = new Set<string>(loaded.map((m) => m.id));
+  const names = recorded(db);
+  const rows = (db.prepare(`SELECT module, COUNT(*) AS n, SUM(NOT (${PARKED_SWITCH})) AS held FROM module_parking GROUP BY module ORDER BY module`)
+    .all() as { module: string; n: number; held: number }[]).filter((r) => !have.has(r.module));
+  const name = (id: string) => names[id]?.name ?? id;
+  for (const r of rows.filter((r) => !r.held)) {
+    o.log?.(`Module ${name(r.module)} is not loaded: ${r.n === 1 ? 'its switch from 1 connector report waits' : `its switches from ${r.n} connector reports wait`} in module_parking until it is, and the hub starts without it.`);
+  }
+  const parked = rows.filter((r) => r.held).map((r) => ({ id: r.module, name: name(r.module) }));
+  const blocking = parked.filter((m) => !o.without?.includes(m.id));
+  if (blocking.length) throw new ModuleDataError(blocking, ['module_parking'], o);
+  return parked;
+}
+
+/** A parked module switch from a connector report, which never holds a start (checkParkedData). */
+const PARKED_SWITCH = "table_name = 'connector_reports' AND column_name LIKE '%\\_opt\\_in' ESCAPE '\\'";
 
 export class ModuleDataError extends Error {
   constructor(readonly modules: readonly MissingModule[], tables: readonly string[] = [], o: { modulesDir?: string; refused?: readonly RefusedModule[] } = {}) {

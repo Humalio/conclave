@@ -27,7 +27,8 @@ const block = (start: string, end: string) => {
 const helpers = ['const esc = ', 'const plural = ', 'const pill = ', 'const cap = ', 'const raw = ', 'const txt = ', 'const safeHref = ', 'function row(', 'const kv = ',
   'const overline = ', 'const REQ_ST = ', 'const MS_ST = ', 'const PRI = ', 'const BP_ST = ', 'const bpSt = ', 'const bpLabel = ', 'const bpK = ', 'const bpT = ', 'const bpUn = ',
   'const bpTM = ', 'const bpItemArg = ', 'const BP_KIND = ', 'const BP_REL = ', 'const bpReady = ', 'const BP_PARTS = ', 'function bpBody(', 'const bpRec = ', 'const bpStand = ',
-  'function bpCheck(', 'const bpPh = ', 'function bpSources(', 'function refChips(', 'const trunc = ', 'function mdText('].map(decl).join('\n');
+  'function bpCheck(', 'const bpPh = ', 'function bpSources(', 'function refChips(', 'const trunc = ', 'function mdText(',
+  'const BP_STEP = ', 'const BP_FINISHED = ', 'const bpStepNote = '].map(decl).join('\n');
 // The item screen both consoles share (bpItemScreen) and the admin's frame around it (VIEWS.bp).
 const view = block('async function bpItemScreen(', '\n}\n') + block('VIEWS.bp = async (arg) => {', '\n};');
 
@@ -255,6 +256,119 @@ describe('paper summary card', () => {
     const [none] = mainCol(await render(paper({ plain: { summary: '', records: null } })));
     expect(between(none, 'aria-label="Paper summary"', '</section>')).not.toContain('bp-psum');
     expect(none).not.toContain('No summary written');
+  });
+});
+
+describe('Drop the paper', () => {
+  it('a dropped paper says so under its meta line, with the date and the reason, and shows no due date', async () => {
+    const it0 = { ...paper().item, status: 'dropped', fields: { ...paper().item.fields, target_at: Date.now() + 864e6 } };
+    const [main] = mainCol(await render(paper({ item: it0, dropped: { from: 'submitted', reason: 'Out of scope', at: 5, rev: 3 }, actions: [{ id: 'bring_back', to: 'submitted' }] })));
+    const ph = between(main, 'class="bp-ph"', 'class="bp-rd"');
+    expect(ph).toContain('<p class="bp-reason bp-dropped">Dropped · 15 Jan · Out of scope</p>');
+    expect(ph).not.toContain('due ');
+    // Without a drop there is no line.
+    const [live] = mainCol(await render(paper()));
+    expect(live).not.toContain('bp-dropped');
+  });
+
+  it('a dropped paper does not look at risk: Dropped in the readiness block, no Not ready, strip, breakdown, Holding it back or standing line', async () => {
+    const it0 = { ...paper().item, status: 'dropped' };
+    const [main] = mainCol(await render(paper({ item: it0, dropped: { from: 'submitted', reason: null, at: 5, rev: 3 }, actions: [{ id: 'bring_back', to: 'submitted' }] })));
+    const card = between(main, 'aria-label="Paper summary"', '</section>');
+    const rd = between(card, 'class="bp-rd"', 'class="bp-psum"');
+    expect(rd).toContain('<span class="pill idle">Dropped</span>');
+    expect(rd).toContain('<span class="of">5 of 12 claims supported</span>');
+    for (const x of ['Not ready', 'bp-strip', 'bp-brk']) expect(rd, x).not.toContain(x);
+    for (const x of ['bp-held', 'Holding it back', 'bp-stand', 'Not ready: C3 is contradicted.']) expect(card, x).not.toContain(x);
+    // One claim reads in the singular.
+    const one = paper({ item: it0, dropped: { from: 'submitted', reason: null, at: 5, rev: 3 }, paper: { claims: claims.slice(0, 1), supported: 0, total: 1, holding: [], ready: false } });
+    expect(mainCol(await render(one))[0]).toContain('<span class="of">0 of 1 claim supported</span>');
+    // The claims by part stay: dropping keeps them.
+    expect(main).toContain('Claims by part · 12');
+    // A live paper keeps its warnings.
+    const live = between(mainCol(await render(paper()))[0], 'aria-label="Paper summary"', '</section>');
+    for (const x of ['Not ready', 'bp-strip', 'bp-held', 'Not ready: C3 is contradicted.']) expect(live, x).toContain(x);
+  });
+
+  it('a published paper reads as finished: Published with the date and its link, no due date, Not ready, strip, Holding it back or standing line', async () => {
+    const it0 = { ...paper().item, status: 'published', fields: { ...paper().item.fields, target_at: Date.now() + 864e6 } };
+    const step = { to: 'published', from: 'submitted', note: 'https://doi.org/10.1000/xyz', at: 5, rev: 4 };
+    const [main] = mainCol(await render(paper({ item: it0, step, actions: [{ id: 'undo_step', to: 'submitted' }] })));
+    const card = between(main, 'aria-label="Paper summary"', '</section>');
+    expect(card).toContain('<p class="bp-reason">Published · 15 Jan · <a href="https://doi.org/10.1000/xyz" target="_blank" rel="noopener noreferrer">https://doi.org/10.1000/xyz</a></p>');
+    expect(between(card, 'class="bp-ph"', 'class="bp-rd"')).not.toContain('due ');
+    const rd = between(card, 'class="bp-rd"', '</div>');
+    expect(rd).toContain('>Published<');
+    expect(rd).toContain('5 of 12 claims supported');
+    for (const gone of ['Not ready', 'bp-strip', 'bp-brk', 'bp-held', 'Not ready: C3 is contradicted.']) expect(card).not.toContain(gone);
+    // A note that is not a link stays plain text; an accepted paper reads finished too.
+    const acc = { ...paper().item, status: 'accepted' };
+    const [m2] = mainCol(await render(paper({ item: acc, step: { to: 'accepted', from: 'submitted', note: 'NeurIPS <2027>', at: 5, rev: 4 } })));
+    expect(m2).toContain('<p class="bp-reason">Accepted · 15 Jan · NeurIPS &lt;2027&gt;</p>');
+    expect(m2).not.toContain('Not ready');
+    // A rejected paper is still at risk: readiness as before.
+    const [m3] = mainCol(await render(paper({ item: { ...paper().item, status: 'rejected' }, step: { to: 'rejected', from: 'submitted', note: null, at: 5, rev: 4 } })));
+    expect(m3).toContain('<p class="bp-reason">Rejected · 15 Jan</p>');
+    expect(m3).toContain('class="bp-strip"');
+  });
+
+  it('after submission: Mark published is the visible action (top-bar icon on a phone), the other steps and Undo sit in the ⋯ menu', () => {
+    const v = block('async function bpItemScreen(', '\n}\n');
+    expect(v).toContain("main1 = steps.includes('published') ? 'published' : steps[0]");
+    expect(v).toContain('acts += `<button type="button" class="btn sm" data-bp-step>${ic(i)}${l}</button>`;');
+    expect(v).toContain('dact = `<button type="button" class="ibtn" data-bp-step aria-label="${l}" title="${l}">${ic(i)}</button>`;');
+    expect(v).toContain("$$('[data-bp-step]').forEach((b) => { b.onclick = (e) => bpStep(pid, it, main1, e.currentTarget); });");
+    expect(v).toContain("for (const s of steps) if (s !== main1) menu.push({ label: `${BP_STEP[s][0]}…`, icon: BP_STEP[s][1], fn: () => bpStep(pid, it, s, $('[data-dbar-more]')) });");
+    expect(v).toContain("menu.push({ label: `Undo: back to ${bpLabel(undoS.to).toLowerCase()}`, icon: 'rot', fn: () => bpUndoStep(pid, it, undoS.to) });");
+    const steps = decl('const BP_STEP = ');
+    for (const l of ["'Mark accepted'", "'Mark rejected'", "'Mark published'", "'Back to drafting'"]) expect(steps).toContain(l);
+    // One confirm with an optional note of up to 500 characters; it promises a coordinator notice only for a team's paper.
+    const sheet = decl('function bpStep(');
+    expect(sheet).toContain('id="bpStepNote" maxlength="500"');
+    expect(sheet).toContain("${it.team_id ? ', and its team\\'s coordinator is told' : ''}");
+    expect(sheet).toContain('/paper-step`, { rev: it.rev, to, ...(note ? { note } : {}) }');
+    expect(decl('async function bpUndoStep(')).toContain('/undo-paper-step`, { rev: it.rev }');
+    // A note becomes a link only when it is an https URL.
+    expect(decl('const bpStepNote = ')).toContain('/^https:\\/\\/\\S+$/.test(n)');
+  });
+
+  it('Research lists published papers under their own Published heading; the team card leaves them out and counts them', () => {
+    const r = decl('async function bpResearch(');
+    expect(r).toContain("const live = r.papers.filter((p) => p.status !== 'published'), pub = r.papers.filter((p) => p.status === 'published');");
+    expect(r).toContain("overline('Published', pub.length)");
+    const t = decl('function teamPapersCard(');
+    expect(t).toContain("published, listed in Papers and hypotheses");
+    expect(t).toContain("st = fin ? { text: 'Accepted', tone: 'ok' } : tmPaperState(paper)");
+  });
+
+  it('the drop sheet promises a coordinator notice only for a team\'s paper', () => {
+    const drop = decl('function bpDropPaper(');
+    expect(drop).toContain("Its deadline stops counting${it.team_id ? ', and its team\\'s coordinator is told' : ''}.");
+    expect(drop).not.toContain("counting, and its team\\'s coordinator is told.</p>'");
+    // The hub tells coordinators only when the paper has a team.
+    const api = readFileSync(join(process.cwd(), 'src', 'admin', 'blueprintApi.ts'), 'utf8');
+    expect(api).toMatch(/if \(item\.team_id\) \{\s*bp\.tellCoordinators\(item\.team_id, to === 'drop'/);
+  });
+
+  it('the ⋯ menu offers Drop the paper… (a reason, then a confirm); a dropped paper shows Bring it back as its visible action', () => {
+    const v = block('async function bpItemScreen(', '\n}\n');
+    // Desktop: a button in the header. Phone (where the header's buttons are hidden): an icon in the top bar. Both bring it back.
+    expect(v).toContain("acts += `<button type=\"button\" class=\"btn sm\" data-bp-back>${ic('rot')}Bring it back</button>`;");
+    expect(v).toContain("dact = `<button type=\"button\" class=\"ibtn\" data-bp-back aria-label=\"Bring it back\" title=\"Bring it back\">${ic('rot')}</button>`;");
+    expect(v).toContain("$$('[data-bp-back]').forEach((b) => { b.onclick = () => bpBringBack(pid, it, back.to); });");
+    expect(v).toContain("dact: ADM ? dact : ''");
+    expect(js).toContain('dbar: { title: it.key, menu: r.menu, act: r.dact },');
+    expect(v).not.toContain("label: 'Bring it back'");
+    // A live paper's Mark submitted gets the same pair: the header button on desktop, the top-bar icon on a phone.
+    expect(v).toContain("acts += `<button type=\"button\" class=\"btn sm\" id=\"bpSubmit\" data-bp-submit>${ic('check')}Mark submitted</button>`;");
+    expect(v).toContain("dact = `<button type=\"button\" class=\"ibtn\" data-bp-submit aria-label=\"Mark submitted\" title=\"Mark submitted\">${ic('check')}</button>`;");
+    expect(v).toContain("$$('[data-bp-submit]').forEach((b) => { b.onclick = (e) => bpSubmit(pid, it, pp, e.currentTarget); });");
+    expect(v).toContain("if (has('drop_paper')) menu.push({ label: 'Drop the paper…', icon: 'x', bad: true, fn: () => bpDropPaper(pid, it, $('[data-dbar-more]')) });");
+    const drop = decl('function bpDropPaper(');
+    expect(drop).toContain("label: 'Drop the paper', tone: 'bad'");
+    expect(drop).toContain('id="bpDropWhy" maxlength="500"');
+    expect(drop).toContain('/drop-paper`, { rev: it.rev, ...(reason ? { reason } : {}) }');
+    expect(decl('async function bpBringBack(')).toContain('/bring-back-paper`, { rev: it.rev }');
   });
 });
 

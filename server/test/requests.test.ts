@@ -1,0 +1,300 @@
+/**
+ * Requests (docs/workflow-reference.md, "Requests"): the operator asks a team, the recipient is woken at once (a paused team
+ * holds it for the resume), and every answer links back to the one thread: a task, a question, a report or a reply. The
+ * state follows from the links; a turn the request woke links its work without request_id when exactly one was open.
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { mkdtempSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { buildApp, type App } from '../src/app.js';
+import { intakeOpen } from './intake.js';
+import { testConfig, adminLogin } from './hub.js';
+
+const sys = { kind: 'system' as const, id: null };
+type Res = { isError?: boolean; structuredContent?: any; content?: { text: string }[] };
+type Call = (name: string, args?: Record<string, unknown>) => Promise<Res>;
+let app: App, base = '', cookie = '', csrf = '', appKey = '', connPc = '', connKey = '';
+const text = (r: Res) => (r.content ?? []).map((c) => c.text).join('\n');
+const ok = (r: Res) => { if (r.isError) throw new Error(text(r)); return r.structuredContent; };
+const api = async (method: string, path: string, body?: unknown) => {
+  const r = await fetch(`${base}/api${path}`, { method, headers: { 'content-type': 'application/json', cookie, 'x-csrf-token': csrf }, body: body === undefined ? undefined : JSON.stringify(body) });
+  return { status: r.status, body: (await r.json().catch(() => ({}))) as any };
+};
+/** An MCP session: a login with the session key (through the given app key), or a turn token already issued. */
+async function mcp(key: string, o: { secret?: string; token?: string }): Promise<Call> {
+  const c = new Client({ name: 'test', version: '1' });
+  await c.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${key}` } } }));
+  const token = o.token ?? ((await c.callTool({ name: 'session_login', arguments: { session_key: o.secret } })) as Res).structuredContent.session_token;
+  return async (name, args = {}) => (await c.callTool({ name, arguments: { session_token: token, ...args } })) as Res;
+}
+let n = 0;
+/** A running team in its own project: coordinator, worker and reviewer, each logged in; the coordinator's key is on the connector PC. */
+async function team(o: { teamRulesOnly?: boolean } = {}) {
+  const name = `RQ${++n}`;
+  const agent = async (label: string, machineId?: string) => {
+    const a = app.keys.createAgent(`${name}-${label}`, null, sys);
+    const k = app.keys.createSessionKey({ agentId: a.id, label, ...(machineId ? { machineId } : {}) }, sys);
+    if (!o.teamRulesOnly) app.keys.setRules(k.credential.policy_id, [{ effect: 'allow', actions: ['tool.invoke'], resource: 'tool:*' }], 'test', sys);
+    return { id: a.id, cred: k.credential.id, secret: k.secret, label: `${name}-${label}`, call: await mcp(machineId ? connKey : appKey, { secret: k.secret }) };
+  };
+  const [c, w, r] = [await agent('coord', connPc), await agent('worker'), await agent('rev')];
+  const id = app.teams.create({ name, goal: 'g', members: [{ agent_id: c.id, role: 'coordinator', credential_id: c.cred }, { agent_id: w.id, role: 'worker', credential_id: w.cred },
+    { agent_id: r.id, role: 'reviewer', credential_id: r.cred }] }, sys).id;
+  app.teams.start(id, sys);
+  app.blueprint.ensureTeamProject(id);
+  /** A connector turn of the coordinator, as a wake would start it. */
+  const turn = async () => mcp(connKey, { token: app.connector.issueTurn(connPc, c.secret, `run-${++n}`).token });
+  return { id, c, w, r, all: [c, w, r], turn };
+}
+/** Every delivery order of the agent, with its items. */
+const orders = (agent: string) => (app.db.prepare("SELECT payload FROM pc_actions WHERE kind='deliver' AND agent_id=? ORDER BY created_at, rowid").all(agent) as { payload: string }[])
+  .map((o) => JSON.parse(o.payload).items as { notice: string; task?: string }[]);
+/** Put the keys on a PC (where delivery orders go) that reported this connector version. */
+const bindAll = (creds: string[], version = '1.0.10') => {
+  const pc = `pc-rq-${++n}`;
+  app.db.prepare("INSERT OR IGNORE INTO machines (id, name, status, created_at) VALUES (?, ?, 'active', ?)").run(pc, pc, Date.now());
+  app.db.prepare('INSERT OR REPLACE INTO connector_reports (machine_id, version, first_check_in_at, last_check_in_at) VALUES (?, ?, ?, ?)').run(pc, version, Date.now(), Date.now());
+  for (const c of creds) app.db.prepare('UPDATE credentials SET bound_machine_id=? WHERE id=?').run(pc, c);
+};
+const notices = (agent: string, kind: string) => (app.db.prepare('SELECT body FROM agent_notices WHERE agent_id=? AND kind=? ORDER BY rowid').all(agent, kind) as { body: string }[]).map((x) => x.body);
+const ask = async (team_id: string, words: string, agent_id?: string) => {
+  const r = await api('POST', '/asks', { team_id, text: words, ...(agent_id ? { agent_id } : {}) });
+  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  return r.body.request as { id: string; state: string; agent_id: string };
+};
+const get = async (id: string) => (await api('GET', `/asks/${id}`)).body.request as { state: string; reason: string | null; done_by: string | null; items: { type: string; id: string }[]; needs_you: Record<string, unknown>[] };
+const linked = (table: 'tasks' | 'decisions', id: string) => (app.db.prepare(`SELECT request_id FROM ${table} WHERE id=?`).get(id) as { request_id: string | null }).request_id;
+
+beforeAll(async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ahrq-'));
+  mkdirSync(join(dir, 'vault'));
+  app = await buildApp(testConfig(dir, { pepper: 'p', publicUrl: 'http://127.0.0.1', adminPassword: 'admin-password-long' }));
+  intakeOpen(app);
+  await app.store.ready;
+  await app.fastify.listen({ port: 0, host: '127.0.0.1' });
+  base = `http://127.0.0.1:${(app.fastify.server.address() as { port: number }).port}`;
+  ({ cookie, csrf } = await adminLogin(base, 'admin', 'admin-password-long'));
+  const pc = (await api('POST', '/pcs', { name: 'pc' })).body.pc.id as string;
+  appKey = app.keys.createAppKey({ machineId: pc, appName: 'claude-code', maxLiveSessions: 80 }, sys).secret;
+  connPc = (await api('POST', '/pcs', { name: 'connector-pc' })).body.pc.id as string;
+  connKey = app.keys.createAppKey({ machineId: connPc, appName: 'conclave-connector', maxLiveSessions: 80 }, sys).secret;
+});
+afterAll(async () => { await app?.close(); });
+
+describe('requests', () => {
+  it('wakes the coordinator at once with the words and how to answer: plan_request on connector 1.0.10, request on 1.0.11', async () => {
+    const X = await team();
+    bindAll([X.c.cred]);
+    const r = await ask(X.id, 'Where is the release?');
+    expect(r.agent_id).toBe(X.c.id);
+    expect(r.state).toBe('sent');
+    expect(orders(X.c.id)).toEqual([[{ notice: 'plan_request' }]]);
+    const body = notices(X.c.id, 'request').at(-1)!;
+    expect(body).toContain('"Where is the release?"');
+    expect(body).toContain(`request_reply {request_id: "${r.id}"`);
+
+    const Y = await team();
+    bindAll([Y.w.cred], '1.0.11');
+    await ask(Y.id, 'Can you check the logs?', Y.w.id);
+    expect(orders(Y.w.id)).toEqual([[{ notice: 'request' }]]);
+    // The wake reaches the agent on its next call: the request is seen, and request_list shows it.
+    const list = ok(await Y.w.call('request_list'));
+    expect(list.requests.map((x: { text: string }) => x.text)).toEqual(['Can you check the logs?']);
+    expect((await get(list.requests[0].id)).state).toBe('seen');
+  });
+
+  it('a member with only the rights its team gives it can list and answer its requests', async () => {
+    const X = await team({ teamRulesOnly: true });
+    const r = await ask(X.id, 'Status of the build?', X.w.id);
+    expect(ok(await X.w.call('request_list')).requests.map((x: { id: string }) => x.id)).toEqual([r.id]);
+    expect(ok(await X.w.call('request_reply', { request_id: r.id, text: 'Green.', final: true })).state).toBe('done');
+  });
+
+  it('refuses a request to a team that is not running or paused, to a non-member, and empty words', async () => {
+    const X = await team();
+    expect((await api('POST', '/asks', { team_id: X.id, text: '  ' })).status).toBe(400);
+    const stranger = app.keys.createAgent(`RQ-stranger-${++n}`, null, sys).id;
+    expect((await api('POST', '/asks', { team_id: X.id, text: 'Hi', agent_id: stranger })).status).toBe(400);
+    const draft = app.teams.create({ name: `RQD${++n}`, goal: 'g', members: [{ agent_id: X.c.id, role: 'coordinator', credential_id: X.c.cred }] }, sys).id;
+    expect((await api('POST', '/asks', { team_id: draft, text: 'Hi' })).status).toBe(409);
+  });
+
+  it('a paused team holds the wake (waiting, team paused); the resume wakes the recipient once with it', async () => {
+    const X = await team();
+    bindAll(X.all.map((a) => a.cred));
+    app.teams.pause(X.id, 'admin', sys);
+    const r = await ask(X.id, 'Summarise the week.');
+    expect(orders(X.c.id)).toEqual([]);
+    expect(await get(r.id)).toMatchObject({ state: 'waiting', reason: 'team_paused' });
+    app.teams.resume(X.id, sys);
+    expect(orders(X.c.id)).toEqual([[{ notice: 'team_resumed' }, { notice: 'plan_request' }]]);
+    expect(notices(X.c.id, 'team_resumed').at(-1)).toContain('a request from the operator (request_list)');
+    expect((await get(r.id)).state).toBe('sent');
+  });
+
+  it('links a task, a question and a report given request_id; the state follows: working, needs you, done', async () => {
+    const X = await team();
+    bindAll(X.all.map((m) => m.cred));
+    const r = await ask(X.id, 'Ship the export.');
+    const task = ok(await X.c.call('task_create', { team_id: X.id, title: 'Export', reviewer: X.r.id, request_id: r.id })).task.id as string;
+    expect(linked('tasks', task)).toBe(r.id);
+    expect((await get(r.id)).state).toBe('working');
+    const q = ok(await X.c.call('team_ask', { team_id: X.id, question: 'CSV or JSON?', options: [{ key: 'a', label: 'CSV' }, { key: 'b', label: 'JSON' }], recommended: 'a', request_id: r.id }));
+    expect(linked('decisions', q.decision_id)).toBe(r.id);
+    const v = await get(r.id);
+    expect(v.state).toBe('needs_you');
+    expect(v.needs_you).toEqual([expect.objectContaining({ decision_id: q.decision_id, options: [{ key: 'a', label: 'CSV' }, { key: 'b', label: 'JSON' }], recommended: 'a', options_version: 1, allows_text: true })]);
+    // The operator answers the linked question through the existing answer route.
+    expect((await api('POST', `/decisions/${q.decision_id}/answer`, { option: 'a' })).status).toBe(200);
+    expect((await get(r.id)).state).toBe('working');
+    app.db.prepare("UPDATE tasks SET status='done' WHERE id=?").run(task);
+    expect((await get(r.id)).state).toBe('seen'); // every task done, but no reply or report yet
+    ok(await X.c.call('bp_report', { team_id: X.id, health: 'on_track', done: ['Export shipped'], request_id: r.id }));
+    const d = await get(r.id);
+    expect(d).toMatchObject({ state: 'done', done_by: 'tasks_done' });
+    expect(d.items.map((i) => i.type)).toEqual(['task', 'question', 'report']);
+    // A done request takes no more links; another team's request is refused.
+    expect((await X.c.call('task_create', { team_id: X.id, title: 'More', request_id: r.id })).isError).toBe(true);
+    const Y = await team();
+    const other = await ask(Y.id, 'Elsewhere');
+    expect(text(await X.c.call('task_create', { team_id: X.id, title: 'Wrong', request_id: other.id }))).toMatch(/No request with this id/);
+  });
+
+  it('a turn links its work without request_id when exactly one request was open; two open, or a login, link nothing', async () => {
+    const X = await team();
+    const r = await ask(X.id, 'Plan the next sprint.');
+    const t1 = ok(await (await X.turn())('task_create', { team_id: X.id, title: 'Sprint plan' })).task.id as string;
+    expect(linked('tasks', t1)).toBe(r.id);
+    // The coordinator's own login does not stamp.
+    const t2 = ok(await X.c.call('task_create', { team_id: X.id, title: 'From a login' })).task.id as string;
+    expect(linked('tasks', t2)).toBeNull();
+    // A second open request: nothing is stamped (the agent names the one it answers).
+    await ask(X.id, 'And the budget?');
+    const t3 = ok(await (await X.turn())('task_create', { team_id: X.id, title: 'Unclear' })).task.id as string;
+    expect(linked('tasks', t3)).toBeNull();
+    // A request made after the turn began is not this turn's.
+    const Y = await team();
+    const turn = await Y.turn();
+    await new Promise((res) => setTimeout(res, 5));
+    await ask(Y.id, 'Later ask');
+    const t4 = ok(await turn('task_create', { team_id: Y.id, title: 'Before the ask' })).task.id as string;
+    expect(linked('tasks', t4)).toBeNull();
+  });
+
+  it('a turn woken for something else links nothing: the one open request was already seen in an earlier turn', async () => {
+    const X = await team();
+    const r = await ask(X.id, 'Draft the roadmap.');
+    // The request's turn: its wake reaches the agent here, which reads it and answers later.
+    const first = await X.turn();
+    expect(ok(await first('request_list')).requests.map((x: { id: string }) => x.id)).toEqual([r.id]);
+    expect((await get(r.id)).state).toBe('seen');
+    await new Promise((res) => setTimeout(res, 5));
+    // A later turn (woken for a review, say): its work is not the request's answer.
+    const later = await X.turn();
+    const t = ok(await later('task_create', { team_id: X.id, title: 'Unrelated fix' })).task.id as string;
+    expect(linked('tasks', t)).toBeNull();
+    ok(await later('bp_report', { team_id: X.id, health: 'on_track', done: ['Fix filed'] }));
+    expect((await get(r.id)).items).toEqual([]);
+    // Named, it still links.
+    const t2 = ok(await later('task_create', { team_id: X.id, title: 'Roadmap', request_id: r.id })).task.id as string;
+    expect(linked('tasks', t2)).toBe(r.id);
+  });
+
+  it('a final reply leaves the request working while a linked task is open; done once the tasks are, or when the operator closes it', async () => {
+    const X = await team();
+    bindAll(X.all.map((m) => m.cred));
+    const r = await ask(X.id, 'Ship the new export.');
+    const a = ok(await X.c.call('task_create', { team_id: X.id, title: 'Export API', request_id: r.id })).task.id as string;
+    const b = ok(await X.c.call('task_create', { team_id: X.id, title: 'Export page', request_id: r.id })).task.id as string;
+    app.db.prepare("UPDATE tasks SET status='in_review' WHERE id=?").run(a);
+    const fin = await X.c.call('request_reply', { request_id: r.id, text: 'Both parts are under way.', final: true });
+    expect(ok(fin).state).toBe('working');
+    expect(text(fin)).toMatch(/stays open until its linked tasks finish/);
+    expect(text(fin)).not.toMatch(/the request is done/);
+    expect(ok(await X.c.call('request_list')).requests.map((x: { id: string }) => x.id)).toEqual([r.id]);
+    app.db.prepare("UPDATE tasks SET status='done' WHERE id=?").run(a);
+    expect((await get(r.id)).state).toBe('working');
+    app.db.prepare("UPDATE tasks SET status='done' WHERE id=?").run(b);
+    expect(await get(r.id)).toMatchObject({ state: 'done', done_by: 'final_reply' });
+    // The operator's close ends it with tasks still open.
+    const r2 = await ask(X.id, 'And the import?');
+    ok(await X.c.call('task_create', { team_id: X.id, title: 'Import', request_id: r2.id }));
+    ok(await X.c.call('request_reply', { request_id: r2.id, text: 'Started.', final: true }));
+    expect((await get(r2.id)).state).toBe('working');
+    expect((await api('POST', `/asks/${r2.id}/close`)).body.request).toMatchObject({ state: 'done', done_by: 'closed' });
+  });
+
+  it('a relayed question shows what the coordinator recorded, for the operator to confirm or overturn', async () => {
+    const X = await team();
+    bindAll(X.all.map((m) => m.cred));
+    const r = await ask(X.id, 'Pick the export format.', X.w.id);
+    const q = ok(await X.w.call('team_ask', { team_id: X.id, question: 'CSV or JSON?', options: [{ key: 'a', label: 'CSV' }, { key: 'b', label: 'JSON' }], request_id: r.id }));
+    expect((await get(r.id)).needs_you).toEqual([expect.objectContaining({ decision_id: q.decision_id, status: 'open', relayed: null })]);
+    ok(await X.c.call('team_ask_update', { decision_id: q.decision_id, relayed_answer: 'JSON, for the API users.', chosen: 'b', source: 'chat with operator, 2 Dec' }));
+    const v = await get(r.id);
+    expect(v.state).toBe('needs_you');
+    expect(v.needs_you).toEqual([expect.objectContaining({ decision_id: q.decision_id, status: 'relayed',
+      relayed: { option: 'b', option_label: 'JSON', text: 'JSON, for the API users.', source: 'chat with operator, 2 Dec', by: X.c.id, by_label: X.c.label, at: expect.any(Number) } })]);
+    // Confirmed by the operator: nothing waits on them any more.
+    expect((await api('POST', `/decisions/${q.decision_id}/confirm`, {})).status).toBe(200);
+    expect((await get(r.id)).needs_you).toEqual([]);
+  });
+
+  it('after a reopen, the tasks that answered the first ask do not make it done again', async () => {
+    const X = await team();
+    bindAll(X.all.map((m) => m.cred));
+    const r = await ask(X.id, 'Fix the login page.');
+    const task = ok(await X.c.call('task_create', { team_id: X.id, title: 'Login fix', request_id: r.id })).task.id as string;
+    app.db.prepare("UPDATE tasks SET status='done' WHERE id=?").run(task);
+    ok(await X.c.call('request_reply', { request_id: r.id, text: 'Fixed and deployed.' }));
+    expect(await get(r.id)).toMatchObject({ state: 'done', done_by: 'tasks_done' });
+    await new Promise((res) => setTimeout(res, 5));
+    expect((await api('POST', `/asks/${r.id}/reopen`)).status).toBe(200);
+    ok(await X.c.call('request_reply', { request_id: r.id, text: 'Looking again.' }));
+    expect((await get(r.id)).state).toBe('seen');
+  });
+
+  it('replies: only the recipient; final makes it done; close and reopen; a reopen wakes again and needs a new answer', async () => {
+    const X = await team();
+    bindAll(X.all.map((m) => m.cred));
+    const r = await ask(X.id, 'Is the hub up?');
+    expect(text(await X.w.call('request_reply', { request_id: r.id, text: 'Yes' }))).toMatch(/No request with this id was sent to you/);
+    expect(ok(await X.c.call('request_reply', { request_id: r.id, text: 'Checking.' })).state).toBe('seen');
+    const fin = await X.c.call('request_reply', { request_id: r.id, text: 'Yes, all green.', final: true });
+    expect(ok(fin).state).toBe('done');
+    expect(text(fin)).toMatch(/the request is done/);
+    expect((await get(r.id)).done_by).toBe('final_reply');
+    expect((await X.c.call('request_reply', { request_id: r.id, text: 'Again' })).isError).toBe(true);
+    expect(ok(await X.c.call('request_list')).requests).toEqual([]);
+
+    const woken = notices(X.c.id, 'request').length;
+    expect((await api('POST', `/asks/${r.id}/reopen`)).body.request.state).not.toBe('done');
+    expect(notices(X.c.id, 'request')).toHaveLength(woken + 1);
+    expect((await api('POST', `/asks/${r.id}/close`)).body.request).toMatchObject({ state: 'done', done_by: 'closed' });
+    expect((await api('POST', `/asks/${r.id}/reopen`)).body.request.state).not.toBe('done');
+    expect((await get(r.id)).items.map((i) => i.type)).toEqual(['reply', 'reply']);
+  });
+
+  it('lists with a state filter and counts; a member sees only the teams granted to them', async () => {
+    const X = await team(), Y = await team();
+    const a = await ask(X.id, 'One'), b = await ask(Y.id, 'Two');
+    await api('POST', `/asks/${b.id}/close`);
+    const all = (await api('GET', '/asks')).body;
+    expect(all.requests.map((x: { id: string }) => x.id)).toEqual(expect.arrayContaining([a.id, b.id]));
+    expect(all.counts.done).toBeGreaterThanOrEqual(1);
+    // Each row carries its items, and the teams shown say whether they are paused.
+    expect(all.requests.every((x: { items: unknown[] }) => Array.isArray(x.items))).toBe(true);
+    expect(all.teams[X.id]).toEqual({ paused: false });
+    const done = (await api('GET', '/asks?state=done')).body.requests.map((x: { id: string }) => x.id);
+    expect(done).toContain(b.id);
+    expect(done).not.toContain(a.id);
+    expect((await api('GET', `/asks?team=${X.id}`)).body.requests.map((x: { id: string }) => x.id)).toEqual([a.id]);
+    // A member's view (the routes pass the teams granted with tasks): other teams' requests are not there.
+    expect(app.requests.list({ teams: [X.id] }).requests.map((x) => x.id)).toEqual([a.id]);
+    expect(app.requests.list({ teams: [] }).counts.all).toBe(0);
+    expect(() => app.requests.get(b.id, [X.id])).toThrow(/request not found/);
+  });
+});

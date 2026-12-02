@@ -9,11 +9,12 @@
  * agent keeps the rules it has.
  */
 import type { Db } from '../db/db.js';
-import { MemberScope, type ScopeOverride } from '../admin/memberScope.js';
+import { NoScope, type PersonScope, type ScopeOverride } from '../modules/people.js';
 import { boundOperatorSeat } from '../admin/operatorSeat.js';
-import type { Component } from '../admin/operatorAccounts.js';
+import type { Component } from '../modules/people.js';
 import { ownerAllows, withOwners, type Cap, type OwnerLayer, type Rule } from './engine.js';
 import { CHIEF_LINK_KIND } from '../links/links.js';
+import { peopleOf } from '../modules/people.js';
 
 /** A grant's agent delegation. A new grant delegates nothing. */
 export interface Delegation {
@@ -99,7 +100,7 @@ interface UserRow { id: string; username: string; display_name: string | null; r
 
 export class OwnerScope {
   constructor(private readonly db: Db, private readonly alias: string, private readonly enabled: () => boolean = () => false,
-    private readonly accounts?: Pick<import('../admin/operatorAccounts.js').OperatorAccounts, 'memberScope' | 'projectGrantRecords' | 'folderGrantRecords'>) {}
+    private readonly accounts?: Pick<import('../modules/people.js').People, 'memberScope' | 'projectGrantRecords' | 'folderGrantRecords'>) {}
 
   /** Owner enforcement is on: the admin has claimed the existing agents and switched it on (keys.ts). */
   enforced(): boolean {
@@ -118,13 +119,14 @@ export class OwnerScope {
    */
   layers(agentId: string): OwnerLayer[] | null {
     if (!this.enabled()) {
-      // A collaborator's old owner or active delegation, and work another person's agent handed over, must not gain the
+      // A person's old owner or active delegation, and work another person's agent handed over, must not gain the
       // operator's rights if the provider is offline.
-      const old = this.db.prepare(`SELECT owner_user_id id FROM agents WHERE id=? AND owner_user_id IS NOT NULL
-        UNION ALL SELECT delegate_user_id id FROM checkouts WHERE scope='agent' AND agent_id=? AND delegate_user_id IS NOT NULL
-          AND released_at IS NULL AND status IN ('restoring','restored')`).all(agentId, agentId) as { id: string }[];
+      const people = peopleOf(this.db), delegate = people.sql.checkoutDelegate('checkouts.id');
+      const owner = people.agentOwner(agentId);
+      const old = [...(owner ? [{ id: owner }] : []), ...this.db.prepare(`SELECT ${delegate} id FROM checkouts WHERE scope='agent' AND agent_id=? AND ${delegate} IS NOT NULL
+          AND released_at IS NULL AND status IN ('restoring','restored')`).all(agentId) as { id: string }[]];
       const operator = boundOperatorSeat(this.db);
-      const own = (this.db.prepare('SELECT owner_user_id o FROM agents WHERE id=?').get(agentId) as { o: string | null } | undefined)?.o ?? null;
+      const own = owner;
       const unavailable = (owner: string) => ({ owner, label: 'Unavailable account', rules: [] });
       const other = old.find((row) => row.id !== operator);
       const out: OwnerLayer[] = other ? [{ ...unavailable(other.id), basis: 'owner' }] : [];
@@ -133,10 +135,10 @@ export class OwnerScope {
     }
     // A delegated agent (docs/checkout.md §9 F1) is capped by its delegate's grant whether or not enforcement is on.
     const delegated = this.delegateLayers(agentId);
-    const own = (this.db.prepare('SELECT owner_user_id o FROM agents WHERE id=?').get(agentId) as { o: string | null } | undefined)?.o ?? null;
-    // An agent owned by a collaborator (a Teammate or Independent person) is capped by his access whether or not the hub-wide switch is on (ADR-017).
-    const collaborator = !!own && !!this.accounts?.projectGrantRecords(own).some((grant) => grant.collab !== 'viewer');
-    if (!this.enforced() && !collaborator) return delegated.length ? delegated : null;
+    const own = peopleOf(this.db).agentOwner(agentId);
+    // An agent owned by a person who works in a project (a Teammate or Independent person) is capped by their access whether or not the hub-wide switch is on (ADR-017).
+    const works = !!own && !!this.accounts?.projectGrantRecords(own).some((grant) => grant.collab !== 'viewer');
+    if (!this.enforced() && !works) return delegated.length ? delegated : null;
     const out: OwnerLayer[] = [];
     const mine = this.layer(own, agentId, 'owner');
     if (mine) out.push(mine);
@@ -148,14 +150,15 @@ export class OwnerScope {
   }
 
   /**
-   * The delegate ceilings (docs/authorization.md#owner-enforcement, delegation to a collaborator): while an agent runs for a
-   * collaborator, from the confirm on their PC (restoring) until Take back, that person's grant caps it exactly as a member
+   * The delegate ceilings (docs/authorization.md#owner-enforcement, delegation to a person): while an agent runs for a
+   * person, from the confirm on their PC (restoring) until Take back, that person's grant caps it exactly as a member
    * owner's would. One layer per delegation that stands (a move between two delegates has both until it restores). An
    * admin delegate adds none, and a delegate who cannot be used (disabled, expired, removed) leaves the agent nothing.
    */
   delegateLayers(agentId: string): OwnerLayer[] {
     if (!this.enabled()) return [];
-    const rows = this.db.prepare(`SELECT id, team_id t, delegate_user_id u, drafts_path d FROM checkouts WHERE scope='agent' AND agent_id=? AND delegate_user_id IS NOT NULL
+    const delegate = peopleOf(this.db).sql.checkoutDelegate('checkouts.id');
+    const rows = this.db.prepare(`SELECT id, team_id t, ${delegate} u, drafts_path d FROM checkouts WHERE scope='agent' AND agent_id=? AND ${delegate} IS NOT NULL
       AND released_at IS NULL AND status IN ('restoring','restored') ORDER BY created_at`).all(agentId) as { id: string; t: string; u: string; d: string | null }[];
     const out: OwnerLayer[] = [];
     for (const r of rows) {
@@ -184,8 +187,9 @@ export class OwnerScope {
 
   /** Other owners whose agents handed over work this agent is doing now, one per owner, with the first such task. */
   handedOver(agentId: string, own: string | null): { owner: string; task: string; via: 'origin' | 'reviewer' | 'assignee' }[] {
-    const rows = this.db.prepare(`SELECT t.id, t.status, t.assignee_agent_id a, t.reviewer_agent_id r, t.review_rounds n, t.origin_owner_id o,
-        (SELECT owner_user_id FROM agents WHERE id=t.reviewer_agent_id) ro, (SELECT owner_user_id FROM agents WHERE id=t.assignee_agent_id) ao
+    const sql = peopleOf(this.db).sql;
+    const rows = this.db.prepare(`SELECT t.id, t.status, t.assignee_agent_id a, t.reviewer_agent_id r, t.review_rounds n, ${sql.taskOrigin('t.id')} o,
+        ${sql.agentOwner('t.reviewer_agent_id')} ro, ${sql.agentOwner('t.assignee_agent_id')} ao
       FROM tasks t WHERE (t.assignee_agent_id=? AND t.status IN ('assigned','in_progress','changes_requested')) OR (t.reviewer_agent_id=? AND t.status='in_review') ORDER BY t.updated_at`)
       .all(agentId, agentId) as { id: string; a: string | null; r: string | null; n: number; o: string | null; ro: string | null; ao: string | null }[];
     const seen = new Map<string, { task: string; via: 'origin' | 'reviewer' | 'assignee' }>();
@@ -212,7 +216,7 @@ export class OwnerScope {
     if (!t?.team_id) return true;
     const layers = [...delegated];
     if (this.enforced()) {
-      const own = (this.db.prepare('SELECT owner_user_id o FROM agents WHERE id=?').get(agentId) as { o: string | null } | undefined)?.o ?? null;
+      const own = peopleOf(this.db).agentOwner(agentId);
       const l = this.layer(own, agentId, 'owner');
       if (l) layers.push(l);
     }
@@ -225,10 +229,10 @@ export class OwnerScope {
    */
   foreignOwner(readerAgentId: string, authorAgentId: string | null): string | null {
     if (!authorAgentId || authorAgentId === readerAgentId) return null;
-    const o = (id: string) => (this.db.prepare('SELECT owner_user_id o FROM agents WHERE id=?').get(id) as { o: string | null } | undefined)?.o ?? null;
+    const people = peopleOf(this.db), o = (id: string) => people.agentOwner(id);
     const author = o(authorAgentId);
     if (!author || author === o(readerAgentId)) return null;
-    const u = this.db.prepare('SELECT role FROM admin_users WHERE id=?').get(author) as { role: string } | undefined;
+    const u = people.row(author);
     return u && u.role !== 'admin' ? this.label(author) : null;
   }
   /** A person as a label (display name or username), for refusals, the inspector and work labels. */
@@ -245,7 +249,7 @@ export class OwnerScope {
   private layer(userId: string | null, agentId: string, basis: OwnerLayer['basis'], task?: string, via?: OwnerLayer['via']): OwnerLayer | null {
     const base = { owner: userId, label: this.label(userId), basis, ...(task ? { task } : {}), ...(via ? { via } : {}) };
     if (!userId) return { ...base, rules: [] };
-    const u = this.db.prepare('SELECT id, username, display_name, role, status, expires_at, external FROM admin_users WHERE id=?').get(userId) as UserRow | undefined;
+    const u = peopleOf(this.db).row(userId);
     if (!u || u.status !== 'active' || (u.expires_at !== null && u.expires_at <= Date.now())) return { ...base, rules: [] };
     if (u.role === 'admin') return null;
     const scope = this.accounts?.memberScope(u.id, !!u.external);
@@ -254,7 +258,7 @@ export class OwnerScope {
   }
 
   /** A vault path ("/<alias>/a/b.md") the owner may see: in a granted folder, and not in a restricted folder hidden from them. */
-  private visible(scope: MemberScope, path: string): boolean {
+  private visible(scope: PersonScope, path: string): boolean {
     const pre = `/${this.alias}`;
     if (path !== pre && !path.startsWith(`${pre}/`)) return false;
     const rel = path.slice(pre.length);
@@ -264,7 +268,7 @@ export class OwnerScope {
   }
 
   /** The owner's grants, mapped to rules for this agent. */
-  private rules(userId: string, agentId: string, scope: MemberScope): Rule[] {
+  private rules(userId: string, agentId: string, scope: PersonScope): Rule[] {
     const out: Rule[] = [allow('tools', ['tool.invoke'], 'tool:*')];
     const grants = this.accounts?.projectGrantRecords(userId) ?? [];
     const peers = new Set<string>(), authors = new Set<string>();
@@ -350,7 +354,7 @@ export class OwnerScope {
   /** The person's live agents (not archived) and the teams each is a live member of. */
   private ownAgents(userId: string): { id: string; label: string; archived: boolean; teams: Set<string> }[] {
     const rows = this.db.prepare(`SELECT a.id, a.label, a.status, m.team_id t FROM agents a LEFT JOIN team_members m ON m.agent_id=a.id AND m.removed_at IS NULL
-      WHERE a.owner_user_id=? ORDER BY a.label, a.id`).all(userId) as { id: string; label: string; status: string; t: string | null }[];
+      WHERE ${peopleOf(this.db).sql.agentOwner('a.id')}=? ORDER BY a.label, a.id`).all(userId) as { id: string; label: string; status: string; t: string | null }[];
     const by = new Map<string, { id: string; label: string; archived: boolean; teams: Set<string> }>();
     for (const r of rows) {
       const a = by.get(r.id) ?? { id: r.id, label: r.label, archived: r.status === 'archived', teams: new Set<string>() };
@@ -360,12 +364,12 @@ export class OwnerScope {
     return [...by.values()];
   }
   /** The scope a save of these grants would give the person (the saved grants where none are given), for the preview. */
-  previewScope(userId: string, over: ScopeOverride): MemberScope {
-    const u = this.db.prepare('SELECT external FROM admin_users WHERE id=?').get(userId) as { external: number } | undefined;
-    return this.accounts?.memberScope(userId, !!u?.external, over) ?? new MemberScope(this.db, userId, !!u?.external, over);
+  previewScope(userId: string, over: ScopeOverride): PersonScope {
+    const u = peopleOf(this.db).row(userId);
+    return this.accounts?.memberScope(userId, !!u?.external, over) ?? new NoScope(userId, !!u?.external);
   }
   /** One delegated folder as the preview shows it: the operations, or none and why, as rules() reads it. */
-  private folderView(scope: MemberScope, path: string, mode: 'read' | 'contribute', mayExport: boolean): FolderView {
+  private folderView(scope: PersonScope, path: string, mode: 'read' | 'contribute', mayExport: boolean): FolderView {
     const parts = String(path ?? '').replace(/\\/g, '/').split('/').filter(Boolean);
     const folder = `/${parts.join('/')}/`;
     if (scope.canSee(folder, true)) return { path, mode, operations: folderOps(mode, mayExport) };
@@ -382,7 +386,7 @@ export class OwnerScope {
    * and which of the person's agents are live members of it (team work needs that); per folder, Read (a project grant's
    * folders are Read for its agents, so a Contribute saved before folder grants shows as Read).
    */
-  describe(userId: string, g: { project_id: string; components: string[]; may_export: boolean; delegation: Delegation; collab?: string; contribute?: { teams: string[]; external_ok: boolean } }, scope: MemberScope): DelegationView {
+  describe(userId: string, g: { project_id: string; components: string[]; may_export: boolean; delegation: Delegation; collab?: string; contribute?: { teams: string[]; external_ok: boolean } }, scope: PersonScope): DelegationView {
     const agents = this.ownAgents(userId).filter((a) => !a.archived);
     const ops = teamOps(g.components);
     return {
@@ -394,7 +398,7 @@ export class OwnerScope {
   }
 
   /** What one folder grant's delegation permits: Contribute only where both the grant and the delegated folder say so. */
-  describeFolder(g: { path: string; mode: 'read' | 'contribute'; may_export: boolean; delegation: { folders?: { path: string; mode: 'read' | 'contribute' }[] } }, scope: MemberScope): FolderDelegationView {
+  describeFolder(g: { path: string; mode: 'read' | 'contribute'; may_export: boolean; delegation: { folders?: { path: string; mode: 'read' | 'contribute' }[] } }, scope: PersonScope): FolderDelegationView {
     return { path: g.path, mode: g.mode, folders: (g.delegation.folders ?? []).map((f) => {
       const mode = g.mode === 'contribute' && f.mode === 'contribute' ? 'contribute' as const : 'read' as const;
       return this.folderView(scope, f.path, mode, g.may_export);

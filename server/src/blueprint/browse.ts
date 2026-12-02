@@ -86,6 +86,8 @@ export interface BrowseResult {
   selection: Selection | null; counts: { all: number; open: number; dropped: number; decide?: number; risk?: number; own?: number }; statuses: string[];
   /** List analysis (§6.1): one facet per dimension in view, the gaps in view, the count table when asked. */
   facets: Facet[]; gaps: GapCount[]; cross: Cross | null;
+  /** The status chips: each status with the items it lists, whatever the selection (choosing a status clears it). */
+  status_counts: FacetValue[];
   /** What this viewer is not shown, and why; the filter values left out because they no longer apply. */
   hidden: { id: string; reason: string }[]; ignored: string[];
 }
@@ -232,6 +234,12 @@ export function browse(db: Db, project: { id: string; key: string }, q: BrowseQu
     for (const v of filt.get(d) ?? []) if (!n.has(v)) n.set(v, 0);
     return { id: d, label: DIMS[d].label, multi, values: orderValues(d, [...n].map(([value, count]) => ({ value, label: labelOf(d, value), count }))) };
   }).filter((f) => f.values.length > 0);
+  // The status chips count like All, Open and Dropped: every filter but the selection and the status, since a chip clears
+  // the selection. On the Open view a Passing chip is offered, with the Passing items it lists.
+  const stN = new Map<string, number>();
+  for (const r of forCounts) for (const v of r.e.vals.status ?? []) stN.set(v, (stN.get(v) ?? 0) + 1);
+  for (const v of filt.get('status') ?? []) if (!stN.has(v)) stN.set(v, 0);
+  const statusCounts = orderValues('status', [...stN].map(([value, count]) => ({ value, label: labelOf('status', value), count })));
   // A gap's count keeps every filter and swaps the gap.
   const gapCounts: GapCount[] = gapsInView.map((g) => {
     const { kinds: _k, ...s } = GAPS[g];
@@ -294,20 +302,67 @@ export function browse(db: Db, project: { id: string; key: string }, q: BrowseQu
     range: { from: items.length ? offset + 1 : 0, to: offset + items.length },
     filters: { section, kind: kinds, status: [...(filt.get('status') ?? [])], sel: q.sel ?? null, team, ...(shared ? { shared: true as const } : {}), q: words.join(' '), limit, f: fEcho, gap, x: cx ? cx.join('*') : null, g: grp, s: sort },
     selection: q.sel ? SELECTIONS[q.sel] : null, counts, statuses: offered,
-    facets, gaps: gapCounts, cross, hidden, ignored,
+    facets, gaps: gapCounts, cross, status_counts: statusCounts, hidden, ignored,
   };
 }
 
 export type ItemAction =
-  | { id: 'add_as_claim' | 'mark_submitted' | 'add_evidence' | 'cut_claim' | 'archive' | 'unarchive' }
-  | { id: 'undo'; rev: number; to: string };
-interface Rev { rev: number; note: string | null; snapshot: Record<string, unknown> }
+  | { id: 'add_as_claim' | 'mark_submitted' | 'add_evidence' | 'cut_claim' | 'drop_paper' | 'archive' | 'unarchive' }
+  | { id: 'undo'; rev: number; to: string }
+  | { id: 'bring_back'; to: string }
+  | { id: 'paper_step'; to: PaperStep }
+  | { id: 'undo_step'; to: string };
+interface Rev { rev: number; note: string | null; snapshot: Record<string, unknown>; at?: number }
+
+/** The operator's steps after a paper is submitted (blueprintApi.ts, POST …/paper-step): the status each one sets. */
+export type PaperStep = 'accepted' | 'rejected' | 'published' | 'drafting';
+/** Where the operator may move a paper on from each status: a submitted paper is accepted, rejected or published; an
+ *  accepted one is published; a rejected one goes back to drafting for resubmission (Drop the paper stays open to all). */
+export const PAPER_STEPS: Readonly<Record<string, readonly PaperStep[]>> = { submitted: ['accepted', 'rejected', 'published'], accepted: ['published'], rejected: ['drafting'] };
+/** The history note of each step; the operator's note (a venue, DOI or link), when given, follows it after ": ". */
+export const PAPER_STEP_NOTE: Readonly<Record<PaperStep, string>> = {
+  accepted: 'Marked the paper accepted', rejected: 'Marked the paper rejected', published: 'Marked the paper published', drafting: 'Moved the paper back to drafting',
+};
+/** A paper that is finished: it reads as done (no Not ready, no deadline), like a dropped one. */
+export const PAPER_FINISHED: readonly string[] = ['accepted', 'published'];
+
+/**
+ * The operator's last step on a paper, from its revisions (newest first): the status it set, the one before (Undo
+ * restores it), the operator's note and when. Null when the paper's current status was not set by such a step.
+ */
+export function paperStep(revisions: Rev[]): { to: PaperStep; from: string; note: string | null; at: number | null; rev: number } | null {
+  const cur = revisions[0]?.snapshot['status'];
+  if (typeof cur !== 'string' || !(cur in PAPER_STEP_NOTE)) return null;
+  let i = 0;
+  while (revisions[i + 1]?.snapshot['status'] === cur) i++;
+  const r = revisions[i]!, before = revisions[i + 1]?.snapshot['status'], head = PAPER_STEP_NOTE[cur as PaperStep], note = r.note ?? '';
+  if (typeof before !== 'string' || !before || !(note === head || note.startsWith(`${head}: `))) return null;
+  return { to: cur as PaperStep, from: before, note: note.length > head.length ? note.slice(head.length + 2) : null, at: r.at ?? null, rev: r.rev };
+}
+
+/** The history note of the operator's Drop the paper (blueprintApi.ts); the reason, when given, follows it after ": ". */
+export const PAPER_DROP_NOTE = 'Dropped the paper';
+/** The status a paper goes back to when the one before its drop is unknown (it was written as dropped). */
+const PAPER_BACK_DEFAULT = 'planned';
+
+/**
+ * A dropped paper's drop, from its revisions (newest first): the status it had before, the operator's reason and when.
+ * Null while the paper is not dropped. Bring it back restores `from`.
+ */
+export function paperDrop(revisions: Rev[]): { from: string; reason: string | null; at: number | null; rev: number } | null {
+  if (revisions[0]?.snapshot['status'] !== 'dropped') return null;
+  let i = 0;
+  while (revisions[i + 1]?.snapshot['status'] === 'dropped') i++;
+  const r = revisions[i]!, before = revisions[i + 1]?.snapshot['status'];
+  const note = r.note ?? '', head = `${PAPER_DROP_NOTE}: `;
+  return { from: typeof before === 'string' && before ? before : PAPER_BACK_DEFAULT, reason: note.startsWith(head) ? note.slice(head.length) : null, at: r.at ?? null, rev: r.rev };
+}
 
 /**
  * The actions this viewer may take on an item (§6.1), from its kind, its state and the viewer's rights. Each one is the
  * admin's today, so a member gets none; the route that carries an action checks it again.
  */
-export function itemActions(it: Pick<Item, 'kind' | 'status' | 'fields' | 'deleted_at' | 'archived'>, revisions: Rev[], admin: boolean): ItemAction[] {
+export function itemActions(it: Pick<Item, 'kind' | 'status' | 'fields' | 'deleted_at' | 'archived'>, revisions: Rev[], admin: boolean, drop: { from: string } | null = null, step: { from: string } | null = null): ItemAction[] {
   if (!admin || it.deleted_at) return [];
   if (it.archived) return it.kind === 'report' ? [] : [{ id: 'unarchive' }];
   const out: ItemAction[] = [];
@@ -316,6 +371,13 @@ export function itemActions(it: Pick<Item, 'kind' | 'status' | 'fields' | 'delet
     || ((it.kind === 'fr' || it.kind === 'nfr') && it.status === 'verified')) out.push({ id: 'add_as_claim' });
   if (it.kind === 'paper' && (it.status === 'planned' || it.status === 'drafting')) out.push({ id: 'mark_submitted' });
   if (it.kind === 'claim' && it.status !== 'cut') out.push({ id: 'add_evidence' }, { id: 'cut_claim' });
+  // The operator drops a paper from any status, submitted included, and brings it back to the status it had (drop: paperDrop).
+  if (it.kind === 'paper' && it.status !== 'dropped') out.push({ id: 'drop_paper' });
+  if (it.kind === 'paper' && it.status === 'dropped') out.push({ id: 'bring_back', to: (drop ?? paperDrop(revisions))?.from ?? PAPER_BACK_DEFAULT });
+  // After submission the operator moves the paper on (PAPER_STEPS), and undoes the last such step back to the status it had.
+  if (it.kind === 'paper') for (const to of PAPER_STEPS[it.status ?? ''] ?? []) out.push({ id: 'paper_step', to });
+  const back = it.kind === 'paper' ? step ?? paperStep(revisions) : null;
+  if (back) out.push({ id: 'undo_step', to: back.from });
   // A coordinator's agreement under the team setting can be undone while the item still has the status it set (§4).
   const i = revisions.findIndex((r) => r.note === DECIDED_NOTE);
   const r = revisions[i], prev = revisions[i + 1];

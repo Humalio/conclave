@@ -7,7 +7,7 @@
 import { ASSISTANT_TAGS, type AssistantTag } from '../admin/assistantTags.js';
 import { attribution } from '../audit/attribution.js';
 import type { Actor, Audit } from '../audit/audit.js';
-import type { OperatorAccounts } from '../admin/operatorAccounts.js';
+import type { People } from '../modules/people.js';
 import type { Connector } from '../connector/connector.js';
 import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
@@ -15,6 +15,7 @@ import { KeyError, type Keys } from '../keys/keys.js';
 import { randomToken, sha256Hex } from '../util/crypto.js';
 import type { ModuleRegistry } from '../modules/registry.js';
 import { matchRoute, parseAddress, PASS_HEADER, Passes, type Address } from './pass.js';
+import { peopleOf } from '../modules/people.js';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
@@ -56,7 +57,7 @@ export type Inject = (o: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; 
 export interface CallResult { status: number; text: string; contentType: string; json: unknown }
 
 export interface AssistantDeps {
-  db: Db; keys: Keys; audit: Audit; users: OperatorAccounts; modules: ModuleRegistry; connector: Connector;
+  db: Db; keys: Keys; audit: Audit; users: People; modules: ModuleRegistry; connector: Connector;
 }
 
 const MODULE_OFF = 'module_off';
@@ -97,7 +98,10 @@ export class Assistant {
 
   // ───── the role ─────
   private adminFacts(id: string): AdminFacts | null {
-    return (this.db.prepare('SELECT role, status, expires_at, password_changed_at, totp_secret, username FROM admin_users WHERE id=?').get(id) as unknown as AdminFacts) ?? null;
+    const u = this.db.prepare('SELECT status, password_changed_at, totp_secret, username FROM admin_users WHERE id=?').get(id) as Omit<AdminFacts, 'role' | 'expires_at'> | undefined;
+    if (!u) return null;
+    const { role, expires_at } = peopleOf(this.db).facts(id);
+    return { ...u, role, expires_at };
   }
   private static fingerprint(a: AdminFacts): string { return sha256Hex(`${a.password_changed_at ?? ''}|${a.totp_secret ?? ''}`); }
   private row(): RoleRow | null { return (this.db.prepare('SELECT * FROM assistant_roles WHERE ended_at IS NULL').get() as unknown as RoleRow) ?? null; }

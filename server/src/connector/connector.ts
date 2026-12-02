@@ -18,7 +18,6 @@ import { Streams } from './stream.js';
 import { CHANNEL_EVENT_MS } from '../teams/teams.js';
 import { OFFLINE_ALERT, OFFLINE_ALERT_MS, expected, waitingTurns } from './offlineWork.js';
 import { NO_CONTRIBUTIONS, type Contributions, type OrderKindSpec } from '../modules/contributions.js';
-import type { SkillsPort } from '../modules/fallbacks.js';
 
 export const ONLINE_MS = 90_000;
 /** A fetched order with no result this long after it was fetched expires, so it never blocks its kind for good. */
@@ -28,6 +27,31 @@ const OPEN_CONSOLE_TTL_MS = 60_000;
 const OPEN_CONSOLE_VERSION = '1.0.10';
 export const DISCONNECT_TTL_MS = 7 * 86400_000;
 export const VERSION_RE = /^\d+\.\d+\.\d+(-[a-z0-9.]+)?$/;
+/**
+ * Why a connector did not update, in the operator's words: the fixed reason codes of deploy/client/connector/update.mjs. The hub keeps
+ * its own sentences, so nothing the PC sends is shown as text. TRUST_REFUSALS are the ones where a file did not match the signed release.
+ */
+export const UPDATE_REFUSALS: Record<string, string> = {
+  unsigned: 'The release has no signature.',
+  unknown_key: 'The release is signed by a key the connector does not carry.',
+  bad_signature: 'The release signature does not match: a file was changed after it was signed.',
+  manifest_invalid: 'The release manifest is not valid.',
+  version_mismatch: 'The release is for another version than the one approved.',
+  wrong_platform: 'The release is not built for this PC\'s platform.',
+  bundle_mismatch: 'The downloaded files do not match the signed release.',
+  bundle_invalid: 'The downloaded bundle is not valid.',
+  bundle_path: 'The bundle names a file outside the connector.',
+  downgrade: 'The version is not above the one the PC runs.',
+  not_approved: 'The version is not approved on this hub.',
+  old_node: 'The PC\'s Node.js is too old for the connector.',
+  new_needs_node: 'The new version needs a newer Node.js than the PC has.',
+  self_test_failed: 'The new version did not start, so the PC stays on the current one.',
+  not_published: 'The release files are neither on this hub nor on the Releases page.',
+  download_failed: 'The release files could not be downloaded.',
+  no_release_source: 'The connector knows no place to download the release from.',
+};
+export const TRUST_REFUSALS = new Set(['unsigned', 'unknown_key', 'bad_signature', 'manifest_invalid', 'version_mismatch', 'bundle_mismatch', 'bundle_invalid', 'bundle_path']);
+export const updateRefusalLine = (reason: string | null | undefined): string => (reason && UPDATE_REFUSALS[reason]) || 'The update failed.';
 const RECEIPT_RE = /^ah_dsc_([a-z2-7]{12})_([a-z2-7]{32})$/;
 import { CLIENTS } from '../clients.js';
 export { CLIENTS };
@@ -47,7 +71,14 @@ export const ACTION_KINDS = ['check', 'restore', 'update', 'open_console'] as co
  * (`decision_asked`, `decision_update`), a task waiting for the administrator's approval (`task_awaiting_approval`), and a
  * resume for a member with no live task (`team_resumed_note`). Core's notices; a loaded module names its own (modules/contributions.ts).
  */
-export const TURN_NOTICES = new Set(['task_assigned', 'changes_requested', 'review_requested', 'decision', 'task_accepted', 'task_opened', 'team_resumed', 'plan_request', 'task_approved', 'task_blocked', 'task_unblocked', 'task_released', 'task_question', 'standby_stop', 'standby_resumed']);
+export const TURN_NOTICES = new Set(['task_assigned', 'changes_requested', 'review_requested', 'decision', 'task_accepted', 'task_opened', 'team_resumed', 'plan_request', 'task_approved', 'task_blocked', 'task_unblocked', 'task_released', 'task_question', 'standby_stop', 'standby_resumed', 'status_request', 'decision_needs_info', 'request']);
+/**
+ * The operator's requests to an agent (Ask for an update, more detail on a question) wake a connector older than
+ * NOTICE_NATIVE_FROM as one of the kinds it takes: the agent reads the request itself in its notice. Up to 1.0.10 a PC refuses a
+ * whole order with one kind it does not know; from 1.0.11 it knows these two and wakes for any other in general words.
+ */
+export const NOTICE_WIRE: Record<string, string> = { status_request: 'plan_request', decision_needs_info: 'decision', request: 'plan_request' };
+export const NOTICE_NATIVE_FROM = '1.0.11';
 /** A fetched order is handed out again when its last hand-out is this old and no result has come. */
 export const REHAND_MS = 2 * 60_000;
 /** What a delivery order's result may say when no turn started. */
@@ -65,6 +96,8 @@ export const DELIVER_REASONS = ['pc_offline', 'chat_in_use', 'wake_held', 'agent
 export const ORDER_MIN_VERSION: Record<string, string> = { deliver: '0.9.4', release: '1.0.6', transfer_key: '1.0.6', pack: '1.0.6' };
 /** Core's order kinds; a loaded module adds its own (modules/contributions.ts), and an order of a kind neither has is handed to no PC. */
 export const CORE_ORDER_KINDS: readonly string[] = ['check', 'restore', 'update', 'disconnect', 'deliver', 'release', 'transfer_key', 'pack', 'container_work'];
+/** The fields of core's own check-in answer; a module adds others (modules/contributions.ts, `checkIn`). */
+export const CHECK_IN_FIELDS: readonly string[] = ['ok', 'orders', 'ignored_agents', 'handovers', 'measure_only', 'short_logins'];
 /** The hub's own orders of a transfer's Soul and data members (docs/checkout.md §2.2): long, ended with their checkout, never by the clock. */
 export const PACK_KINDS = ['transfer_key', 'pack'] as const;
 export type PackKind = (typeof PACK_KINDS)[number];
@@ -144,8 +177,8 @@ export interface CheckIn {
   version: string; platform?: string | null; node?: string | null; git?: string | null;
   clients?: { client: (typeof CLIENTS)[number]; version: string | null }[];
   auto_update?: boolean | null; remote_cleanup?: boolean | null; remove_connector_with_last_hub?: boolean | null; usage_opt_in?: boolean | null;
-  /** Measuring on a compute machine (`conclave hardware on|off`). */
-  hardware_opt_in?: boolean | null;
+  /** The PC user's other switches (`<word>_opt_in`, MODULE_SWITCH_RE): core keeps none, it passes them on to the loaded modules. */
+  switches?: Record<string, boolean | null>;
   /**
    * `profile` is the PC user's local account-profile name of a run the connector started on that profile (never a login);
    * `profile_hidden` says such a run uses a profile whose name the PC user hid. Both absent for a chat opened by hand.
@@ -164,13 +197,17 @@ export interface CheckIn {
   /** How full each agent's context is (design 3c), sent only while the PC's user opted in to usage reports. */
   context?: ContextReport[];
 }
+/** A check-in field core does not know but takes and passes on: a PC user's switch for a module, true, false or null. */
+export const MODULE_SWITCH_RE = /^[a-z][a-z0-9_]{0,39}_opt_in$/;
+/** Core's own switches in the check-in: a module may not declare one. */
+export const CORE_SWITCHES = ['usage_opt_in'] as const;
 export const ISOLATION = ['standard', 'hardened'] as const;
 export const LEFTOVER_KIND_WORDS = ['unfinished_move', 'ca_setting', 'old_keys', 'bridge_pieces'] as const;
 export const KEY_STORES = ['dpapi', 'keychain', 'secret_service', 'file', 'service'] as const;
 export const DESTINATION_RE = /^dst_[a-z0-9]{6,32}$/;
 interface ReportRow {
   machine_id: string; version: string | null; platform: string | null; node: string | null; git: string | null; clients: string;
-  auto_update: number | null; remote_cleanup: number | null; remove_with_last_hub: number | null; usage_opt_in: number | null; hardware_opt_in: number | null;
+  auto_update: number | null; remote_cleanup: number | null; remove_with_last_hub: number | null; usage_opt_in: number | null;
   agents: string; destinations: string | null; isolation: string | null; key_store: string | null; legacy_leftovers: number | null; legacy_leftover_kinds: string | null; hermes_models: string | null; first_check_in_at: number; last_check_in_at: number;
 }
 interface ActionRow {
@@ -199,8 +236,6 @@ export class Connector {
   guard: LeakGuard | null = null;
   /** Key handovers (keys/handover.ts): the check-in says how many wait for the app key it came with. */
   handovers: Handovers | null = null;
-  /** Skills (see the optional module documentation): the per-agent manifest the check-in answers with; null when the hub has no Skills service. */
-  skills: Pick<SkillsPort, 'manifest'> | null = null;
   /** The push stream and the long poll (docs/connector.md, "The push stream"). */
   readonly streams: Streams;
   /** Since when this hub could hear check-ins: right after a start, no PC has been offline longer than the hub has been up. */
@@ -217,7 +252,7 @@ export class Connector {
     this.retireOlder({ kind: 'system', id: null });
   }
 
-  /** Text from the PC through the leak guard, for reports handled outside this class (skills). */
+  /** Text from the PC through the leak guard, for reports handled outside this class (a module's connector route). */
   scrubReport<T>(machineId: string, v: T): T { return this.pcText(machineId, v); }
   private pcText<T>(machineId: string, v: T): T {
     if (this.guard?.scan(v)) {
@@ -226,8 +261,7 @@ export class Connector {
     }
     return scrubDeep(v) as T;
   }
-  /** Agents whose session key is bound to this PC: the only ones it may report on. */
-  /** Agents whose session key is bound to this PC (skills download and reports). */
+  /** Agents whose session key is bound to this PC: the only ones it may report on (a module's connector route). */
   agentsOf(machineId: string): Set<string> { return this.ownAgents(machineId); }
   private ownAgents(machineId: string): Set<string> {
     return new Set((this.db.prepare("SELECT DISTINCT agent_id FROM credentials WHERE kind='session_key' AND bound_machine_id=? AND status<>'revoked' AND agent_id IS NOT NULL").all(machineId) as { agent_id: string }[]).map((r) => r.agent_id));
@@ -283,17 +317,19 @@ export class Connector {
   localLoginIssue?: (pc:string, app:string, hold:number, publicKey:string) => unknown;
 
   // ───── the connector's report ─────
-  checkIn(machineId: string, report: CheckIn, appCredentialId: string | null = null): { ok: true; orders: number; ignored_agents: number; handovers: number; measure_only?: true; skills?: unknown; short_logins?: unknown } {
+  checkIn(machineId: string, report: CheckIn, appCredentialId: string | null = null): { ok: true; orders: number; ignored_agents: number; handovers: number; measure_only?: true; short_logins?: unknown; [field: string]: unknown } {
     const r = this.pcText(machineId, report); // every string from the PC passes the leak guard
     const now = this.now(), own = this.ownAgents(machineId);
     const agents = (r.agents ?? []).filter((a) => own.has(a.agent_id));
     tx(this.db, () => {
       const had = this.db.prepare('SELECT 1 FROM connector_reports WHERE machine_id=?').get(machineId);
       const vals = [r.version, r.platform ?? null, r.node ?? null, r.git ?? null, JSON.stringify(r.clients ?? []), toInt(r.auto_update), toInt(r.remote_cleanup),
-        toInt(r.remove_connector_with_last_hub), toInt(r.usage_opt_in), toInt(r.hardware_opt_in), JSON.stringify(agents), r.destinations === undefined ? null : JSON.stringify(r.destinations), r.isolation ?? null, r.key_store ?? null, toInt(r.legacy_leftovers)];
+        toInt(r.remove_connector_with_last_hub), toInt(r.usage_opt_in), JSON.stringify(agents), r.destinations === undefined ? null : JSON.stringify(r.destinations), r.isolation ?? null, r.key_store ?? null, toInt(r.legacy_leftovers)];
       // The app key it checked in with is the one a key handover for this PC is bound to (a bridge key leaves it as it was).
-      if (had) this.db.prepare('UPDATE connector_reports SET version=?,platform=?,node=?,git=?,clients=?,auto_update=?,remote_cleanup=?,remove_with_last_hub=?,usage_opt_in=?,hardware_opt_in=?,agents=?,destinations=?,isolation=?,key_store=?,legacy_leftovers=?,last_check_in_at=?,app_credential_id=COALESCE(?, app_credential_id) WHERE machine_id=?').run(...vals, now, appCredentialId, machineId);
-      else this.db.prepare('INSERT INTO connector_reports(version,platform,node,git,clients,auto_update,remote_cleanup,remove_with_last_hub,usage_opt_in,hardware_opt_in,agents,destinations,isolation,key_store,legacy_leftovers,first_check_in_at,last_check_in_at,app_credential_id,machine_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(...vals, now, now, appCredentialId, machineId);
+      if (had) this.db.prepare('UPDATE connector_reports SET version=?,platform=?,node=?,git=?,clients=?,auto_update=?,remote_cleanup=?,remove_with_last_hub=?,usage_opt_in=?,agents=?,destinations=?,isolation=?,key_store=?,legacy_leftovers=?,last_check_in_at=?,app_credential_id=COALESCE(?, app_credential_id) WHERE machine_id=?').run(...vals, now, appCredentialId, machineId);
+      else this.db.prepare('INSERT INTO connector_reports(version,platform,node,git,clients,auto_update,remote_cleanup,remove_with_last_hub,usage_opt_in,agents,destinations,isolation,key_store,legacy_leftovers,first_check_in_at,last_check_in_at,app_credential_id,machine_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(...vals, now, now, appCredentialId, machineId);
+      // Each loaded module keeps its own switches, as this check-in reports them (null: not reported); core keeps none.
+      for (const m of this.contrib.checkInSwitches) m.report({ db: this.db, now }, machineId, Object.fromEntries(m.fields.map((f) => [f, r.switches?.[f] ?? null])));
       this.db.prepare('UPDATE connector_reports SET legacy_leftover_kinds=? WHERE machine_id=?').run(r.legacy_leftover_kinds === undefined || r.legacy_leftover_kinds === null ? null : JSON.stringify(r.legacy_leftover_kinds), machineId);
       if (r.hermes_models !== undefined) this.db.prepare('UPDATE connector_reports SET hermes_models=? WHERE machine_id=?').run(r.hermes_models.length ? JSON.stringify([...new Set(r.hermes_models)].slice(0, 200)) : null, machineId);
       if (r.hostname) this.db.prepare('UPDATE connector_reports SET hostname=? WHERE machine_id=?').run(r.hostname,machineId);
@@ -311,10 +347,11 @@ export class Connector {
     const kinds = this.handable(machineId);
     const orders = this.isLocked(machineId) ? 0 : (this.db.prepare(`SELECT COUNT(*) n FROM pc_actions WHERE machine_id=? AND ((state='queued' AND COALESCE(release_at,0)<=?) OR (state='fetched' AND kind<>'disconnect' AND COALESCE(handed_at, fetched_at, 0)<=?)) AND kind IN (${kinds.map(() => '?').join(',')})`).get(machineId, now, now - REHAND_MS, ...kinds) as { n: number }).n;
     const handovers = this.isLocked(machineId) ? 0 : this.handovers?.count(appCredentialId) ?? 0;
-    // Names, versions and hashes only, never content; a measure-only PC runs no agents and gets none.
-    const skills = this.skills && !this.measureOnly(machineId) ? { skills: this.skills.manifest(machineId, [...own], this.isLocked(machineId)) } : {};
+    // The loaded modules' fields (modules/contributions.ts, `checkIn`), whether each is on or off; a measure-only PC runs no agents and gets none.
+    const thisPc = { pc: machineId, agents: [...own], locked: this.isLocked(machineId) };
+    const fields = this.measureOnly(machineId) ? {} : Object.fromEntries([...this.contrib.checkInFields].map(([field, f]) => [field, f(this.hub, thisPc)]));
     const local = appCredentialId && this.localLoginWork && !this.measureOnly(machineId) && !this.isLocked(machineId) ? this.localLoginWork(machineId,appCredentialId) : null;
-    return { ...(local!==null ? {short_logins:local} : {}), ok: true, orders, ignored_agents: (r.agents ?? []).length - agents.length, handovers, ...(this.measureOnly(machineId) ? { measure_only: true as const } : {}), ...skills };
+    return { ...(local!==null ? {short_logins:local} : {}), ok: true, orders, ignored_agents: (r.agents ?? []).length - agents.length, handovers, ...(this.measureOnly(machineId) ? { measure_only: true as const } : {}), ...fields };
   }
 
   private putContext(machineId: string, c: ContextReport, now: number) {
@@ -440,6 +477,11 @@ export class Connector {
     const app = this.keys.machineAppCredential(machineId);
     if (!app) throw fail('forbidden', 'This PC has no active app key.');
     const { token, credential } = this.keys.login(app, sessionKey, { turn: { runRef } });
+    // A paused team gets no new turn, a team paused for a move included; only the move's own turns (handout, resume) run then.
+    if (this.turns?.paused?.(credential.agent_id!) && !this.moveOpen?.(credential.agent_id!)) {
+      if (this.keys.revokeTurn(app, token, 'paused')) this.audit.event({ kind: 'system', id: null }, 'connector.turn_token_end', { kind: 'agent', id: credential.agent_id! }, { pc: machineId, reason: 'paused' });
+      throw fail('paused', 'The team is paused: no turn starts until it resumes.');
+    }
     this.audit.event({ kind: 'system', id: null }, 'connector.turn_token', { kind: 'agent', id: credential.agent_id! }, { pc: machineId, run: runRef });
     return { token, agent_id: credential.agent_id!, label: this.keys.agent(credential.agent_id!)?.label ?? null, expires_at: Date.now() + 15 * 60_000 };
   }
@@ -514,17 +556,28 @@ export class Connector {
     for (const id of own) { const a = this.db.prepare('SELECT label FROM agents WHERE id=?').get(id) as { label: string } | undefined; if (a) rows.push({ id, label: a.label }); }
     // The agent id is exact. The connector's name for an agent is its folder slug (the label lower-cased, with dashes), so a name also matches a label or, when only one agent of this PC has it, a slug.
     // The id first; when the connector sent one the hub does not know as this PC's, nothing else is tried. Without one: the exact label, then the slug of the label against the slug of the name, when exactly one agent of this PC has it (a name from the older setup is "Acme-cad_flex" for "Acme · cad_flex").
-    const isOwn = (e: { agent: string; agent_id?: string }) => e.agent_id !== undefined ? own.has(e.agent_id) : rows.some((r) => r.label === e.agent) || rows.filter((r) => folderSlug(r.label) === folderSlug(e.agent)).length === 1;
+    const ownId = (e: { agent: string; agent_id?: string }): string | null => {
+      if (e.agent_id !== undefined) return own.has(e.agent_id) ? e.agent_id : null;
+      const byLabel = rows.find((r) => r.label === e.agent);
+      if (byLabel) return byLabel.id;
+      const bySlug = rows.filter((r) => folderSlug(r.label) === folderSlug(e.agent));
+      return bySlug.length === 1 ? bySlug[0]!.id : null;
+    };
     const now = this.now(), refused: { path: string; reason: string }[] = [];
     let proposed = 0, known = 0;
     tx(this.db, () => {
       for (const e of entries) {
-        const why = !isOwn(e) ? 'unknown_agent' : folderRefusal(e.path);
+        const agentId = ownId(e);
+        const why = !agentId ? 'unknown_agent' : folderRefusal(e.path);
         if (why) { refused.push({ path: e.path.slice(0, 200), reason: why }); continue; }
-        if (this.db.prepare('SELECT 1 FROM machine_folders WHERE machine_id=? AND path=?').get(machineId, e.path)) { known++; continue; }
+        // A row that exists (a setup-proposed one, say) learns whose folder it is, once; its decision is kept.
+        if (this.db.prepare('SELECT 1 FROM machine_folders WHERE machine_id=? AND path=?').get(machineId, e.path)) {
+          this.db.prepare('UPDATE machine_folders SET agent_id=? WHERE machine_id=? AND path=? AND agent_id IS NULL').run(agentId, machineId, e.path);
+          known++; continue;
+        }
         const n = (this.db.prepare('SELECT COUNT(*) n FROM machine_folders WHERE machine_id=?').get(machineId) as { n: number }).n;
         if (n >= MAX_PC_FOLDERS) { refused.push({ path: e.path.slice(0, 200), reason: 'too_many_folders' }); continue; }
-        this.db.prepare("INSERT INTO machine_folders(machine_id,path,status,proposed_at) VALUES (?,?,'proposed',?)").run(machineId, e.path, now);
+        this.db.prepare("INSERT INTO machine_folders(machine_id,path,status,proposed_at,agent_id) VALUES (?,?,'proposed',?,?)").run(machineId, e.path, now, agentId);
         this.audit.event({ kind: 'system', id: null }, 'connector.folder_proposed', { kind: 'pc', id: machineId }, { path: e.path, agent: e.agent, ...(e.agent_id !== undefined ? { agent_id: e.agent_id } : {}) });
         proposed++;
       }
@@ -579,6 +632,11 @@ export class Connector {
   wakeHold: ((agentId: string) => 'stopping' | 'standby' | null) | null = null;
   /** Set in app.ts: whether a checkout or transfer of the agent, or of its team, is open. */
   moveOpen: ((agentId: string) => boolean) | null = null;
+  /**
+   * Set in app.ts: whether a paused (or switched-off) team holds this agent's wakes: the task's team when the item names one,
+   * else any live team of the agent. Held items make no order; the resume wakes each member with waiting work once.
+   */
+  pauseHold: ((agentId: string, task?: string) => boolean) | null = null;
   /** Set by the Assistant: whether the agent holds the role. The holder's Assistant wake passes standby (docs/assistant.md#standby). */
   holdsAssistant: ((agentId: string) => boolean) | null = null;
   /** Set by the Assistant: told when a turn of an agent ended (docs/assistant.md#requests). */
@@ -595,6 +653,15 @@ export class Connector {
     if (p.assistant && this.holdsAssistant?.(p.agent_id)) return false;
     const hold = this.wakeHold?.(p.agent_id);
     return !!hold && (hold === 'standby' || !p.items?.some((i) => i.notice === 'standby_stop'));
+  }
+  /**
+   * Whether a delivery order waits because its agent's key on this PC is not active: while the agent runs somewhere else (a GPU lease
+   * suspends the key it left) this PC is not handed its orders, so it takes no turn for it. The order stays queued and goes out
+   * when the key is active again, unless it expires first.
+   */
+  private keyAway(r: ActionRow): boolean {
+    if (r.kind !== 'deliver' || !r.agent_id) return false;
+    return !this.db.prepare("SELECT 1 FROM credentials WHERE kind='session_key' AND agent_id=? AND bound_machine_id=? AND status='active' AND COALESCE(succession,'')<>'suspended'").get(r.agent_id, r.machine_id);
   }
   /**
    * What the connector reports about a run it started for one of this PC's agents (docs/connector.md, "The wake"): its state, the task
@@ -727,6 +794,32 @@ export class Connector {
     });
   }
 
+  /**
+   * The operator's Wake again (docs/connector.md, "Wake again"): one new delivery order for work the agent already holds, so its PC
+   * starts a turn now. Re-sending a task to its own holder is refused ("already with that worker"), and the connector tries an agent
+   * held because Claude Code was signed out again only on new work or a restart: this order is that new work. `task` picks one held
+   * task, else the first one held. Refused while a woken run lives, when the agent holds nothing (or not that task), and when its PC
+   * cannot take the order. The notice is the turn's own (review, changes requested, or assigned). Audited (`connector.wake_again`).
+   */
+  wakeAgain(agentId: string, actor: Actor, task?: string): { order: string; task: string; pc: string; pc_name: string | null } {
+    const w = this.db.prepare('SELECT state FROM wake_runs WHERE agent_id=?').get(agentId) as { state: string } | undefined;
+    if (w && WAKE_LIVE.includes(w.state)) throw fail('invalid_state', 'This agent is in a woken turn now: wait for it to end, or stop it first.');
+    const held = this.turns?.held(agentId) ?? [];
+    const pick = task ? held.find((h) => h.task_id === task) : held[0];
+    if (!pick) throw fail('invalid_state', task ? 'This agent does not hold that task now, so there is nothing to wake it for.' : 'Nothing waits on this agent, so there is nothing to wake it for.');
+    if (this.pauseHold?.(agentId, pick.task_id)) throw fail('paused', "The agent's team is paused: the work is held until the team resumes, and the resume wakes the agent for it.");
+    const pc = this.pcOfAgent(agentId);
+    if (!pc) throw fail('invalid_state', 'This agent has no PC with the connector, so the hub cannot wake it.');
+    if (this.keys.machine(pc)?.status !== 'active' || this.measureOnly(pc) || this.disconnected(pc)) throw fail('invalid_state', "The agent's PC has no access now, so it cannot be woken.");
+    if (this.tooOld(pc, 'deliver')) throw this.tooOldFail(pc);
+    const status = (this.db.prepare('SELECT status FROM tasks WHERE id=?').get(pick.task_id) as { status: string } | undefined)?.status;
+    const notice = pick.phase === 'review' ? 'review_requested' : status === 'changes_requested' ? 'changes_requested' : 'task_assigned';
+    const r = this.deliver(agentId, { notice, task: pick.task_id, from: 'operator' });
+    if (!r) throw fail('invalid_state', "The agent's PC does not take a wake for it now (the agent is on standby, or the PC is too old for this notice).");
+    this.audit.event(actor, 'connector.wake_again', { kind: 'agent', id: agentId }, { pc, order: r.order, task: pick.task_id, notice, ...(r.folded ? { folded: true } : {}) });
+    return { order: r.order, task: pick.task_id, pc, pc_name: this.keys.machine(pc)?.name ?? null };
+  }
+
   /** The PC's connector status, every field null until reported (docs/connector.md, "PC status"). */
   private runProblems(machineId: string) { return (this.db.prepare('SELECT agent_id, problem, resumes_at FROM wake_runs WHERE machine_id=? AND problem IS NOT NULL ORDER BY updated_at DESC').all(machineId) as unknown as { agent_id: string; problem: string; resumes_at: number | null }[]); }
   status(machineId: string) {
@@ -736,7 +829,7 @@ export class Connector {
     const held = this.disconnected(machineId) ? 'disconnected' as const : this.keys.machine(machineId)?.status === 'suspended' ? 'suspended' as const : null;
     if (!r) {
       return { online: false, status: held ?? 'never' as const, first_check_in_at: null, last_check_in_at: null, version: null, platform: null, node: null, git: null, clients: [],
-        auto_update: null, remote_cleanup: null, remove_connector_with_last_hub: null, usage_opt_in: null, hardware_opt_in: null, destinations: null, isolation: null, key_store: null, legacy_leftovers: null, legacy_leftover_kinds: null, hermes_models: [], version_status: null, update_available: null, update_needed: false, can_open_console: false, run_problems: this.runProblems(machineId) };
+        auto_update: null, remote_cleanup: null, remove_connector_with_last_hub: null, usage_opt_in: null, destinations: null, isolation: null, key_store: null, legacy_leftovers: null, legacy_leftover_kinds: null, hermes_models: [], version_status: null, update_available: null, update_needed: false, can_open_console: false, run_problems: this.runProblems(machineId), last_update: this.lastUpdate(machineId) };
     }
     const online = !held && this.now() - r.last_check_in_at < ONLINE_MS;
     const vs = r.version ? (this.db.prepare('SELECT status FROM connector_versions WHERE version=?').get(r.version) as { status: string } | undefined)?.status ?? null : null;
@@ -744,13 +837,15 @@ export class Connector {
     return {
       online, status: held ?? (online ? 'online' as const : 'offline' as const), first_check_in_at: r.first_check_in_at, last_check_in_at: r.last_check_in_at,
       version: r.version, platform: r.platform, node: r.node, git: r.git, clients: parse(r.clients, [] as unknown[]),
-      auto_update: bool(r.auto_update), remote_cleanup: bool(r.remote_cleanup), remove_connector_with_last_hub: bool(r.remove_with_last_hub), usage_opt_in: bool(r.usage_opt_in), hardware_opt_in: bool(r.hardware_opt_in),
+      auto_update: bool(r.auto_update), remote_cleanup: bool(r.remote_cleanup), remove_connector_with_last_hub: bool(r.remove_with_last_hub), usage_opt_in: bool(r.usage_opt_in),
       destinations: parse(r.destinations, null as { id: string; label: string }[] | null), isolation: r.isolation, key_store: r.key_store, legacy_leftovers: bool(r.legacy_leftovers), legacy_leftover_kinds: parse(r.legacy_leftover_kinds, null as string[] | null), hermes_models: parse(r.hermes_models, [] as string[]),
       version_status: vs, update_available: newer.length ? newer[newer.length - 1]! : null, update_needed: vs === 'retired' || newer.length > 0,
       can_open_console: Boolean(online && r.isolation === 'standard' && r.version && cmpVersion(r.version, OPEN_CONSOLE_VERSION) >= 0
         && !this.measureOnly(machineId) && !this.isLocked(machineId)),
       // Woken runs on this PC that could not go on, in fixed words (Hermes: model credentials missing or invalid, rate limited).
       run_problems: this.runProblems(machineId),
+      // The last update the connector tried: the version, whether it went through, why not, and where the files came from.
+      last_update: this.lastUpdate(machineId),
     };
   }
 
@@ -763,9 +858,16 @@ export class Connector {
     const bridge = this.db.prepare("SELECT created_at FROM bridge_keys WHERE machine_id=? AND status<>'revoked' ORDER BY created_at DESC LIMIT 1").get(machineId) as { created_at: number } | undefined;
     const reqs = this.db.prepare("SELECT id, state, body, filed_at, decided_at, collected_at, team_id FROM onboarding_requests WHERE machine_id=? AND kind<>'rotate' AND state NOT IN ('denied','withdrawn','cancelled') ORDER BY filed_at").all(machineId) as { id: string; state: string; body: string; filed_at: number; decided_at: number | null; collected_at: number | null; team_id: string | null }[];
     // live: the agent's session keys the hub still accepts. A connected agent with none is never shown as Connected.
-    const slots = this.db.prepare(`SELECT s.agent_id, s.label, s.status, r.team_id, a.connected_at, a.last_active_at, a.client,
-        (SELECT COUNT(*) FROM credentials c WHERE c.agent_id=s.agent_id AND c.kind='session_key' AND c.status='active') AS live FROM onboarding_slots s JOIN onboarding_requests r ON r.id=s.request_id JOIN agents a ON a.id=s.agent_id
-      WHERE r.machine_id=? AND r.kind<>'rotate' AND s.status<>'closed' ORDER BY s.created_at`).all(machineId) as { agent_id: string; label: string; status: string; team_id: string | null; connected_at: number | null; last_active_at: number | null; client: string | null; live: number }[];
+    // retired (docs/connector.md, "Only current agents count"): archived, or the PC confirmed its keys for a team and it is in no
+    // live team any more. A vault agent (no team) stays current until archived. Retired agents never count in the steps.
+    const all = this.db.prepare(`SELECT s.agent_id, s.label, s.status, r.team_id, a.connected_at, a.last_active_at, a.client,
+        (SELECT COUNT(*) FROM credentials c WHERE c.agent_id=s.agent_id AND c.kind='session_key' AND c.status='active') AS live,
+        CASE WHEN a.status='archived' THEN 1 WHEN r.team_id IS NOT NULL AND s.status='confirmed' AND NOT EXISTS (SELECT 1 FROM team_members tm JOIN teams t ON t.id=tm.team_id
+          WHERE tm.agent_id=s.agent_id AND tm.removed_at IS NULL AND t.status NOT IN ('done','stopped')) THEN 1 ELSE 0 END AS retired
+      FROM onboarding_slots s JOIN onboarding_requests r ON r.id=s.request_id JOIN agents a ON a.id=s.agent_id
+      WHERE r.machine_id=? AND r.kind<>'rotate' AND s.status<>'closed' ORDER BY s.created_at`).all(machineId) as { agent_id: string; label: string; status: string; team_id: string | null; connected_at: number | null; last_active_at: number | null; client: string | null; live: number; retired: number }[];
+    const slots = all.filter((s) => !s.retired);
+    const retired = this.retiredOn(machineId, all);
 
     type Next = { action: string; who: 'you' | 'pc_user' | 'agent' } | null;
     type Agent = { agent_id: string | null; label: string; team_id: string | null; state: 'waiting_for_approval' | 'ready_to_open' | 'connected' | 'key_refused'; client?: string; next: Next; connected_at: number | null; last_active_at: number | null; pc_reported: string | null; pc_profile: PcProfile };
@@ -799,7 +901,7 @@ export class Connector {
       if (calls.first !== null) {
         steps.push({ step: 'app_key', state: 'done', at: calls.first, reason: "Its agents log in with this PC's app key; the connector is not paired. Re-enrol PC makes a pairing code if you want the connector.", next: null });
         steps.push({ step: 'agents_connected', state: 'done', at: calls.first, reason: `${calls.n} ${calls.n === 1 ? 'agent has' : 'agents have'} worked through this PC.`, next: null });
-        return { steps, agents };
+        return { steps, agents, retired };
       }
     }
     steps.push(pairedAt !== null ? { step: 'paired', state: 'done', at: pairedAt, reason: null, next: null }
@@ -819,12 +921,60 @@ export class Connector {
       : { step: 'keys_collected', state: 'done', at: Math.max(0, ...reqs.map((x) => x.collected_at ?? 0)) || null, reason: null, next: null });
     const ready = agents.filter((a) => a.state === 'ready_to_open' && a.agent_id && slots.find((s) => s.agent_id === a.agent_id)?.status !== 'waiting');
     const broken = agents.filter((a) => a.pc_reported === 'repair_connection' || a.state === 'key_refused');
+    const refusedN = broken.filter((a) => a.state === 'key_refused').length;
     steps.push(!slots.length || uncollected.length === slots.length ? { step: 'agents_connected', state: 'not_yet', at: null, reason: null, next: null }
-      : broken.some((a) => a.state === 'key_refused') ? { step: 'agents_connected', state: 'failed', at: null, reason: `The hub no longer accepts the key of ${broken.filter((a) => a.state === 'key_refused').map((a) => a.label).join(', ')}.`, next: { action: 'Give the agent a new key', who: 'you' } }
-      : broken.length ? { step: 'agents_connected', state: 'failed', at: null, reason: `The PC reports that ${broken.map((a) => a.label).join(', ')} cannot reach the hub.`, next: { action: 'Repair the connection on the PC', who: 'pc_user' } }
+      : refusedN ? { step: 'agents_connected', state: 'failed', at: null, reason: `${refusedN} ${refusedN === 1 ? "agent can't" : "agents can't"} sign in.`, next: { action: refusedN === 1 ? 'Give the agent a new key' : 'Give each agent a new key', who: 'you' } }
+      : broken.length ? { step: 'agents_connected', state: 'failed', at: null, reason: `${broken.length} ${broken.length === 1 ? "agent can't" : "agents can't"} reach the hub.`, next: { action: 'Repair the connection on the PC', who: 'pc_user' } }
       : ready.length ? { step: 'agents_connected', state: 'waiting', at: null, reason: `${ready.length} of ${slots.length} agents have not made their first call yet.`, next: { action: 'Open the agent on the PC', who: 'pc_user' } }
       : { step: 'agents_connected', state: 'done', at: Math.max(0, ...agents.map((a) => a.connected_at ?? 0)) || null, reason: null, next: null });
-    return { steps, agents };
+    return { steps, agents, retired };
+  }
+
+  /** The newest clean-up of retired agents on this PC: a release order whose id names no checkout (`retired_…`). */
+  private lastCleanup(machineId: string) {
+    const a = this.db.prepare("SELECT * FROM pc_actions WHERE machine_id=? AND kind='release' AND substr(json_extract(payload,'$.checkout_id'),1,8)='retired_' ORDER BY created_at DESC LIMIT 1").get(machineId) as unknown as ActionRow | undefined;
+    if (!a) return null;
+    const r = parse(a.result, {} as { removed?: string[]; kept?: { agent_id: string; reason: string }[] });
+    const label = this.db.prepare('SELECT label FROM agents WHERE id=?');
+    const keptAgents = (r.kept ?? []).map((k) => ({ agent_id: k.agent_id, label: (label.get(k.agent_id) as { label: string } | undefined)?.label ?? k.agent_id, reason: k.reason }));
+    return { id: a.id, state: a.state, finished_at: a.finished_at, removed: r.removed?.length ?? 0, kept: keptAgents.length, kept_agents: keptAgents };
+  }
+  /**
+   * The retired agents whose folder entries may still be on this PC (docs/connector.md, "Clean up retired agents"): every
+   * retired slot's agent, less those a finished release order on this PC already answered for (removed, or kept with a reason).
+   */
+  private retiredOn(machineId: string, all: { agent_id: string; label: string; retired: number }[]) {
+    const answered = new Set<string>();
+    for (const o of this.db.prepare("SELECT result FROM pc_actions WHERE machine_id=? AND kind='release' AND state='done'").all(machineId) as { result: string | null }[]) {
+      const r = parse(o.result, {} as { removed?: string[]; kept?: { agent_id: string }[] });
+      for (const x of r.removed ?? []) answered.add(x);
+      for (const k of r.kept ?? []) answered.add(k.agent_id);
+    }
+    const seen = new Set<string>(), agents: { agent_id: string; label: string }[] = [];
+    for (const s of all) if (s.retired && !answered.has(s.agent_id) && !seen.has(s.agent_id)) { seen.add(s.agent_id); agents.push({ agent_id: s.agent_id, label: s.label }); }
+    const pc = this.keys.machine(machineId);
+    return { agents, cleanup: this.lastCleanup(machineId), can_clean_up: !!pc && pc.status !== 'retired' && !this.disconnected(machineId) && this.takes(machineId, 'release') };
+  }
+  /**
+   * Clean up the retired agents of this PC (POST /api/pcs/:id/cleanup-retired): one release order, each agent with the key it
+   * had here (its slot's, else its newest session key bound to this PC). Refused while one is open, or when there is none to do.
+   */
+  cleanupRetired(machineId: string, actor: Actor): { action: string; agents: number } {
+    const t = this.timeline(machineId);
+    if (!t.retired.can_clean_up) throw fail('invalid_state', 'This PC cannot take a clean-up: it is retired or disconnected, or its connector is too old.');
+    const st = t.retired.cleanup?.state;
+    if (st === 'queued' || st === 'fetched') throw fail('invalid_state', 'A clean-up of retired agents is already waiting for this PC.');
+    const entries = t.retired.agents.flatMap((a) => {
+      const k = (this.db.prepare(`SELECT c.id, c.key_id FROM onboarding_slots s JOIN onboarding_requests r ON r.id=s.request_id JOIN credentials c ON c.id=s.credential_id
+          WHERE s.agent_id=? AND r.machine_id=? AND s.status<>'closed' ORDER BY s.created_at DESC LIMIT 1`).get(a.agent_id, machineId)
+        ?? this.db.prepare("SELECT id, key_id FROM credentials WHERE agent_id=? AND kind='session_key' AND bound_machine_id=? ORDER BY created_at DESC LIMIT 1").get(a.agent_id, machineId)) as { id: string; key_id: string | null } | undefined;
+      return k?.key_id ? [{ agent_id: a.agent_id, credential_id: k.id, key_id: k.key_id }] : [];
+    });
+    if (!entries.length) throw fail('invalid_state', 'No retired agent of this PC has a key the connector could match.');
+    const id = this.queueRelease(machineId, `retired_${randomToken(10)}`, entries);
+    if (!id) throw fail('invalid_state', 'This PC cannot take a clean-up.');
+    this.audit.event(actor, 'pc.cleanup_retired', { kind: 'pc', id: machineId }, { action: id, agents: entries.map((e) => e.agent_id) });
+    return { action: id, agents: entries.length };
   }
 
   // ───── PC actions ─────
@@ -995,7 +1145,7 @@ export class Connector {
         OR (state='fetched' AND COALESCE(handed_at, fetched_at, 0)<=? AND (kind IN ('restore','release','pack') OR fetched_at>?)))
         AND (kind<>'check' OR COALESCE(json_extract(payload,'$.operation'),'')<>'open_console' OR expires_at>?)
         AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY created_at`).all(machineId, now, now, now - REHAND_MS, now - FETCHED_TTL_MS, now, ...kinds) as unknown as ActionRow[];
-      const out = rows.filter((r) => !this.standbyHolds(r));
+      const out = rows.filter((r) => !this.standbyHolds(r) && !this.keyAway(r));
       for (const r of out) this.db.prepare("UPDATE pc_actions SET state='fetched', fetched_at=COALESCE(fetched_at,?), handed_at=? WHERE id=?").run(now, now, r.id);
       // `assistant` is the hub's own mark: a connector refuses a payload key it does not know. An agent's message goes after the
       // rest, so a task due with it starts the turn, and the running turn takes the message.
@@ -1239,11 +1389,15 @@ export class Connector {
     // the agent that holds the role passes, in an order of its own, so no other item passes with it.
     const assistant = !!item.assistant && !!this.holdsAssistant?.(agentId);
     if (!assistant && item.notice !== 'standby_stop' && this.wakeHold?.(agentId)) return null;
+    // A paused team's agents get no wakes (docs/workflow-reference.md, "Writing to a paused team"): the notice waits, and the
+    // resume gives each member with waiting work one wake for all of it.
+    if (!assistant && this.pauseHold?.(agentId, item.task)) return null;
     const pc = this.pcOfAgent(agentId);
     if (!pc || this.keys.machine(pc)?.status !== 'active' || this.measureOnly(pc) || this.disconnected(pc)) return null;
     const now = this.now();
     const agentMsg = item.notice === 'message' && item.from !== 'operator';
-    const entry = { notice: item.notice, ...(item.task ? { task: item.task } : {}) };
+    const v = this.reportedVersion(pc), native = v !== null && cmpVersion(v, NOTICE_NATIVE_FROM) >= 0;
+    const entry = { notice: (!native && NOTICE_WIRE[item.notice]) || item.notice, ...(item.task ? { task: item.task } : {}) };
     if (!this.takesNotice(pc, item.notice)) {
       if (this.reportedVersion(pc) !== null) { try { this.onDelivery?.(agentId, [entry], { delivered: false, reason: 'connector_too_old' }); } catch { /* the console view never blocks the notice */ } }
       return null;
@@ -1306,6 +1460,15 @@ export class Connector {
     if (!r) return null;
     const code = parse(r.result, {} as { code?: string }).code;
     return { order: r.id, state: r.state, code: typeof code === 'string' ? code : null, created_at: r.created_at, finished_at: r.finished_at };
+  }
+  /**
+   * Whether the agent's PC refused its latest finished delivery because waking is off for it (`wake_held`) or the PC has no
+   * folder for it (`agent_unknown`): that code, else null. A later delivery that went through clears it.
+   */
+  wakeRefusedOf(agentId: string): 'wake_held' | 'agent_unknown' | null {
+    const r = this.db.prepare("SELECT state, result FROM pc_actions WHERE kind='deliver' AND agent_id=? AND state IN ('done','failed') ORDER BY COALESCE(finished_at, created_at) DESC, rowid DESC LIMIT 1").get(agentId) as { state: string; result: string | null } | undefined;
+    const code = r?.state === 'failed' ? parse(r.result, {} as { code?: unknown }).code : null;
+    return code === 'wake_held' || code === 'agent_unknown' ? code : null;
   }
   /** The wake's latest report for an agent (running, waiting, ended, ...), or null: fixed words and ids only, for Start team. */
   wakeStateOf(agentId: string): { state: string; task: string | null; updated_at: number; problem: string | null } | null {
@@ -1540,6 +1703,38 @@ export class Connector {
     if (!this.autoApprove()) { this.audit.alert('info', 'connector_version_pending', version, { version, pc: null, signed: true }); return false; }
     this.decideVersion(version, 'approved', actor);
     return true;
+  }
+  // ───── each PC's last update attempt (docs/connector.md, "Releases on the hub") ─────
+  /**
+   * The connector reports each update it tried: the version, whether it went through, the fixed reason code when it did not and where the
+   * files came from. A refusal because a file did not match its signature (from the hub or from GitHub) raises one alert for the PC, so the
+   * operator is told why; an update that went through closes it.
+   */
+  reportUpdate(machineId: string, r: { version: string; ok: boolean; reason?: string | null; source?: string | null }): { ok: true } {
+    const at = this.now();
+    this.db.prepare(`INSERT INTO connector_update_results(machine_id,version,ok,reason,source,at) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(machine_id) DO UPDATE SET version=excluded.version, ok=excluded.ok, reason=excluded.reason, source=excluded.source, at=excluded.at`)
+      .run(machineId, r.version, r.ok ? 1 : 0, r.ok ? null : r.reason ?? 'failed', r.source ?? null, at);
+    const name = this.keys.machine(machineId)?.name ?? 'a PC';
+    if (r.ok) this.audit.settle('connector_update_refused', machineId);
+    else if (r.reason && TRUST_REFUSALS.has(r.reason)) {
+      const from = r.source === 'hub' ? 'from this hub' : r.source === 'github' ? 'from GitHub' : 'from the hub and GitHub';
+      this.audit.alert('warning', 'connector_update_refused', machineId, { pc: machineId, pc_name: name, version: r.version, reason: r.reason, source: r.source ?? null,
+        message: `${name} refused connector ${r.version} ${from}: ${updateRefusalLine(r.reason)} The PC stays on the version it runs.` });
+    }
+    return { ok: true };
+  }
+  /** The PC's last update attempt, or null before it reported one. */
+  lastUpdate(machineId: string): { version: string; ok: boolean; reason: string | null; line: string | null; source: string | null; at: number } | null {
+    const r = this.db.prepare('SELECT version, ok, reason, source, at FROM connector_update_results WHERE machine_id=?').get(machineId) as { version: string; ok: number; reason: string | null; source: string | null; at: number } | undefined;
+    return r ? { version: r.version, ok: !!r.ok, reason: r.reason, line: r.ok ? null : updateRefusalLine(r.reason), source: r.source, at: r.at } : null;
+  }
+  /** Per version, the PCs whose last attempt at it was refused, with the reason in words. */
+  updateRefusals(): Map<string, { machine_id: string; name: string; reason: string | null; line: string; source: string | null; at: number }[]> {
+    const out = new Map<string, { machine_id: string; name: string; reason: string | null; line: string; source: string | null; at: number }[]>();
+    const rows = this.db.prepare("SELECT u.machine_id, m.name, u.version, u.reason, u.source, u.at FROM connector_update_results u JOIN machines m ON m.id=u.machine_id WHERE u.ok=0 AND m.status='active' ORDER BY m.name").all() as { machine_id: string; name: string; version: string; reason: string | null; source: string | null; at: number }[];
+    for (const r of rows) { const l = out.get(r.version) ?? []; l.push({ machine_id: r.machine_id, name: r.name, reason: r.reason, line: updateRefusalLine(r.reason), source: r.source, at: r.at }); out.set(r.version, l); }
+    return out;
   }
   /** The installer's SHA-256 given when the version was approved (the prompt shows it when the hub holds no release file); null if none. */
   installerSha(version: string): string | null {

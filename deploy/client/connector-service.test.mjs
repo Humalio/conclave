@@ -1013,7 +1013,7 @@ const GONE = 'ah_app_FAKEdisconnectedKEYforTESTS01';
 
 describe('the worker checks in and answers orders on the pinned poll', { skip: OPENSSL ? false : 'openssl is not available on this PC' }, () => {
   let pki, hub;
-  const seen = { checkIns: [], results: [], auth: new Set(), usage: [], hardware: [] };
+  const seen = { checkIns: [], results: [], auth: new Set(), usage: [], hardware: [], updateResults: [] };
   let queue = [], measureOnly = false;
   before(async () => {
     pki = makePki();
@@ -1030,6 +1030,7 @@ describe('the worker checks in and answers orders on the pinned poll', { skip: O
         if (req.url === '/connector/v1/orders') { const o = queue; queue = []; return json(200, { orders: o }); }
         if (req.url === '/connector/v1/versions/approved') return json(200, { versions: ['9.9.9'] });
         if (req.url === '/connector/v1/usage') { seen.usage.push(JSON.parse(raw)); return json(200, { ok: true }); }
+        if (req.url === '/connector/v1/update-result') { seen.updateResults.push(JSON.parse(raw)); return json(200, { ok: true }); }
         const m = /^\/connector\/v1\/orders\/([^/]+)\/result$/.exec(req.url);
         if (m) { seen.results.push({ id: m[1], ...JSON.parse(raw) }); return json(200, { ok: true }); }
         return json(404, { error: 'not_found' });
@@ -1288,6 +1289,19 @@ describe('the worker checks in and answers orders on the pinned poll', { skip: O
     queue = [{ id: 'pca_upd3', kind: 'update', payload: { version: '9.9.9' } }];
     await worker(home, { updateTo: async () => ({ ok: false, reason: 'unsigned' }) });
     assert.equal(seen.results.find((r) => r.id === 'pca_upd3').result.reason, 'The release has no signature, so it was refused.');
+  });
+
+  test('each update asks the hub first and tells the hub how it went and where the files came from', async () => {
+    const home = freshHome();
+    seen.checkIns.length = 0; seen.results.length = 0; seen.updateResults.length = 0;
+    queue = [{ id: 'pca_upd4', kind: 'update', payload: { version: '9.9.9' } }];
+    const asked = [];
+    await worker(home, { updateTo: async (_h, o) => { asked.push(o.hub?.origin); return { ok: false, reason: 'bundle_mismatch', source: 'hub' }; } });
+    // The order, and maybe the worker's own check at the first check-in: each is asked of this hub and reported to it.
+    assert.ok(asked.length >= 1 && asked.every((o) => o === `https://127.0.0.1:${hub.address().port}`));
+    assert.equal(seen.updateResults.length, asked.length);
+    for (const r of seen.updateResults) assert.deepEqual(r, { version: '9.9.9', ok: false, reason: 'bundle_mismatch', source: 'hub' });
+    assert.equal(seen.results.find((r) => r.id === 'pca_upd4').result.reason, 'The downloaded files do not match the signed release, so they were refused.');
   });
 });
 

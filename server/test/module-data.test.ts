@@ -12,6 +12,8 @@ import { buildApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
 import { BUILTIN_MODULES } from '../src/modules/builtin.js';
 import { ModuleRegistry, defineModule, type ModuleManifest, type ModuleSource } from '../src/modules/registry.js';
+import { openDb } from '../src/db/db.js';
+import { checkParkedData, ModuleDataError } from '../src/modules/moduleData.js';
 import { testConfig } from './hub.js';
 
 /** A module with one migration that makes the table ext_things; `tables` as its manifest names it. */
@@ -116,15 +118,16 @@ describe('a module’s data without the module', () => {
   it('refuses a pre-baseline database without applying migrations', async () => {
     const dir = hubDir();
     await (await start(dir)).close();
-    // An older hub's ledger holds one core row below the baseline, and none of the migrations that came after it.
+    // An older hub's ledger holds one core row below the baseline, and none of the migrations that came after it. Not 225:
+    // a ledger ending there is a release 2.0.0 database, which the hub tries to adopt and refuses with its own message.
     read(dir, (db) => db.exec(`DELETE FROM schema_migrations WHERE module='' AND version>230;
-      UPDATE schema_migrations SET version=225 WHERE module='';
+      UPDATE schema_migrations SET version=224 WHERE module='';
       CREATE TABLE old_extension (id TEXT PRIMARY KEY);
       INSERT INTO old_extension VALUES ('record');`));
     await expect(refusal(dir)).resolves.toContain('predates the supported core schema 230');
     read(dir, (db) => {
       expect(db.prepare('SELECT id FROM old_extension').get()).toEqual({ id: 'record' });
-      expect(db.prepare('SELECT version FROM schema_migrations').get()).toEqual({ version: 225 });
+      expect(db.prepare('SELECT version FROM schema_migrations').get()).toEqual({ version: 224 });
     });
   });
 
@@ -142,10 +145,27 @@ describe('a module’s data without the module', () => {
     await without.close();
   });
 
+  it('refuses values core parked for a module that is not loaded, unless told to go on without it, and keeps them', () => {
+    const db = openDb(':memory:');
+    try {
+      expect(checkParkedData(db, [], {})).toEqual([]);
+      // A value core parked for Ideas, which only its own migration adopts. (A module switch from a connector report never
+      // holds a start: core-migrations.test.ts.)
+      db.exec("INSERT INTO module_parking VALUES ('ideas','tasks','tsk_parked','idea_id','idea_1')");
+      expect(() => checkParkedData(db, [], { modulesDir: '/srv/core-only' }))
+        .toThrow(/data of module ideas, which is not loaded\..*\(it is \/srv\/core-only\)\..*Tables with data: module_parking\..*--without ideas/s);
+      expect(() => checkParkedData(db, [], { without: ['another'] })).toThrow(ModuleDataError);
+      expect(checkParkedData(db, [], { without: ['ideas'] }).map((m) => [m.id, m.name])).toEqual([['ideas', 'ideas']]);
+      const id = 'ideas' as ModuleManifest['id'];
+      expect(checkParkedData(db, [{ id, name: 'Ideas' }], {})).toEqual([]);
+      expect(db.prepare("SELECT value, typeof(value) type FROM module_parking WHERE module='ideas'").all()).toEqual([{ value: 'idea_1', type: 'text' }]);
+    } finally { db.close(); }
+  });
+
   it('refuses accounts beyond the operator’s without the account module', async () => {
     const dir = hubDir();
     const first = await start(dir);
-    first.db.prepare("INSERT INTO admin_users(id,username,password_hash,created_at,role) VALUES ('adm_member','member','x',0,'member')").run();
+    first.db.prepare("INSERT INTO admin_users(id,username,password_hash,created_at) VALUES ('adm_member','member','x',0)").run();
     await first.close();
     expect(await refusal(dir)).toMatch(/data of module users \(Users\), which is not loaded\. Set CONCLAVE_MODULES_DIR/);
     const without = await start(dir, [], { withoutModules: ['users'] });

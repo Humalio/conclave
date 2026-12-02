@@ -6,6 +6,7 @@ import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
 import type { Audit, Actor } from '../audit/audit.js';
 import { KeyError, type Keys } from '../keys/keys.js';
+import { peopleOf } from '../modules/people.js';
 
 /** Task states that still need their assignee or reviewer. */
 const OPEN_TASK = "('assigned','in_progress','in_review','changes_requested','blocked')";
@@ -15,8 +16,8 @@ const OPEN_TASK = "('assigned','in_progress','in_review','changes_requested','bl
  * revoked (bound or not), no open task as assignee or reviewer, no open onboarding or recruit slot and no key handover not yet
  * picked up, and no open checkout or standing delegation.
  */
-const STALE_SQL = `SELECT a.id, a.label FROM team_members m JOIN agents a ON a.id=m.agent_id
-  WHERE m.team_id=? AND m.removed_at IS NULL AND a.status<>'archived' AND (a.owner_user_id IS NULL OR a.owner_user_id=?)
+const staleSql = (db: Db): string => `SELECT a.id, a.label FROM team_members m JOIN agents a ON a.id=m.agent_id
+  WHERE m.team_id=? AND m.removed_at IS NULL AND a.status<>'archived' AND COALESCE(${peopleOf(db).sql.agentOwner('a.id')}, ?2) = ?2
     AND NOT EXISTS (SELECT 1 FROM credentials c WHERE c.agent_id=a.id AND c.kind='session_key' AND c.status<>'revoked')
     AND NOT EXISTS (SELECT 1 FROM tasks t WHERE (t.assignee_agent_id=a.id OR t.reviewer_agent_id=a.id) AND t.status IN ${OPEN_TASK})
     AND NOT EXISTS (SELECT 1 FROM onboarding_slots s JOIN onboarding_requests r ON r.id=s.request_id
@@ -29,7 +30,7 @@ export class StaleAgents {
 
   /** The team's old agents with no PC, by label. `operatorId` is the console user asking: only their own agents are offered. */
   list(teamId: string, operatorId: string | null): { id: string; label: string }[] {
-    return this.db.prepare(`${STALE_SQL} ORDER BY a.label COLLATE NOCASE, a.id`).all(teamId, operatorId ?? '') as { id: string; label: string }[];
+    return this.db.prepare(`${staleSql(this.db)} ORDER BY a.label COLLATE NOCASE, a.id`).all(teamId, operatorId ?? '') as { id: string; label: string }[];
   }
 
   /**

@@ -124,6 +124,16 @@ describe('Agent page tabs', () => {
     expect(overview()).toContain("col: cx?.shared ? 2 : 1, narrow: 2");
   });
 
+  it('the Files and Calls cards count records in the singular and plural', () => {
+    // eslint-disable-next-line no-new-func
+    const auditCount = new Function(`${block(js, 'const auditCount = ', '\n')} return auditCount;`)() as (n: number) => string;
+    expect(auditCount(0)).toBe('0 records in the last 24 h');
+    expect(auditCount(1)).toBe('1 record in the last 24 h');
+    expect(auditCount(2)).toBe('2 records in the last 24 h');
+    expect(sesView()).toContain("'<p class=\"meta\">'+auditCount(summary.total)+'</p>'");
+    expect(js).not.toContain(" records in the last 24 h</p>'");
+  });
+
   it('each set has one narrow-order slot per card', () => {
     for (const n of ['WORK_CARDS', 'MSG_CARDS']) { const c = set(n); expect(new Set(c.map((x) => x.narrow)).size, n).toBe(c.length); }
   });

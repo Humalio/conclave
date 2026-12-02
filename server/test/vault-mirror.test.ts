@@ -410,7 +410,8 @@ describe('who can see it', () => {
     const prj = app.db.prepare('SELECT id FROM projects LIMIT 1').get() as { id: string };
     const mk = (folders: string[]) => {
       const id = `adm_m${++seq}`;
-      app.db.prepare("INSERT INTO admin_users(id,username,password_hash,created_at,role) VALUES (?,?,'x',0,'member')").run(id, id);
+      app.db.prepare("INSERT INTO admin_users(id,username,password_hash,created_at) VALUES (?,?,'x',0)").run(id, id);
+      app.db.prepare("INSERT INTO user_accounts(user_id,role) VALUES (?,'member')").run(id);
       accountFixture.grant(app.db, id, prj.id, ["vault"], folders);
       return app.users.memberScope(id, false);
     };

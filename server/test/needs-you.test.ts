@@ -213,7 +213,7 @@ describe('For awareness and dismissal', () => {
     const item = app.blueprint.item(cnv, key)!;
     const path = `/projects/${cnv}/items/${key}/resolve-missed`;
     const target_at = Date.now() + 86_400_000;
-    const body = { action, rev: item.rev, ...(action === 'move' ? { target_at } : {}) };
+    const body = { action, rev: item.rev, ...(action === 'move' ? { target_at } : {}), ...(action === 'drop' ? { reason: 'No longer planned' } : {}) };
     const listed = async () => (await needs(admin, `?team=${one}`)).awareness.items.some((r: any) => r.kind === 'missed_milestone' && r.open.id === key);
     if (HAS_ACCOUNT_PROVIDER) expect((await call(dana, 'POST', path, body)).status).toBe(403);
     expect((await call(admin, 'POST', path, { ...body, rev: item.rev + 1 })).status).toBe(409);
@@ -226,6 +226,55 @@ describe('For awareness and dismissal', () => {
     expect(JSON.parse(event.details)).toMatchObject({ milestone: key, from: 'missed', to: status });
     expect((await call(admin, 'POST', path, body)).status).toBe(409);
     await call(admin, 'PUT', `/projects/${cnv}/attention`, { missed_warnings: false });
+  });
+
+  it('drops a missed milestone only with a reason, keeps the reason in its history and the audit, and tells the coordinator', async () => {
+    await missedFixture('M55', 'FR-ONE-55');
+    const item = app.blueprint.item(cnv, 'M55')!;
+    const path = `/projects/${cnv}/items/M55/resolve-missed`;
+    expect((await call(admin, 'POST', path, { action: 'drop', rev: item.rev })).status).toBe(400);
+    expect((await call(admin, 'POST', path, { action: 'drop', rev: item.rev, reason: '   ' })).status).toBe(400);
+    const notices = () => (app.db.prepare("SELECT body FROM agent_notices WHERE agent_id=? AND kind='project_changed' AND body LIKE '%M55%'").all(coord.id) as { body: string }[]).map((n) => n.body);
+    expect(notices()).toEqual([]);
+    const result = await call(admin, 'POST', path, { action: 'drop', rev: item.rev, reason: 'Folded into the spring release' });
+    expect(result.status).toBe(200);
+    expect(result.body.item).toMatchObject({ status: 'dropped' });
+    const event = app.db.prepare("SELECT details FROM audit_events WHERE action='blueprint.milestone_resolved' AND target_id=?").get(item.id) as { details: string };
+    expect(JSON.parse(event.details)).toMatchObject({ milestone: 'M55', from: 'missed', to: 'dropped', reason: 'Folded into the spring release' });
+    const history = app.db.prepare('SELECT r.change_note FROM bp_revisions r JOIN bp_items i ON i.id=r.item_id WHERE i.id=? ORDER BY r.rev').all(item.id) as { change_note: string | null }[];
+    expect(history.length).toBeGreaterThan(2);
+    expect(history.at(-1)!.change_note).toContain('Folded into the spring release');
+    expect(notices()).toEqual([expect.stringContaining('dropped your team\'s missed milestone M55 in CNV. Reason: Folded into the spring release')]);
+    // The worker is not told: the coordinator owns the team's part.
+    expect(app.db.prepare("SELECT COUNT(*) n FROM agent_notices WHERE agent_id=? AND body LIKE '%M55%'").get(worker.id)).toEqual({ n: 0 });
+  });
+
+  it('resolves several late milestones at once, all or nothing, with one notice per team', async () => {
+    await missedFixture('M56', 'FR-ONE-56');
+    await missedFixture('M57', 'FR-ONE-57');
+    const path = `/projects/${cnv}/milestones/resolve-missed`;
+    const items = () => ['M56', 'M57'].map((key) => ({ key, rev: app.blueprint.item(cnv, key)!.rev }));
+    const target_at = Date.now() + 7 * 86_400_000;
+    // One stale revision refuses the whole batch, and nothing changes.
+    const stale = await call(admin, 'POST', path, { action: 'move', target_at, items: [items()[0], { ...items()[1]!, rev: 99 }] });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toBe('conflict');
+    expect(JSON.stringify(stale.body)).toContain('M57');
+    expect(['M56', 'M57'].map((key) => app.blueprint.item(cnv, key)!.status)).toEqual(['missed', 'missed']);
+    expect((await call(admin, 'POST', path, { action: 'drop', items: items() })).status).toBe(400);
+    expect((await call(admin, 'POST', path, { action: 'reach', items: [items()[0], items()[0]] })).status).toBe(400);
+    const before = (app.db.prepare("SELECT COUNT(*) n FROM agent_notices WHERE agent_id=? AND kind='project_changed'").get(coord.id) as { n: number }).n;
+    const moved = await call(admin, 'POST', path, { action: 'move', target_at, items: items() });
+    expect(moved.status).toBe(200);
+    expect(moved.body.items).toMatchObject([{ key: 'M56', status: 'planned', fields: { target_at } }, { key: 'M57', status: 'planned', fields: { target_at } }]);
+    const after = app.db.prepare("SELECT body FROM agent_notices WHERE agent_id=? AND kind='project_changed' ORDER BY seq DESC LIMIT 1").get(coord.id) as { body: string };
+    expect((app.db.prepare("SELECT COUNT(*) n FROM agent_notices WHERE agent_id=? AND kind='project_changed'").get(coord.id) as { n: number }).n).toBe(before + 1);
+    expect(after.body).toContain(`moved to ${new Date(target_at).toISOString().slice(0, 10)} your team's missed milestones M56, M57 in CNV`);
+    const events = app.db.prepare("SELECT details FROM audit_events WHERE action='blueprint.milestone_resolved' AND json_extract(details,'$.batch')=2").all() as { details: string }[];
+    expect(events.map((e) => JSON.parse(e.details).milestone).sort()).toEqual(['M56', 'M57']);
+    // Moved milestones are no longer late, so a second batch is refused.
+    expect((await call(admin, 'POST', path, { action: 'reach', items: items() })).status).toBe(409);
+    if (HAS_ACCOUNT_PROVIDER) expect((await call(dana, 'POST', path, { action: 'reach', items: items() })).status).toBe(403);
   });
 
   it('clears missed attention when the last linked requirement closes, and keeps the milestone history', async () => {
@@ -397,6 +446,9 @@ describe('Needs you follow-ups (review of slice 4a)', () => {
     const visible=(await needs(admin,'?team='+two)).items.filter((item:any)=>item.kind==='backlog');
     expect(visible).toHaveLength(1);
     expect(visible[0]).toMatchObject({id:'backlog:'+two,open:{kind:'preparation',team_id:two},actions:[]});
+    // Home lists several teams' rows side by side and its compact row shows no team, so the title names it.
+    const name=(app.db.prepare('SELECT name FROM teams WHERE id=?').get(two) as {name:string}).name;
+    expect(visible[0].title).toBe(`Preparation · 2 ready in ${name}`);
     expect((await call(admin,'POST','/needs-you/act',{id:'backlog:x',version:'1',action:'accept',filter:{bogus:1}})).status).toBe(400);
   });
 
@@ -530,9 +582,11 @@ describe('Later: a Needs you row set aside per viewer (SPEC-ATTENTION-05)', () =
     expect((await later(dana, r, Date.now() + 7 * DAY + 3600_000)).body.message).toMatch(/at most 7 days/);
     expect((await call(dana, 'POST', '/needs-you/dismiss', { record: r.id, episode: 'stale', kind: 'later' })).status).toBe(409);
     expect((await call(dana, 'POST', '/needs-you/dismiss', { record: 'task:nope', episode: '1', kind: 'later' })).status).toBe(404);
+    // A For awareness row can be set aside too now (by its record and episode); it is brought back at once here.
     const aw = (await needs(admin)).awareness.items[0];
     expect(aw).toBeTruthy();
-    expect((await call(admin, 'POST', '/needs-you/dismiss', { record: aw.record, episode: aw.episode, kind: 'later' })).status).toBe(400);
+    expect((await call(admin, 'POST', '/needs-you/dismiss', { record: aw.record, episode: aw.episode, kind: 'later' })).status).toBe(200);
+    expect((await call(admin, 'POST', '/needs-you/bring-back', { record: aw.record })).status).toBe(200);
     // Exactly 7 days is accepted.
     expect((await later(dana, r, Date.now() + 7 * DAY)).status).toBe(200);
   });
@@ -558,6 +612,42 @@ describe('Later: a Needs you row set aside per viewer (SPEC-ATTENTION-05)', () =
     expect(entry(`task:${t1}`)!.until).toBeGreaterThan(Date.now());
   });
 
+  it('a row back from Later for over a week loses its mark and its entry; a row still set aside is unchanged', async () => {
+    const t1 = blockedTask(one, 'Later: back a week'), t2 = blockedTask(one, 'Later: changed a week ago'), t3 = blockedTask(one, 'Later: still aside'), t4 = blockedTask(one, 'Later: old entry');
+    for (const t of [t1, t2, t3, t4]) expect((await later(dana, await rowOf(dana, `task:${t}`), t === t1 ? Date.now() + 3600_000 : null)).status).toBe(200);
+    // t1: its hour ended more than a week ago.
+    app.db.prepare("UPDATE attention_dismissals SET until=? WHERE kind='later' AND record=?").run(Date.now() - 7 * DAY - 1000, `task:${t1}`);
+    const r1 = await rowOf(dana, `task:${t1}`);
+    expect(r1).toBeTruthy();
+    expect(r1.back_from_later).toBeUndefined();
+    expect(entry(`task:${t1}`)).toBeUndefined();
+    // t2: it changed, so it is back and marked from that moment; the entry records when (its end moves to then).
+    app.db.prepare("UPDATE tasks SET blocked_reason='more context', version=version+1 WHERE id=?").run(t2);
+    const from = Date.now();
+    expect(await rowOf(dana, `task:${t2}`)).toMatchObject({ back_from_later: true });
+    const stamped = entry(`task:${t2}`)!.until!;
+    expect(stamped).toBeGreaterThanOrEqual(from);
+    expect(stamped).toBeLessThanOrEqual(Date.now());
+    // Read again within the week: still marked, the moment it came back is kept.
+    expect(await rowOf(dana, `task:${t2}`)).toMatchObject({ back_from_later: true });
+    expect(entry(`task:${t2}`)!.until).toBe(stamped);
+    // A week after it came back: the mark and the entry are gone.
+    app.db.prepare("UPDATE attention_dismissals SET until=? WHERE kind='later' AND record=?").run(Date.now() - 7 * DAY - 1000, `task:${t2}`);
+    expect((await rowOf(dana, `task:${t2}`)).back_from_later).toBeUndefined();
+    expect(entry(`task:${t2}`)).toBeUndefined();
+    // t3: set aside six days ago "until it changes", nothing changed: still under Later, its entry as it was.
+    app.db.prepare("UPDATE attention_dismissals SET dismissed_at=? WHERE kind='later' AND record=?").run(Date.now() - 6 * DAY, `task:${t3}`);
+    const before = entry(`task:${t3}`);
+    const list = await needs(dana);
+    expect(ids(list)).not.toContain(`task:${t3}`);
+    expect(list.later.items.map((i: any) => i.id)).toContain(`task:${t3}`);
+    expect(entry(`task:${t3}`)).toEqual(before);
+    // t4: an entry written before this rule, set three weeks ago and never set aside again, goes the same way.
+    app.db.prepare("UPDATE attention_dismissals SET dismissed_at=? WHERE kind='later' AND record=?").run(Date.now() - 21 * DAY, `task:${t4}`);
+    expect((await rowOf(dana, `task:${t4}`)).back_from_later).toBeUndefined();
+    expect(entry(`task:${t4}`)).toBeUndefined();
+  });
+
   it('Bring back now lists it again at once, without the mark', async () => {
     const id = `task:${blockedTask(one, 'Later: bring back')}`;
     expect((await later(dana, await rowOf(dana, id))).status).toBe(200);
@@ -577,6 +667,94 @@ describe('Later: a Needs you row set aside per viewer (SPEC-ATTENTION-05)', () =
     expect(res.status).toBe(200);
     expect(res.body.total).toBe((await needs(dana)).total);
     expect((await needs(dana)).later.items.map((i: any) => i.id)).not.toContain(id);
+  });
+});
+
+/* Later beyond Needs you (SPEC-ATTENTION-05): a For awareness row, a team page's unclear requirement and an overdue task can be
+   set aside per viewer, leave their list for the one Later list, and come back when the item changes. Nothing changes for the team. */
+describe('Later on For awareness and the team page rows', () => {
+  const later = (s: S, record: string, episode: string, until?: number | null) => call(s, 'POST', '/needs-you/dismiss', { record, episode, kind: 'later', ...(until === undefined ? {} : { until }) });
+  const audits = (action: string, record: string) => (app.db.prepare('SELECT COUNT(*) AS n FROM audit_events WHERE action=? AND target_id=?').get(action, record) as { n: number }).n;
+  const ops = async (o: Op[]) => { const r = await call(admin, 'POST', `/projects/${cnv}/ops`, { version: ver(cnv), ops: o }); expect([r.status, r.status === 200 ? '' : JSON.stringify(r.body)]).toEqual([200, '']); };
+
+  it('a For awareness row leaves the list for Later, per viewer and audited, and comes back marked when its episode changes', async () => {
+    expect((await call(admin, 'PUT', `/projects/${cnv}/attention`, { missed_warnings: true })).status).toBe(200);
+    await ops([{ op: 'upsert', kind: 'milestone', key: 'M77', title: 'Later milestone', team_id: one, fields: { target_at: Date.parse('2026-01-05') } }]);
+    const row = (await needs(admin, `?team=${one}`)).awareness.items.find((i: any) => i.record === `milestone:${cnv}:M77`);
+    expect(row).toMatchObject({ kind: 'missed_milestone' });
+    expect((await later(admin, row.record, 'stale')).status).toBe(409);
+    const item = () => app.db.prepare('SELECT status, rev FROM bp_items WHERE project_id=? AND key=?').get(cnv, 'M77');
+    const before = item();
+    const res = await later(admin, row.record, row.episode);
+    expect(res.status).toBe(200);
+    expect(res.body.later).toMatchObject({ changes: true });
+    expect(audits('attention.later', row.record)).toBe(1);
+    const after = await needs(admin, `?team=${one}`);
+    expect(after.awareness.items.map((i: any) => i.record)).not.toContain(row.record);
+    expect(after.awareness.total).toBe(after.awareness.items.length);
+    expect(after.awareness.later).toBeUndefined(); // the API lists it once, under later
+    expect(after.later.items.find((i: any) => i.id === row.record)).toMatchObject({ kind: 'missed_milestone', title: 'Later milestone', scope: { team_id: one }, later: { changes: true } });
+    expect(after.later.total).toBe(after.later.items.length);
+    // Another viewer who reads the project still sees it; the milestone itself is unchanged.
+    if (HAS_ACCOUNT_PROVIDER) expect((await needs(eve)).awareness.items.map((i: any) => i.record)).toContain(row.record);
+    expect(item()).toEqual(before);
+    // A new date is a new episode: back in For awareness, marked.
+    await ops([{ op: 'upsert', kind: 'milestone', key: 'M77', title: 'Later milestone', team_id: one, fields: { target_at: Date.parse('2026-01-12') } }]);
+    const back = await needs(admin, `?team=${one}`);
+    expect(back.awareness.items.find((i: any) => i.record === row.record)).toMatchObject({ back_from_later: true });
+    expect(back.later.items.map((i: any) => i.id)).not.toContain(row.record);
+    // Set aside again, then Bring back: listed at once without the mark, and audited.
+    const again = back.awareness.items.find((i: any) => i.record === row.record);
+    expect((await later(admin, again.record, again.episode, Date.now() + 3600_000)).status).toBe(200);
+    expect((await call(admin, 'POST', '/needs-you/bring-back', { record: row.record })).status).toBe(200);
+    expect(audits('attention.bring_back', row.record)).toBe(1);
+    const now = (await needs(admin, `?team=${one}`)).awareness.items.find((i: any) => i.record === row.record);
+    expect(now).toBeTruthy();
+    expect(now.back_from_later).toBeUndefined();
+    // Dismissing still works on it.
+    expect((await call(admin, 'POST', '/needs-you/dismiss', { record: now.record, episode: now.episode })).status).toBe(200);
+  });
+
+  it('an unclear requirement of the team page is set aside by its record until its revision changes', async () => {
+    await ops([{ op: 'upsert', kind: 'fr', key: 'FR-ONE-09', parent_key: 'ONE', title: 'Moving a team to Codex', fields: { priority: 'could', unclear: true } }]);
+    const plan = (await call(admin, 'GET', `/teams/${one}`)).body.team.plan;
+    const req = plan.requirements.find((r: any) => r.key === 'FR-ONE-09');
+    expect(req).toMatchObject({ status: 'unclear', priority: 'could' });
+    expect(typeof req.revision).toBe('number');
+    const record = `plan:${one}:FR-ONE-09`;
+    expect((await later(admin, record, String(req.revision + 1))).status).toBe(409);
+    expect((await later(admin, `plan:${one}:FR-NOPE`, '1')).status).toBe(404);
+    expect((await later(admin, record, String(req.revision))).status).toBe(200);
+    const list = await needs(admin, `?team=${one}&project=${cnv}&shared=1`);
+    expect(list.later.items.find((i: any) => i.id === record)).toMatchObject({ kind: 'requirement', title: 'Moving a team to Codex', reason: 'Could · Unclear', // the row's kind already says Requirement
+      open: { kind: 'item', id: 'FR-ONE-09', project_id: cnv, team_id: one }, later: { changes: true } });
+    expect(list.later.back).not.toContain(record);
+    // Another team's entrance does not hold it, and another viewer has nothing set aside.
+    expect((await needs(admin, `?team=${two}`)).later.items.map((i: any) => i.id)).not.toContain(record);
+    if (HAS_ACCOUNT_PROVIDER) expect((await needs(eve)).later.items.map((i: any) => i.id)).not.toContain(record);
+    expect(audits('attention.later', record)).toBe(1);
+    // The requirement is clarified (a new revision): it leaves Later and is reported back for the team page to mark.
+    await ops([{ op: 'upsert', kind: 'fr', key: 'FR-ONE-09', parent_key: 'ONE', title: 'Moving a team to Codex with its history', fields: { priority: 'could', unclear: false } }]);
+    const back = await needs(admin, `?team=${one}&project=${cnv}&shared=1`);
+    expect(back.later.items.map((i: any) => i.id)).not.toContain(record);
+    expect(back.later.back).toContain(record);
+  });
+
+  it('a task of the team page is set aside until its version or its last update changes', async () => {
+    const t = app.teams.create_task(who(coord), { operator_request: { source: 'Fixture request', start_now: true }, team_id: one, title: 'Overdue for Later', description: 'd' });
+    app.db.prepare('UPDATE tasks SET overdue_at=? WHERE id=?').run(Date.now() - 60_000, t.id);
+    const k = (await call(admin, 'GET', `/teams/${one}`)).body.team.board.find((x: any) => x.id === t.id);
+    const record = `task:${t.id}`;
+    expect((await later(admin, record, `${k.version}:${k.updated_at}`, Date.now() + 3600_000)).status).toBe(200);
+    const list = await needs(admin, `?team=${one}`);
+    expect(list.later.items.find((i: any) => i.id === record)).toMatchObject({ kind: 'task', title: 'Overdue for Later', reason: 'Past its check-in time', open: { kind: 'task', id: t.id, team_id: one }, later: { changes: false } });
+    // The task is unchanged for the team.
+    expect(app.db.prepare('SELECT status, version FROM tasks WHERE id=?').get(t.id)).toEqual({ status: k.status, version: k.version });
+    // News from its holder (a later update): back.
+    app.db.prepare('UPDATE tasks SET updated_at=updated_at+1 WHERE id=?').run(t.id);
+    const back = await needs(admin, `?team=${one}`);
+    expect(back.later.items.map((i: any) => i.id)).not.toContain(record);
+    expect(back.later.back).toContain(record);
   });
 });
 

@@ -32,7 +32,7 @@ const mk = (label: string): A => {
 };
 const who = (a: A): Who => ({ agentId: a.id, credId: a.cred, tokenHash: `th_${a.id}`, rules: app.keys.rulesFor(a.cred), cap: [] });
 const ver = () => app.blueprint.project(cnv)!.version;
-const needs = async (s: S) => (await call(s, 'GET', '/needs-you')).body;
+const needs = async (s: S, q = '') => (await call(s, 'GET', `/needs-you${q}`)).body;
 const rowOf = (b: any, id: string) => b.items.find((i: any) => i.id === id);
 const item = (key: string) => app.blueprint.item(cnv, key)!;
 const operator = { kind: 'operator' as const, id: null };
@@ -150,6 +150,27 @@ describe('Clarify: Needs you', () => {
     expect(row).toMatchObject({ kind: 'unclear', source: { kind: 'bp_item' }, item: { key }, actions: [{ id: 'ask_team', label: "Ask the team what's unclear", path: `/api/projects/${cnv}/items/${key}/ask-unclear` }] });
     expect(row.ask).toBeUndefined();
     if (HAS_ACCOUNT_PROVIDER) expect(rowOf(await needs(dana), `unclear:${cnv}:${key}`)).toBeUndefined();
+  });
+});
+
+describe('Clarify: a team that moved project', () => {
+  it('files the question under the team\'s current project, so both entrances list and count it', async () => {
+    const { key, ask } = fresh('ask');
+    const pb = (await call(admin, 'POST', '/projects', { key: 'MOV', name: 'Moved to' })).body.project.id;
+    app.db.prepare('UPDATE teams SET project_id=? WHERE id=?').run(pb, one);
+    // A decider acts only while granted the team's project, so Dana is granted the new one too.
+    const grant = async (projects: string[]) => { if (HAS_ACCOUNT_PROVIDER) expect((await call(admin, 'PUT', `/users/${danaId}/grants`, { grants: projects.map((project_id) => ({ project_id, components: ['tasks', 'blueprint'] })) })).status).toBe(200); };
+    await grant([cnv, pb]);
+    try {
+      const viewer = HAS_ACCOUNT_PROVIDER ? dana : admin;
+      const byTeam = await needs(viewer, `?team=${one}`), byProject = await needs(viewer, `?project=${pb}`);
+      const row = byTeam.items.find((i: any) => i.id === `question:${ask}`);
+      expect(row.scope).toEqual({ project_id: pb, team_id: one });
+      expect(row.open).toMatchObject({ kind: 'item', id: key, project_id: cnv }); // the requirement stays where it is
+      expect(byProject.items.map((i: any) => i.id)).toContain(`question:${ask}`);
+      expect((await needs(viewer, `?project=${cnv}`)).items.map((i: any) => i.id)).not.toContain(`question:${ask}`);
+      expect(byTeam.items.every((i: any) => i.scope.team_id === one)).toBe(true); // the list is what the number counts
+    } finally { app.db.prepare('UPDATE teams SET project_id=? WHERE id=?').run(cnv, one); await grant([cnv]); }
   });
 });
 

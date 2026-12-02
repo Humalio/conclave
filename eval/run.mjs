@@ -10,7 +10,7 @@
 // Callable in-process: import { runStory } from 'eval/run.mjs' with { hub, onProgress, signal }.
 import { deflateSync } from 'node:zlib';
 import { chmodSync, existsSync, readdirSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REPO, Admin, Recorder, assertLocal, assertLocalHub, sleep, startThrowawayHub } from './story/lib.mjs';
@@ -25,8 +25,8 @@ export const ACT_TITLES = ['Hub setup', 'Kickoff', 'Research', 'Blocker', 'Recov
 
 /** Load the acts' step lists: [{ act, steps }]. */
 export async function loadStoryExtensions(sources) {
-  const root = process.env.CONCLAVE_MODULES_DIR;
-  const directories = sources ?? (root ? readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => ({ id: entry.name, dir: join(root, entry.name) })) : []);
+  // CONCLAVE_MODULES_DIR is a native path list, as the hub reads it (the image has no server/scripts to share a reader with).
+  const directories = sources ?? (process.env.CONCLAVE_MODULES_DIR ?? '').split(delimiter).map((part) => part.trim()).filter(Boolean).flatMap((root) => readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => ({ id: entry.name, dir: join(root, entry.name) })));
   const extensions = [];
   for (const { id, dir } of directories) {
     const path = join(dir, 'story.mjs');

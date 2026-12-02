@@ -24,6 +24,7 @@ import { checkoutBranchOf } from './checkout.js';
 import { sha256Hex } from '../util/crypto.js';
 // Render offers every provider: Codex since the second Codex move trial passed (docs/checkout.md §9 F4).
 import { PROVIDERS, PERMISSIONS, validRef, validHead, validRemote, validFolder, validUrl, validModel, oneLine, type Provider, type Permission } from './fields.js';
+import { peopleOf } from '../modules/people.js';
 
 export { PROVIDERS, PERMISSIONS, validRef, validHead, type Provider, type Permission };
 
@@ -289,8 +290,8 @@ export class CheckoutKeys implements CheckoutLink {
         if (!app) throw err('invalid_state', `${m.name} has no active onboarding key (it was added without one). Re-enrol it first.`, { reason: 'no_pc_key' });
         machineId = m.id;
       }
-      if (this.ob.retainedInvitePc(src?.id ?? null) || this.ob.retainedInvitePc(machineId)) {
-        throw err('invalid_state', 'A PC for this checkout requires the optional account provider.');
+      if (this.ob.retainedLinkPc(src?.id ?? null) || this.ob.retainedLinkPc(machineId)) {
+        throw err('invalid_state', 'A PC for this checkout needs the Users module, which is not installed or not switched on.');
       }
 
       let requestId: string | null = null;
@@ -362,7 +363,7 @@ export class CheckoutKeys implements CheckoutLink {
   /** Whether a one-agent checkout's delegate is a console member (an admin delegate needs no PC confirmation). */
   delegateIsMember(c: CheckoutRow): boolean {
     if (!c.delegate_user_id) return false;
-    return (this.db.prepare('SELECT role FROM admin_users WHERE id=?').get(c.delegate_user_id) as { role: string } | undefined)?.role === 'member';
+    return peopleOf(this.db).facts(c.delegate_user_id).role === 'member';
   }
   /** What the console shows next to the checkout: the target with its enrolment and approval, and the push list. */
   details(id: string) {

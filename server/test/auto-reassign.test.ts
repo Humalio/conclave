@@ -123,6 +123,33 @@ describe('the hub moves work whose holder cannot be reached', () => {
     expect(app.teams.task(id)!.assignee_agent_id).toBe(X.w2.id);
     expect(app.teams.autoMoved(id)).toBe(true);
   });
+  it('does not move a task to a member whose PC refused its latest delivery (waking off, no folder), until a delivery goes through', async () => {
+    const X = await team();
+    pcFor(X, X.w, 2 * 3600_000); pcFor(X, X.w2, 1000);
+    const pc2 = (app.db.prepare('SELECT bound_machine_id m FROM credentials WHERE id=?').get(X.w2.cred) as { m: string }).m;
+    let k = 0;
+    const deliver = (state: 'done' | 'failed', code?: string) => {
+      const at = Date.now() + ++k; // each later than the one before
+      app.db.prepare("INSERT INTO pc_actions(id,machine_id,kind,state,payload,result,created_at,finished_at,expires_at,agent_id) VALUES (?,?,'deliver',?,'{}',?,?,?,?,?)")
+        .run(`pca_ar${n}_${k}`, pc2, state, code ? JSON.stringify({ code, reason: 'x' }) : null, at, at, at + 3600_000, X.w2.id);
+    };
+    const id = await assigned(X);
+    age(id, pickup(X));
+    for (const code of ['wake_held', 'agent_unknown']) {
+      deliver('failed', code);
+      expect(app.connector.wakeRefusedOf(X.w2.id)).toBe(code);
+      app.teams.tick();
+      expect(app.teams.task(id)!.assignee_agent_id).toBe(X.w.id); // the only other worker is retired in practice: nothing moves
+    }
+    deliver('failed', 'chat_in_use'); // a busy chat is not a refusal
+    expect(app.connector.wakeRefusedOf(X.w2.id)).toBeNull();
+    deliver('failed', 'wake_held');
+    deliver('done'); // waking was switched back on and a turn started
+    expect(app.connector.wakeRefusedOf(X.w2.id)).toBeNull();
+    age(id, pickup(X));
+    app.teams.tick();
+    expect(app.teams.task(id)!.assignee_agent_id).toBe(X.w2.id);
+  });
   it('does not move a task for a busy chat, and not to a worker who is busy', async () => {
     const X = await team();
     pcFor(X, X.w, 1000); pcFor(X, X.w2, 1000);

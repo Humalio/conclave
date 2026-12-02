@@ -97,7 +97,7 @@ export class TransferPacks {
   now: () => number = Date.now;
   additionalAccounts = () => false;
   accountPcOwner: (machineId: string) => string | null = () => null;
-  retainedInvitePc: (machineId: string | null) => boolean = () => false;
+  retainedLinkPc: (machineId: string | null) => boolean = () => false;
   constructor(private readonly db: Db, private readonly keys: Keys, private readonly co: Checkouts, private readonly audit: Audit,
     private readonly store: BlobPort, private readonly ports: PackPorts) {
     // A held key can't log in (docs/checkout.md §2.2 step 3): another guard set before this one still runs.
@@ -121,7 +121,7 @@ export class TransferPacks {
     return !!this.db.prepare(`SELECT 1 x FROM checkout_members m JOIN checkouts c ON c.id=m.checkout_id WHERE m.held_credential_id=?
       AND m.pack_state IN ('packing','staged','failed') AND c.status IN ('collecting','ready','rendered','restoring')`).get(credentialId);
   }
-  /** The person who owns a PC: the collaborator whose invite paired it, else the operator (null). */
+  /** The person who owns a PC: the person whose agent link paired it, else the operator (null). */
   ownerOf(machineId: string): string | null {
     if (!this.additionalAccounts()) return null;
     return this.accountPcOwner(machineId);
@@ -195,7 +195,7 @@ export class TransferPacks {
         this.db.prepare("UPDATE checkout_members SET pack_state='failed', pack_error='not_bound' WHERE checkout_id=? AND agent_id=?").run(checkoutId, m.agent_id);
         continue;
       }
-      if (this.retainedInvitePc(src) || this.retainedInvitePc(c.target_machine_id)) {
+      if (this.retainedLinkPc(src) || this.retainedLinkPc(c.target_machine_id)) {
         this.db.prepare("UPDATE checkout_members SET pack_state='failed', pack_error='account_provider_unavailable' WHERE checkout_id=? AND agent_id=? AND pack_state='stopping'").run(checkoutId, m.agent_id);
         continue;
       }

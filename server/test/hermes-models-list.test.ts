@@ -4,7 +4,7 @@
  * offers them as a list for a Hermes agent's model, typing still possible.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -90,10 +90,4 @@ describe('the hub keeps the names and the console offers them', () => {
     expect((await pcOf()).connector.hermes_models).toEqual([]);
   });
 
-  it('the delegation sheet fills a model list from the chosen PC for Hermes only, and the field stays a text box', () => {
-    const js = readFileSync(join(__dirname, '..', 'public', 'app.js'), 'utf8');
-    expect(js).toContain('id="dlgModel" maxlength="80" autocomplete="off" placeholder="Agent\'s own" list="dlgModelList"');
-    expect(js).toContain("connector?.hermes_models || []");
-    expect(js).toContain("$('#dlgPc', sh)?.addEventListener('change', provHint)");
-  });
 });

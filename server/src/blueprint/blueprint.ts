@@ -38,10 +38,15 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { DecisionOption, ItemAsk } from '../teams/decisions.js';
+import { ONE_OPERATOR } from '../modules/people.js';
+import { approvalsOf, peopleOf } from '../modules/people.js';
+
+/** Project columns with the shared-board switch, which the Users module keeps (unjp). */
+export const projectCols = (db: Db): string => `projects.*, ${peopleOf(db).sql.boardShared('projects.id')} AS board_shared`;
 
 const err = (code: string, msg: string, extra?: Record<string, unknown>) => new KeyError(code, msg, extra);
 
-/** `member`: a collaborator's own write (see the optional module documentation); his text is L2 for every agent, always. */
+/** `member`: the own write of a person other than the operator (see the account module's documentation); their text is L2 for every agent, always. */
 export type BpActorKind = 'operator' | 'agent' | 'import' | 'system' | 'member';
 export interface BpActor { kind: BpActorKind; id: string | null }
 
@@ -56,7 +61,7 @@ export interface ProjectRow {
   task_intake: 'backlog' | 'open';
   prep_found_cap: number;
   /** 1 when the operator lets members with a grant on the project read its task board (see the optional module documentation). */
-  member_board: number;
+  board_shared: number;
   /** 1 when the operator keeps this project to one contributing team (docs/blueprint.md §3). */
   single_team: number;
   /** The project's lead team, which keeps the project-level items (docs/blueprint.md §3), or null. */
@@ -133,7 +138,7 @@ export type Op =
 export type ProposalStatus = 'open' | 'applied' | 'rejected' | 'withdrawn' | 'stale';
 export interface Proposal {
   id: string; project_id: string; team_id: string | null; agent_id: string | null;
-  /** The collaborator who proposed it (§1.5) when no agent did: his text is L2 like an agent's. */
+  /** The person who proposed it (§1.5) when no agent did: their text is L2 like an agent's. */
   member_user_id?: string | null; ops: Op[]; base_version: number; reason: string | null;
   status: ProposalStatus; decided_by: string | null; decided_at: number | null; note: string | null; created_at: number; revs: Record<string, number | null>;
   /** `ops`: a batch of ops; `replan`: the submission of a re-plan, reviewed as a before/after diff. */
@@ -284,7 +289,7 @@ export interface ReadItem {
   updated_by: string; trust: Trust;
   /** A claim whose cited evidence from the other side of a wall changed since it was pinned: its support stays at the pinned value until the owner accepts (ADR-016). */
   source_changed?: boolean;
-  /** The collaborator the writing agent ran for when it last changed the item (docs/checkout.md §9 F1). */
+  /** The person the writing agent ran for when it last changed the item (docs/checkout.md §9 F1). */
   via?: string;
   support?: Support; supported?: string; ready?: boolean; body?: string | null; fields?: Record<string, unknown>; rev?: number;
   created_by?: string; created_at?: number; updated_at?: number; chain?: ChainLink[]; claims?: unknown[];
@@ -310,10 +315,12 @@ export interface ReadResult {
   replan?: { id: string; team_id: string | null; kinds: string[]; source: string; items: number; note: string | null; submitted: string | null };
 }
 /** Report shape (§7): bullets per list, characters per bullet, characters in all. */
-export const REPORT_SHAPE = { bullets: 3, bullet: 140, total: 1200 };
+export const REPORT_SHAPE = { bullets: 3, bullet: 140, total: 1200, answer: 1000 };
 const HEALTH_RANK: Record<string, number> = { on_track: 0, at_risk: 1, off_track: 2 };
 const DAY = 24 * 3600_000;
-export interface ReportInput { health: string; done?: string[]; next?: string[]; blockers?: string[]; escalate?: boolean; refs?: string[] }
+export interface ReportInput { health: string; done?: string[]; next?: string[]; blockers?: string[]; escalate?: boolean; refs?: string[]; answer?: string }
+/** A status request's note is the operator's question: the notice puts it first and asks for the answer in bp_report (§7). */
+const askLine = (note: string | null): string => (note ? `Their question: "${note}". Answer it in bp_report's answer field (plain sentences, at most ${REPORT_SHAPE.answer} characters). ` : '');
 /** The hub's facts on a report: what moved since the previous one, and the support of the team's claims (to compare next time). */
 export interface ReportFacts {
   since: number | null; tasks_done: string[]; tasks_moved: number; moved: string[]; claims: string[];
@@ -360,10 +367,10 @@ interface WriteOpts {
   restoring?: Set<string>;
 }
 /** The revision note of a requirement its coordinator agreed under the team setting; the console offers Undo on it. */
-/** A collaborator makes at most this many writes an hour (§1.5). */
+/** A person other than the operator makes at most this many writes an hour (§1.5). */
 export const MEMBER_WRITES_PER_HOUR = 60;
-const MEMBER_RULE = "A collaborator writes with a team agent's rights (a Contributor) or the coordinator's (a Decider) in his teams; an Independent person writes only in his own workspace.";
-/** What a collaborator's write did: applied now, filed for the owning teams' deciders, or both. */
+const MEMBER_RULE = "A person writes in their teams with a team agent's rights, or the coordinator's when they approve for the team; an Independent person writes only in their own workspace.";
+/** What a person's write did: applied now, filed for the owning teams' approvers, or both. */
 export interface MemberWriteResult { status: 'applied' | 'proposed' | 'mixed'; result?: WriteResult; proposals: Proposal[]; why: string[] }
 export const DECIDED_NOTE = 'agreed by the coordinator (team setting)';
 
@@ -406,7 +413,7 @@ function opVerdicts(ops: Op[], rights: ReturnType<typeof opRight>[] | undefined,
     const right = rights?.[i], base = { op: i + 1, key, verdict: own[i] ? 'deny' as const : right?.verdict ?? 'deny' as const, result: out.result };
     if (out.result === 'applied') return { ...base, why: 'your rights allow it' };
     if (out.result === 'refused') return { ...base, why: own[i] ?? (own.some(Boolean) ? 'nothing was written because another op was refused' : out.error.message) };
-    // The rights' reasons name the operator; a decider may be the one who accepts, so `to` says who.
+    // The rights' reasons name the operator; an approver may be the one who accepts, so `to` says who.
     const why = right?.verdict === 'propose' ? right.why.replace(/; it goes to the operator as a proposal$/, '').replace(/\b(needs?) the operator\b/, '$1 approval').replace(/\bis the operator's\b/, 'needs approval')
       : asks ? 'allowed on its own; it waits with the rest of this write' : 'it answers a refine request, which is always reviewed';
     return { ...base, to: out.to, why };
@@ -446,10 +453,10 @@ export const lowestTrust = (ts: Trust[]): Trust => (ts.includes('L2') ? 'L2' : t
 const actorText = (kind: string, id: string | null) => `${kind}${id ? `:${id}` : ''}`;
 const L0_WRITERS = new Set(['operator', 'import', 'system']);
 /** The lower of the creator's and the last writer's trust: an operator's status move does not vouch for an agent's title. */
-/** What decides trust beyond the writer (ADR-016, ADR-017): the walls of the project, the reader's part, and the collaborators whose text counts as team text for the reader's team. */
+/** What decides trust beyond the writer (ADR-016, ADR-017): the walls of the project, the reader's part, and the people whose text counts as team text for the reader's team. */
 interface TrustSide { walls: readonly string[]; team: string | null; teamText: ReadonlySet<string> }
 function itemTrust(r: ItemRow, mates: Set<string>, side?: TrustSide): Trust {
-  // A wall decides first: across it every item is L2 whoever wrote it; in the reader's own walled part a collaborator's writes count as the operator's.
+  // A wall decides first: across it every item is L2 whoever wrote it; in the reader's own walled part another person's writes count as the operator's.
   const walled = !!side && !!side.team && side.walls.length > 0 && (side.walls.includes(side.team) || (!!r.team_id && side.walls.includes(r.team_id)));
   if (walled && r.team_id && r.team_id !== side!.team) return 'L2';
   const own = walled && !!r.team_id && r.team_id === side!.team;
@@ -480,7 +487,7 @@ export class Blueprint {
   /** The questions a write's unclear marks ask, opened once all its ops are in. */
   private readonly asksOf = new WeakMap<WriteResult, Omit<ItemAsk, 'dry' | 'capped'>[]>();
   additionalAccounts = () => false;
-  accountData?: Pick<import('../admin/operatorAccounts.js').OperatorAccounts, 'recentBlueprintWrites' | 'recordBlueprintWrite' | 'trustedAuthors'>;
+  accountData?: Pick<import('../modules/people.js').People, 'recentBlueprintWrites' | 'recordBlueprintWrite' | 'trustedAuthors'>;
 
   constructor(private readonly db: Db, limits: Partial<BpLimits> = {}) {
     this.limits = { ...DEFAULT_LIMITS, ...limits };
@@ -491,11 +498,11 @@ export class Blueprint {
   setLimits(limits: Partial<BpLimits>): BpLimits { this.limits = { ...DEFAULT_LIMITS, ...limits }; return this.limits; }
 
   // ───── projects ─────
-  project(id: string): ProjectRow | undefined { return this.db.prepare('SELECT * FROM projects WHERE id=?').get(id) as ProjectRow | undefined; }
-  projectByKey(key: string): ProjectRow | undefined { return this.db.prepare('SELECT * FROM projects WHERE key=?').get(key) as ProjectRow | undefined; }
-  projects(): ProjectRow[] { return this.db.prepare('SELECT * FROM projects ORDER BY created_at, key').all() as unknown as ProjectRow[]; }
+  project(id: string): ProjectRow | undefined { return this.db.prepare(`SELECT ${projectCols(this.db)} FROM projects WHERE id=?`).get(id) as ProjectRow | undefined; }
+  projectByKey(key: string): ProjectRow | undefined { return this.db.prepare(`SELECT ${projectCols(this.db)} FROM projects WHERE key=?`).get(key) as ProjectRow | undefined; }
+  projects(): ProjectRow[] { return this.db.prepare(`SELECT ${projectCols(this.db)} FROM projects ORDER BY created_at, key`).all() as unknown as ProjectRow[]; }
   projectOfTeam(teamId: string): ProjectRow | undefined {
-    return this.db.prepare('SELECT p.* FROM projects p JOIN teams t ON t.project_id=p.id WHERE t.id=?').get(teamId) as ProjectRow | undefined;
+    return this.db.prepare(`SELECT p.*, ${peopleOf(this.db).sql.boardShared('p.id')} AS board_shared FROM projects p JOIN teams t ON t.project_id=p.id WHERE t.id=?`).get(teamId) as ProjectRow | undefined;
   }
 
   createProject(a: { key: string; name: string; kind?: 'implementation' | 'research'; version?: number; at?: number; single_team?: boolean; parent_id?: string | null }, actor: BpActor): ProjectRow {
@@ -519,7 +526,7 @@ export class Blueprint {
   }
   /** The projects of an ecosystem. */
   children(projectId: string): ProjectRow[] {
-    return this.db.prepare('SELECT * FROM projects WHERE parent_id=? ORDER BY name, key').all(projectId) as unknown as ProjectRow[];
+    return this.db.prepare(`SELECT ${projectCols(this.db)} FROM projects WHERE parent_id=? ORDER BY name, key`).all(projectId) as unknown as ProjectRow[];
   }
   /** An ecosystem is a project that has projects in it: it holds only its Foundation and their overview. */
   isEcosystem(projectId: string): boolean { return !!this.db.prepare('SELECT 1 FROM projects WHERE parent_id=? LIMIT 1').get(projectId); }
@@ -610,7 +617,7 @@ export class Blueprint {
     if (t.project_id) return this.project(t.project_id)!;
     const named = t.project?.trim() || null;
     return atomic(this.db, () => {
-      const same = named ? this.db.prepare("SELECT * FROM projects WHERE lower(name)=lower(?) AND status<>'closed' ORDER BY created_at LIMIT 1").get(named) as ProjectRow | undefined : undefined;
+      const same = named ? this.db.prepare(`SELECT ${projectCols(this.db)} FROM projects WHERE lower(name)=lower(?) AND status<>'closed' ORDER BY created_at LIMIT 1`).get(named) as ProjectRow | undefined : undefined;
       if (same) {
         this.seatNewTeam(same, t.id); // a single-team project or an ecosystem refuses the approval, all of it
         return same;
@@ -879,7 +886,7 @@ export class Blueprint {
   }
 
   /** The operator renames a project, changes its kind or pauses, resumes or closes it (§6 PATCH). */
-  updateProject(id: string, a: { name?: string; kind?: 'implementation' | 'research'; status?: 'active' | 'paused' | 'closed'; review_policy?: 'required' | 'per_task' | 'none'; task_intake?: 'backlog' | 'open'; prep_found_cap?: number; member_board?: boolean; single_team?: boolean; lead_team_id?: string | null; parent_id?: string | null; external_systems?: unknown; status_meanings?: StatusMeanings }, actor: BpActor): ProjectRow {
+  updateProject(id: string, a: { name?: string; kind?: 'implementation' | 'research'; status?: 'active' | 'paused' | 'closed'; review_policy?: 'required' | 'per_task' | 'none'; task_intake?: 'backlog' | 'open'; prep_found_cap?: number; board_shared?: boolean; single_team?: boolean; lead_team_id?: string | null; parent_id?: string | null; external_systems?: unknown; status_meanings?: StatusMeanings }, actor: BpActor): ProjectRow {
     const p = this.project(id);
     if (!p) throw err('not_found', 'No such project.');
     const name = a.name === undefined ? p.name : a.name.trim();
@@ -892,7 +899,7 @@ export class Blueprint {
     const intake = a.task_intake ?? p.task_intake, cap = a.prep_found_cap ?? p.prep_found_cap;
     if (!Number.isInteger(cap) || cap<0 || cap>20) throw new KeyError('invalid_argument','Use a finding limit from 0 to 20.');
     if (!['backlog', 'open'].includes(intake)) throw err('invalid_argument', 'A task intake is backlog or open.');
-    const board = a.member_board === undefined ? !!p.member_board : a.member_board;
+    const board = a.board_shared === undefined ? !!p.board_shared : a.board_shared;
     const single = a.single_team === undefined ? !!p.single_team : a.single_team;
     if (single && !p.single_team) {
       const teams = this.contributingTeams(p.id);
@@ -927,13 +934,14 @@ export class Blueprint {
         if (text) (meanings[kind] ??= {})[s] = text; else if (meanings[kind]) { delete meanings[kind]![s]; if (!Object.keys(meanings[kind]!).length) delete meanings[kind]; }
       }
     }
-    const policyChanged = policy !== p.review_policy, intakeChanged = intake !== p.task_intake, boardChanged = board !== !!p.member_board;
+    const policyChanged = policy !== p.review_policy, intakeChanged = intake !== p.task_intake, boardChanged = board !== !!p.board_shared;
     const singleChanged = single !== !!p.single_team, parentChanged = parent !== p.parent_id;
     const renamed = name !== p.name || kind !== p.kind || status !== p.status;
     if (!policyChanged && !intakeChanged && cap === p.prep_found_cap && !boardChanged && !renamed && !singleChanged && !leadChanged && !parentChanged && !systemsChanged && !meaningsChanged.length) return p;
     // Everything is checked above: the update and its notices are written whole, then audited.
     atomic(this.db, () => {
-      this.db.prepare('UPDATE projects SET name=?, kind=?, status=?, review_policy=?, task_intake=?, prep_found_cap=?, member_board=?, single_team=?, lead_team_id=?, parent_id=?, external_systems=?, status_meanings=?, updated_at=? WHERE id=?').run(name, kind, status, policy, intake, cap, board ? 1 : 0, single ? 1 : 0, lead, parent, systems, JSON.stringify(meanings), Date.now(), p.id);
+      this.db.prepare('UPDATE projects SET name=?, kind=?, status=?, review_policy=?, task_intake=?, prep_found_cap=?, single_team=?, lead_team_id=?, parent_id=?, external_systems=?, status_meanings=?, updated_at=? WHERE id=?').run(name, kind, status, policy, intake, cap, single ? 1 : 0, lead, parent, systems, JSON.stringify(meanings), Date.now(), p.id);
+      if (boardChanged) peopleOf(this.db).setBoardShared(p.id, board);
       // The coordinators read the meanings with the rules: tell them they changed, not what they say (that is in the rules).
       if (meaningsChanged.length) this.notify(this.projectCoordinators(p.id), 'project_changed', `Project ${p.key}: the operator changed what ${meaningsChanged.map((x) => x.replace('.', ' ')).join(', ')} means. Read it with bp_read {rules: true}.`);
       // Who writes the shared items changes what the coordinators' own writes do (§3).
@@ -968,7 +976,7 @@ export class Blueprint {
     if (policyChanged) this.deps.audit?.event(who, 'blueprint.review_policy', target, { key: p.key, from: p.review_policy, to: policy });
     if (intakeChanged) this.deps.audit?.event(who, 'blueprint.task_intake', target, { key: p.key, from: p.task_intake, to: intake });
     // Who may read the task board is an access change: audited, no notice to the agents (it changes nothing they do).
-    if (boardChanged) this.deps.audit?.event(who, 'blueprint.member_board', target, { key: p.key, from: !!p.member_board, to: board });
+    if (boardChanged) this.deps.audit?.event(who, peopleOf(this.db).boardAudit, target, { key: p.key, from: !!p.board_shared, to: board });
     if (renamed) this.deps.audit?.event(who, 'blueprint.project_update', target, { key: p.key, ...(name !== p.name ? { name } : {}), ...(kind !== p.kind ? { kind, kind_from: p.kind } : {}), ...(status !== p.status ? { status } : {}) });
     if (singleChanged) this.deps.audit?.event(who, 'blueprint.single_team', target, { key: p.key, from: !!p.single_team, to: single });
     if (leadChanged) this.deps.audit?.event(who, 'blueprint.lead_team', target, { key: p.key, from: p.lead_team_id, to: lead });
@@ -1058,7 +1066,7 @@ export class Blueprint {
 
   /**
    * The one way to ask for a status report (§6, §7). Project scope: every running team of an active project, or the one
-   * team named (a decider asks their own team); recorded as a plan event, so Work in motion shows it. Team scope (the
+   * team named (an approver asks their own team); recorded as a plan event, so Work in motion shows it. Team scope (the
    * team's status panel): that one team, whatever its state. Each team reports for its own part (F-04, §10): one request
    * row per notified team, open until that team's next report; another team's report leaves it open.
    */
@@ -1079,8 +1087,8 @@ export class Blueprint {
       if (scope === 'project') this.reviewRequestEvent(p, null, actor, note, now);
       for (const { t, c } of coords) {
         this.notify(c, 'status_request', scope === 'team'
-          ? `${by} asks for a status update of team "${t.name}" (${t.id}). ${STATUS_FORMAT}${note ? ` Note: ${note}` : ''}`
-          : `${by} asks for a status report of project ${p.key} from team "${t.name}" (${t.id}), ${this.soleTeam(p.id) === t.id ? 'for the whole project (your team is its only one)' : "for your team's part"}. ${STATUS_FORMAT}${note ? ` Note: ${note}` : ''}`);
+          ? `${by} asks for a status update of team "${t.name}" (${t.id}). ${askLine(note)}${STATUS_FORMAT}`
+          : `${by} asks for a status report of project ${p.key} from team "${t.name}" (${t.id}), ${this.soleTeam(p.id) === t.id ? 'for the whole project (your team is its only one)' : "for your team's part"}. ${askLine(note)}${STATUS_FORMAT}`);
       }
     });
     const who = o.as ?? auditActor(actor), detail = note ? { note: note.slice(0, 300) } : {};
@@ -1286,7 +1294,7 @@ export class Blueprint {
           if (op.op === 'upsert') this.upsert(p, op, actor, o, now, res, touched);
           else if (op.op === 'remove') this.remove(p, op.key, actor, o, now, res);
           else if (op.op === 'move') this.upsert(p, { ...this.asUpsert(p, op.key), parent_key: op.parent_key === undefined ? this.mustRow(p.id, op.key).parent_key : op.parent_key, ...(op.position === undefined ? {} : { position: op.position }) }, actor, o, now, res, touched);
-          else if (op.op === 'link' || op.op === 'unlink') this.link(p, { ...op, from: res.keys[op.from] ?? op.from, to: res.keys[op.to] ?? op.to }, o.author?.kind === 'member' ? o.author : actor, now, res); // a collaborator's link stays his when a decider applies it; a key allocated earlier in the batch ("P-1/C*") names its item
+          else if (op.op === 'link' || op.op === 'unlink') this.link(p, { ...op, from: res.keys[op.from] ?? op.from, to: res.keys[op.to] ?? op.to }, o.author?.kind === 'member' ? o.author : actor, now, res); // a person's link stays theirs when an approver applies it; a key allocated earlier in the batch ("P-1/C*") names its item
           else throw err('invalid_argument', `Unknown op ${(op as { op: string }).op}.`);
         } catch (e) {
           if (!(e instanceof KeyError) || e.code !== 'invalid_argument') throw e;
@@ -2163,7 +2171,7 @@ export class Blueprint {
     return walls.length > 0 && (a.team_id ?? null) !== (b.team_id ?? null) && (walls.includes(a.team_id ?? '') || walls.includes(b.team_id ?? ''));
   }
   /**
-   * What a write of a team's agent or of a collaborator working for `seat` may not touch (ADR-016): a walled part is written only
+   * What a write of a team's agent or of a person working for `seat` may not touch (ADR-016): a walled part is written only
    * by its own team, and a walled team writes only in its part. Two links cross: evidence from the other side's item onto your own claim,
    * and studies from your own paper onto the other side's hypothesis. Returns the refusal, naming parts and never items; null when clear.
    */
@@ -2316,17 +2324,17 @@ export class Blueprint {
     return { accepted };
   }
 
-  // ───── a collaborator's own writes (see the optional module documentation) ─────
+  // ───── the own writes of a person other than the operator (see the account module's documentation) ─────
   /**
-   * A collaborator's write: his own hypotheses, findings, questions, papers and claims, inside the teams of his contribute
-   * grant (`teams`, from his scope). Order: the hub's guards, the dry run (an invalid op is refused before rights), then
-   * the rights check (memberRights.ts); `not_your_item` only for items of this project, which the route has shown he reads.
-   * What he may write applies now with him as writer (his text is L2) and owner; what is the decider's to apply (evidence
-   * on someone else's item, a request to move his paper on) is filed as one member proposal per team.
+   * A person's write: their own hypotheses, findings, questions, papers and claims, inside the teams of their contribute
+   * grant (`teams`, from their scope). Order: the hub's guards, the dry run (an invalid op is refused before rights), then
+   * the rights check (collabRights.ts); `not_your_item` only for items of this project, which the route has shown they read.
+   * What they may write applies now with them as writer (their text is L2) and owner; what is the approver's to apply (evidence
+   * on someone else's item, a request to move their paper on) is filed as one member proposal per team.
    */
-  memberWrite(projectId: string, userId: string, a: { version: number; ops: Op[]; reason?: string | null }, who: { teams: readonly string[]; label: string; collab: CollabCtx['collab']; role: CollabCtx['role'] }): MemberWriteResult {
+  memberWrite(projectId: string, userId: string, a: { version: number; ops: Op[]; reason?: string | null }, who: { teams: readonly string[]; label: string; collab: CollabCtx['collab']; approves: boolean }): MemberWriteResult {
     const accounts = this.accountData;
-    if (!this.additionalAccounts() || !accounts) throw err('denied', 'The optional account provider is unavailable.');
+    if (!this.additionalAccounts() || !accounts) throw err('denied', ONE_OPERATOR);
     const p = this.project(projectId);
     if (!p) throw err('not_found', 'No such project.');
     if (this.deps.lockdown?.writes()) throw err('lockdown', 'All writes are disabled by the administrator (lockdown).');
@@ -2345,7 +2353,7 @@ export class Blueprint {
     const look = (k: string): ItemRow | undefined => made.get(k) ?? this.liveRow(p.id, k);
     const covered = new Set(who.teams);
     const rights = a.ops.map((o) => {
-      const r = collabRight(o, { collab: who.collab, role: who.role, teams: covered, row: look, othersLead: (t) => this.othersLead(p.id, t) });
+      const r = collabRight(o, { collab: who.collab, approves: who.approves, teams: covered, row: look, othersLead: (t) => this.othersLead(p.id, t) });
       if (o.op === 'upsert' && typeof o.key === 'string' && !o.key.endsWith('*') && !look(o.key)) {
         const parent = o.parent_key ? look(o.parent_key) : undefined;
         made.set(o.key, { kind: o.kind, key: o.key, parent_key: o.parent_key ?? null, team_id: parent ? parent.team_id : (o.team_id ?? null), status: o.status ?? KINDS[o.kind]?.statuses?.[0] ?? null,
@@ -2382,7 +2390,7 @@ export class Blueprint {
         applied = this.apply(p.id, applyOps, actor, { note: reason, teamId: team }, a.version);
         version = applied.version;
       }
-      // What waits for a decider names the keys the write just allocated.
+      // What waits for an approver names the keys the write just allocated.
       const keys = applied?.keys ?? {};
       const byTeam = new Map<string, Op[]>();
       for (const { o, team } of askOps) {
@@ -2393,8 +2401,8 @@ export class Blueprint {
       accounts.recordBlueprintWrite(userId, p.id, now);
       const appliedKeys = applied ? [...applied.added, ...applied.changed].slice(0, 50) : [];
       this.deps.audit?.event({ kind: 'admin', id: userId, role: 'member' }, 'blueprint.member_write', { kind: 'project', id: p.id }, { project: p.key, applied: applyOps.length, proposed: askOps.length, keys: appliedKeys });
-      // The operator's awareness (Log → Alerts): one entry per collaborator, project and day, listing his items.
-      if (appliedKeys.length || askOps.length) this.deps.audit?.digest('info', 'bp_member_write', `${p.id}|${userId}|${new Date(now).toISOString().slice(0, 10)}`, { project: p.key, collaborator: who.label }, 'items', [...appliedKeys, ...proposals.map((x) => `${x.id} (for ${x.team_id ?? 'the project'})`)]);
+      // The operator's awareness (Log → Alerts): one entry per person, project and day, listing their items.
+      if (appliedKeys.length || askOps.length) this.deps.audit?.digest('info', 'bp_member_write', `${p.id}|${userId}|${new Date(now).toISOString().slice(0, 10)}`, { project: p.key, [peopleOf(this.db).personKind]: who.label }, 'items', [...appliedKeys, ...proposals.map((x) => `${x.id} (for ${x.team_id ?? 'the project'})`)]);
       const out: MemberWriteResult = { status: applied && proposals.length ? 'mixed' : proposals.length ? 'proposed' : 'applied', proposals, why: [...new Set(rights.filter((r) => r.verdict === 'propose').map((r) => r.why))] };
       if (applied) out.result = applied;
       return out;
@@ -2407,11 +2415,11 @@ export class Blueprint {
   private memberProposalRoom(p: ProjectRow, userId: string): string | null {
     const open = (col: 'member_user_id' | 'project_id', v: string) => (this.db.prepare(`SELECT COUNT(*) n FROM bp_proposals WHERE ${col}=? AND status='open'`).get(v) as { n: number }).n;
     const mine = open('member_user_id', userId);
-    if (mine >= MAX_OPEN_PROPOSALS.agent) return `You already have ${mine} open requests. Wait for the team's decider, or withdraw one.`;
+    if (mine >= MAX_OPEN_PROPOSALS.agent) return `You already have ${mine} open requests. Wait for the team's ${approvalsOf(this.db).noun}, or withdraw one.`;
     if (open('project_id', p.id) >= MAX_OPEN_PROPOSALS.project) return `Project ${p.key} already has ${MAX_OPEN_PROPOSALS.project} open proposals waiting.`;
     return null;
   }
-  /** A collaborator's proposal: his own text (L2) for the owning team's deciders to apply or reject; no member text goes into a notice. */
+  /** A person's proposal: their own text (L2) for the owning team's approvers to apply or reject; no member text goes into a notice. */
   private proposeMember(p: ProjectRow, teamId: string | null, userId: string, ops: Op[], version: number, reason: string | null, label: string): Proposal {
     const id = `bpp_${randomToken(10)}`;
     const full = this.memberProposalRoom(p, userId);
@@ -2426,12 +2434,12 @@ export class Blueprint {
       .run(id, p.id, teamId, userId, JSON.stringify(ops), version, reason, Date.now(), JSON.stringify(revs));
     const team = teamId ? (this.db.prepare('SELECT name FROM teams WHERE id=?').get(teamId) as { name: string } | undefined)?.name ?? teamId : null;
     const keys = this.opKeys(ops);
-    if (teamId) this.notify(this.coordinators(teamId), 'bp_proposal', `A collaborator proposed a blueprint change in ${p.key} (${id}, ${ops.length} op${ops.length === 1 ? '' : 's'}: ${l2(keys, 300)}). Its decider applies or rejects it.`);
+    if (teamId) this.notify(this.coordinators(teamId), 'bp_proposal', `A person proposed a blueprint change in ${p.key} (${id}, ${ops.length} op${ops.length === 1 ? '' : 's'}: ${l2(keys, 300)}). Its ${approvalsOf(this.db).noun} applies or rejects it.`);
     this.deps.audit?.alert('info', 'bp_proposal', id, { project: p.key, team, agent: label, ops: ops.length, keys });
-    this.deps.audit?.event({ kind: 'admin', id: userId, role: 'member' }, 'blueprint.propose', { kind: 'bp_proposal', id }, { project: p.key, ops: ops.length, from: 'collaborator' });
+    this.deps.audit?.event({ kind: 'admin', id: userId, role: 'member' }, 'blueprint.propose', { kind: 'bp_proposal', id }, { project: p.key, ops: ops.length, from: peopleOf(this.db).personKind });
     return this.proposal(id)!;
   }
-  /** The collaborator takes one of his own open proposals back. */
+  /** The person takes one of their own open proposals back. */
   withdrawMemberProposal(id: string, userId: string): Proposal {
     const pr = this.proposal(id);
     if (!pr || pr.member_user_id !== userId) throw err('denied', NOT_ALLOWED);
@@ -2615,7 +2623,7 @@ export class Blueprint {
     const othersLead = this.othersLead(p.id, teamId);
     // The rules the operator turned on for this team (§4 Rules); only its coordinator uses them.
     const rules = role === 'coordinator' ? this.activeRules(p.id, teamId) : undefined;
-    // Contributor mode while the agent is delegated to a collaborator (§4, Contributor column).
+    // Contributor mode while the agent is delegated to a person (§4, Contributor column).
     const contributor = agentId ? this.contributorOf(agentId) : null;
     const rights = ops.map((o) => {
       const right = opRight(o, { role, teamId, row: look, replan, decides, keeps, othersLead, rules, contributor });
@@ -2635,9 +2643,10 @@ export class Blueprint {
    * confirm on their PC until Take back. Items it created after `since` are its own in contributor mode.
    */
   contributorOf(agentId: string): { agentId: string; since: number; delegate: string } | null {
+    const sql = peopleOf(this.db).sql;
     const r = this.db.prepare(`SELECT COALESCE(c.restoring_at, c.created_at) since, COALESCE(u.display_name, u.username) who FROM checkouts c
-      JOIN admin_users u ON u.id=c.delegate_user_id WHERE c.scope='agent' AND c.agent_id=? AND c.released_at IS NULL
-      AND c.status IN ('restoring','restored') AND u.role <> 'admin' ORDER BY c.created_at DESC LIMIT 1`).get(agentId) as { since: number; who: string } | undefined;
+      JOIN admin_users u ON u.id=${sql.checkoutDelegate('c.id')} WHERE c.scope='agent' AND c.agent_id=? AND c.released_at IS NULL
+      AND c.status IN ('restoring','restored') AND ${sql.role('u.id')} <> 'admin' ORDER BY c.created_at DESC LIMIT 1`).get(agentId) as { since: number; who: string } | undefined;
     return r ? { agentId, since: r.since, delegate: r.who } : null;
   }
   /** The person who steered an agent when it wrote at `at`: a delegate whose delegation covered that moment. */
@@ -3058,7 +3067,7 @@ export class Blueprint {
     return (this.db.prepare(`SELECT * FROM bp_proposals WHERE status='open' ${projectIds ? 'AND project_id IN (SELECT value FROM json_each(?))' : ''} ORDER BY created_at, id`)
       .all(...(projectIds ? [JSON.stringify(projectIds)] : [])) as any[]).map((r) => this.withVia(toProposal(r)));
   }
-  /** Kind, team and parent of the live items named, in one query: what decider routing needs to place a batch of ops. */
+  /** Kind, team and parent of the live items named, in one query: what proposal routing (bpRouting.ts) needs to place a batch of ops. */
   places(projectId: string, keys: Iterable<string>): Map<string, { kind: string; team_id: string | null; parent_key: string | null; status: string | null; replan_id: string | null }> {
     const rows = this.db.prepare("SELECT key, kind, team_id, parent_key, status, replan_id FROM bp_items WHERE project_id=? AND deleted_at IS NULL AND key IN (SELECT value FROM json_each(?))")
       .all(projectId, JSON.stringify([...keys])) as { key: string; kind: string; team_id: string | null; parent_key: string | null; status: string | null; replan_id: string | null }[];
@@ -3126,8 +3135,8 @@ export class Blueprint {
     return this.proposal(id)!;
   }
   /**
-   * Ask for a fresh one (§4): a decider of an out-of-date `ops` proposal asks its proposer and the proposing team's
-   * coordinators to propose it again. The proposing team need not be the decider's. Hub words and keys only in the notice.
+   * Ask for a fresh one (§4): an approver of an out-of-date `ops` proposal asks its proposer and the proposing team's
+   * coordinators to propose it again. The proposing team need not be the approver's. Hub words and keys only in the notice.
    */
   askFreshProposal(id: string): Proposal {
     const pr = this.proposal(id);
@@ -3164,7 +3173,7 @@ export class Blueprint {
     this.deps.audit?.settle('bp_proposal', pr.id); // its alert in Log → Alerts has nothing left to ask
     // Tasks that named keys this proposal writes keep them, live, only if it was applied (inside the caller's transaction).
     if (pr.team_id && pr.type === 'ops') this.onProposalClosed?.(pr.team_id, pr.id, status);
-    const p = this.project(pr.project_id)!, who = pr.agent_id ? this.label(pr.agent_id) : pr.member_user_id ? 'a collaborator' : 'an agent';
+    const p = this.project(pr.project_id)!, who = pr.agent_id ? this.label(pr.agent_id) : pr.member_user_id ? 'a person' : 'an agent';
     const mine = pr.type === 'replan' && status === 'rejected' ? `The operator sent back your re-plan submission ${pr.id} (re-plan ${pr.replan_id}) in ${p.key}${note ? `: ${note}` : '.'} The re-plan stays open: revise its items, then submit again with bp_proposals {action: "submit_replan"}.`
       : pr.type === 'replan' && status === 'stale' ? `Your re-plan submission ${pr.id} in ${p.key} could not be applied: ${note}. The re-plan stays open: check its items and submit again.`
       : status === 'applied' && part?.declined ? `The operator applied ${part.applied} of ${pr.ops.length} ops of your blueprint proposal ${pr.id} in ${p.key} (now version ${p.version}). Left out: ${part.declined.map((d) => `op ${d.index}${d.key ? ` (${l2(d.key, 80)})` : ''}`).join(', ')}.${note ? ` Operator's note: ${note}` : ''}`
@@ -3297,6 +3306,8 @@ export class Blueprint {
     return [...new Set((this.db.prepare("SELECT m.agent_id FROM team_members m JOIN teams t ON t.id=m.team_id WHERE t.project_id=? AND m.role='coordinator' AND m.removed_at IS NULL").all(projectId) as { agent_id: string }[]).map((r) => r.agent_id))];
   }
   private notify(agents: string[], kind: string, body: string): void { for (const a of agents) this.deps.keys?.notify(a, kind, body); }
+  /** Tells a team's coordinators that the operator changed something in their part (the missed milestones they own). */
+  tellCoordinators(teamId: string, body: string): void { this.notify(this.coordinators(teamId), 'project_changed', body); }
 
   // ───── what the MCP tools read (bp_read) and the status reports they file (bp_report) ─────
   // ───── plain writing (docs/blueprint.md §2.7): read only, never refuses ─────
@@ -3606,7 +3617,7 @@ export class Blueprint {
     const items = page.map((r): ReadItem => {
       const it: ReadItem = { key: r.key, kind: r.kind, title: r.title, status: r.status, parent: r.parent_key, team_id: r.team_id, links: [...(out.get(r.key) ?? []), ...(inn.get(r.key) ?? [])],
         updated_by: actorText(r.updated_by_kind, r.updated_by_id), trust: itemTrust(r, mates, side) };
-      // Written by an agent while it ran for a collaborator: labelled with that person ("· via Lena").
+      // Written by an agent while it ran for a person: labelled with that person ("· via Lena").
       const via = r.updated_by_kind === 'agent' && r.updated_by_id ? this.viaAt(r.updated_by_id, r.updated_at) : null;
       if (via) it.via = via;
       if (shared && !r.team_id) it.project_level = true;
@@ -3671,6 +3682,8 @@ export class Blueprint {
       return xs;
     };
     const done = list('done', a.done), next = list('next', a.next), blockers = list('blockers', a.blockers);
+    const answer = String(a.answer ?? '').trim();
+    if (answer.length > R.answer) throw err('invalid_argument', `answer holds at most ${R.answer} characters; this one has ${answer.length}.`);
     const size = [...done, ...next, ...blockers].reduce((n, x) => n + x.length, 0);
     if (size > R.total) throw err('invalid_argument', `A report holds at most ${R.total} characters; this one has ${size}.`);
     const refs = [...new Set(a.refs ?? [])].slice(0, 20);
@@ -3683,6 +3696,9 @@ export class Blueprint {
     // Only this team's open status requests count (F-04): a project request answered by another team stays open here.
     const asked = openRequests(this.db, team.id, 'status');
     const requested = asked.length > 0;
+    // A note is the operator's question: the report that closes the request must answer it (§7).
+    const question = asked.find((r) => r.note)?.note;
+    if (question && !answer) throw err('invalid_argument', `The operator asked: "${question.slice(0, 300)}". Answer it in answer (plain sentences, at most ${R.answer} characters), then file the report.`);
     const dropped = !!lastKnown && HEALTH_RANK[a.health]! > HEALTH_RANK[lastKnown.fields['health'] as string]!;
     if (last && now - last.created_at < DAY && !requested && !dropped) {
       throw err('rate_limited', `One status report per 24 h: ${last.key} was filed ${new Date(last.created_at).toISOString()}; the next is allowed after ${new Date(last.created_at + DAY).toISOString()}, sooner if the operator asks or health drops.`);
@@ -3712,7 +3728,7 @@ export class Blueprint {
     const short = [`Status ${label}`, done.length ? `Done: ${done.join('; ')}` : '', next.length ? `Next: ${next.join('; ')}` : '', blockers.length ? `Blockers: ${blockers.join('; ')}` : '',
       refs.length ? `Refs: ${refs.join(', ')}` : '', a.escalate ? 'Escalated to the operator.' : ''].filter(Boolean).join('\n');
     const statusId = `tsr_${randomToken(10)}`;
-    let fields: Record<string, unknown> = { health: a.health, done, next, blockers, escalate: !!a.escalate, refs, auto: facts, requested: requested ? (asked.find((r) => r.note)?.note ?? `asked ${new Date(asked[0]!.requested_at).toISOString()}`).slice(0, 300) : null };
+    let fields: Record<string, unknown> = { health: a.health, done, next, blockers, escalate: !!a.escalate, refs, auto: facts, ...(answer ? { answer } : {}), requested: requested ? (asked.find((r) => r.note)?.note ?? `asked ${new Date(asked[0]!.requested_at).toISOString()}`).slice(0, 300) : null };
     if (JSON.stringify(fields).length > this.limits.fields) fields = { ...fields, auto: { ...facts, support: {} } };
     const key = atomic(this.db, () => {
       const key = this.allocate(p.id, 'report', 'SR-*');

@@ -104,8 +104,8 @@ describe('console: Blueprint list analysis screen', () => {
     const vs = fn('function bpViewsSheet(');
     expect(vs).toContain("const sv = save ? `<div class=\"sheet-list bpv-save\">${row({ one: true, as: 'button', title: 'Save view'");
     expect(vs).toContain('html: `${sv}<div id="bpvBody">');
-    expect(js).toContain('bpFilters = { f, fq, goF, statuses: lst.statuses, la: la && pg ? pg : null, canSave: la && filtered };');
-    expect(js).toContain('const save = canSave && BP_VIEW.save ? (anchor) => BP_VIEW.save({ pid, section: tab, team, state: { q: f.q, kind: f.kind, sel: f.sel, status, f: f.f, gap: f.gap, x: f.x, g: f.g, s: f.s }, anchor }) : null;');
+    expect(js).toContain('bpFilters = { f, st: stx, kept: kept.length > 0, fq, goF, statuses: lst.statuses, la: la && pg ? pg : null, canSave: la && filtered };');
+    expect(js).toContain('const save = canSave && BP_VIEW.save ? (anchor) => BP_VIEW.save({ pid, section: tab, team, state: { q: f.q, kind: f.kind, sel: f.sel, status: stx, f: f.f, gap: f.gap, x: f.x, g: f.g, s: f.s }, anchor }) : null;');
     expect(js).not.toContain('data-bp-save');
   });
 
@@ -266,7 +266,7 @@ describe('console: the count table above the list, at full width', () => {
     // No cross from the hub: Show asks for the first two dimensions. One dimension: no toggle.
     expect(L.bpLaXTog({ ...lst, cross: null }, F, '', goF)).toContain('data-bpv="x=area*status|f=|st=" data-bp-fk="xshow" aria-expanded="false"');
     expect(L.bpLaXTog({ ...lst, facets: lst.facets.slice(0, 1) }, F, '', goF)).toBe('');
-    expect(js).toContain("Refine with coordinator</button>' : ''}${xtog}</div>` : '';");
+    expect(js).toContain("Refine with coordinator</button>' : ''}${xtog}</div>${bpStRow(lst, f, stx)}` : '';");
   });
 
   it('heads the drawn table with one line: "18 of 112" (its live region and focus target) · Rows by Columns and the swap', () => {
@@ -294,10 +294,10 @@ describe('console: the count table above the list, at full width', () => {
   });
 
   it('a fold moves the one "N of M" from the table to the list\'s overline, and the toggle keeps its place (and focus)', () => {
-    const screen = js.slice(js.indexOf('const xt = la ? bpLaTable(lst, f, status, goF)'), js.indexOf("bpFilters = { f, fq, goF"));
+    const screen = js.slice(js.indexOf('const xt = la ? bpLaTable(lst, f, stx, goF)'), js.indexOf("bpFilters = { f, st: stx, kept: kept.length > 0, fq, goF"));
     expect(screen).toContain("(xOn ? `<div class=\"bp-la\">${xt}</div>` : xt)");
     expect(screen).toContain('bpLaList(pid, lst, f, team, xOn)');
-    expect(js).toContain("const xtog = la && pg ? bpLaXTog(pg, f, status, goF) : '', xOn = la && pg ? bpLaXOn(pg, f) : false;");
+    expect(js).toContain("const xtog = la && pg ? bpLaXTog(pg, f, stx, goF) : '', xOn = la && pg ? bpLaXOn(pg, f) : false;");
     // The table comes before the list, never beside it: no 7 + 5 grid, no sticky card.
     expect(css).not.toContain('grid-template-areas:"list x"');
     expect(css).not.toMatch(/\.bp-xcard[^{]*\{[^}]*position:sticky/);

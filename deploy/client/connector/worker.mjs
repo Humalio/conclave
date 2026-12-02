@@ -37,7 +37,7 @@ import { gitPath } from './entries.mjs';
 import { CLIENTS } from './clients/index.mjs';
 import { readSettings, autoUpdateOn, checksOff } from './settings.mjs';
 import { hostname } from 'node:os';
-import { syncShortLogins } from './shortLogin.mjs';
+import { pruneShortLogins, syncShortLogins } from './shortLogin.mjs';
 import { runReach, logReach } from './reach.mjs';
 import { runningAgents } from './run.mjs';
 import { validateOrder, wasHandled, markHandled, ORDER_REASONS } from './orders.mjs';
@@ -172,6 +172,8 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   process.once('exit', lock.release);
   // What a save that never finished left behind is removed at every start (paths.mjs), where the connector is installed.
   if (existsSync(manifestPath(home))) { const n = removeLeftovers(home); if (n) log(`removed ${n} temporary file(s) that unfinished saves had left`); }
+  // Short-lived SSH logins whose certificates all expired are removed at every start, also for a hub that no longer answers.
+  try { pruneShortLogins(home); } catch { log('expired short-lived task logins could not be removed'); }
   const exec = deps.exec ?? execDefault;
   const update = deps.updateTo ?? updateTo;
   const disconnect = deps.disconnect ?? runDisconnect;
@@ -253,8 +255,14 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     const approved = a.status === 200 && Array.isArray(a.json?.versions) ? a.json.versions : [];
     const want = version ?? pickUpdate(approved, CONNECTOR_VERSION, failedVersions(home));
     if (!want) return null;
-    const u = await update(home, { version: want, approved });
-    log(u.ok ? `updated to ${want}; restarting on it` : `update to ${want} refused: ${u.reason}${u.reason === 'new_needs_node' ? ` (${updateLine(u.reason, u)})` : ''}`);
+    // The files come from this hub first and from GitHub when the hub cannot give one (update.mjs); either way the signature decides.
+    const u = await update(home, { version: want, approved, hub });
+    const from = u.source === 'hub' ? ' from the hub' : u.source === 'github' ? ' from GitHub' : u.source === 'hub+github' ? ' from the hub and GitHub' : '';
+    log(u.ok ? `updated to ${want}${from}; restarting on it` : `update to ${want} refused${from}: ${u.reason}${u.reason === 'new_needs_node' ? ` (${updateLine(u.reason, u)})` : ''}`);
+    // The hub keeps the outcome for the PC's page, and raises an alert when the PC refused a release it could not trust. An older hub
+    // has no such route (404): the update itself is not affected.
+    const reason = !u.ok && /^[a-z_]{1,40}$/.test(String(u.reason ?? '')) ? u.reason : null;
+    await request(hub, 'POST', '/connector/v1/update-result', { headers: auth, body: { version: want, ok: !!u.ok, reason, source: ['hub', 'github', 'hub+github'].includes(u.source) ? u.source : null } }).catch(() => {});
     if (u.ok) restart = true;
     return u;
   }

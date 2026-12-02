@@ -385,7 +385,7 @@ export default [
     await op.post(`/api/projects/${P}/report-request`, { note: 'Before the case review' });
     const asked = (await op.get(`/api/projects/${P}/summary`)).report_requests ?? [];
     c.expect(asked.some((r) => r.team.id === team && r.scope === 'project'), 'each running team of the project is asked for its own part');
-    const rep = await S.ok('bp_report', { team_id: team, health: 'at_risk', done: [`${claim} framed`], next: ['Explain echo 47'], blockers: ['Echo 47 off the curve'], escalate: true, refs: ['R2'].map(bpKey) });
+    const rep = await S.ok('bp_report', { team_id: team, health: 'at_risk', done: [`${claim} framed`], next: ['Explain echo 47'], blockers: ['Echo 47 off the curve'], escalate: true, refs: ['R2'].map(bpKey), answer: 'Not ready for the case review: echo 47 is off the curve and needs explaining first.' });
     c.expect(rep.requested, 'her report answers the request');
     const left = (await op.get(`/api/projects/${P}/summary`)).report_requests ?? [];
     c.expect(!left.some((r) => r.team.id === team) && left.length === asked.length - asked.filter((r) => r.team.id === team).length, 'it answers for her team only; the other teams still owe theirs');

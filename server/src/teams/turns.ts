@@ -190,7 +190,10 @@ export class TurnService {
       if (tell) this.deps.notify(to, 'changes_requested', `Changes were requested on ${l2(task.title)} (${task.id}): read the comments with task_list, then task_start and resubmit.`, ref);
     } else if (phase === 'queued') {
       if (item) this.deps.enqueue(to, team.id, 'task_assigned', task.id, 3, 'L1');
-      if (tell) this.deps.notify(to, 'task_assigned', `Task ${l2(task.title)} (${task.id}) is assigned to you: read it with task_list, then task_start when you take it up.`, ref);
+      // On a paused team the assignment waits: no wake now, and the resume wakes the assignee for it (docs/workflow-reference.md).
+      if (tell) this.deps.notify(to, 'task_assigned', team.status === 'paused'
+        ? `Task ${l2(task.title)} (${task.id}) is assigned to you, held until the team resumes: the team is paused, so do not start it yet. The resume wakes you for it.`
+        : `Task ${l2(task.title)} (${task.id}) is assigned to you: read it with task_list, then task_start when you take it up.`, ref);
     }
     // A work turn (start, withdraw, an unblock back to in_progress) writes no item; the caller sends any notice.
     const h: Handoff = { to, to_label: this.deps.label(to), phase, on_demand: true, seen: self, turn_id: turn.id, wake_text: wakeText(phase, task.id) };

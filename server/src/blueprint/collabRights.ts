@@ -1,10 +1,11 @@
 /**
- * What a collaborator may do in a Blueprint (ADR-017, docs/blueprint.md §4). A person who works in
- * a project is a Teammate or Independent; his rights are the ones the Blueprint already gives an agent of the team, by role:
- *  - **Contributor**: a team agent's (§4): findings directly, the rest proposed to the team's deciders.
- *  - **Decider**: the team coordinator's in its own part, plus the operator acts there (agree a requirement, submit a paper).
- * An **Independent** person works only in his own walled workspace (ADR-016): what touches any other part is refused with
- * nothing proposed (`walled`). A Teammate's write outside his teams follows the team-agent column (proposed or refused).
+ * What a person other than the operator may do in a Blueprint (ADR-017, docs/blueprint.md §4). A person who works in
+ * a project is a Teammate or Independent; their rights are the ones the Blueprint already gives an agent of the team:
+ *  - by default, a team agent's (§4): findings directly, the rest proposed to the team's approvers;
+ *  - when they approve for the team (`approves`, TeamApprovals): the team coordinator's in its own part, plus the operator
+ *    acts there (agree a requirement, submit a paper).
+ * An **Independent** person works only in their own walled workspace (ADR-016): what touches any other part is refused with
+ * nothing proposed (`walled`). A Teammate's write outside their teams follows the team-agent column (proposed or refused).
  * Pure: the caller passes a lookup of live rows, so this runs before anything is written.
  */
 import type { Op, ItemRow } from './blueprint.js';
@@ -13,14 +14,15 @@ import { opRight, type Verdict } from './rights.js';
 
 export interface CollabRight {
   verdict: Verdict; why: string;
-  /** The team whose deciders a proposal goes to, and whose part the item is in (null: project level). */
+  /** The team whose approvers a proposal goes to, and whose part the item is in (null: project level). */
   team: string | null;
   /** Refused because it touches a part walled off from him (Independent): the answer names the part, not the items. */
   walled?: boolean;
 }
 export interface CollabCtx {
   collab: 'teammate' | 'independent';
-  role: 'contributor' | 'decider';
+  /** They approve for their own teams (TeamApprovals), as the team coordinator does. */
+  approves: boolean;
   /** The teams of this project where he works: a Teammate's teams, or an Independent person's workspace. */
   teams: ReadonlySet<string>;
   row: (key: string) => ItemRow | undefined;
@@ -74,12 +76,12 @@ export function collabRight(op: Op, c: CollabCtx): CollabRight {
       if (to !== undefined && !(to && c.teams.has(to))) return { verdict: 'deny', why: 'that would move it out of your workspace', team, walled: true };
     }
   }
-  const decider = c.role === 'decider';
+  const approver = c.approves;
   const at = mine ? team! : [...c.teams][0]!;
-  const r = opRight(op, { role: decider && mine ? 'coordinator' : 'member', teamId: at, row: c.row, decides: decider && mine, othersLead: c.othersLead?.(at) });
+  const r = opRight(op, { role: approver && mine ? 'coordinator' : 'member', teamId: at, row: c.row, decides: approver && mine, othersLead: c.othersLead?.(at) });
   let verdict = r.verdict;
-  // A decider takes the operator's acts of his own part (agreeing a requirement, submitting a paper, taking one back) while the item stays in it.
-  if (decider && mine && verdict === 'propose' && op.op === 'upsert' && op.status !== undefined) {
+  // An approver takes the operator's acts of their own part (agreeing a requirement, submitting a paper, taking one back) while the item stays in it.
+  if (approver && mine && verdict === 'propose' && op.op === 'upsert' && op.status !== undefined) {
     const cur = typeof op.key === 'string' && !op.key.endsWith('*') ? c.row(op.key) : undefined;
     const to = movesTo(op, c.row);
     if (cur && (to === undefined || to === cur.team_id) && cur.status !== op.status && isOperatorAct(cur.kind, cur.status, op.status)) verdict = 'apply';

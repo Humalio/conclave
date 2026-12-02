@@ -53,8 +53,14 @@ export function resourceWithin(narrow: string, wide: string): boolean {
 
 export class Access {
   constructor(private readonly db: Db, private readonly keys: Keys, private readonly audit: Audit) {}
-  /** Resolves the team a new request is routed to (set by the app from the decider routing). */
-  routeTeam?: (agentId: string, taskRef: string | null) => string | null;
+  /**
+   * The team an agent's access request goes to: the agent's only running team. An agent in several running teams (or in
+   * none) gets the operator: nothing the agent sends, such as a task_ref, picks whose approvers and limits apply.
+   */
+  requestTeam(agentId: string): string | null {
+    const teams = this.db.prepare(`SELECT DISTINCT m.team_id FROM team_members m JOIN teams t ON t.id=m.team_id WHERE m.agent_id=? AND m.removed_at IS NULL AND t.status='running'`).all(agentId) as { team_id: string }[];
+    return teams.length === 1 ? teams[0]!.team_id : null;
+  }
 
   private view(r: Raw): RequestRow { const actions = JSON.parse(r.actions) as string[]; return { ...r, actions, unknown_actions: unknownActions(actions) }; }
   get(id: string): RequestRow | null { const r = this.db.prepare('SELECT * FROM access_requests WHERE id=?').get(id) as Raw | undefined; return r ? this.view(r) : null; }
@@ -72,7 +78,7 @@ export class Access {
     const sent = this.db.prepare('SELECT COUNT(*) n, MIN(created_at) first FROM access_requests WHERE agent_id=? AND created_at>?').get(agentId, day) as { n: number; first: number | null };
     if (sent.n >= MAX_PER_DAY) throw new KeyError('rate_limited', `You sent ${MAX_PER_DAY} access requests in the last 24 hours. You can ask again after ${new Date((sent.first ?? Date.now()) + 24 * 3600_000).toISOString()}.`);
     const id = newId.request();
-    const teamId = this.routeTeam?.(agentId, i.task_ref ?? null) ?? null;
+    const teamId = this.requestTeam(agentId);
     this.db.prepare('INSERT INTO access_requests(id,credential_id,agent_id,actions,resource,justification,requested_duration_s,created_at,team_id,asked_via,machine_id,run_ref,task_ref) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(id, cred.id, agentId, JSON.stringify(i.actions), resource, i.reason, parseDuration(i.duration), Date.now(), teamId, origin.via, origin.machine_id ?? null, origin.run_ref ?? null, i.task_ref ?? null);
     this.audit.event({ kind: 'agent', id: agentId }, 'access.request', { kind: 'access_request', id }, { actions: i.actions, resource, team: teamId, via: origin.via, ...(origin.via === 'turn' ? { pc: origin.machine_id ?? null, run: origin.run_ref ?? null } : {}), ...(i.task_ref ? { task_ref: i.task_ref } : {}) });

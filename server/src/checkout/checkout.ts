@@ -13,6 +13,7 @@ import type { Keys } from '../keys/keys.js';
 import { KeyError } from '../keys/keys.js';
 import type { Teams, TeamRow, Who } from '../teams/teams.js';
 import { randomToken, sha256Hex } from '../util/crypto.js';
+import { peopleOf } from '../modules/people.js';
 import { LEFTOVER_KINDS, LEFTOVER_LABELS, LEFTOVER_ITEM_MAX, LEFTOVER_REASON_MAX, LEFTOVERS_PER_KIND, PROVIDERS, PERMISSIONS, validRef, validHead, validRemote, validFolder, validUrl, validModel, oneLine,
   type LeftoverKind, DEFAULT_REPO_HOSTS, REPO_HOSTS_MAX, validRepoHost, repoHost, hostAllowed } from './fields.js';
 
@@ -46,7 +47,7 @@ export interface CheckoutRow {
   choices: string | null; handout_hashes: string | null; paused_team: number; missing: string; end_reason: string | null; requested_by: string | null;
   created_at: number; updated_at: number; ready_at: number | null; rendered_at: number | null; restoring_at: number | null; restored_at: number | null;
   ended_at: number | null; expires_at: number; overdue_at: number | null;
-  /** A whole team, or one agent of it delegated to a collaborator (migration 0143, docs/checkout.md §9 F1). */
+  /** A whole team, or one agent of it delegated to a person (migration 0143, docs/checkout.md §9 F1). */
   scope: 'team' | 'agent'; agent_id: string | null; delegate_user_id: string | null; delegate_render: string | null;
   prompt_opened_at: number | null; pc_confirmed_at: number | null; pc_refused_at: number | null;
   released_at: number | null; released_by: string | null; release_reason: string | null; drafts_path?: string | null;
@@ -147,13 +148,15 @@ export const CHECKPOINT_STEPS = checkpointSteps();
 const err = (code: string, msg: string, extra?: Record<string, unknown>) => new KeyError(code, msg, extra);
 const parse = <T>(s: string | null, d: T): T => { if (s === null) return d; try { return JSON.parse(s) as T; } catch { return d; } };
 const sys: Actor = { kind: 'system', id: null };
+/** A checkout row's columns with its delegate, which the account module keeps (People). */
+export const checkoutCols = (db: Db): string => `checkouts.*, ${peopleOf(db).sql.checkoutDelegate('checkouts.id')} AS delegate_user_id`;
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** The open checkout of a team, or of a PC as its source or target: the `checkout_open` guards use it. */
 export function openCheckout(db: Db, by: { teamId?: string; machineId?: string }): CheckoutRow | null {
   const st = OPEN.map(() => '?').join(',');
-  if (by.teamId) return (db.prepare(`SELECT * FROM checkouts WHERE team_id=? AND scope='team' AND status IN (${st})`).get(by.teamId, ...OPEN) as unknown as CheckoutRow) ?? null;
-  if (by.machineId) return (db.prepare(`SELECT * FROM checkouts WHERE (source_machine_id=? OR target_machine_id=?) AND status IN (${st}) ORDER BY created_at LIMIT 1`).get(by.machineId, by.machineId, ...OPEN) as unknown as CheckoutRow) ?? null;
+  if (by.teamId) return (db.prepare(`SELECT ${checkoutCols(db)} FROM checkouts WHERE team_id=? AND scope='team' AND status IN (${st})`).get(by.teamId, ...OPEN) as unknown as CheckoutRow) ?? null;
+  if (by.machineId) return (db.prepare(`SELECT ${checkoutCols(db)} FROM checkouts WHERE (source_machine_id=? OR target_machine_id=?) AND status IN (${st}) ORDER BY created_at LIMIT 1`).get(by.machineId, by.machineId, ...OPEN) as unknown as CheckoutRow) ?? null;
   return null;
 }
 
@@ -192,7 +195,7 @@ export class Checkouts {
   }
 
   // ───── lookups ─────
-  checkout(id: string): CheckoutRow | null { return (this.db.prepare('SELECT * FROM checkouts WHERE id=?').get(id) as unknown as CheckoutRow) ?? null; }
+  checkout(id: string): CheckoutRow | null { return (this.db.prepare(`SELECT ${checkoutCols(this.db)} FROM checkouts WHERE id=?`).get(id) as unknown as CheckoutRow) ?? null; }
   mustCheckout(id: string): CheckoutRow { const c = this.checkout(id); if (!c) throw err('not_found', 'checkout not found'); return c; }
   handouts(checkoutId: string): HandoutRow[] { return this.db.prepare('SELECT * FROM handouts WHERE checkout_id=? ORDER BY created_at, rowid').all(checkoutId) as unknown as HandoutRow[]; }
   handout(id: string): HandoutRow | null { return (this.db.prepare('SELECT * FROM handouts WHERE id=?').get(id) as unknown as HandoutRow) ?? null; }
@@ -200,7 +203,7 @@ export class Checkouts {
   openFor(teamId: string): CheckoutRow | null { return openCheckout(this.db, { teamId }); }
   /** The agent's open one-agent checkout. */
   openForAgent(agentId: string): CheckoutRow | null {
-    return (this.db.prepare(`SELECT * FROM checkouts WHERE scope='agent' AND agent_id=? AND status IN (${OPEN.map(() => '?').join(',')})`).get(agentId, ...OPEN) as unknown as CheckoutRow) ?? null;
+    return (this.db.prepare(`SELECT ${checkoutCols(this.db)} FROM checkouts WHERE scope='agent' AND agent_id=? AND status IN (${OPEN.map(() => '?').join(',')})`).get(agentId, ...OPEN) as unknown as CheckoutRow) ?? null;
   }
   /**
    * One-agent checkouts that still stand: open, or restored and not released (the agent runs for its delegate). Of one
@@ -210,8 +213,8 @@ export class Checkouts {
     const where = ["scope='agent'", 'released_at IS NULL', `status IN (${[...OPEN, 'restored'].map(() => '?').join(',')})`], args: unknown[] = [...OPEN, 'restored'];
     if (by.agentId) { where.push('agent_id=?'); args.push(by.agentId); }
     if (by.teamId) { where.push('agent_id IN (SELECT agent_id FROM team_members WHERE team_id=? AND removed_at IS NULL)'); args.push(by.teamId); }
-    if (by.delegateUserId) { where.push('delegate_user_id=?'); args.push(by.delegateUserId); }
-    return this.db.prepare(`SELECT * FROM checkouts WHERE ${where.join(' AND ')} ORDER BY created_at DESC, rowid DESC`).all(...(args as never[])) as unknown as CheckoutRow[];
+    if (by.delegateUserId) { where.push(`${peopleOf(this.db).sql.checkoutDelegate('checkouts.id')}=?`); args.push(by.delegateUserId); }
+    return this.db.prepare(`SELECT ${checkoutCols(this.db)} FROM checkouts WHERE ${where.join(' AND ')} ORDER BY created_at DESC, rowid DESC`).all(...(args as never[])) as unknown as CheckoutRow[];
   }
   /** The agent's handout in an open checkout (an agent belongs to at most one open checkout per team; the oldest first). */
   handoutOf(agentId: string, checkoutId?: string): { c: CheckoutRow; h: HandoutRow } | null {
@@ -260,8 +263,8 @@ export class Checkouts {
 
   /** Open checkouts, oldest first, or the latest checkouts in any state (GET /api/checkouts). */
   list(o: { open?: boolean; limit?: number } = {}): CheckoutRow[] {
-    if (o.open) return this.db.prepare(`SELECT * FROM checkouts WHERE status IN (${OPEN.map(() => '?').join(',')}) ORDER BY created_at, rowid`).all(...OPEN) as unknown as CheckoutRow[];
-    return this.db.prepare('SELECT * FROM checkouts ORDER BY created_at DESC, rowid DESC LIMIT ?').all(Math.min(Math.max(o.limit ?? 50, 1), 200)) as unknown as CheckoutRow[];
+    if (o.open) return this.db.prepare(`SELECT ${checkoutCols(this.db)} FROM checkouts WHERE status IN (${OPEN.map(() => '?').join(',')}) ORDER BY created_at, rowid`).all(...OPEN) as unknown as CheckoutRow[];
+    return this.db.prepare(`SELECT ${checkoutCols(this.db)} FROM checkouts ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(Math.min(Math.max(o.limit ?? 50, 1), 200)) as unknown as CheckoutRow[];
   }
   /**
    * What of an open checkout waits on the operator (§7, Attention): leftover exceptions to decide (one per agent), every
@@ -553,8 +556,9 @@ export class Checkouts {
       if (blocked) throw err('invalid_state', blocked);
       const bound = this.keys.credential(m.credential_id)?.bound_machine_id ?? null;
       const id = `cko_${randomToken(10)}`, now = this.now();
-      this.db.prepare("INSERT INTO checkouts(id,team_id,status,source_machine_id,requested_by,created_at,updated_at,expires_at,scope,agent_id,delegate_user_id,delegate_render) VALUES (?,?,'collecting',?,?,?,?,?,'agent',?,?,?)")
-        .run(id, t.id, bound ?? this.sourceMachine(t.id), actor.id, now, now, now + EXPIRY_MS, agentId, o.delegateUserId, JSON.stringify(o.render ?? null));
+      this.db.prepare("INSERT INTO checkouts(id,team_id,status,source_machine_id,requested_by,created_at,updated_at,expires_at,scope,agent_id,delegate_render) VALUES (?,?,'collecting',?,?,?,?,?,'agent',?,?)")
+        .run(id, t.id, bound ?? this.sourceMachine(t.id), actor.id, now, now, now + EXPIRY_MS, agentId, JSON.stringify(o.render ?? null));
+      peopleOf(this.db).setCheckoutDelegate(id, o.delegateUserId);
       this.db.prepare("INSERT INTO handouts(id,checkout_id,agent_id,status,created_at,updated_at) VALUES (?,?,?,'requested',?,?)").run(`hnd_${randomToken(10)}`, id, agentId, now, now);
       this.keys.notify(agentId, 'checkout_requested', this.requestText(t, id, agentId, this.integrationOf(t.id), this.personLabel(o.delegateUserId)), { kind: 'checkout', id });
       this.audit.event(actor, 'checkout.start', { kind: 'checkout', id }, { team: t.id, agents: 1, scope: 'agent', agent: agentId, delegate: o.delegateUserId });
@@ -1084,7 +1088,7 @@ export class Checkouts {
       // The agent left its earlier delegate: that delegation ends here. One to the admin ("Delegate back") ends at once.
       this.db.prepare("UPDATE checkouts SET released_at=?, released_by=?, release_reason='moved_again', updated_at=? WHERE scope='agent' AND agent_id=? AND id<>? AND status='restored' AND released_at IS NULL")
         .run(now, actor.id, now, c.agent_id, c.id);
-      const role = c.delegate_user_id ? (this.db.prepare('SELECT role FROM admin_users WHERE id=?').get(c.delegate_user_id) as { role: string } | undefined)?.role : null;
+      const role = c.delegate_user_id ? peopleOf(this.db).facts(c.delegate_user_id).role : null;
       if (role !== 'member') this.db.prepare("UPDATE checkouts SET released_at=?, released_by=?, release_reason='back_with_admin', updated_at=? WHERE id=?").run(now, actor.id, now, c.id);
       this.onDelegationEnded?.(c.agent_id, actor);
     }
@@ -1188,7 +1192,7 @@ export class Checkouts {
    * and raises an Attention item once instead; the operator cancels or finishes it by hand.
    */
   sweep(now = this.now()): { expired: string[]; overdue: string[] } {
-    const due = this.db.prepare("SELECT * FROM checkouts WHERE status IN ('collecting','ready','rendered','restoring') AND expires_at<=? AND overdue_at IS NULL").all(now) as unknown as CheckoutRow[];
+    const due = this.db.prepare(`SELECT ${checkoutCols(this.db)} FROM checkouts WHERE status IN ('collecting','ready','rendered','restoring') AND expires_at<=? AND overdue_at IS NULL`).all(now) as unknown as CheckoutRow[];
     const expired: string[] = [], overdue: string[] = [];
     for (const c of due) {
       try {
@@ -1238,7 +1242,7 @@ export class Checkouts {
     const c = this.openFor(teamId);
     if (c) { this.end(c, 'cancelled', 'team_ended', sys); this.changed(c.id, ['cancelled']); }
     // An open one-agent checkout into this team has nothing left to resume into.
-    for (const a of this.db.prepare(`SELECT * FROM checkouts WHERE scope='agent' AND team_id=? AND status IN (${OPEN.map(() => '?').join(',')})`).all(teamId, ...OPEN) as unknown as CheckoutRow[]) {
+    for (const a of this.db.prepare(`SELECT ${checkoutCols(this.db)} FROM checkouts WHERE scope='agent' AND team_id=? AND status IN (${OPEN.map(() => '?').join(',')})`).all(teamId, ...OPEN) as unknown as CheckoutRow[]) {
       this.end(a, 'cancelled', 'team_ended', sys); this.changed(a.id, ['cancelled']);
     }
   }

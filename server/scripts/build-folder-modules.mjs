@@ -1,8 +1,9 @@
 
 import { createRequire } from 'node:module';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MODULE_API_IMPORT } from './module-imports.mjs';
 
 const repo = resolve(process.argv[2]);
 const server = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -10,7 +11,9 @@ const { build } = createRequire(join(server, 'package.json'))('esbuild');
 const destination = process.argv[3];
 if (!destination) throw new Error('Usage: build.sh <out>');
 const out = resolve(destination);
-const moduleApi = 1;
+// The module interface of this core checkout (MODULE_API in src/modules/registry.ts), so a build always matches its hub.
+const moduleApi = Number(/^export const MODULE_API = (\d+);$/m.exec(readFileSync(join(server, 'src', 'modules', 'registry.ts'), 'utf8'))?.[1]);
+if (!Number.isInteger(moduleApi)) throw new Error('MODULE_API not found in src/modules/registry.ts');
 
 const modules = readdirSync(repo).filter((id) => existsSync(join(repo, id, 'module.ts'))).sort();
 
@@ -22,9 +25,11 @@ for (const id of modules) {
     plugins: [{
       name: 'hub-imports',
       setup(builder) {
-        builder.onResolve({ filter: /^\.\.\// }, ({ path }) => {
+        builder.onResolve({ filter: /^\.\.\// }, ({ path, importer }) => {
           const sibling = path.split('/')[1];
           if (sibling && modules.includes(sibling)) return undefined;
+          // Core is reached through the module API alone (docs/modules.md, "The module API").
+          if (path !== MODULE_API_IMPORT) return { errors: [{ text: `${importer} imports ${path}: a module imports core through ${MODULE_API_IMPORT} alone.` }] };
           return { path: 'hub:' + path.slice(3), external: true };
         });
         builder.onResolve({ filter: /^zod$/ }, () => ({ path: 'hub:zod', external: true }));

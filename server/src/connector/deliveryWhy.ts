@@ -30,6 +30,19 @@ export function deliveryWhy(db: Db, agentId: string, taskId: string | null, now 
   return { pc_offline_since: pc && now - pc.t >= ONLINE_MS ? pc.t : null, waiting_behind: t ? { id: t.id, title: t.title } : null };
 }
 
+/**
+ * Why the hub's wakes cannot start an agent (docs/connector.md, "Logged in" never stands alone while wakes fail): its last woken run
+ * reported `claude_signed_out`, so the Claude Code the connector starts on that PC is signed out, whatever the agent's own (Claude
+ * Desktop) session shows. Keyed by agent id; `agentId` narrows it to one. Cleared by the next report without the problem.
+ */
+export interface WakeBlock { problem: 'claude_signed_out'; pc: string; pc_name: string | null; since: number }
+export function wakeBlocks(db: Db, agentId?: string): Map<string, WakeBlock> {
+  const rows = db.prepare(`SELECT w.agent_id, w.machine_id, m.name, w.updated_at FROM wake_runs w LEFT JOIN machines m ON m.id=w.machine_id
+    WHERE w.problem='claude_signed_out'${agentId ? ' AND w.agent_id=?' : ''}`).all(...(agentId ? [agentId] : [])) as { agent_id: string; machine_id: string; name: string | null; updated_at: number }[];
+  return new Map(rows.map((r) => [r.agent_id, { problem: 'claude_signed_out' as const, pc: r.machine_id, pc_name: r.name, since: r.updated_at }]));
+}
+export const wakeBlock = (db: Db, agentId: string): WakeBlock | null => wakeBlocks(db, agentId).get(agentId) ?? null;
+
 /** Whether the agent's PC checked in within ONLINE_MS: the agent can be woken now (a replacement for undelivered work must be). */
 export function pcOnline(db: Db, agentId: string, now = Date.now()): boolean {
   const pc = db.prepare(`SELECT r.last_check_in_at t FROM credentials c JOIN machines m ON m.id=c.bound_machine_id JOIN connector_reports r ON r.machine_id=m.id

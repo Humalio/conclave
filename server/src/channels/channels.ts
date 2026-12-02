@@ -95,12 +95,12 @@ export interface TaskAttachHook {
   /** The most one upload may carry, and one file. */
   maxBytes: number; fileMax: number;
 }
-/** Files an idea gets from its coordinator's PC: a bridge channel opened with `idea_attach`, its target the idea id. IdeaAttachments answers (set in app.ts). */
-export interface IdeaAttachHook {
-  refusal(c: Uploader & { target: string }): { reason: string; message: string } | null;
-  commit(c: ChannelRow, files: { path: string; bytes: Buffer }[]): Promise<{ idea_id: string; files: number; total_bytes: number; received?: { name: string; size: number; sha256: string }[] }>;
-  maxBytes: number; fileMax: number;
-}
+/** A module's channel target, bound to the hub (modules/contributions.ts, `channelTargets`; set in app.ts): the same checks as a task's files, and the name channel_status shows. */
+export interface ModuleTargetHook extends TaskAttachHook { describe(target: string): string }
+/** The kinds core opens channels with; any other kind is a module's channel target. */
+export const CORE_CHANNEL_KINDS: readonly string[] = ['channel_open', 'task_attach', 'share_upload', 'share_download', 'file_download'];
+/** Whether a channel was opened for a module's target (any kind core does not open with). */
+const moduleKind = (kind: string | null | undefined): kind is string => !!kind && !CORE_CHANNEL_KINDS.includes(kind);
 /** Where files given by local path may come from, for a refusal's message. */
 export const LOCAL_FROM = 'Files may come only from inside your own folder on this PC (the folder the connector registered for you), not from .git, .codex, your role file or the connector\'s folders. Small files can also be attached inline.';
 const NO_PC = 'Local files go through the Conclave connector on your PC (or a paired bridge), and this session has neither. Use the connector, or attach the files inline (small files, base64).';
@@ -200,7 +200,7 @@ export class Channels {
   view(c: ChannelRow) {
     return {
       channel_id: c.id, status: c.status, mode: c.mode, direction: c.direction, from: c.from_agent_id,
-      to: c.target_kind === 'agent' ? c.to_agent_id : c.opened_with === 'task_attach' ? `task:${c.target.replace('#', ' (')} files)` : c.opened_with === 'idea_attach' ? `idea:${c.target} files` : `${c.target_kind}:${c.target}`,
+      to: c.target_kind === 'agent' ? c.to_agent_id : c.opened_with === 'task_attach' ? `task:${c.target.replace('#', ' (')} files)` : moduleKind(c.opened_with) && this.moduleTarget(c.opened_with) ? this.moduleTarget(c.opened_with)!.describe(c.target) : `${c.target_kind}:${c.target}`,
       purpose: c.purpose, size: c.size, bytes_moved: c.bytes_moved, sha256: c.sha256 ?? c.sender_sha, ...reasonOut(c.failure_reason),
       result: c.result ? JSON.parse(c.result) as unknown : null, save_to: c.to_local_path, expires_at: c.expires_at, created_at: c.created_at, finished_at: c.finished_at,
     };
@@ -229,7 +229,9 @@ export class Channels {
     const r = this.relays.get(id);
     if (r) { this.buffered -= r.buffered; r.buffered = 0; r.chunks = []; r.queue = []; r.acc = []; for (const w of [...r.waiters]) w(); this.relays.delete(id); }
     this.vstreams.delete(id);
-    void fs.unlink(this.part(id)).catch(() => undefined);
+    // Deleted before the caller answers: a failed upload reports its staging gone, and a later put or sweep never meets it.
+    // (A fire-and-forget unlink left the file in place for a moment under load, so a check right after the 410 could still see it.)
+    try { unlinkSync(this.part(id)); } catch { /* nothing staged, or gone already */ }
   }
   private part(id: string): string { return join(this.cfg.tmpDir, `chan-${id}.part`); }
   private get idleMs(): number { return this.cfg.idleMs ?? IDLE_MS; }
@@ -300,13 +302,18 @@ export class Channels {
   connectorPc: (machineId: string) => boolean = () => false;
   /** Task files from the PC (set in app.ts). */
   taskAttach: TaskAttachHook | null = null;
-  ideaAttach: IdeaAttachHook | null = null;
+  /** A module's target for a channel kind, or null when no loaded module takes it. */
+  moduleTarget: (kind: string) => ModuleTargetHook | null = () => null;
+  /** A channel the agent opened on its own upload from its PC (a task's files, a share upload or a module's target): it needs no channel grant to follow. */
+  ownUpload(kind: string | null): boolean { return kind === 'task_attach' || kind === 'share_upload' || moduleKind(kind); }
   /**
    * Resolve "~", then check the path. A paired bridge, or the connector for a save to the PC (receive), needs it inside the
-   * PC's approved folders. The connector's send reads only from the calling agent's own folder, which the hub never
-   * knows: here the name is checked (refusedLocalName), and the connector checks the real path against that folder.
+   * PC's approved folders. The connector's send reads only from the calling agent's own folder: here the name is checked
+   * (refusedLocalName) and, when the connector reported folders for this agent (machine_folders.agent_id), the path must lie
+   * in one of them. Without such a row (setup-proposed folders only, a folder past the cap, a new agent) the hub cannot tell
+   * and leaves the check to the connector, which checks the real path.
    */
-  resolveLocal(machineId: string | null, p: string, what: string, dir: 'send' | 'receive' = 'receive'): string {
+  resolveLocal(machineId: string | null, p: string, what: string, dir: 'send' | 'receive' = 'receive', agentId: string | null = null): string {
     if (!machineId) throw err('bridge_required', NO_PC);
     const info = this.setup.bridgeInfo(machineId);
     const bridge = info.paired && info.key_status === 'active';
@@ -322,6 +329,10 @@ export class Channels {
     if (connector && dir === 'send') {
       const why = refusedLocalName(path, os);
       if (why) throw err('denied', `${what} ${why} ${LOCAL_FROM}`);
+      // The connector sends only from the sending agent's own folder. When it reported that agent's folders, a path outside
+      // them is refused here, at once, rather than by the connector after the tool already answered.
+      const own = agentId ? (this.db.prepare('SELECT path FROM machine_folders WHERE machine_id=? AND agent_id=?').all(machineId, agentId) as { path: string }[]).map((r) => r.path) : [];
+      if (own.length && !isPathAllowed(path, own, os)) throw err('denied', `${what} is outside your agent folder on this PC, so its connector would refuse it. ${LOCAL_FROM}`);
       return path;
     }
     if (!isPathAllowed(path, this.setup.approvedFolders(machineId), os)) throw err('denied', `${what} is outside the folders approved for this PC.`);
@@ -338,7 +349,7 @@ export class Channels {
   /** The most a channel may stage: what its destination can commit (a vault file, a share version), else the channel cap. */
   private stageMax(targetKind: 'agent' | 'vault' | 'share', openedWith?: string | null): number {
     if (openedWith === 'task_attach') return Math.min(this.cfg.bridgeMax, (this.taskAttach?.maxBytes ?? 0) + 64 * 1024);
-    if (openedWith === 'idea_attach') return Math.min(this.cfg.bridgeMax, (this.ideaAttach?.maxBytes ?? 0) + 64 * 1024);
+    if (moduleKind(openedWith)) return Math.min(this.cfg.bridgeMax, (this.moduleTarget(openedWith)?.maxBytes ?? 0) + 64 * 1024);
     return Math.min(this.cfg.bridgeMax, targetKind === 'vault' ? MAX_BLOB : targetKind === 'share' ? this.shares.maxShareBytes : Infinity);
   }
   open(o: OpenSpec): ChannelRow {
@@ -481,7 +492,7 @@ export class Channels {
   private uploadRefusal(c: ChannelRow): string | null {
     if (c.direction !== 'send' || c.target_kind === 'agent') return null;
     if (c.opened_with === 'task_attach') return this.taskRefusal(c)?.reason ?? null;
-    if (c.opened_with === 'idea_attach') return this.ideaRefusal(c)?.reason ?? null;
+    if (moduleKind(c.opened_with)) return this.moduleRefusal(c)?.reason ?? null;
     if (c.target_kind === 'share') return this.shareSaveRefusal(c, this.shares.share(c.target))?.reason ?? null;
     if (this.lockdown?.blocks('file_update', c.from_agent_id, c.from_machine_id)) return 'lockdown';
     return this.saveRefusal(c, (c.base_revision ?? 'absent') === 'absent' ? 'fs.create' : 'fs.update', `path:${this.vault.normalise(c.target).path}`);
@@ -694,11 +705,12 @@ export class Channels {
     const why = this.saveRefusal(c, 'share.upload', `share:${sh.id}`);
     return why ? { reason: why, message: why === 'paused' ? PAUSED : DENIED } : null;
   }
-  /** An idea upload's check: the hub has no idea files, or IdeaAttachHook.refusal. */
-  private ideaRefusal(c: ChannelRow): { reason: string; message: string } | null {
-    if (!this.ideaAttach) return { reason: 'denied', message: 'This hub does not take idea files.' };
+  /** A module target's check: no loaded module takes the kind, or ModuleTargetHook.refusal. */
+  private moduleRefusal(c: ChannelRow): { reason: string; message: string } | null {
+    const hook = c.opened_with ? this.moduleTarget(c.opened_with) : null;
+    if (!hook) return { reason: 'denied', message: 'This hub does not take these files.' };
     if (!this.credActive(c.from_credential_id) || (c.from_app_credential_id !== null && !this.credActive(c.from_app_credential_id))) return { reason: 'denied', message: DENIED };
-    return this.ideaAttach.refusal(c);
+    return hook.refusal(c);
   }
   /** A task upload's check: the hub has no task attachments at all, or TaskAttachHook.refusal. */
   taskRefusal(c: ChannelRow): { reason: string; message: string } | null {
@@ -973,7 +985,7 @@ export class Channels {
         return;
       }
       if (c.opened_with === 'task_attach') { await this.commitTaskFiles(c, part, st.size, senderSha); return; }
-      if (c.opened_with === 'idea_attach') { await this.commitTaskFiles(c, part, st.size, senderSha, true); return; }
+      if (moduleKind(c.opened_with)) { await this.commitTaskFiles(c, part, st.size, senderSha, true); return; }
       // share: a framed stream of files
       const sh = this.shares.share(c.target);
       const refused = this.shareSaveRefusal(c, sh);
@@ -1019,9 +1031,9 @@ export class Channels {
    * check the task again and write the set's next version (TaskAttachHook.commit, which applies the inline limits and
    * audits it). Any refusal fails the channel with its reason and message; nothing is written.
    */
-  private async commitTaskFiles(c: ChannelRow, part: string, size: number, senderSha: string, idea = false): Promise<void> {
-    const hook = idea ? this.ideaAttach : this.taskAttach;
-    const check = (): { reason: string; message: string } | null => (idea ? this.ideaRefusal(c) : this.taskRefusal(c));
+  private async commitTaskFiles(c: ChannelRow, part: string, size: number, senderSha: string, forModule = false): Promise<void> {
+    const hook = forModule ? (c.opened_with ? this.moduleTarget(c.opened_with) : null) : this.taskAttach;
+    const check = (): { reason: string; message: string } | null => (forModule ? this.moduleRefusal(c) : this.taskRefusal(c));
     const refused = check();
     if (!hook || refused) { this.fail(c.id, refused?.reason ?? 'denied', { message: refused?.message ?? DENIED }); return; }
     const files: { path: string; bytes: Buffer }[] = [];

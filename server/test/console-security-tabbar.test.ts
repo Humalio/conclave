@@ -34,7 +34,7 @@ describe('Security tab bar', () => {
     const seg = bar.slice(bar.indexOf('<nav class="seg ws-tabs'), bar.indexOf('</nav>'));
     expect(seg).not.toContain('data-go="grant"');
     expect([...seg.matchAll(/data-go="([a-z]+)"/g)].map((x) => x[1])).toEqual(['keys', 'pcs', 'req', 'shares', 'relays', 'db', 'mods']);
-    expect(seg).not.toContain('data-go="reset"'); // Reset is in Lockdown's danger zone, not a tab
+    expect(seg).not.toContain('data-go="reset"'); // Reset is in the Database page's danger zone, not a tab
     const row = bar.slice(bar.indexOf('<div class="ws-row only-d">'), bar.indexOf('</div>'));
     expect(row).toContain('<nav class="seg ws-tabs');
     expect(row).toContain('<button type="button" class="btn sm ws-grant" data-sec-new aria-haspopup="true"><svg class="i"><use href="#i-plus"/></svg>New<svg class="i"><use href="#i-cdown"/></svg></button>');
@@ -45,16 +45,18 @@ describe('Security tab bar', () => {
     expect([...m.slice(0, m.indexOf('</nav>')).matchAll(/data-go="([a-z]+)"/g)].map((x) => x[1])).toEqual(['keys', 'pcs', 'req', 'shares', 'db', 'mods', 'grant']);
     expect(m).not.toContain('data-sec-new');
   });
-  it('Reset is a danger zone at the end of the Lockdown page, for admins only (operator walk-through finding 3)', () => {
+  it('Reset is a danger zone at the end of the Database page, for admins only (operator walk-through finding 3)', () => {
     expect(html).not.toContain('data-go="reset"');
     const js = appJs();
-    const dangerFn = js.slice(js.indexOf('const lkDanger = '), js.indexOf('VIEWS.lock = '));
+    const dangerFn = js.slice(js.indexOf('const dbDanger = '), js.indexOf('VIEWS.lock = '));
     expect(dangerFn).toContain("S.me?.role !== 'admin' ? ''");
     expect(dangerFn).toContain("kd('Danger zone')");
     expect(dangerFn).toContain('data-go="reset"');
     expect(dangerFn).toContain('nothing is removed until you confirm with your password');
     const lock = js.slice(js.indexOf('VIEWS.lock = '), js.indexOf('\n};\n', js.indexOf('VIEWS.lock = ')));
-    expect(lock).toContain("'<div id=\"lkNone\" hidden></div>' + lkDanger(),");
+    expect(lock).not.toContain('Danger');
+    const db = js.slice(js.indexOf('VIEWS.db = async'), js.indexOf('    after() {', js.indexOf('VIEWS.db = async')));
+    expect(db).toContain('${dbDanger()}</div>');
   });
   it('a workspace tab bar is one row: the tabs never wrap and scroll sideways instead', () => {
     expect(css).toContain('.ws-tabs{flex-wrap:nowrap;overflow-x:auto;max-width:100%;min-width:0;scrollbar-width:none}');

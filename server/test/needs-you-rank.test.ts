@@ -60,7 +60,7 @@ describe('Needs you is ranked by tier, reach and age', () => {
     const pc = 'pc-rank-old';
     app.db.prepare('INSERT INTO machines(id,name,created_at) VALUES (?,?,?)').run(pc, 'Old PC', Date.now());
     app.db.prepare('UPDATE credentials SET bound_machine_id=? WHERE id=?').run(pc, coord.cred);
-    const needs = new NeedsYou(app.db, { contrib: BUILTIN, routing: app.routing, blueprint: app.blueprint, teams: app.teams, onboarding: app.onboarding, bpRouting: new BpRouting(app.db, app.blueprint, app.routing), connector: { pcsOnOldVersion: () => [{ machine_id: pc, name: 'Old PC', version: '0.9', since: null, auto_update: null }], approvedVersions: () => [], waitingPcs: () => [{ pc_id: pc, pc_name: 'Old PC', version: null, version_since: null, paths: [{ path: '/srv/x' }], paths_since: Date.now() }] } });
+    const needs = new NeedsYou(app.db, { contrib: BUILTIN, approvals: app.approvals, blueprint: app.blueprint, teams: app.teams, onboarding: app.onboarding, bpRouting: new BpRouting(app.db, app.blueprint, app.approvals), connector: { pcsOnOldVersion: () => [{ machine_id: pc, name: 'Old PC', version: '0.9', since: null, auto_update: null }], approvedVersions: () => [], waitingPcs: () => [{ pc_id: pc, pc_name: 'Old PC', version: null, version_since: null, paths: [{ path: '/srv/x' }], paths_since: Date.now() }] } });
     const all = await needs.rows(adminV);
     // What waits for an approval on a PC is first, though it is the newest and stops no agent; then tier, reach and age.
     expect(all.map((r) => [r.kind, r.tier])).toEqual([['folders', 1], ['connector_old', 1], ['question', 2], ['backlog', 3]]);

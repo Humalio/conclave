@@ -170,7 +170,7 @@ describe('The Needs you screen: each card leads with its title and is decided fr
     vm.runInContext(line('bpPropIn') + part('VIEWS.blueprint = async', '\n};') + '\n', ctx);
     for (const { id } of proposals) {
       const view = await ctx.VIEWS.blueprint(`prj_c|prop|team_a|review|${id}`);
-      expect(view.b).toBe(`<div class="bp-main">[${id}]</div>`);
+      expect(view.b.replace(/\s*\n\s*/g, '')).toBe(`<div class="bp-main">[${id}]</div>`);
       expect(calls).toContain(`/projects/prj_c/proposals?status=open&id=${id}`);
     }
   });

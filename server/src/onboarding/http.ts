@@ -7,9 +7,10 @@ import { X509Certificate } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { KeyError } from '../keys/keys.js';
+import { KeyError, StatusError } from '../keys/keys.js';
 import { sha256Hex } from '../util/crypto.js';
 import type { ReleaseCache } from '../connector/releaseCache.js';
+import type { HubReleases } from '../connector/hubReleases.js';
 import { OnboardError, MAX_WAIT_S, type Onboarding } from './onboarding.js';
 
 /**
@@ -81,7 +82,7 @@ export class ClientFiles {
 
 const STATUS: Record<string, number> = {
   invalid_argument: 400, contains_key: 400, unauthorized: 401, invalid_pairing_code: 401, capability_off: 403, suspended: 403, not_found: 404, denied: 404,
-  conflict: 409, invalid_state: 409, invite_refused: 409, checkout_open: 409, handout_changed: 409, scan_pending: 409, pack_pending: 409, connector_outdated: 410, lockdown: 423, upgrade_required: 426, rate_limited: 429,
+  conflict: 409, invalid_state: 409, checkout_open: 409, handout_changed: 409, scan_pending: 409, pack_pending: 409, connector_outdated: 410, lockdown: 423, upgrade_required: 426, rate_limited: 429,
 };
 
 const isLoopback = (ip: string) => ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1' || ip.startsWith('127.');
@@ -96,7 +97,8 @@ export function securedOnboardingRoute(f: FastifyInstance) {
       const extra = e.extra ?? {};
       if (typeof extra.retry_after_s === 'number') reply.header('retry-after', String(extra.retry_after_s));
       if (e.code === 'unauthorized') reply.header('www-authenticate', 'Bearer');
-      return reply.code(STATUS[e.code] ?? 400).send({ error: e.code, message: e.message, ...extra });
+      // A module's refusal (StatusError) carries its own status.
+      return reply.code(e instanceof StatusError ? e.status : STATUS[e.code] ?? 400).send({ error: e.code, message: e.message, ...extra });
     }
     throw e;
   };
@@ -114,7 +116,7 @@ export function securedOnboardingRoute(f: FastifyInstance) {
   };
 }
 
-export function registerOnboarding(f: FastifyInstance, ob: Onboarding, files: ClientFiles, releaseDir?: string, releases?: ReleaseCache | null, modules?: import('../modules/registry.js').ModuleRegistry): void {
+export function registerOnboarding(f: FastifyInstance, ob: Onboarding, files: ClientFiles, releaseDir?: string, releases?: ReleaseCache | null, modules?: import('../modules/registry.js').ModuleRegistry, uploaded?: HubReleases | null): void {
   const route = securedOnboardingRoute(f);
   const obj = (b: unknown) => (b && typeof b === 'object' && !Array.isArray(b) ? b as Record<string, unknown> : {});
 
@@ -151,6 +153,13 @@ export function registerOnboarding(f: FastifyInstance, ob: Onboarding, files: Cl
     const { tag, name } = req.params as { tag: string; name: string };
     const none = () => reply.code(404).send({ error: 'not_found', message: 'No such release file on this hub.' });
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(tag)) return none();
+    // A release the release script uploaded and the hub checked is served first, as it was uploaded, byte for byte
+    // (docs/connector.md, "Releases on the hub"); with it, no GitHub release is needed.
+    const own = uploaded ? await uploaded.file(tag, name) : null;
+    if (own) {
+      const type = name === 'SHA256SUMS' ? 'text/plain; charset=utf-8' : name.endsWith('.mjs') ? 'text/javascript; charset=utf-8' : 'application/octet-stream';
+      return reply.type(type).header('cache-control', 'public, max-age=300').send(own);
+    }
     // No release folder: the hub's own checked copy of the approved version, fetched from GitHub on first ask (docs/connector.md, "The hub fetches the release itself").
     if (!releaseDir && releases) {
       const version = releases.approved();
@@ -196,7 +205,7 @@ export function registerOnboarding(f: FastifyInstance, ob: Onboarding, files: Cl
 
   // ── requests (the PC key) ──
   route('post', '/onboard/requests', (req) => ob.file(ob.authApp(bearer(req), req.ip), req.body));
-  // After pairing (app key): what the agent may ask about, and an invite's pre-approved join (docs/onboarding.md#the-prompt).
+  // After pairing (app key): what the agent may ask about, and a linked PC's pre-approved join (docs/onboarding.md#the-prompt).
   route('get', '/onboard/choices', (req) => ob.choices(ob.authApp(bearer(req), req.ip)));
   route('get', '/onboard/requests', (req) => ({ requests: ob.pending(ob.authApp(bearer(req), req.ip)) }));
   route('get', '/onboard/requests/:id', async (req) => {

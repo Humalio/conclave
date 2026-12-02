@@ -30,7 +30,7 @@ const call = async (who: S, method: string, path: string, body?: unknown) => {
   const text = await r.text();
   return { status: r.status, body: (() => { try { return JSON.parse(text); } catch { return null; } })() as any };
 };
-const rows = (action: string) => (app.db.prepare('SELECT * FROM audit_events WHERE action=? ORDER BY id').all(action) as any[]).map((r) => ({ ...r, details: JSON.parse(r.details ?? '{}') }));
+const rows = (action: string) => (app.db.prepare(`SELECT *, CASE WHEN actor_kind<>'admin' THEN NULL WHEN ${app.users.sql.memberEvent('audit_events')} THEN 'member' ELSE 'admin' END AS actor_role FROM audit_events WHERE action=? ORDER BY id`).all(action) as any[]).map((r) => ({ ...r, details: JSON.parse(r.details ?? '{}') }));
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(2000, 7)]);
 const MP3 = Buffer.concat([Buffer.from('ID3\x04\x00\x00\x00\x00\x00\x00', 'latin1'), Buffer.from(Array.from({ length: 300_000 }, (_, i) => (i * 31) % 251))]);

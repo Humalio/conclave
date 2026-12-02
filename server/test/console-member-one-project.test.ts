@@ -45,7 +45,7 @@ describe('which shape the console has', () => {
     expect(fn('async function muLoadCommon(')).toContain('muNavProjects();');
   });
   it('lands a bare address on Home, and on Vault only with shared folders alone', async () => {
-    const to = (me: object, lent: unknown[] = []) => (scoped({ MU: { me }, dlgMine: async () => lent, invMine: async () => [] },
+    const to = (me: object, lent: unknown[] = []) => (scoped({ MU: { me }, muHomeWaiting: async () => lent },
       `${fn('async function muLanding(')}\nreturn muLanding;`) as () => Promise<string>)();
     expect(await to({ grants: [{}], folder_grants: [] })).toBe('');
     expect(await to({ grants: [], folder_grants: [{}] })).toBe('vault');
@@ -109,7 +109,7 @@ describe('the addresses of one project', () => {
 type Opt = { projects?: typeof one; arg?: string; waiting?: number; tasks?: boolean; feed?: boolean; card?: string; fail?: 'summary' | 'blueprint'; status?: number; code?: string; kind?: string };
 const muLostCard = scoped({ none: (_i: string, t: string, _ok: boolean, act: string) => `<none>${t}</none>${act}` }, `${fn('const muLostCard = ')}\nreturn muLostCard;`) as (w: string) => string;
 async function projectScreen(o: Opt = {}) {
-  const projects = (o.projects ?? one).map((p) => ({ ...p, key: 'ALP', kind: o.kind ?? 'implementation', teams: [{ id: 'team_a' }], member_board: false }));
+  const projects = (o.projects ?? one).map((p) => ({ ...p, key: 'ALP', kind: o.kind ?? 'implementation', teams: [{ id: 'team_a' }], board_shared: false }));
   const MU = { projects, teams: { team_a: { id: 'team_a', name: 'Team A', project_id: 'prj_a' } }, me: {}, ndErr: false };
   const asked: unknown[][] = [], calls: string[] = [];
   const has = (c: string) => (c === 'tasks' ? o.tasks ?? true : c === 'feed' ? o.feed ?? true : c === 'messages');
@@ -120,7 +120,7 @@ async function projectScreen(o: Opt = {}) {
     muNeeds: (p: string) => { asked.push(['rows', p]); return Array(o.waiting ?? 0).fill('<row>'); },
     muNeedsCard: (...a: unknown[]) => { asked.push(['card', ...a]); return o.card ?? (o.waiting ? '<NEEDS>' : ''); },
     muOwnTeams: () => [], muPapersCard: () => '<PAPERS>', muTeamsCard: () => '<TEAMS>', muChannels: () => '<CHANNELS>', muFeed: () => '<FEED>',
-    dlgMine: async () => [], dlgMemberHtml: () => '<LENT>', invMine: async () => [], invMemberHtml: () => '<INVITE>', muDraftTeams: async () => [],
+    muHomeCards: async () => '<LENT>', muDraftTeams: async () => [],
     kd, row, esc: String, cap: String, plural: String, planDate: String, muPage: (title: string, body: string, _after: unknown, x: { back: unknown }) => ({ title, body, back: x.back }),
   }, `return ${page('\n  async p(arg) {', '\n  async dec(id) {')};`) as (a: string) => Promise<{ title: string; body: string; back: unknown }>)(o.arg ?? 'prj_a');
   return { ...r, asked, calls };
@@ -139,7 +139,7 @@ describe('the one project\'s screen', () => {
     // Everything the member decides, not only this project's rows, and no second way to the same card.
     expect(r.asked).toEqual([['rows', ''], ['card', '', '', true]]);
     expect(r.body).not.toContain('Answer 2 items');
-    const order = ['<LENT><INVITE>', '<NEEDS>', 'The aim', 'mu-nums', '<PAPERS>', '<TEAMS><CHANNELS>'].map((s) => r.body.indexOf(s));
+    const order = ['<LENT>', '<NEEDS>', 'The aim', 'mu-nums', '<PAPERS>', '<TEAMS><CHANNELS>'].map((s) => r.body.indexOf(s));
     expect(order.every((n) => n >= 0)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(r.body.match(/<NEEDS>/g)).toHaveLength(1);
@@ -165,12 +165,12 @@ describe('the one project\'s screen', () => {
     expect(r.back).toEqual(['projects', 'Projects']);
     expect(r.asked).toEqual([['rows', 'prj_a'], ['card', 'prj_a']]);
     expect(r.body).toContain('Answer 2 items');
-    for (const only of ['<LENT>', '<INVITE>', '<TEAMS>', '<CHANNELS>']) expect(r.body).not.toContain(only);
+    for (const only of ['<LENT>', '<TEAMS>', '<CHANNELS>']) expect(r.body).not.toContain(only);
   });
 });
 
 describe('a part that cannot be read', () => {
-  const homeParts = ['<LENT><INVITE>', '<NEEDS>', '<PAPERS>', '<TEAMS><CHANNELS>'];
+  const homeParts = ['<LENT>', '<NEEDS>', '<PAPERS>', '<TEAMS><CHANNELS>'];
   it('without the summary, Home still shows, and the summary says it could not be loaded, with Try again', async () => {
     const r = await projectScreen({ waiting: 2, fail: 'summary' });
     for (const s of homeParts) expect(r.body, s).toContain(s);

@@ -48,7 +48,7 @@ export function registerChannelTools(reg: Reg, d: ChannelToolDeps): void {
     if (!['agent', 'vault', 'share'].includes(kind) || !target) throw new ToolError('invalid_argument', 'to must be agent:<id>, vault:<path> or share:<id>.');
     const bridge = a.local_path !== undefined;
     const from = { agentId: s.agent.id, credId: s.cred.id, machineId: ctx.app.machine_id as string | null, appId: ctx.app.id as string };
-    const local = bridge ? channels.resolveLocal(from.machineId, a.local_path, 'local_path', 'send') : undefined;
+    const local = bridge ? channels.resolveLocal(from.machineId, a.local_path, 'local_path', 'send', from.agentId) : undefined;
     if (!bridge && (a.size === undefined || !a.sha256)) throw new ToolError('invalid_argument', 'Give local_path (bridge mode), or size and sha256 (inline mode).');
     // An agent or share target is streamed as a tar of the folder or file, so a size or hash of the file would never match what arrives (it failed as size_mismatch after the transfer).
     if (bridge && kind !== 'vault' && (a.size !== undefined || a.sha256)) throw new ToolError('invalid_argument', 'With local_path the bridge measures the data itself: leave size and sha256 out (they are for inline mode).');
@@ -118,7 +118,7 @@ export function registerChannelTools(reg: Reg, d: ChannelToolDeps): void {
     const own = channels.get(a.channel_id);
     // The caller's own upload from its PC (a task file, or a share_upload by local_folder or local_paths): the call that opened it was
     // authorized on its own (task rules, share.upload), needs no channel grant, so neither does its status.
-    if (!(own && (own.opened_with === 'task_attach' || own.opened_with === 'idea_attach' || own.opened_with === 'share_upload') && own.from_agent_id === s.agent.id)) {
+    if (!(own && channels.ownUpload(own.opened_with) && own.from_agent_id === s.agent.id)) {
       // Any other channel: the tool grant (channel_status is a default tool only for the cases above) and channel.use, as before.
       const dec = authorize(s.rules, s.cap, 'tool.invoke', 'tool:channel_status');
       if (!dec.allowed) throw new ToolError('denied', missingGrant('tool.invoke', 'tool:channel_status'), { missing_grant: { action: 'tool.invoke', resource: 'tool:channel_status' } });

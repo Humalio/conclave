@@ -28,6 +28,7 @@ const helpers = ['const esc = ', 'const plural = ', 'const pill = ', 'const cap 
   'const overline = ', 'const REQ_ST = ', 'const MS_ST = ', 'const PRI = ', 'const BP_ST = ', 'const bpSt = ', 'const bpLabel = ', 'const bpK = ', 'const bpT = ', 'const bpUn = ',
   'const bpTM = ', 'const bpItemArg = ', 'const BP_KIND = ', 'const BP_REL = ', 'const bpReady = ', 'const BP_PARTS = ', 'function bpBody(', 'const bpRec = ', 'const bpStand = ',
   'function bpCheck(', 'const bpPh = ', 'function bpSources(', 'const trunc = ', 'function mdText(', 'function bpHypResearch(', 'const bpWait = ',
+  'const BP_STEP = ', 'const BP_FINISHED = ', 'const bpStepNote = ',
   'const muItemHash = ', 'function muOpenItem(', 'async function muItemPage(', 'const muPage = ', 'const muPid = ', 'const muSole = ', 'async function muRoute('].map(decl).join('\n');
 const screen = block('async function bpItemScreen(', '\n}\n');
 
@@ -113,9 +114,12 @@ describe("a collaborator's paper page", () => {
     const m = await bpItemScreen(PID, 'PAP-1', 'member', { team: () => ({ name: 'Lab' }) });
     expect(m.acts).toBe('');
     expect(m.menu).toEqual([]);
+    expect(m.dact).toBe('');
     for (const x of ['bpSubmit', 'data-dbar-more', 'data-bpundo', 'data-clarify', 'Export outline']) expect(m.b, x).not.toContain(x);
     const a = await bpItemScreen(PID, 'PAP-1', 'admin');
     expect(a.acts).toContain('bpSubmit');
+    // On a phone the header's buttons are hidden: Mark submitted is the top bar's icon.
+    expect(a.dact).toContain('data-bp-submit aria-label="Mark submitted"');
     expect(a.menu.map((x: any) => x.label)).toEqual(expect.arrayContaining(['Export outline', 'Archive']));
   });
 

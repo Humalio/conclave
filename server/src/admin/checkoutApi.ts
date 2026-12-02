@@ -219,7 +219,7 @@ export function registerCheckoutApi(api: FastifyInstance, d: CheckoutApiDeps, ac
   });
   api.post('/api/checkouts/:id/finish', async (req) => { co.finish(idOf(req), actor(req)); return full(idOf(req)); });
 
-  // ───── Delegate one agent to a collaborator (§9 F1) ─────
+  // ───── Delegate one agent to a person (§9 F1) ─────
   // Admin: the sheet's preview (what the agent keeps and loses with this person), Delegate, the list and Take back. The
   // prompt never appears here: the delegate opens it in their own console.
   const dl = d.delegations;

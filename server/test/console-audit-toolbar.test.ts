@@ -27,12 +27,13 @@ describe('console: Auditing toolbar', () => {
     const one = { at: 1, total: 1, label: '10 PM' };
     const second = { at: 2, total: 2, label: '11 PM' };
     const emptyView = await auditMarkup(empty);
-    expect(emptyView.b).toContain('data-audit-export>Export</button>');
-    expect(emptyView.b).not.toMatch(/>Window<|Download one part|still counting|class="stats/);
+    expect(emptyView.b).toContain('data-audit-export>Export filtered records</button>');
+    expect(emptyView.b).not.toMatch(/>Window<|Download one part|still counting|class="stats|audit-log-breakdown/);
     const loneView = await auditMarkup({ ...empty, total: 1, countedFrom: 1, bars: [one, { ...second, total: 0 }] });
-    expect(loneView.b).toContain('class="stats');
-    expect(loneView.b).not.toContain('audit-log-bars');
+    expect(loneView.b).toContain('<p class="meta">1 records');
+    expect(loneView.b).not.toMatch(/audit-log-bars|audit-log-breakdown/);
     const chart = await auditMarkup({ ...empty, total: 3, countedFrom: 1, bars: [one, second] });
+    expect(chart.b).toContain('<details class="audit-log-breakdown">');
     expect(chart.b.match(/data-audit-bar=/g)).toHaveLength(2);
   });
 

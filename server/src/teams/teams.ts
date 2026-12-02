@@ -7,7 +7,7 @@ import { tx } from '../db/db.js';
 import type { Keys } from '../keys/keys.js';
 import { KeyError } from '../keys/keys.js';
 import type { Links } from '../links/links.js';
-import type { Messaging } from '../messaging/messaging.js';
+import type { Messaging, MessageRow } from '../messaging/messaging.js';
 import { envelope, fromOf, senderOf } from '../messaging/messaging.js';
 import type { Audit, Actor } from '../audit/audit.js';
 import { isAdmin } from '../audit/audit.js';
@@ -19,6 +19,12 @@ import { FOLDER_READ } from '../policy/ownerScope.js';
 import { newId } from '../util/ids.js';
 import { randomToken } from '../util/crypto.js';
 import { openRequests, type RequestRow } from '../blueprint/requests.js';
+/** A status request seen by a coordinator but not answered this long after reads "No reply" (docs/blueprint.md §6). */
+export const STATUS_NO_REPLY_MS = 30 * 60_000;
+/** A status request no coordinator has fetched, with no coordinator connected since, reads "Not delivered" after this long. */
+export const STATUS_UNSEEN_MS = 10 * 60_000;
+export interface StatusDelivery { state: 'waiting' | 'seen' | 'held' | 'not_delivered' | 'no_reply'; seen_at: number | null; problem: string | null; last_seen_at: number | null }
+export interface StatusAnswer { note: string; requested_at: number; answered_at: number; answered_by: string | null; answer: string | null; answered_by_agent: string | null }
 import { hasOpenRequirement } from '../blueprint/milestones.js';
 import type { BpActor } from '../blueprint/blueprint.js';
 import { NO_BLUEPRINT_FOR_TEAMS, type TeamsBlueprint } from '../modules/fallbacks.js';
@@ -27,6 +33,7 @@ import { HELD_STATUSES, TurnService } from './turns.js';
 import { NO_CONTRIBUTIONS, type Contributions } from '../modules/contributions.js';
 import { Dynamics, adjustActions, appliedOf, effectivePolicy, memberKeys } from './dynamics.js';
 import type { RecruitPickup } from '../onboarding/onboarding.js';
+import { anA, approvalsOf, capFirst, OPERATOR_APPROVALS, peopleOf } from '../modules/people.js';
 
 export type TeamStatus = 'draft' | 'running' | 'paused' | 'done' | 'stopped';
 /** The longest pause a coordinator may set (docs/specification.md, Pause); longer ones are the operator's. */
@@ -67,7 +74,7 @@ export interface TeamRow {
   /** The Blueprint project that holds the team's part (docs/blueprint.md §3). */
   project_id?: string | null;
   /** The project's "Members can see the task board" switch, read with the row by team() and teams(). */
-  member_board?: number | null;
+  board_shared?: number | null;
 }
 export interface PlanItemView { key: string; title: string; detail: string | null; priority: string | null; status: string; criteria: string | null; evidence: string | null; due_at: number | null; links: string[]; updated_by: string | null; updated_at: number; tasks: { done: number; total: number }; revision?: number; has_open_requirement?: boolean }
 /** One entry of the plan's history: an update by a coordinator, or a review request by the operator. */
@@ -116,6 +123,8 @@ export type PrepStage = typeof PREP_STAGES[number];
 export type FindingSource = 'team' | 'feedback' | 'message' | 'share' | 'hub';
 
 export interface TaskRow {
+  /** Only on create_task's answer: why the new task waits in the backlog. Not a column. */
+  backlog_reason?: string;
   id: string; team_id: string | null; room_id: string | null; title: string; description: string | null; status: string; review_rounds: number; claimable: number;
   assignee_agent_id: string | null; reviewer_agent_id: string | null; lease_expires_at: number | null; progress_until: number | null; share_id: string | null; share_version: number | null;
   summary: string | null; review_comments: string | null; blocked_reason: string | null; approval_requested: number; created_by_agent: string | null; version: number; created_at: number; updated_at: number;
@@ -130,8 +139,6 @@ export interface TaskRow {
   review: TaskReview;
   /** Opened at once on the operator's request, relayed by a coordinator (L1): where the operator asked, who relayed it, when. */
   operator_request_source?: string | null; operator_request_by?: string | null; operator_request_at?: number | null;
-  /** The owner of the agent that created the task (docs/authorization.md#owner-enforcement); null: the console, the hub, or before owners. */
-  origin_owner_id?: string | null;
   /** What the creator filed the task under: a JSON array of tags (normTaskTags). */
   tags?: string;
   /** "In short": the coordinator's plain-text summary (at most 280 characters); null lets the hub make one from the description. */
@@ -157,6 +164,8 @@ export interface TaskTagDef { tag: string; name: string }
 export const WORK_NEXT_WAIT_S = 25, WORK_NEXT_MAX_WAIT_S = 45;
 /** An unconfirmed item outside a team comes back to the same login as a repeat for this long (a team uses its lease_minutes). */
 export const REPEAT_LEASE_MS = 30 * 60_000;
+/** The work item kinds core itself queues; any other kind is a module's, with its payload in Teams.itemKinds. */
+export const CORE_ITEM_KINDS: ReadonlySet<string> = new Set(['notice', 'review_requested', 'changes_requested', 'task_assigned', 'message', 'channel_offer', 'share_feedback', 'channel_event']);
 /** A channel_event older than this is old news: it is dropped when picked and counts for no wake (docs/transfers.md). */
 export const CHANNEL_EVENT_MS = 3600_000;
 /** How long the hub keeps a task_submit or task_review request id for a retry (docs/mcp.md). */
@@ -196,7 +205,8 @@ export const ROLE_ACTIONS: Record<string, string[]> = {
 };
 /** tool:checkout_*: every member takes part in a move of its team (docs/checkout.md §7); the tools check their own checkout. */
 /** tool:agent_reset and tool:agent_set_model: the tools themselves let only a coordinator reset or set the model of an agent of its own team (connector design 3c). */
-const TEAM_TOOLS = ['tool:team_*', 'tool:work_*', 'tool:task_*', 'tool:bp_*', 'tool:checkout_*', 'tool:agent_reset', 'tool:agent_set_model'];
+/** tool:request_*: the operator may send a request to any member; the tools answer only the requests sent to the caller (docs/workflow-reference.md, "Requests"). */
+const TEAM_TOOLS = ['tool:team_*', 'tool:work_*', 'tool:task_*', 'tool:bp_*', 'tool:checkout_*', 'tool:agent_reset', 'tool:agent_set_model', 'tool:request_*'];
 /** tool:feedback_resolve: a coordinator closes feedback reports (it also needs task.complete, which the team already gives it); the other feedback tools are base tools for everyone (docs/feedback.md). */
 const feedbackToolsOf = (role: string): string[] => (role === 'coordinator' ? ['tool:feedback_resolve'] : []);
 /** The blueprint writing rule in coordinator and worker playbooks (docs/blueprint.md §2.7); migration 0102 adds it to unedited copies. */
@@ -316,10 +326,10 @@ export class Teams {
    * Set by onboarding (docs/onboarding.md#recruits-from-a-coordinator): files the recruit's pickup on the coordinator's PC,
    * inside the recruit's transaction. The key is created at pickup and written to that PC's keys.env, never returned.
    */
-  /** Set by onboarding: the problems that keep these folders outside an owner's folder grants, as an invite checks them. */
+  /** Set by onboarding: the problems that keep these folders outside an owner's folder grants, as an agent link checks them. */
   ownerFolderProblems?: (owner: string, folders: { path: string; access: 'read' | 'write' }[]) => string[];
   additionalAccounts = () => true;
-  accountGrants?: (id: string) => import('../admin/operatorAccounts.js').ProjectGrantRecord[];
+  accountGrants?: (id: string) => import('../modules/people.js').ProjectGrantRecord[];
   recruitPickup?: (o: { team: TeamRow; agentId: string; label: string; role: string; purpose: string; rules: Omit<Rule, 'id'>[]; days: number; machineId: string | null; by: string }, actor: Actor) => RecruitPickup;
   /** Set by onboarding: recruiting ended for the team, so its recruits' waiting pickups are cancelled. */
   onRecruitsRetired?: (teamId: string, actor: Actor) => number;
@@ -337,8 +347,8 @@ export class Teams {
    * this is not empty (docs/teams.md, "Review rounds").
    */
   unreadableEvidence?: (t: TaskRow, agentId: string) => string[];
-  /** Set in app.ts: the team's deciders who can act now (see the optional module documentation). They review what no agent can. */
-  activeDeciders?: (teamId: string) => string[];
+  /** Set in app.ts: the team's approvers who can act now (TeamApprovals). They review what no agent can. */
+  activeApprovers?: (teamId: string) => string[];
   onTaskEvent?: (taskId: string) => void;
   /** Set in app.ts: Reset (connector design 3c) sends the agent's PC a reset order; audited there. */
   onAgentReset?: (agentId: string, actor: Actor) => { order: string | null; already: boolean; by_hand: boolean };
@@ -362,7 +372,7 @@ export class Teams {
       mustTeam: (id) => this.mustTeam(id), members: (id) => this.members(id), lastActivity: (m) => this.lastActivity(m),
       roleActions: (t, role, agentId) => this.roleActions(t, role, agentId), rewire: (id) => this.rewire(id),
       reviewerAfter: (t, taskId, from, staying) => this.replacementReviewer(t, this.task(taskId)!, from, (m) => !staying.has(m.agent_id) || (m.away_reason !== 'standby' && this.awayNow(m))),
-      activeDeciders: (id) => this.activeDeciders?.(id).length ?? 0,
+      activeApprovers: (id) => this.activeApprovers?.(id).length ?? 0,
       passReviews: (agentId, teamId, now) => this.passReviews(agentId, now, teamId), cameBack: (agentId, now) => this.cameBack(agentId, now),
       returnTasks: (teamId, agentId, now) => this.returnTasks(teamId, agentId, now),
       tellCoordinators: (teamId, kind, body) => this.notifyTeamCoordinators(teamId, kind, body), wake: () => this.wake(),
@@ -370,10 +380,11 @@ export class Teams {
   }
 
   // ───── lookups ─────
-  // The team row carries its project's board switch (member_board), so the summary needs no query per team.
-  team(id: string): TeamRow | null { return (this.db.prepare('SELECT t.*, p.member_board FROM teams t LEFT JOIN projects p ON p.id=t.project_id WHERE t.id=?').get(id) as unknown as TeamRow) ?? null; }
+  // The team row carries its project's board switch (board_shared: People.sql.boardShared), so the summary needs no query per team.
+  team(id: string): TeamRow | null { return (this.db.prepare(`SELECT t.*, ${this.boardCol()} FROM teams t LEFT JOIN projects p ON p.id=t.project_id WHERE t.id=?`).get(id) as unknown as TeamRow) ?? null; }
   mustTeam(id: string): TeamRow { const t = this.team(id); if (!t) throw err('not_found', 'team not found'); return t; }
-  teams(): TeamRow[] { return this.db.prepare('SELECT t.*, p.member_board FROM teams t LEFT JOIN projects p ON p.id=t.project_id ORDER BY t.created_at DESC').all() as unknown as TeamRow[]; }
+  private boardCol(): string { return `CASE WHEN p.id IS NULL THEN NULL ELSE ${peopleOf(this.db).sql.boardShared('p.id')} END AS board_shared`; }
+  teams(): TeamRow[] { return this.db.prepare(`SELECT t.*, ${this.boardCol()} FROM teams t LEFT JOIN projects p ON p.id=t.project_id ORDER BY t.created_at DESC`).all() as unknown as TeamRow[]; }
   members(teamId: string): MemberRow[] { return this.db.prepare('SELECT * FROM team_members WHERE team_id=? AND removed_at IS NULL ORDER BY joined_at, rowid').all(teamId) as unknown as MemberRow[]; }
   roleOf(teamId: string, agentId: string): string | null {
     return (this.db.prepare('SELECT role FROM team_members WHERE team_id=? AND agent_id=? AND removed_at IS NULL').get(teamId, agentId) as { role: string } | undefined)?.role ?? null;
@@ -462,7 +473,7 @@ export class Teams {
       } : null,
       tags: parseTags(t.tags),
       // Work handed over by another owner's agent is trusted only up to that owner's grant: the task says whose it is.
-      origin_owner: t.origin_owner_id ? { id: t.origin_owner_id, label: this.ownerLabel(t.origin_owner_id), member: this.isMemberUser(t.origin_owner_id) } : null,
+      origin_owner: ((o) => o ? { id: o, label: this.ownerLabel(o), member: this.isMemberUser(o) } : null)(peopleOf(this.db).taskOrigin(t.id)),
       // Set only on a backlog task the operator keeps for later; it is still backlog and refused like one.
       postponed_at: t.status === 'backlog' ? t.postponed_at ?? null : null,
       preparation: t.status === 'backlog' ? {stage:t.prep_stage ?? 'request',rank:t.prep_rank ?? 0,since:t.prep_stage_at ?? t.updated_at,
@@ -503,9 +514,12 @@ export class Teams {
     const u = this.db.prepare('SELECT username, display_name FROM admin_users WHERE id=?').get(id) as { username: string; display_name: string | null } | undefined;
     return u ? u.display_name || u.username : id;
   }
-  private isMemberUser(id: string): boolean { return (this.db.prepare('SELECT role FROM admin_users WHERE id=?').get(id) as { role: string } | undefined)?.role === 'member'; }
-  /** The label of a task's originating owner when that owner is a person other than an admin (a collaborator), else null. */
-  originLabel(t: { origin_owner_id?: string | null }): string | null { return t.origin_owner_id && this.isMemberUser(t.origin_owner_id) ? this.ownerLabel(t.origin_owner_id) : null; }
+  private isMemberUser(id: string): boolean { return peopleOf(this.db).row(id)?.role === 'member'; }
+  /** The label of a task's originating owner when that owner is a person other than an admin, else null. */
+  originLabel(t: { id: string; origin_owner?: { id: string } | null }): string | null {
+    const o = t.origin_owner === undefined ? peopleOf(this.db).taskOrigin(t.id) : t.origin_owner?.id ?? null;
+    return o && this.isMemberUser(o) ? this.ownerLabel(o) : null;
+  }
 
   // ───── task intake (the operator's backlog) ─────
   /** Where a team's new tasks land: its project's task_intake; `open` when the team has no project (nowhere to set it). */
@@ -521,9 +535,12 @@ export class Teams {
     return cfg?.cap ?? 5;
   }
 
+  /** The team's findings that are open or assigned and not started yet. */
+  private waitingFindings(team: string): number {
+    return (this.db.prepare("SELECT COUNT(*) n FROM tasks WHERE team_id=? AND found_from IN ('team','hub') AND status IN ('open','assigned') AND started_at IS NULL").get(team) as {n:number}).n;
+  }
   private findingCapacity(team: string): boolean {
-    const { n } = this.db.prepare("SELECT COUNT(*) n FROM tasks WHERE team_id=? AND found_from IN ('team','hub') AND status IN ('open','assigned') AND started_at IS NULL").get(team) as {n:number};
-    return n < this.findingLimit(team);
+    return this.waitingFindings(team) < this.findingLimit(team);
   }
 
   private updatePreparation(w: Who, team: TeamRow, task: TaskRow, a: {
@@ -714,6 +731,15 @@ export class Teams {
   pausedTeamOf(agentId: string): TeamRow | null {
     return this.teamsOf(agentId).find((t) => t.status !== 'done' && t.status !== 'stopped' && (t.status === 'paused' || this.disabled(t.id))) ?? null;
   }
+  /**
+   * Whether a pause holds this agent's wake (docs/workflow-reference.md, "Writing to a paused team"): the team of the task
+   * when the item names one, else any live team of the agent that is paused or switched off.
+   */
+  wakePaused(agentId: string, taskId?: string): boolean {
+    const team = taskId ? (this.db.prepare('SELECT t.id, t.status FROM tasks k JOIN teams t ON t.id=k.team_id WHERE k.id=?').get(taskId) as { id: string; status: string } | undefined) : undefined;
+    if (team) return team.status === 'paused' || (team.status === 'running' && this.disabled(team.id));
+    return this.pausedTeamOf(agentId) !== null;
+  }
   /** Mutations by team members require a running team. */
   requireRunning(t: TeamRow): void {
     if (t.status === 'running') return;
@@ -721,9 +747,9 @@ export class Teams {
     if (t.status === 'draft') throw err('invalid_state', this.notStarted(t.id));
     throw err('invalid_state', `The team is ${t.status}.`);
   }
-  /** What an agent of a draft team is told: not only that it has not started, but who to ask (its deciders, else the operator). */
+  /** What an agent of a draft team is told: not only that it has not started, but who to ask (its approvers, else the operator). */
   notStarted(teamId: string): string {
-    const who = (this.activeDeciders?.(teamId) ?? []).map((id) => this.ownerLabel(id));
+    const who = (this.activeApprovers?.(teamId) ?? []).map((id) => this.ownerLabel(id));
     const ask = who.length > 1 ? `${who.slice(0, -1).join(', ')} or ${who.at(-1)}` : who[0] ?? 'the operator';
     return `The team has not been started yet. Ask ${ask} to start the team.`;
   }
@@ -793,7 +819,7 @@ export class Teams {
   private insertMember(teamId: string, agentId: string, role: string, credentialId?: string): void {
     if (!/^[a-z][a-z0-9_]{0,29}$/.test(role)) throw err('invalid_argument', 'role must be lowercase letters, digits or underscore');
     // An Independent person's agent works only in his own workspace (ADR-016): it cannot join any other team.
-    const owner = (this.db.prepare('SELECT owner_user_id o FROM agents WHERE id=?').get(agentId) as { o: string | null } | undefined)?.o;
+    const owner = peopleOf(this.db).agentOwner(agentId);
     if (owner && this.additionalAccounts()) {
       const ind = (this.accountGrants?.(owner) ?? []).filter((grant) => grant.collab === 'independent');
       const mine = new Set(ind.flatMap((g) => (JSON.parse(g.contribute || '{}') as { teams?: string[] }).teams ?? []));
@@ -828,7 +854,7 @@ export class Teams {
       return this.team(id)!;
     });
   }
-  /** Every new team has a coordinator and a worker role, filled or not, so an invite for a worker works at once. */
+  /** Every new team has a coordinator and a worker role, filled or not, so an agent link for a worker works at once. */
   private defaultRoles(teamId: string): void {
     for (const role of ['coordinator', 'worker']) this.createRolePlaybook(teamId, role);
   }
@@ -1058,12 +1084,51 @@ export class Teams {
     });
     this.overrun.delete(id);
     this.audit.event(actor, 'team.resume', { kind: 'team', id }, t.paused_until ? { reason: t.paused_reason, until: t.paused_until } : undefined);
-    // Wake coordinators and members with work they can act on now. An explicit future progress check-in keeps an in-progress worker quiet until its next turn.
-    const busy = new Set((this.db.prepare("SELECT assignee_agent_id a, reviewer_agent_id r, status FROM tasks WHERE team_id=? AND (status IN ('assigned','changes_requested','in_review') OR (status='in_progress' AND (progress_until IS NULL OR progress_until<=?)))").all(id, now) as { a: string | null; r: string | null; status: string }[])
-      .map((x) => (x.status === 'in_review' ? x.r : x.a)).filter((x): x is string => !!x));
-    for (const m of this.members(id)) this.keys.notify(m.agent_id, busy.has(m.agent_id) || m.role === 'coordinator' ?'team_resumed' : 'team_resumed_note', `Team "${t.name}" resumed.`);
+    // One wake per member with waiting work, carrying all of it (docs/workflow-reference.md, "Writing to a paused team"):
+    // nothing woke anyone while the team was paused. The coordinator is always woken; the others only for work they hold.
+    for (const m of this.members(id)) {
+      const w = this.waitingWork(t, m.agent_id, m.role === 'coordinator', now);
+      if (!w.lines.length && m.role !== 'coordinator') { this.keys.notify(m.agent_id, 'team_resumed_note', `Team "${t.name}" resumed.`); continue; }
+      this.keys.notify(m.agent_id, 'team_resumed', `Team "${t.name}" resumed.${w.lines.length ? ` Waiting for you: ${w.lines.join('; ')}.` : ''}`);
+      if (w.items.length) this.onResumeWake?.(m.agent_id, w.items);
+    }
     this.wake();
     return this.team(id)!;
+  }
+  /** Set in app.ts: adds a resumed member's waiting items to its one wake (connector.deliver folds them into the order team_resumed made). */
+  onResumeWake: ((agentId: string, items: { notice: string; task?: string }[]) => void) | null = null;
+  /** Set in app.ts: the operator's open requests to the agent in this team made (or reopened) since the pause (requests.ts). */
+  requestsWaiting: ((teamId: string, agentId: string, since: number) => number) | null = null;
+  /**
+   * What waits on a member when its team resumes: the tasks it holds (an in-progress one only without a future check-in), the room's
+   * messages that address it and that it has not read, the operator's open questions to it, its questions the operator wants more detail
+   * on, the operator's requests to it made while paused, and for a coordinator the open update request.
+   */
+  private waitingWork(t: TeamRow, agentId: string, coordinator: boolean, now: number): { lines: string[]; items: { notice: string; task?: string }[] } {
+    const lines: string[] = [], items: { notice: string; task?: string }[] = [];
+    const held = this.db.prepare("SELECT id, status FROM tasks WHERE team_id=? AND ((status IN ('assigned','changes_requested') AND assignee_agent_id=?) OR (status='in_review' AND reviewer_agent_id=?) OR (status='in_progress' AND assignee_agent_id=? AND (progress_until IS NULL OR progress_until<=?))) ORDER BY created_at")
+      .all(t.id, agentId, agentId, agentId, now) as { id: string; status: string }[];
+    for (const k of held) {
+      const notice = k.status === 'in_review' ? 'review_requested' : k.status === 'changes_requested' ? 'changes_requested' : k.status === 'assigned' ? 'task_assigned' : null;
+      if (notice) items.push({ notice, task: k.id });
+    }
+    if (held.length) lines.push(held.length === 1 ? `task ${held[0]!.id}` : `${held.length} tasks (${held.map((k) => k.id).join(', ')})`);
+    if (t.room_id && t.paused_at !== null) {
+      const read = (this.db.prepare('SELECT MAX(acked_seq) s FROM message_delivery_cursors WHERE agent_id=? AND room_id=?').get(agentId, t.room_id) as { s: number | null }).s ?? 0;
+      const msgs = this.db.prepare('SELECT * FROM messages WHERE room_id=? AND created_at>=? AND seq>? AND redacted_at IS NULL AND (sender_agent_id IS NOT NULL OR sender_user_id IS NOT NULL) AND (sender_agent_id IS NULL OR sender_agent_id<>?) ORDER BY seq').all(t.room_id, t.paused_at, read, agentId) as unknown as MessageRow[];
+      const n = msgs.filter((m) => this.messaging.wakes(m).includes(agentId)).length;
+      if (n) lines.push(`${n === 1 ? 'a message' : `${n} messages`} in the team room that ${n === 1 ? 'names' : 'name'} you`);
+    }
+    const asked = (this.db.prepare(`SELECT COUNT(DISTINCT q.task_id) n FROM task_questions q JOIN tasks k ON k.id=q.task_id WHERE k.team_id=? AND q.to_agent_id=? AND q.author_kind='operator'
+      AND NOT EXISTS (SELECT 1 FROM task_question_seen s WHERE s.task_id=q.task_id AND s.agent_id=q.to_agent_id AND s.at>=q.created_at)
+      AND NOT EXISTS (SELECT 1 FROM task_questions r WHERE r.task_id=q.task_id AND r.author_kind='agent' AND r.author_id=q.to_agent_id AND r.created_at>q.created_at)`).get(t.id, agentId) as { n: number }).n;
+    if (asked) { lines.push(`the operator's question on ${asked === 1 ? 'a task' : `${asked} tasks`} (task_question_read)`); items.push({ notice: 'task_question' }); }
+    if (coordinator && this.statusRequest(t.id)) { lines.push('an update request from the operator (answer it with bp_report)'); items.push({ notice: 'status_request' }); }
+    const detail = (this.db.prepare("SELECT COUNT(*) n FROM decisions WHERE team_id=? AND agent_id=? AND status='needs_info'").get(t.id, agentId) as { n: number }).n;
+    if (detail) { lines.push(`the operator's request for more detail on ${detail === 1 ? 'your question' : `${detail} of your questions`} (team_ask_update)`); items.push({ notice: 'decision_needs_info' }); }
+    const requests = t.paused_at !== null ? this.requestsWaiting?.(t.id, agentId, t.paused_at) ?? 0 : 0;
+    if (requests) { lines.push(`${requests === 1 ? 'a request' : `${requests} requests`} from the operator (request_list)`); items.push({ notice: 'request' }); }
+    return { lines, items };
   }
   stop(id: string, actor: Actor): TeamRow {
     const t = this.mustTeam(id);
@@ -1134,9 +1199,9 @@ export class Teams {
         if (task.status === 'in_review' && !replacement) {
           this.db.prepare('UPDATE tasks SET reviewer_agent_id=NULL, version=version+1, updated_at=? WHERE id=?').run(now, task.id);
           this.turns.close(task.id, 'released', now);
-          const decider = !!this.activeDeciders?.(teamId).length;
-          this.event(task.id, 'in_review', 'in_review', this.sys, 'reviewer_removed', decider ? 'no reviewer available: waits for a Decider' : 'no reviewer available: waits for one');
-          this.notifyMembers(teamId, 'reviewer_missing', `Task ${l2(task.title)} (${task.id}) waits in review ${decider ? "for the team's Decider" : 'for a reviewer'}: no other active agent may review it. ${decider ? 'To give it to an agent, add a reviewer and name it with task_update (reviewer).' : 'Name one with task_update (reviewer), or add a reviewer to the team first.'}`, ['coordinator'], { task: task.id, state: 'in_review' });
+          const approver = !!this.activeApprovers?.(teamId).length, noun = capFirst(approvalsOf(this.db).noun);
+          this.event(task.id, 'in_review', 'in_review', this.sys, 'reviewer_removed', approver ? `no reviewer available: waits for ${anA(noun)}` : 'no reviewer available: waits for one');
+          this.notifyMembers(teamId, 'reviewer_missing', `Task ${l2(task.title)} (${task.id}) waits in review ${approver ? `for the team's ${noun}` : 'for a reviewer'}: no other active agent may review it. ${approver ? 'To give it to an agent, add a reviewer and name it with task_update (reviewer).' : 'Name one with task_update (reviewer), or add a reviewer to the team first.'}`, ['coordinator'], { task: task.id, state: 'in_review' });
         } else {
           this.db.prepare('UPDATE tasks SET reviewer_agent_id=?, version=version+1, updated_at=? WHERE id=?').run(replacement, now, task.id);
           this.event(task.id, task.status, task.status, this.sys, 'reviewer_removed', replacement ?? 'no reviewer available');
@@ -1408,6 +1473,14 @@ export class Teams {
     const capacity = a.found_from === 'team' && !outside && !needsSpec && intake === 'open' ? this.findingCapacity(team.id) : true;
     const stage: PrepStage = source || outside || needsSpec ? 'request' : 'ready';
     const status = source ? (a.operator_request?.start_now ? 'open' : 'backlog') : outside || needsSpec || !capacity || intake === 'backlog' ? 'backlog' : 'open';
+    // Why a task waits in the backlog, in the history note and the tool's answer: the first rule that sent it there.
+    const backlogWhy = status !== 'backlog' ? null
+      : source ? 'waits for the operator to accept it'
+      : outside ? (a.found_from !== 'team' ? `a finding from ${a.found_from} waits for the operator to accept it` : 'only a coordinator\'s team finding opens at once; this one waits for the operator to accept it')
+      : a.changes ? 'it changes the specification (changes), so the operator accepts it first'
+      : needsSpec ? 'it carries the spec tag, so the operator accepts it first'
+      : intake === 'backlog' ? 'the project\'s task intake is backlog, so the operator accepts every new task first'
+      : (() => { const n = this.waitingFindings(team.id); return `${n} team ${n === 1 ? 'finding is' : 'findings are'} already waiting to start (the project's limit is ${this.findingLimit(team.id)})`; })();
     const review = a.found_from ? 'required' : this.checkReview(team.id, a.review);
     if (a.reviewer && review === 'none') throw err('invalid_argument', 'A task with review "none" has no reviewer; leave reviewer out, or ask for review "required".');
     if (a.reviewer) {
@@ -1424,12 +1497,12 @@ export class Teams {
       if (a.notes?.length) this.setNotes(w, id, status, undefined, a.notes);
       // The originating owner: the creating agent's owner, as it is now (an admin's agents and unowned ones record theirs or null).
       // While delegated, the person it runs for wrote the text (docs/checkout.md §9 F1): the task is labelled with them.
-      const origin = this.delegatedTo(w.agentId) ?? (this.db.prepare('SELECT owner_user_id o FROM agents WHERE id=?').get(w.agentId) as { o: string | null } | undefined)?.o ?? null;
+      const origin = this.delegatedTo(w.agentId) ?? peopleOf(this.db).agentOwner(w.agentId);
       if (origin) {
-        this.db.prepare('UPDATE tasks SET origin_owner_id=? WHERE id=?').run(origin, id);
+        peopleOf(this.db).setTaskOrigin(id, origin);
         this.audit.event(this.ag(w.agentId), 'task.origin_owner', { kind: 'task', id }, { owner: origin, team: team.id });
       }
-      const notes = [status === 'backlog' ? 'backlog: waits for the operator to accept it' : null, source ? `opened on the operator's relayed request (${source})` : null, review === 'none' ? `no review (${a.review ? 'task' : 'policy'})` : null, fixes ? `fixes ${fixes}` : null].filter(Boolean);
+      const notes = [backlogWhy ? `backlog: ${backlogWhy}` : null, source ? `opened on the operator's relayed request (${source})` : null, review === 'none' ? `no review (${a.review ? 'task' : 'policy'})` : null, fixes ? `fixes ${fixes}` : null].filter(Boolean);
       if (fixes) this.db.prepare('UPDATE tasks SET fixes_task_id=? WHERE id=?').run(fixes, id);
       this.event(id, null, status, this.ag(w.agentId), 'task_create', notes.length ? notes.join('; ') : null);
       if (fixes) this.event(fixes, 'done', 'done', this.ag(w.agentId), 'task_fixed_by', id);
@@ -1437,7 +1510,7 @@ export class Teams {
     });
     if (!capacity) this.keys.notify(w.agentId,'task_preparation','The team has reached its unstarted finding limit. This task is Ready in Preparation.',{task:id,state:'backlog'});
     if (a.claimable && status === 'open') this.notifyMembers(team.id, 'task_open', `A claimable task is open: ${l2(a.title)} (${id}). Workers: use task_claim if you are free.`, ['worker'], { task: id, state: 'open' });
-    return this.task(id)!;
+    return { ...this.task(id)!, ...(backlogWhy ? { backlog_reason: backlogWhy } : {}) };
   }
   /**
    * The operator's own task (docs/teams.md, "New task"): created open at once for a running or paused team, by the operator themselves, with no creating agent and not in the relayed-request list. The team's coordinators are woken to assign it and name a reviewer. Audited (task.operator_create).
@@ -1561,13 +1634,14 @@ export class Teams {
   // ───── away members (a one-agent checkout, docs/checkout.md §9 F1) ─────
   private awayNow(m: MemberRow, now = Date.now()): boolean { return (m.away_until ?? 0) > now; }
   /**
-   * The collaborator the agent runs for now (docs/checkout.md §9 F1, contributor mode), from the confirm on their PC until
+   * The person the agent runs for now (docs/checkout.md §9 F1, contributor mode), from the confirm on their PC until
    * Take back; null when it is not delegated, or delegated back to an admin. Such an agent takes only tasks assigned to it by
    * name: it does not claim, is not told of open work and is no one's replacement reviewer.
    */
   delegatedTo(agentId: string): string | null {
-    const r = this.db.prepare(`SELECT c.delegate_user_id u FROM checkouts c JOIN admin_users u ON u.id=c.delegate_user_id WHERE c.scope='agent' AND c.agent_id=?
-      AND c.released_at IS NULL AND c.status IN ('restoring','restored') AND u.role <> 'admin' ORDER BY c.created_at DESC LIMIT 1`).get(agentId) as { u: string } | undefined;
+    const sql = peopleOf(this.db).sql, delegate = sql.checkoutDelegate('c.id');
+    const r = this.db.prepare(`SELECT u.id u FROM checkouts c JOIN admin_users u ON u.id=${delegate} WHERE c.scope='agent' AND c.agent_id=?
+      AND c.released_at IS NULL AND c.status IN ('restoring','restored') AND ${sql.role('u.id')} <> 'admin' ORDER BY c.created_at DESC LIMIT 1`).get(agentId) as { u: string } | undefined;
     return r?.u ?? null;
   }
   /** Whether a live member is away: a one-agent checkout holds it from ready until it resumes on the target. */
@@ -1683,7 +1757,13 @@ export class Teams {
     // A creator who is no longer a coordinator may still change the tags alone.
     const tagsOnly = a.tags !== undefined && a.title === undefined && a.description === undefined && a.short_summary === undefined && a.refs === undefined && a.notes === undefined && a.reviewer === undefined && a.review === undefined && a.fixes === undefined;
     if (tagsOnly && t.created_by_agent === w.agentId && this.roleOf(team.id, w.agentId)) this.requireRunning(team);
-    else this.act(w, team, 'task.create', 'change a task');
+    else {
+      // task_update is listed for a reviewer too, to record a Preparation review: anything else is a coordinator's.
+      const role = this.roleOf(team.id, w.agentId), acts = role ? this.roleActions(team, role, w.agentId) : [];
+      if (role && !acts.includes('task.create') && acts.includes('task.review'))
+        throw err('denied', 'As a reviewer you can only record the review of a card in Preparation: call task_update with task_id, version and review_ref alone. Other changes are the coordinator\'s.');
+      this.act(w, team, 'task.create', 'change a task');
+    }
     if (TERMINAL.includes(t.status)) throw err('invalid_state', `The task is ${t.status}.`);
     const tags = a.tags === undefined ? undefined : this.checkTaskTags(team.id, a.tags, a.task_id);
     if (tags && t.status !== 'backlog' && JSON.stringify(tags) !== JSON.stringify(parseTags(t.tags))) throw err('invalid_state', `Tags change only while the task is in the backlog (this one is ${t.status}). Ask the operator to change them.`);
@@ -1717,11 +1797,12 @@ export class Teams {
       // The origin owner is whoever's agent wrote the text now: another owner's agent's edit moves it, and the history keeps the old one.
       const textChanged = (a.title !== undefined && a.title !== t.title) || (a.description !== undefined && a.description !== t.description)
         || (a.short_summary !== undefined && normShortSummary(a.short_summary) !== (t.short_summary ?? null));
-      const editor = textChanged ? this.delegatedTo(w.agentId) ?? (this.db.prepare('SELECT owner_user_id o FROM agents WHERE id=?').get(w.agentId) as { o: string | null } | undefined)?.o ?? null : null;
-      if (editor && editor !== (t.origin_owner_id ?? null)) {
-        this.db.prepare('UPDATE tasks SET origin_owner_id=? WHERE id=?').run(editor, t.id);
-        this.event(t.id, t.status, t.status, this.ag(w.agentId), 'task_update', `origin owner ${this.ownerLabel(editor)}${t.origin_owner_id ? `, was ${this.ownerLabel(t.origin_owner_id)}` : ''}`);
-        this.audit.event(this.ag(w.agentId), 'task.origin_owner', { kind: 'task', id: t.id }, { owner: editor, from: t.origin_owner_id ?? null, team: team.id });
+      const editor = textChanged ? this.delegatedTo(w.agentId) ?? peopleOf(this.db).agentOwner(w.agentId) : null;
+      const was = editor ? peopleOf(this.db).taskOrigin(t.id) : null;
+      if (editor && editor !== was) {
+        peopleOf(this.db).setTaskOrigin(t.id, editor);
+        this.event(t.id, t.status, t.status, this.ag(w.agentId), 'task_update', `origin owner ${this.ownerLabel(editor)}${was ? `, was ${this.ownerLabel(was)}` : ''}`);
+        this.audit.event(this.ag(w.agentId), 'task.origin_owner', { kind: 'task', id: t.id }, { owner: editor, from: was, team: team.id });
       }
       if (tags && JSON.stringify(tags) !== JSON.stringify(parseTags(t.tags))) this.event(t.id, t.status, t.status, this.ag(w.agentId), 'task_update', tags.length ? `tags ${tags.join(', ')}` : 'tags cleared');
       const refsChanged = refs.live !== t.plan_refs || refs.pending !== (t.pending_refs ?? '[]');
@@ -1739,13 +1820,13 @@ export class Teams {
     return this.task(t.id)!;
   }
   /**
-   * The operator or a routed Decider changes a task's review (admin API), with the same rules as the coordinator's
+   * The operator or a routed approver changes a task's review (admin API), with the same rules as the coordinator's
    * task_update. Turning a knowledge-flag task's review off is the operator's alone (operatorsReview).
    */
   adminSetReview(teamId: string, taskId: string, review: TaskReview, reason: string | undefined, actor: Actor): TaskRow {
     const { t, team } = this.mustTask(taskId);
     if (team.id !== teamId) throw err('not_found', 'task not found');
-    if (review === 'none' && !isAdmin(actor) && this.operatorsReview(t.id)) throw err('not_decider', "Only the operator turns off this task's review: approving it closes knowledge flags, which takes reading every supporting note.");
+    if (review === 'none' && !isAdmin(actor) && this.operatorsReview(t.id)) throw approvalsOf(this.db).refusal("Only the operator turns off this task's review: approving it closes knowledge flags, which takes reading every supporting note.");
     if (TERMINAL.includes(t.status)) throw err('invalid_state', `The task is ${t.status}.`);
     return this.setReview(t, team, review, reason, actor, null);
   }
@@ -2148,9 +2229,11 @@ export class Teams {
     const now = Date.now();
     // until is a check-in time in epoch ms, at most 14 days ahead (MAX_UNTIL_DAYS); one already past would flag the task overdue at once.
     if (a.until !== undefined && a.until <= now) throw err('invalid_argument', `until must be in the future, in epoch milliseconds (now is ${now}).`);
-    const until = a.until !== undefined ? Math.min(a.until, now + MAX_UNTIL_DAYS * DAY_MS) : null;
+    const declared = a.until !== undefined ? Math.min(a.until, now + MAX_UNTIL_DAYS * DAY_MS) : null;
     // until raises the member's busy_until: it covers everything the member holds until then, not only this task (§8.2).
-    if (until !== null) this.db.prepare('UPDATE team_members SET busy_until=MAX(COALESCE(busy_until,0), ?) WHERE team_id=? AND agent_id=? AND removed_at IS NULL').run(until, team.id, w.agentId);
+    if (declared !== null) this.db.prepare('UPDATE team_members SET busy_until=MAX(COALESCE(busy_until,0), ?) WHERE team_id=? AND agent_id=? AND removed_at IS NULL').run(declared, team.id, w.agentId);
+    // A note without until keeps the check-in time the assignee gave before, while it is still ahead.
+    const until = declared ?? (t.progress_until !== null && t.progress_until > now ? t.progress_until : null);
     // Only a started task has a deadline: the estimate is the check-in time.
     const lease = t.status !== 'in_progress' ? null : until ?? this.lease(team, now);
     this.db.prepare('UPDATE tasks SET lease_expires_at=?, progress_until=?, overdue_at=NULL, updated_at=? WHERE id=?').run(lease, until, now, t.id);
@@ -2212,12 +2295,12 @@ export class Teams {
       const others = this.members(team.id).filter((m) => m.agent_id !== w.agentId && (!t.found_from || m.agent_id !== t.created_by_agent) && !this.awayNow(m) && !this.delegatedTo(m.agent_id));
       reviewer = others.find((m) => m.role === 'reviewer')?.agent_id ?? others.find((m) => this.canReview(team, m.agent_id))?.agent_id ?? named;
     }
-    // No agent can review it: the team's Decider does, in the console (see the optional module documentation).
+    // No agent can review it: the team's approver does, in the console (TeamApprovals).
     if (!reviewer) {
-      // A reviewer on standby cannot be named, so it does not keep the review from the Decider.
-      const decider = !!this.activeDeciders?.(team.id).length;
-      if (this.members(team.id).some((m) => m.agent_id !== w.agentId && this.canReview(team, m.agent_id) && !(decider && m.away_reason === 'standby'))) throw err('invalid_state', 'No reviewer is available for this task. Ask the coordinator to name one with task_update (reviewer).');
-      if (!decider) throw err('invalid_state', 'This team has no reviewer. Add a reviewer agent or a Decider.');
+      // A reviewer on standby cannot be named, so it does not keep the review from the approver.
+      const approver = !!this.activeApprovers?.(team.id).length;
+      if (this.members(team.id).some((m) => m.agent_id !== w.agentId && this.canReview(team, m.agent_id) && !(approver && m.away_reason === 'standby'))) throw err('invalid_state', 'No reviewer is available for this task. Ask the coordinator to name one with task_update (reviewer).');
+      if (!approver) { const a = approvalsOf(this.db); throw err('invalid_state', `This team has no reviewer. Add a reviewer agent${a === OPERATOR_APPROVALS ? '' : ` or ${anA(capFirst(a.noun))}`}.`); }
     }
     const now = Date.now();
     tx(this.db, () => {
@@ -2372,7 +2455,7 @@ export class Teams {
   }
   /**
    * A person's verdict on a submitted task that no agent reviews (see the optional module documentation): a
-   * Decider of the team or the operator, already routed by the caller. Approve ends the task; a team whose coordinator
+   * approver of the team or the operator, already routed by the caller. Approve ends the task; a team whose coordinator
    * closes approved work gets it as approved. Either way it also is the done checkpoint's approval (the same people decide
    * both). A request for changes is a round like a reviewer's.
    */
@@ -2382,7 +2465,7 @@ export class Teams {
     if (team.id !== teamId) throw err('not_found', 'task not found');
     if (t.status !== 'in_review') throw err('invalid_state', `The task is ${t.status.replace(/_/g, ' ')}, not in review.`);
     if (t.reviewer_agent_id) throw err('invalid_state', "An agent reviews this task. Wait for its verdict, or switch the task's review to none.");
-    if (!isAdmin(actor) && this.operatorsReview(t.id)) throw err('not_decider', 'The operator reviews this task: approving it closes knowledge flags, which takes reading every supporting note.');
+    if (!isAdmin(actor) && this.operatorsReview(t.id)) throw approvalsOf(this.db).refusal('The operator reviews this task: approving it closes knowledge flags, which takes reading every supporting note.');
     if (t.submitted_version != null && a.version < t.submitted_version) throw err('conflict', 'The submission changed; read it again.');
     const comments = scrub(a.comments.trim());
     if (a.decision === 'request_changes' && !comments) throw err('invalid_argument', 'Say what should change.');
@@ -2407,7 +2490,7 @@ export class Teams {
     this.onReviewed?.(team.id, t.id);
     return this.task(t.id)!;
   }
-  /** A task with open knowledge flags: approving it closes them, so a person's review of it is the operator's, never a Decider's. */
+  /** A task with open knowledge flags: approving it closes them, so a person's review of it is the operator's, never an approver's. */
   operatorsReview(taskId: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM kg_flags WHERE task_id=? AND status='open'").get(taskId);
   }
@@ -2796,8 +2879,8 @@ export class Teams {
     // An assignee who left the team does not get the task back.
     const assignee = t.assignee_agent_id && this.roleOf(team.id, t.assignee_agent_id) ? t.assignee_agent_id : null;
     if (to !== 'open' && !assignee) to = 'open';
-    // With no agent reviewer it stays in review only when a Decider can review it.
-    if (to === 'in_review' && !t.reviewer_agent_id && !this.activeDeciders?.(team.id).length) to = 'in_progress';
+    // With no agent reviewer it stays in review only when an approver can review it.
+    if (to === 'in_review' && !t.reviewer_agent_id && !this.activeApprovers?.(team.id).length) to = 'in_progress';
     const now = Date.now();
     // An author that went on standby with "return" does not get the work back: it opens for the coordinator to assign.
     const standby = assignee && ['assigned', 'in_progress', 'changes_requested'].includes(to) ? this.dynamics.authorStandby(team.id, assignee) : null;
@@ -2858,11 +2941,66 @@ export class Teams {
   }
   /** The team's newest open status request (bp_report_requests): asked of the team, or of its whole project. */
   statusRequest(teamId: string): RequestRow | undefined { return openRequests(this.db, teamId, 'status')[0]; }
-  /** The administrator (or a decider) asks the coordinators for a fresh status report; open until the next bp_report. */
+  /**
+   * How far the team's newest open status request got (docs/blueprint.md §6), from the hub's own records: a coordinator
+   * fetched its status_request notice (seen; no_reply after STATUS_NO_REPLY_MS without a report), a woken run of a
+   * coordinator stopped on a problem since it was asked, or no coordinator connected for STATUS_UNSEEN_MS since then
+   * (not_delivered); nothing fetched STATUS_NO_REPLY_MS after the request although a coordinator is connected (no_reply,
+   * seen_at null); otherwise waiting. A rate-limited run resumes by itself, so it stays waiting and names the problem.
+   * Only this team's notice counts as seen: its body names the team id in brackets. Null without an open request.
+   */
+  statusDelivery(teamId: string, now = Date.now()): StatusDelivery | null {
+    const rq = this.statusRequest(teamId);
+    if (!rq) return null;
+    const ids = this.members(teamId).filter((m) => m.role === 'coordinator').map((m) => m.agent_id);
+    // Only this team's notice counts as seen: its body names the team id in brackets.
+    return this.requestReach(teamId, ids, 'status_request', rq.requested_at, `(${teamId})`, now);
+  }
+  /**
+   * How far the operator's request for more detail on a question got (docs/decisions.md): the asking agent fetched its
+   * decision_needs_info notice (seen; no_reply after STATUS_NO_REPLY_MS without an update), or why it cannot reach it, as for an
+   * update request. Null unless the question waits for the agent.
+   */
+  infoDelivery(d: { id: string; team_id: string; agent_id: string; status: string; updated_at: number }, now = Date.now()): StatusDelivery | null {
+    if (d.status !== 'needs_info') return null;
+    return this.requestReach(d.team_id, [d.agent_id], 'decision_needs_info', d.updated_at, d.id, now);
+  }
+  /**
+   * How far an operator's request to these agents got, from the hub's own records: one of them fetched its notice since it was
+   * asked (seen; no_reply after STATUS_NO_REPLY_MS), the team is paused so the request waits for the resume (held), or it cannot
+   * reach them (not_delivered): a woken run stopped on a problem since (Claude Code signed out, model credentials), every agent's
+   * PC refused its latest wake (waking is off for it, or the PC has no folder for it), or nobody connected for STATUS_UNSEEN_MS.
+   * Nothing fetched STATUS_NO_REPLY_MS after the request although an agent is connected is no_reply with seen_at null. A
+   * rate-limited run resumes by itself, so it stays waiting and names the problem.
+   */
+  requestReach(teamId: string, ids: string[], kind: string, since: number, marker: string, now: number): StatusDelivery {
+    if (!ids.length) return { state: 'not_delivered', seen_at: null, problem: null, last_seen_at: null };
+    const q = ids.map(() => '?').join(',');
+    const seen = (this.db.prepare(`SELECT MIN(delivered_at) AS at FROM agent_notices WHERE agent_id IN (${q}) AND kind=? AND created_at>=? AND delivered_at IS NOT NULL AND instr(body, ?)>0`).get(...ids, kind, since, marker) as { at: number | null }).at;
+    const last = (this.db.prepare(`SELECT MAX(last_seen_at) AS at FROM agents WHERE id IN (${q})`).get(...ids) as { at: number | null }).at;
+    if (seen) return { state: now - seen >= STATUS_NO_REPLY_MS ? 'no_reply' : 'seen', seen_at: seen, problem: null, last_seen_at: last };
+    const t = this.team(teamId);
+    if (t && t.status === 'paused') return { state: 'held', seen_at: null, problem: 'team_paused', last_seen_at: last };
+    const run = this.db.prepare(`SELECT problem FROM wake_runs WHERE agent_id IN (${q}) AND problem IS NOT NULL AND updated_at>=? ORDER BY updated_at DESC LIMIT 1`).get(...ids, since) as { problem: string } | undefined;
+    const refused = ids.map((a) => this.reach?.wakeRefused?.(a) ?? null);
+    const off = refused.every((r) => r !== null) ? refused[0]! : null;
+    const stopped = run && run.problem !== 'rate_limited', age = now - since;
+    const state: StatusDelivery['state'] = stopped || off || (age >= STATUS_UNSEEN_MS && (last ?? 0) < since) ? 'not_delivered'
+      : age >= STATUS_NO_REPLY_MS ? 'no_reply' : 'waiting';
+    return { state, seen_at: null, problem: run ? run.problem : off, last_seen_at: last };
+  }
+  /** The team's last questions (status requests with a note) that a report closed, newest first, with the report's answer. */
+  statusAnswers(teamId: string, limit = 5): StatusAnswer[] {
+    return this.db.prepare(`SELECT r.note, r.requested_at, r.answered_at, r.answered_by, json_extract(i.fields, '$.answer') AS answer, i.created_by_id AS answered_by_agent
+      FROM bp_report_requests r LEFT JOIN bp_items i ON i.project_id=r.project_id AND i.key=r.answered_by AND i.kind='report'
+      WHERE r.team_id=? AND r.kind='status' AND r.note IS NOT NULL AND r.answered_at IS NOT NULL ORDER BY r.answered_at DESC, r.id DESC LIMIT ?`).all(teamId, limit) as unknown as StatusAnswer[];
+  }
+  /** The administrator (or an approver of the team) asks the coordinators for a fresh status report; open until the next bp_report. */
   requestStatus(teamId: string, note: string | null, actor: Actor): TeamRow {
     const team = this.mustTeam(teamId), bp = this.bp();
     const p = bp.projectOfTeam(team.id) ?? bp.ensureTeamProject(team.id, { kind: 'system', id: null });
-    bp.requestReport(p.id, note, reqBy(actor), { teamId: team.id, scope: 'team', as: actor, ...(actor.via?.via === 'decider' ? { by: 'A decider of your team' } : {}) });
+    // The status_request notice wakes the coordinators' PCs (connector.deliver, through keys.onNotice); wake() only answers a waiting work_next.
+    bp.requestReport(p.id, note, reqBy(actor), { teamId: team.id, scope: 'team', as: actor, ...(actor.via && !isAdmin(actor) ? { by: `${capFirst(anA(approvalsOf(this.db).noun))} of your team` } : {}) });
     this.wake();
     return this.team(team.id)!;
   }
@@ -2928,7 +3066,8 @@ export class Teams {
       const f = JSON.parse(r.fields) as Record<string, unknown>, str = (v: unknown) => (typeof v === 'string' ? v : null);
       const linked = tasks.filter((k) => k.refs.includes(r.key) && !NOT_COUNTED.includes(k.status)); // like team progress: accepted, live work only
       return {
-        ...(r.kind === 'milestone' ? { revision: r.rev, has_open_requirement: !!r.has_open_requirement } : {}),
+        // The item's revision: a milestone's Resolve checks it, and a requirement set aside with Later comes back when it changes.
+        revision: r.rev, ...(r.kind === 'milestone' ? { has_open_requirement: !!r.has_open_requirement } : {}),
         key: r.key, title: r.title, detail: r.body, priority: r.kind === 'milestone' ? null : str(f['priority']) ?? 'must', status: word(r, f),
         criteria: str(f['criteria']) ?? str(f['exit']) ?? acs.get(r.key) ?? null, evidence: str(f['evidence']), due_at: typeof f['target_at'] === 'number' ? f['target_at'] : null,
         links: r.kind === 'milestone' ? [] : delivers.filter((l) => l.to_key === r.key).map((l) => l.from_key),
@@ -3066,7 +3205,7 @@ export class Teams {
    * The permissions a recruit gets. With a template: that template, checked against the team's ceiling, not the
    * coordinator's own rules, so a coordinator needs no file access to recruit. Each allow must be held whole by one
    * member: an allow of that member covers it and none of its denies overlaps it. For an owned coordinator, each folder
-   * must also sit within the owner's folder grants, as an invite's do; and everything within the coordinator's app key's
+   * must also sit within the owner's folder grants, as a linked agent's do; and everything within the coordinator's app key's
    * cap. Refused with the first action beyond, and audited either way. Without a template: a read-only copy of the
    * coordinator's own standing vault access, as before. Either way the coordinator's and the cap's deny rules on paths
    * come along.
@@ -3258,7 +3397,9 @@ export class Teams {
     }
   }
   /** How a PC's state reaches the teams (set in app.ts, which holds the connector): the offline-since time of an agent's PC and whether it can be woken now. */
-  reach?: { why: (agentId: string, taskId: string) => { pc_offline_since: number | null }; online: (agentId: string) => boolean };
+  reach?: { why: (agentId: string, taskId: string) => { pc_offline_since: number | null }; online: (agentId: string) => boolean;
+    /** Whether the agent's PC refused its latest delivery: waking is off for it, or the PC has no folder for it. */
+    wakeRefused?: (agentId: string) => 'wake_held' | 'agent_unknown' | null };
   private upkeeping = false;
   /** Why a task's holder cannot be reached: its PC is offline, the agent is unknown, removed or archived, or waking is off for it. Null when it can be (a busy chat is not "unreachable"). */
   holderUnreachable(teamId: string, holder: string, taskId: string, reason: string | null): string | null {
@@ -3280,11 +3421,15 @@ export class Teams {
     this.db.prepare('UPDATE team_members SET takes_moved=? WHERE team_id=? AND agent_id=? AND removed_at IS NULL').run(on ? 1 : 0, teamId, agentId);
     this.audit.event(actor, 'team.member_update', { kind: 'team', id: teamId }, { agent_id: agentId, takes_moved: on });
   }
-  /** Whether the hub may give this member moved work now: it takes moved tasks, is online and free (no task in progress), and not away or delegated. */
+  /**
+   * Whether the hub may give this member moved work now: it takes moved tasks, is online and free (no task in progress), and not
+   * away or delegated; and its PC did not refuse its latest delivery (waking off, or no folder for it: holderUnreachable's reasons).
+   */
   private canTakeMoved(teamId: string, m: MemberRow): boolean {
     if (!this.takesMoved(m)) return false;
     const a = this.keys.agent(m.agent_id);
     if (!a || a.status === 'archived' || this.isAway(teamId, m.agent_id) || this.delegatedTo(m.agent_id) || !this.reach?.online(m.agent_id)) return false;
+    if (this.reach.wakeRefused?.(m.agent_id)) return false;
     return !this.db.prepare("SELECT 1 FROM tasks WHERE assignee_agent_id=? AND status='in_progress' LIMIT 1").get(m.agent_id);
   }
   /** Another member of the holder's role that the hub may give this task to now. */
@@ -3398,8 +3543,14 @@ export class Teams {
   jobIdleReason?: (w: Who) => string | null;
   /** work_ack for a job item; null when the id is not a job. */
   jobAck?: (w: Who, itemId: string) => { acked: boolean; already: boolean } | null;
-  /** Queue a work item for any agent (not tied to a team). */
-  enqueue(agentId: string, kind: string, refId: string, priority: number, trust: 'L0' | 'L1' | 'L2'): void { this.addItem(agentId, null, kind, refId, priority, trust); }
+  /**
+   * Queue a work item for any agent (not tied to a team). A kind outside core's must have its payload registered in
+   * itemKinds first (a module does it at setup), so work_next can always hand it out or drop it as stale (migration 0236).
+   */
+  enqueue(agentId: string, kind: string, refId: string, priority: number, trust: 'L0' | 'L1' | 'L2'): void {
+    if (!CORE_ITEM_KINDS.has(kind) && !this.itemKinds.has(kind)) throw new Error(`enqueue: work item kind ${kind} has no registered payload`);
+    this.addItem(agentId, null, kind, refId, priority, trust);
+  }
   wake(): void { this.em.emit('work'); }
   /** Wait for work for this agent, or for a hub-wide change (wake(): jobs, team state), or the timeout. */
   private wait(ms: number, agentId: string): Promise<void> {
@@ -3580,7 +3731,7 @@ export class Teams {
       stalled: t.stall_warnings ? ms.filter((m) => this.stalled(t, m, now)).length : 0, created_at: t.created_at, updated_at: t.updated_at,
       project_id: t.project_id ?? null, review_policy: this.reviewPolicy(t.id), task_intake: this.taskIntake(t.id), prep_found_cap: this.findingLimit(t.id), task_tags: this.tagList(t.id), tags_over: !this.tagList(t.id).length && this.tagsInUse(t.id).length > MAX_PROJECT_TAGS,
       // Whether members with a grant on the project may read its task board (the operator's switch).
-      member_board: !!t.member_board,
+      board_shared: !!t.board_shared,
     };
   }
   view(t: TeamRow) {

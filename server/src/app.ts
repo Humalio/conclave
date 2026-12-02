@@ -12,7 +12,7 @@ import { migrateModule, openDb, type Db } from './db/db.js';
 import { RateLimit } from './db/rateLimit.js';
 import { AuditRollup } from './audit/rollup.js';
 import { Audit } from './audit/audit.js';
-import { Keys, KeyError } from './keys/keys.js';
+import { Keys, KeyError, StatusError } from './keys/keys.js';
 import { requestSource } from './keys/requestSource.js';
 import { Handovers } from './keys/handover.js';
 import { LeakGuard, type KeyKind } from './guard/leakGuard.js';
@@ -50,11 +50,11 @@ import { Graph } from './graph/graph.js';
 import { Feedback } from './feedback/feedback.js';
 import { TaskQuestions, QUESTION_NOTICE } from './teams/taskQuestions.js';
 import { Decisions } from './teams/decisions.js';
+import { Requests } from './teams/requests.js';
 import { Directives } from './directives/directives.js';
 import { AssistantService } from './assistant/service.js';
 import { bootstrapAdmin, registerAdminApi } from './admin/api.js';
-import { OperatorAccounts } from './admin/operatorAccounts.js';
-import { Routing } from './admin/routing.js';
+import { bindApprovals, bindPeople, OperatorPeople } from './modules/people.js';
 import { BpRouting } from './admin/bpRouting.js';
 import { loadBlueprintLimits } from './admin/blueprintApi.js';
 import { Onboarding, CODE_PREFIX } from './onboarding/onboarding.js';
@@ -66,26 +66,29 @@ import { Mirror } from './mirror/mirror.js';
 import { MIRROR_FOLDER } from './mirror/folder.js';
 import { setReserved } from './policy/engine.js';
 import { BUILTIN_MODULES } from './modules/builtin.js';
-import { loadModules } from './modules/loader.js';
-import { ModuleRegistry, type ModuleManifest, type RefusedModule } from './modules/registry.js';
-import { checkModuleData, ModuleDataError, recordModuleTables } from './modules/moduleData.js';
+import { devModules, loadModules } from './modules/loader.js';
+import { checkModuleData, checkParkedData, ModuleDataError, recordModuleTables, retainedModules } from './modules/moduleData.js';
+import { ModuleRegistry, moduleOff, type ModuleId, type ModuleManifest, type RefusedModule } from './modules/registry.js';
 import { hasOtherAccounts } from './admin/operatorSeat.js';
 import { ModuleSwitch, storedModules } from './modules/switch.js';
 import { TeamModules } from './modules/teamModules.js';
-import { NO_BLUEPRINT_FOR_TEAMS, NO_BLUEPRINT_FOR_DECISIONS, NO_HARDWARE, optionalModulePorts, retainedPcReference, switched } from './modules/fallbacks.js';
+import { NO_BLUEPRINT_FOR_TEAMS, NO_BLUEPRINT_FOR_DECISIONS, optionalModulePorts, retainedPcReference, switched } from './modules/fallbacks.js';
 import { ClientFiles, clientDirNote, clientDirProblem, findClientDir, hasReleaseFiles, registerOnboarding } from './onboarding/http.js';
 import { HubCertificate } from './connector/hubCertificate.js';
 import { ReleaseWatch } from './connector/releaseWatch.js';
 import { ReleaseCache } from './connector/releaseCache.js';
+import { HubReleases } from './connector/hubReleases.js';
 import { HUB_VERSION } from './version.js';
 
 /** The body limit of the /mcp route: the vault's 2 MiB text limit plus 64 KiB for the JSON around it (the figure docs/relay.md gives for the largest body a hub route takes). */
 const MCP_BODY_LIMIT = MAX_CONTENT + 64 * 1024;
 
-const STATUS: Record<string, number> = { not_found: 404, module_disabled: 404, conflict: 409, already_clear: 409, lockdown: 423, too_large: 413, binary: 400, patch_failed: 409, invalid_state: 409, paused: 409, invalid_argument: 400, invalid_path: 400, denied: 404, walled_part: 403, gone: 410, admin_only: 403, totp_required: 403, export_denied: 403, read_only: 403, board_denied: 403, not_decider: 403,
+const STATUS: Record<string, number> = { not_found: 404, module_disabled: 404, conflict: 409, already_clear: 409, lockdown: 423, too_large: 413, binary: 400, patch_failed: 409, invalid_state: 409, paused: 409, invalid_argument: 400, invalid_path: 400, denied: 404, walled_part: 403, gone: 410, admin_only: 403, totp_required: 403, export_denied: 403, read_only: 403, board_denied: 403, operator_only: 403,
   checkout_open: 409, checkpoint_incomplete: 409, handout_consumed: 409, handout_changed: 409, repo_no_remote: 409, unmerged_work: 409, restore_unavailable: 409, scan_pending: 409, rate_limited: 429, backup_failed: 500,
   // Delegate one agent (docs/checkout.md §9 F1).
-  checkout_conflict: 409, not_stale: 409, same_place: 409, mixed_sources: 409, source_offline: 409, pc_unknown: 409, repo_needed: 409, data_to_codex: 409, connector_too_old: 409, pack_pending: 409, only_coordinator: 409, no_project: 409, not_ready: 409, prompt_in_use: 409, pc_not_confirmed: 409, agent_away: 409 };
+  checkout_conflict: 409, not_stale: 409, same_place: 409, mixed_sources: 409, source_offline: 409, pc_unknown: 409, repo_needed: 409, data_to_codex: 409, connector_too_old: 409, pack_pending: 409, only_coordinator: 409, no_project: 409, not_ready: 409, prompt_in_use: 409, pc_not_confirmed: 409, agent_away: 409,
+  // A connector release the hub checked and refused (docs/connector.md, "Releases on the hub").
+  release_refused: 409 };
 
 /**
  * Where KaTeX lives: the copy Mermaid depends on, resolved through Mermaid (not through npm's hoisting), and the font
@@ -104,17 +107,25 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   // Modules from the protected folder, when one is configured (docs/architecture.md, "Loading from a folder"). What goes
   // wrong in one of them is logged: to the server's log once there is one.
   let moduleError = (message: string) => console.error(message);
-  const folder = config.modulesDir && !extras.modules ? await loadModules(config.modulesDir, { builtins: BUILTIN_MODULES,
+  // A developer's opt-in to load folder modules without the owner and write checks: only on a hub that listens on loopback.
+  const dev = config.modulesDir && !extras.modules ? devModules(config.modulesUnsafeDev, config.host) : null;
+  if (dev) console.warn(dev.line);
+  const folder = config.modulesDir && !extras.modules ? await loadModules(config.modulesDir, { builtins: BUILTIN_MODULES, unsafeDev: dev?.on ?? false,
     never: [config.dataDir, config.vaultDir, config.backupDir ?? join(config.dataDir, 'backups')], onError: (message) => moduleError(message) }) : null;
   const allModules = extras.modules?.all ?? [...BUILTIN_MODULES, ...(folder?.modules ?? [])];
   // The modules the hub goes on without although the database holds their data (--without <module>).
   const without = new Set<string>();
-  const moduleData = (db: Db, loaded: readonly ModuleManifest[], refused: readonly RefusedModule[] | undefined) => {
+  const moduleData = (db: Db, loaded: readonly ModuleManifest[], refused: readonly RefusedModule[] | undefined, log?: (line: string) => void) => {
     for (const module of checkModuleData(db, loaded, { modulesDir: config.modulesDir, without: config.withoutModules, refused })) without.add(module.id);
+    for (const module of checkParkedData(db, loaded, { modulesDir: config.modulesDir, without: config.withoutModules, refused, log })) without.add(module.id);
   };
   const db = openDb(config.dbFile, (db) => {
     moduleData(db, allModules, extras.modules?.refused ?? folder?.refused); // before any migration: a refused start changes nothing
   });
+  // Again after core migrated: a core migration may have parked values for a module that is not loaded (module_parking).
+  // Parked module switches never hold the start; they are logged once, here.
+  try { moduleData(db, allModules, extras.modules?.refused ?? folder?.refused, (line) => console.log(line)); }
+  catch (error) { db.close(); throw error; }
   // The module registry (src/modules): each module is on unless an administrator switched it off (hub_modules).
   // It drives the agent tools, the admin and hub routes, the console nav and the background jobs; core reaches a module
   // through a null fallback while it is off.
@@ -180,14 +191,16 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   // Owner enforcement (docs/authorization.md#owner-enforcement): no ceiling while the setting is off.
   const accountProviders = modules.all.filter((module) => module.accounts);
   const accountModule = accountProviders.length === 1 ? accountProviders[0] : undefined;
-  if (accountProviders.length > 1) moduleError('Only one optional account provider can be active.');
+  if (accountProviders.length > 1) moduleError('Only one module that provides accounts (such as Users) can be installed.');
   const providedAccounts = accountModule?.accounts?.({ db, audit });
-  const validProvider = providedAccounts instanceof OperatorAccounts;
-  const users = validProvider ? providedAccounts : new OperatorAccounts(db, audit);
+  const validProvider = providedAccounts instanceof OperatorPeople;
+  const users = validProvider ? providedAccounts : new OperatorPeople(db, audit);
+  // Core reads account facts, owners and delegates through People (docs/modules.md, People), also where it holds only the database.
+  bindPeople(db, users);
   const additionalAccounts = () => validProvider && modules.isOn(accountModule!.id);
   const ownerScope = new OwnerScope(db, vault.alias, additionalAccounts, users);
   keys.additionalAccounts = additionalAccounts;
-  keys.ownerGrantSql = () => additionalAccounts() ? users.ownerGrantSql() : undefined;
+  keys.ownerGrantSql = () => additionalAccounts() ? { grant: users.ownerGrantSql(), sql: users.sql } : undefined;
   // Vault sync (docs/vault-sync.md): the readers, the vault's change feed and the hint on the push stream.
   const vaultSync = new VaultSync(db, keys, audit, config.pepper, store, vault.alias);
   vaultSync.ownerScope = ownerScope;
@@ -204,6 +217,8 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   teams.onAgentReset = (agentId, actor) => connector.resetAgent(agentId, actor);
   connector.wakeHold = (agentId) => teams.dynamics.wakeHold(agentId);
   connector.moveOpen = (agentId) => teams.dynamics.moving(agentId);
+  connector.pauseHold = (agentId, task) => teams.wakePaused(agentId, task);
+  teams.onResumeWake = (agentId, items) => { for (const i of items) connector.deliver(agentId, i); };
   connector.turns = { held: (a) => teams.turns.held(a).map((h) => ({ task_id: h.task_id, phase: h.turn.phase })), open: (t) => teams.turns.current(t) !== null, paused: (a) => teams.pausedTeamOf(a) !== null, delivered: (t, a) => teams.turns.delivered(t, a) };
   // Notices follow the owner, and an owner whose account ends tells their agents at once (docs/authorization.md#owner-enforcement).
   keys.noticeFilter = (agentId, ref) => ownerScope.maySeeNotice(agentId, ref);
@@ -274,9 +289,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   taskAttachments.lockdown = lockdown;
   const feedback = new Feedback(db, keys, audit, teams);
   teams.taskPanel=(task)=>modules.enabled().flatMap((module)=>module.taskPanel?.(db,task) ?? []);
-  const { hardware, skills, ideaAttach } = optionalModulePorts({ config, db, keys, audit, guard, teams, connector, store, lockdown, taskAttachments, modules });
-  connector.skills = skills ?? null;
-  channels.ideaAttach = ideaAttach ?? null;
+  optionalModulePorts({ config, db, keys, audit, guard, teams, connector, store, lockdown, taskAttachments, modules });
   // A module whose services did not start is not loaded either.
   if (modules.all.length !== allModules.length) {
     try { moduleData(db, modules.all, modules.refused); }
@@ -288,14 +301,17 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   const taskQuestions = new TaskQuestions(db, audit, teams, (agentId, kind, body) => { keys.notify(agentId, kind, body); teams.wake(); });
   taskQuestions.live = { pcOnline: (a) => connector.pcOnlineOf(a), wake: (a) => connector.wakeStateOf(a) };
   teams.questions = taskQuestions;
-  teams.reach = { why: (agentId, taskId) => deliveryWhy(db, agentId, taskId), online: (agentId) => pcOnline(db, agentId) };
+  teams.reach = { why: (agentId, taskId) => deliveryWhy(db, agentId, taskId), online: (agentId) => pcOnline(db, agentId), wakeRefused: (agentId) => connector.wakeRefusedOf(agentId) };
   const decisions = new Decisions(db, keys, teams, audit, store, vault);
-  // Decider routing (see the optional module documentation): questions and access requests go to a team's deciders when it has any.
-  const routing = new Routing(db, users, audit, vault.alias, additionalAccounts);
-  decisions.onAsked = (id, teamId) => routing.routed(id, teamId);
-  teams.activeDeciders = (teamId) => routing.activeDeciders(teamId);
-  access.routeTeam = (agentId) => routing.requestTeam(agentId);
-  const blueprintRouting = new BpRouting(db, blueprint, routing);
+  // Requests (docs/workflow-reference.md, "Requests"): one thread per operator ask; a paused team keeps them for its resume.
+  const requests = new Requests(db, keys, teams, audit);
+  teams.requestsWaiting = (teamId, agentId, since) => requests.waitingSince(teamId, agentId, since);
+  // Team approvals (docs/modules.md, "Team approvals"): who besides the operator approves a team's items. Core alone: nobody.
+  const approvals = users.approvals({ audit, alias: vault.alias, enabled: additionalAccounts });
+  bindApprovals(db, approvals);
+  decisions.onAsked = (id, teamId) => approvals.routed(id, teamId);
+  teams.activeApprovers = (teamId) => approvals.activeApprovers(teamId);
+  const blueprintRouting = new BpRouting(db, blueprint, approvals);
   blueprint.deps = { keys, audit, lockdown, approvalLabel: (project, team, ops) => blueprintRouting.approvalLabel(project, team.id, team.name, ops), exportMd: (id) => new BlueprintViews(db, blueprint).exportMarkdown(id).text, coordinatorProposes: (id) => teams.dynamics.proposes(id), notStarted: (id) => teams.notStarted(id), backupDir: config.backupDir ?? join(config.dataDir, 'backups') };
   decisions.blueprint = switched(modules, 'blueprint', blueprint, NO_BLUEPRINT_FOR_DECISIONS);
   // Module settings that code (not a route or a tool) enforces, and the lines agents get from what is on.
@@ -320,11 +336,10 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   checkouts.seedRepoHosts = config.repoHosts ?? null; // the repo host allowlist until the operator saves one (§8)
   const onboarding = new Onboarding({ db, keys, teams, audit, vault, guard, lockdown, pepper: config.pepper, hubUrl: config.publicUrl, handovers });
   onboarding.additionalAccounts = additionalAccounts;
-  const accountInvites = users.invites();
-  onboarding.accountInvites = accountInvites;
   onboarding.retainedAccountPc = retainedPcReference(db, 'code_opened_at');
   onboarding.accountAccess = users;
-  onboarding.mayRedeem = (machineId, invitation) => additionalAccounts() && users.mayRedeem(machineId, invitation);
+  // A PC that joins on a link the account provider made (docs/modules.md, "Agent links").
+  onboarding.links = users.agentLinks(onboarding.linksKit());
   // A new team's part, or for a project's only team (FR-PLAN-12) the project-level module or line its kept records go in.
   onboarding.onTeamApproved = (teamId, actor, o) => blueprint.openTeamPart(teamId, { kind: 'operator', id: actor.id }, o) ?? blueprint.projectLevelHome(teamId);
   // The requirements and research records kept at approval: one linked proposal (docs/onboarding.md#content-from-onboarding).
@@ -344,6 +359,8 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   const releaseWatch = new ReleaseWatch({ db, connector, audit, link: config.connectorReleaseUrl, clientDir, log: (m) => fastify.log.warn(m) });
   // The hub fetches the approved release itself unless a release folder is set or the fetch is off (docs/connector.md, "The hub fetches the release itself").
   const releaseCache = config.connectorReleaseFetch !== false && !config.connectorReleaseDir ? new ReleaseCache({ dataDir: config.dataDir, connector, audit, link: config.connectorReleaseUrl, clientDir, fetch: extras.releaseFetch, log: (m) => fastify.log.warn(m) }) : null;
+  // Signed releases the release script uploaded (docs/connector.md, "Releases on the hub"): served first, before CONNECTOR_RELEASE_DIR and the GitHub copy.
+  const hubReleases = new HubReleases({ db, store, connector, audit, clientDir });
   const stopReleaseWatch = config.maintenanceSeconds !== 0 ? releaseWatch.start() : () => {};
   // Checkout keys and render (docs/checkout.md §5): the checkout kind of onboarding request, successor keys, the target table.
   const checkoutKeys = new CheckoutKeys({ db, keys, teams, audit, onboarding, checkouts, files: clientFiles, hubUrl: config.publicUrl,
@@ -355,8 +372,8 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
     takes: (m, k) => connector.takes(m, k), hasOpenPack: (m, c, a) => connector.hasOpenPack(m, c, a) });
   checkoutKeys.packs = packs;
   packs.additionalAccounts = additionalAccounts;
-  packs.accountPcOwner = (id) => accountInvites?.byMachine(id, 'redeemed')?.owner_user_id ?? null;
-  packs.retainedInvitePc = (machineId) => onboarding.retainedInvitePc(machineId);
+  packs.accountPcOwner = (id) => onboarding.links.pcOwner(id);
+  packs.retainedLinkPc = (machineId) => onboarding.retainedLinkPc(machineId);
   connector.onPackResult = (kind, m, p, s, r) => { if (kind === 'pack') packs.packResult(m, p, s, r); else packs.keyResult(m, p, s, r); };
   const delegations = new Delegations({ db, keys, teams, audit, onboarding, checkouts, checkoutKeys, ownerScope, users });
   delegations.additionalAccounts = additionalAccounts;
@@ -373,7 +390,16 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   audit.onEvent = (action, target, details) => mirror.noteEvent(target, details, action);
   // What the modules' jobs and hub routes reach (src/modules/builtin.ts).
   const hub = { config, db, keys, audit, vault, store, vaultSync, mirror, assistant, onboarding };
-  connector.hub = hub; // a module's order result handler (a check of machines)
+  connector.hub = hub; // a module's order result handler (a check of machines), connector routes and check-in fields
+  // Files a module takes from a PC (contributes.channelTargets): while the module is off, an upload is refused.
+  channels.moduleTarget = (kind) => {
+    const entry = modules.contributions.channelTargets.get(kind);
+    if (!entry) return null;
+    const { module: id, target } = entry;
+    return { maxBytes: target.maxBytes, fileMax: target.fileMax, describe: (t) => target.describe(t),
+      refusal: (c) => (modules.isOn(id as ModuleId) ? target.refusal(hub, c) : { reason: 'module_disabled', message: moduleOff(modules.name(id as ModuleId)).message }),
+      commit: (c, files) => target.commit(hub, c, files) };
+  };
   // Module jobs (src/modules): those of modules that are on, and every job that protects data. A switch starts or stops a
   // module's start jobs (moduleSwitch below); the upkeep round asks the registry each time.
   const startJobs = new Set(modules.jobs('start'));
@@ -384,7 +410,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   Object.assign(hub, { graph, curatorWakes });
   const alerts = new Alerts(db, audit, keys, vault, config.alerts ? { ...DEFAULT_ALERT_OPTS, ...config.alerts } : DEFAULT_ALERT_OPTS);
   const maintenance = new Maintenance(db, store, access, alerts, config.retention ? { ...DEFAULT_RETENTION, ...config.retention } : DEFAULT_RETENTION);
-  maintenance.health = new DbHealth({ db, audit, keys, lockdown, dbFile: config.dbFile, backupDir: config.backupDir ?? join(config.dataDir, 'backups'), pcStorage: pcStorage(), retention: config.retention ? { ...DEFAULT_RETENTION, ...config.retention } : DEFAULT_RETENTION });
+  maintenance.health = new DbHealth({ db, audit, keys, lockdown, dbFile: config.dbFile, backupDir: config.backupDir ?? join(config.dataDir, 'backups'), pcStorage: pcStorage(), retained: () => retainedModules(db, modules.all), retention: config.retention ? { ...DEFAULT_RETENTION, ...config.retention } : DEFAULT_RETENTION });
   if (config.maintenanceSeconds !== 0) maintenance.start((config.maintenanceSeconds ?? 60) * 1000);
   let rollupTimer: ReturnType<typeof setTimeout> | undefined;
   const updateRollup = () => {
@@ -392,7 +418,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
     catch (error) { fastify.log.error(error); rollupTimer = setTimeout(updateRollup, 30_000); rollupTimer.unref(); }
   };
   if (config.maintenanceSeconds !== 0) { rollupTimer = setTimeout(updateRollup, 0); rollupTimer.unref(); }
-  const upkeep = setInterval(() => { try { teams.tick(true); chiefOfStaff.sync(); channels.sweep(); users.sweepExpired(); routing.escalate(); for (const j of modules.jobs('upkeep')) j.run(hub); handovers.sweep(); onboarding.expireCodes(); taskAttachments.sweep(); connector.tick(); } catch (e) { fastify.log.error(e); } }, 30_000);
+  const upkeep = setInterval(() => { try { teams.tick(true); chiefOfStaff.sync(); channels.sweep(); users.sweepExpired(); for (const j of modules.jobs('upkeep')) j.run(hub); handovers.sweep(); onboarding.expireCodes(); taskAttachments.sweep(); connector.tick(); } catch (e) { fastify.log.error(e); } }, 30_000);
   upkeep.unref();
   const pairLimit = new RateLimit(db, 10, 10 * 60 * 1000);
   const sys = { kind: 'system' as const, id: null };
@@ -420,7 +446,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
 
   fastify.setErrorHandler((err, req, reply) => {
     if (err instanceof ZodError) return reply.code(400).send({ error: 'invalid_argument', message: err.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; ') });
-    if (err instanceof KeyError || err instanceof VaultError) return reply.code(STATUS[err.code] ?? 400).send({ error: err.code, message: err.message, ...(err instanceof KeyError ? err.extra ?? {} : {}) });
+    if (err instanceof KeyError || err instanceof VaultError) return reply.code(err instanceof StatusError ? err.status : STATUS[err.code] ?? 400).send({ error: err.code, message: err.message, ...(err instanceof KeyError ? err.extra ?? {} : {}) });
     const e = err as { statusCode?: number; message: string; code?: string };
     // A body over the limit: say what the limit is and what to do, instead of a bare refusal.
     // An MCP client reads a JSON-RPC error, not our {error, message}: for /mcp the reason (size and limit) goes in that shape, so the agent is told.
@@ -492,6 +518,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   });
   asset('app.js', 'text/javascript; charset=utf-8');
   asset('requests.js', 'text/javascript; charset=utf-8');
+  asset('asks.js', 'text/javascript; charset=utf-8');
   asset('md.js', 'text/javascript; charset=utf-8');
   asset('style.css', 'text/css; charset=utf-8');
   asset('favicon.svg', 'image/svg+xml');
@@ -531,7 +558,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   });
 
   // The services an MCP server of one request gets (POST /mcp below).
-  const mcpDeps = { db, keys, audit, guard, vault, store, loginLimit, setup, links, messaging, teams, messagesPerHour: config.messagesPerHour ?? 120, shares, channels, access, lockdown, alerts, graph, feedback, decisions, directives, blueprint, checkouts, ownerScope, attachments: taskAttachments, modules, assistant, hardware: switched(modules, 'hardware', hardware, NO_HARDWARE) };
+  const mcpDeps = { db, keys, audit, guard, vault, store, loginLimit, setup, links, messaging, teams, messagesPerHour: config.messagesPerHour ?? 120, shares, channels, access, lockdown, alerts, graph, feedback, decisions, requests, directives, blueprint, checkouts, ownerScope, attachments: taskAttachments, modules, assistant };
   // Switching modules (Hub settings → Modules): a switch starts or stops the module's start jobs (one that protects data
   // keeps running), and the registry learns the tool names from one MCP server built without a session.
   modules.teamModules = new TeamModules({ db, audit, modules, teamExists: (id) => !!teams.team(id), members: (id) => teams.members(id).map((m) => m.agent_id), notify: (agentId, kind, text) => keys.notify(agentId, kind, text), probeTools: () => { void buildMcpServer(mcpDeps, { id: 'module-probe' } as never, null).close(); } });
@@ -548,9 +575,10 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
       }
     },
   });
-  const adminRoutes = registerAdminApi(fastify, { chiefOfStaff, hubCertificate, modules, moduleSwitch, ownerScope, users, additionalAccounts, routing, demo: extras.demo, db, keys, audit, vault, store, config, loginLimit, setup, links, messaging, teams, phase5: { access, lockdown, alerts, shares, channels, maintenance }, graph, feedback, decisions, directives, onboarding, clientFiles, blueprint, checkouts, checkoutKeys, packs, delegations, mirror, handovers, taskAttachments, connector, vaultSync, relays, releaseCache, assistant });
-  registerOnboarding(fastify, onboarding, clientFiles, config.connectorReleaseDir, releaseCache, modules);
-  registerConnector(fastify, db, connector, keys, setup, directives, hardware && switched(modules, 'hardware', hardware, NO_HARDWARE), skills, packs, onboarding);
+  const adminRoutes = registerAdminApi(fastify, { chiefOfStaff, hubCertificate, modules, moduleSwitch, ownerScope, users, additionalAccounts, approvals, demo: extras.demo, db, keys, audit, vault, store, config, loginLimit, setup, links, messaging, teams, phase5: { access, lockdown, alerts, shares, channels, maintenance }, graph, feedback, decisions, requests, directives, onboarding, clientFiles, blueprint, checkouts, checkoutKeys, packs, delegations, mirror, handovers, taskAttachments, connector, vaultSync, relays, releaseCache, hubReleases, assistant });
+  registerOnboarding(fastify, onboarding, clientFiles, config.connectorReleaseDir, releaseCache, modules, hubReleases);
+  const connectorRoute = registerConnector(fastify, db, connector, keys, setup, directives, packs, onboarding);
+  const moduleConnectorRoute = (m: { id: ModuleId; name: string }, r: Parameters<typeof connectorRoute>[0]) => connectorRoute(r, () => modules.isOn(m.id), m.name);
   // A hub route of a module that is off answers 404 module_disabled (the admin API gates its own /api routes after sign-in).
   fastify.addHook('preHandler', async (req, reply) => {
     if ((req.routeOptions.url ?? '').startsWith('/api/')) return;
@@ -560,6 +588,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
     if (f) return reply.code(404).send({ error: 'module_disabled', message: `${f.label} is off in the ${modules.name(f.module)} module on this hub.` });
   });
   modules.hubRoutes({ fastify, hub }, 'builtin');
+  modules.connectorRoutes(fastify, 'builtin', moduleConnectorRoute);
   const bridge = registerBridge(fastify, setup, pairLimit, channels, keys);
   fastify.addHook('preClose', async () => { bridge.releaseAll(); connector.streams.releaseAll(); onboarding.releaseAll(); messaging.releaseAll(); teams.releaseAll(); clearInterval(upkeep); maintenance.stop(); vaultSync.stop(); });
 
@@ -627,10 +656,16 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   fastify.delete('/mcp', notAllowed);
   // Last, once every core route is in place (also those of the plugins queued above): the folder modules' own.
   (fastify.after as unknown as (done: (e: Error | null, next: (e?: Error | null) => void) => void) => void)((e, next) => {
-    if (!e) modules.hubRoutes({ fastify, hub }, 'folder');
+    if (!e) {
+      modules.hubRoutes({ fastify, hub }, 'folder');
+      // A folder module's connector route whose path is already taken is left out, and the hub starts.
+      modules.connectorRoutes(fastify, 'folder', (m, r) => {
+        try { moduleConnectorRoute(m, r); } catch (error) { fastify.log.error({ module: m.id, url: r.url }, `Module ${m.id}: mounting its connector route ${r.method} ${r.url} failed: ${error instanceof Error ? error.message : String(error)}`); }
+      });
+    }
     next(e);
   });
 
-  return { fastify, chiefOfStaff, hubCertificate, releaseWatch, releaseCache, relays, guard, users, routing, adminRoutes, connector, onboarding, handovers, taskAttachments, checkouts, checkoutKeys, packs, delegations, clientFiles, db, keys, audit, vault, store, config, setup, links, messaging, teams, blueprint, shares, channels, access, lockdown, alerts, maintenance, graph, curatorWakes, feedback, decisions, directives, mirror, modules, moduleSwitch, assistant, close: async () => { stopCertCheck(); stopReleaseWatch(); await fastify.close(); for (const j of startJobs) await j.stop?.(hub); startJobs.clear(); await store.stop(); db.close(); } };
+  return { fastify, chiefOfStaff, hubCertificate, releaseWatch, releaseCache, hubReleases, relays, guard, users, approvals, adminRoutes, connector, onboarding, handovers, taskAttachments, checkouts, checkoutKeys, packs, delegations, clientFiles, db, keys, audit, vault, store, config, setup, links, messaging, teams, blueprint, shares, channels, access, lockdown, alerts, maintenance, graph, curatorWakes, feedback, decisions, requests, directives, mirror, modules, moduleSwitch, assistant, close: async () => { stopCertCheck(); stopReleaseWatch(); await fastify.close(); for (const j of startJobs) await j.stop?.(hub); startJobs.clear(); await store.stop(); db.close(); } };
 }
 export type App = Awaited<ReturnType<typeof buildApp>>;

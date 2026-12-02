@@ -96,7 +96,7 @@ The [schema baseline](../server/src/db/migrations/0230_core_baseline.sql) define
 | `mode` | `bring` (the default: handouts from the agents) or `transfer` (§2.1: the ticked members only, handouts built by the hub at start, rendered in the same call). Migration 0202 |
 | `clone_repo` | a transfer's repo to clone, JSON `{url, branch}`, or null for empty folders |
 | `scope`, `agent_id` | `team` (the default), or `agent`: one agent of the team is moved, named by `agent_id` ([Delegate one agent](#91-delegate-one-agent), migration 0143) |
-| `delegate_user_id`, `delegate_render` | a one-agent checkout's delegate, the person who runs the agent while delegated, and the render the admin chose (the PC and provider choices, no secret), rendered when the delegate opens the prompt |
+| `delegate_render` | a one-agent checkout's delegate (the person who runs the agent while delegated, kept by the Users module in `user_checkout_delegates`) and the render the admin chose (the PC and provider choices, no secret), rendered when the delegate opens the prompt |
 | `prompt_opened_at` | when the delegate opened the prompt (reset at every render). `pc_confirmed_at` and `pc_refused_at` remain as unused columns |
 | `drafts_path` | contributor mode's drafts folder: the folder grant the admin gave the delegate at Delegate, removed when the delegation ends |
 | `released_at`, `released_by`, `release_reason` | the delegation ended: `taken_back`, `moved_again`, `back_with_admin`, `cancelled` or `expired` |

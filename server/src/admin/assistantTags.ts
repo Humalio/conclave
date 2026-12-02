@@ -26,6 +26,8 @@ const READ = list(`
   GET /api/agents/:id/wake
   GET /api/agents/:id/delegate/preview
   GET /api/alerts
+  GET /api/asks
+  GET /api/asks/:id
   GET /api/audit
   GET /api/blueprint/attention
   GET /api/blueprint/views
@@ -59,8 +61,10 @@ const READ = list(`
   GET /api/graph/budget
   GET /api/graph/entities
   GET /api/graph/flags
+  GET /api/graph/flags/:id/routing
   GET /api/graph/health
   GET /api/graph/jobs
+  GET /api/graph/neighborhood
   GET /api/health
   GET /api/keys
   GET /api/keys/:id
@@ -86,8 +90,6 @@ const READ = list(`
   GET /api/pcs/:id/usage
   GET /api/projects
   GET /api/projects/:id/blueprint
-  GET /api/projects/:id/board
-  GET /api/projects/:id/board/:taskId
   GET /api/projects/:id/browse
   GET /api/projects/:id/designs
   GET /api/projects/:id/designs/:key
@@ -166,6 +168,7 @@ const READ_REQUEST = list(`
   GET /api/invocations
   GET /api/decisions/:id/mockup/:n
   GET /api/feedback/export
+  GET /api/graph/flags/:id/evidence
   GET /api/projects/:id/designs/:key/mockup/:n
   GET /api/projects/:id/export.json
   GET /api/projects/:id/export.md
@@ -229,6 +232,10 @@ const NEVER = list(`
   POST /api/agents/:id/delegate
   POST /api/agents/:id/reset
   POST /api/agents/:id/wake/stop
+  POST /api/asks
+  POST /api/asks/:id/close
+  POST /api/asks/:id/reopen
+  POST /api/agents/:id/wake/again
   POST /api/alerts/:id/ack
   POST /api/alerts/:id/close
   POST /api/alerts/:id/suspend-key
@@ -244,6 +251,7 @@ const NEVER = list(`
   POST /api/checkouts/:id/scan/:folder
   POST /api/connector/versions
   POST /api/connector/versions/:version/refuse
+  PUT /api/connector/versions/:version/files/:name
   POST /api/conversations/:roomId/messages
   POST /api/conversations/:roomId/wake-preview
   POST /api/db-health/check
@@ -276,7 +284,9 @@ const NEVER = list(`
   PUT /api/feedback/settings
   DELETE /api/grants/:id
   PUT /api/graph/budget
+  PUT /api/graph/flag-routing
   POST /api/graph/flags/:id/resolve
+  POST /api/graph/flags/:id/route
   PUT /api/graph/priority-folders
   POST /api/graph/refresh
   PUT /api/graph/tier
@@ -324,6 +334,7 @@ const NEVER = list(`
   PATCH /api/pcs/:id
   POST /api/pcs/:id/actions
   POST /api/pcs/:id/actions/:aid/cancel
+  POST /api/pcs/:id/cleanup-retired
   POST /api/pcs/:id/disconnect
   DELETE /api/pcs/:id/enrolment
   GET /api/pcs/:id/enrolment
@@ -342,9 +353,14 @@ const NEVER = list(`
   PUT /api/projects/:id/dynamics-default
   POST /api/projects/:id/items/:key/archive
   POST /api/projects/:id/items/:key/ask-unclear
+  POST /api/projects/:id/items/:key/bring-back-paper
+  POST /api/projects/:id/items/:key/drop-paper
+  POST /api/projects/:id/items/:key/paper-step
   POST /api/projects/:id/items/:key/resolve-missed
   POST /api/projects/:id/items/:key/unarchive
+  POST /api/projects/:id/items/:key/undo-paper-step
   POST /api/projects/:id/member-ops
+  POST /api/projects/:id/milestones/resolve-missed
   POST /api/projects/:id/ops
   POST /api/projects/:id/replan
   POST /api/projects/:id/report-request

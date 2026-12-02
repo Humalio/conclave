@@ -9,12 +9,13 @@ import type { Config } from '../config.js';
 import type { Maintenance } from '../safety/retention.js';
 import { Reset, RESET_PARTS } from '../safety/reset.js';
 import type { ModuleManifest } from '../modules/registry.js';
+import { retainedModules } from '../modules/moduleData.js';
 import { resetBackupPlan, writeResetBackup } from '../safety/resetBackup.js';
 import { verifyPasswordAsync } from '../util/crypto.js';
-import type { OperatorAccounts } from './operatorAccounts.js';
+import type { People } from '../modules/people.js';
 import { LoginGuard } from './loginGuard.js';
 
-export interface ResetDeps { db: Db; audit: Audit; config: Config; loginLimit: RateLimit; users: OperatorAccounts; maintenance: Maintenance; modules?: readonly ModuleManifest[] }
+export interface ResetDeps { db: Db; audit: Audit; config: Config; loginLimit: RateLimit; users: People; maintenance: Maintenance; modules?: readonly ModuleManifest[] }
 
 const partsOf = (raw: unknown): string[] => {
   const list = Array.isArray(raw) ? raw : String(raw ?? '').split(',');
@@ -43,7 +44,8 @@ export async function recheckAdmin(d: Pick<ResetDeps, 'db' | 'audit' | 'loginLim
 }
 
 export function registerResetApi(api: FastifyInstance, d: ResetDeps, actor: (req: FastifyRequest) => Actor): void {
-  const reset = new Reset(d.db, d.modules);
+  // Data of a module that is not loaded goes with its reset part, like a loaded module's, and the preview names it.
+  const reset = new Reset(d.db, d.modules, retainedModules(d.db, d.modules ?? []));
 
   api.get('/api/reset/parts', async () => ({ parts: RESET_PARTS.map(({ key, label, detail }) => ({ key, label, detail })) }));
 

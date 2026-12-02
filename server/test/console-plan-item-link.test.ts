@@ -22,7 +22,8 @@ describe('console: For awareness rows open their own item', () => {
     expect(open({ kind: 'item', project_id: 'prj_1', id: 'M6' })).toBe('data-bp="prj_1|M6"');
     expect(js).toContain('trail: awBtns(r, open, pfx)');
     expect(js).toContain("chev: true, attrs: door('req', r.key) })),");
-    expect(js).toContain("door = (go, key = '') => ({ 'data-plan': `${id}|${go}${key ? '|' + key : ''}` });");
+    // The row also carries its quiet Later (laterOf reads what this viewer set aside).
+    expect(js).toContain("door = (go, key = '') => ({ 'data-plan': `${id}|${go}${key ? '|' + key : ''}` }), L = laterOf(ny);");
   });
 
   it('accepts a key, and still accepts the old links', () => {

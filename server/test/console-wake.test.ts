@@ -38,7 +38,7 @@ describe('the Status card', () => {
 
 describe('Stop', () => {
   it('sits in the agent page ⋯ as a destructive row while the run lives, never as a red button on the card', () => {
-    expect(js).toContain("wk?.run && WAKE_LIVE.includes(wk.run.state) ? { label: 'Stop the run the hub started', icon: 'x', bad: true, fn: () => wakeStopSheet(id) } : null");
+    expect(js).toContain("wk?.run && WAKE_LIVE.includes(wk.run.state) ? { label: 'Stop the run the hub started', icon: 'x', bad: true, fn: () => wakeStopSheet(id) } : { label: 'Wake again', icon: 'rot', fn: () => run(() => wakeAgain(id)) }");
     expect(js).toContain("S.me?.role === 'admin' ? api('/agents/' + u + '/wake').catch(() => null) : null]);");
     expect(between('const WAKE_ST = ', 'VIEWS.ses = async')).not.toContain('btn bad');
   });

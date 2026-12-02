@@ -26,7 +26,7 @@ async function page(arg: string, o: Opt) {
     if (u.startsWith('/teams/')) return { team: { name: 'T', board: [{ title: 'A', status: 'in_progress' }, { title: 'B', status: 'blocked' }, { title: 'C', status: 'done' }, { title: 'D', status: 'backlog' }] } };
     return null;
   };
-  const MU = { projects: [{ id: pid, name: 'Alpha', key: 'ALP', kind: o.kind, teams, member_board: false }], teams: Object.fromEntries(teams.map((t) => [t.id, t])), me: { external: false } };
+  const MU = { projects: [{ id: pid, name: 'Alpha', key: 'ALP', kind: o.kind, teams, board_shared: false }], teams: Object.fromEntries(teams.map((t) => [t.id, t])), me: { external: false } };
   const known: Record<string, unknown> = {
     MU, api, muPid: (s: string) => /^prj_/.test(s), muLoadCommon: async () => {}, bpP: (p: string) => '/projects/' + p,
     muHas: (_p: string, c: string) => o.comps.includes(c), muNeeds: () => Array(o.needs ?? 0).fill('<row>'), muNeedsCard: () => (o.needs ? '<div id="mu-needs">NEEDS</div>' : ''),

@@ -12,6 +12,7 @@ import type { Directives, DirectiveChange, DirectivePlan } from '../directives/d
 import { DIRECTIVE_BODY } from '../admin/directivesApi.js';
 import { KeyError } from '../keys/keys.js';
 import { Keywords } from '../teams/keywords.js';
+import { peopleOf } from '../modules/people.js';
 
 export interface UndoKit { db: Db; directives: Directives }
 
@@ -148,7 +149,7 @@ const unexemptDirective = directiveRoute(
 
 // ───── projects ─────
 const PROJECT_FIELDS = ['name', 'kind', 'status', 'parent_id', 'single_team', 'lead_team_id', 'external_systems', 'status_meanings', 'keywords'] as const;
-const projectRow = (db: Db, id: string) => row(db, 'SELECT name, kind, status, review_policy, task_intake, member_board, single_team, lead_team_id, parent_id, external_systems, status_meanings FROM projects WHERE id=?', id);
+const projectRow = (db: Db, id: string) => row(db, `SELECT name, kind, status, review_policy, task_intake, ${peopleOf(db).sql.boardShared('projects.id')} AS board_shared, single_team, lead_team_id, parent_id, external_systems, status_meanings FROM projects WHERE id=?`, id);
 const projectState = (kit: UndoKit, target: string) => {
   const p = projectRow(kit.db, idOf(target));
   return stateString(p ? { ...p, keywords: new Keywords(kit.db).ofProject(idOf(target)) } : null);

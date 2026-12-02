@@ -1,6 +1,6 @@
 /**
  * Pinned teams in the page app bar: the bar sits right after the page title, draws the Home pin list (S.pins) in pin order with the
- * waiting-on-you count (tmAttn) and a paused dot, marks the team on screen, folds what does not fit into a +N menu, is hidden on
+ * waiting-on-you count (tmAttn) and a Paused label, marks the team on screen, folds what does not fit into a +N menu, is hidden on
  * phones where the More menu lists the pinned teams first, and redraws when a pin changes.
  */
 import { describe, it, expect, vi } from 'vitest';
@@ -15,13 +15,17 @@ describe('the pinned teams bar', () => {
   it('sits right after the page title in the page app bar', () => {
     expect(html).toMatch(/<h1 id="pageTitle">Work<\/h1>\s*<nav class="pinbar" id="pinBar" aria-label="Pinned projects and teams" hidden><\/nav>/);
   });
-  it('draws the pins in pin order with the waiting count, a paused dot and the current team marked', () => {
+  it('draws the pins in pin order with the waiting count, a Paused label and the current team marked', () => {
     const b = body('renderPinBar');
     expect(body('pinTeams')).toContain('(S.pins || []).map');
-    expect(b).toContain('tmAttn(t).asks');
+    expect(b).toContain('pinCount(t)');
     expect(b).toContain("t.status === 'paused'");
     expect(b).toContain('aria-current="page"');
-    expect(b).toContain('data-team="${esc(t.id)}"'); // the shared [data-team] handler opens the team page
+    expect(b).toContain('data-team="${esc(t.id)}"'); // with or without a number, the button opens the team page
+    expect(b).not.toContain('data-pin-needs');
+    expect(b).toContain("${n ? `: ${n} waiting on you` : ''}"); // the tooltip says how many, without "open them"
+    expect(b).not.toContain('open them');
+    expect(b).toContain('class="pinb-n" aria-label="${n} waiting on you"'); // the number badge stays
     expect(b).toContain('title="${esc(t.name)}'); // the full name on hover
     expect(b).toContain('hidden = !L.length && !P.length'); // no pins: no bar, no space
   });
@@ -40,7 +44,7 @@ describe('the pinned teams bar', () => {
     const f = body('fitPinBar');
     expect(f).toContain("'+' + hid");
     expect(f).toContain('nav.scrollWidth > nav.clientWidth');
-    expect(body('pinMoreMenu')).toContain("openD('team', t.id)");
+    expect(body('pinMoreMenu')).toContain('pinTeamGo(t)');
   });
   it('styles only the unpin action red and waits for confirmation', () => {
     const project = { id: 'p1', teams: [{ id: 't1', name: 'Team' }] };
@@ -49,9 +53,9 @@ describe('the pinned teams bar', () => {
     const openSheet = vi.fn(() => ({ addEventListener: (_: string, handler: typeof click) => { click = handler; } }));
     const closeSheet = vi.fn();
     const toggleProjectPin = vi.fn();
-    new Function('openSheet', 'closeSheet', 'esc', 'ic', 'openD', 'tmAttn', 'toggleProjectPin', 'project', 'anchor',
+    new Function('openSheet', 'closeSheet', 'esc', 'ic', 'openD', 'pinCount', 'pinTeamGo', 'toggleProjectPin', 'project', 'anchor',
       `${body('openMenu')}\n}\n${body('pinProjectMenu')}\n}\npinProjectMenu(project, anchor);`,
-    )(openSheet, closeSheet, String, () => '', () => {}, () => ({ asks: 0 }), toggleProjectPin, project, anchor);
+    )(openSheet, closeSheet, String, () => '', () => {}, () => 0, () => {}, toggleProjectPin, project, anchor);
     expect(openSheet).toHaveBeenCalledWith({ anchor, html: expect.stringMatching(/class="sheet-item bad" data-ovf="1"><span>Unpin project<\/span>/) });
     const classes = new Set(['bad']), label = { textContent: 'Unpin project' };
     const button = { dataset: { ovf: '1' }, classList: { contains: (c: string) => classes.has(c), add: (c: string) => classes.add(c) }, querySelector: () => label };
@@ -63,6 +67,48 @@ describe('the pinned teams bar', () => {
     click(event);
     expect(closeSheet).toHaveBeenCalledOnce();
     expect(toggleProjectPin).toHaveBeenCalledExactlyOnceWith('p1');
+  });
+  it('a number counts the rows of its Needs you list; with or without one, the pin opens the team page', () => {
+    const line = (n: string) => js.split('\n').find((l) => l.startsWith(`const ${n} =`))!;
+    const mine = (id: string) => ({ scope: { team_id: id } });
+    const S = { ny: { items: [mine('t1'), mine('t1'), { scope: { team_id: 't2' }, scopes: [{ team_id: 't3' }, { team_id: 't1' }] }, mine('t2')] } };
+    const calls: unknown[][] = [];
+    const run = new Function('S', 'openD', 'tmAttn', `${line('pinCount')}\n${line('pinTeamGo')}\nreturn { pinCount, pinTeamGo };`);
+    const { pinCount, pinTeamGo } = run(S, (...a: unknown[]) => calls.push(a), () => ({ asks: 9 }));
+    expect([pinCount({ id: 't1' }), pinCount({ id: 't2' }), pinCount({ id: 't3' }), pinCount({ id: 't4' })]).toEqual([3, 1, 1, 0]);
+    pinTeamGo({ id: 't1' }); pinTeamGo({ id: 't4' });
+    expect(calls).toEqual([['team', 't1'], ['team', 't4']]); // t1 has 3 waiting, t4 none: both open the team page
+    expect(js).not.toContain('[data-pin-needs]');
+    expect(js).toContain("const tmm = t.closest('[data-team]'); if (tmm) { openD('team', tmm.dataset.team); return; }");
+  });
+  it('a pinned project shows the sum of its teams\' numbers, and no badge at 0', () => {
+    const line = (n: string) => js.split('\n').find((l) => l.startsWith(`const ${n} =`))!;
+    const mine = (id: string) => ({ scope: { team_id: id } });
+    const S: Record<string, unknown> = {
+      me: { role: 'admin' }, pins: [], projectPins: ['p1', 'p2'],
+      teams: [
+        { id: 'a', name: 'Alpha', project_id: 'p1', project_name: 'Apollo' }, { id: 'b', name: 'Beta', project_id: 'p1', project_name: 'Apollo' },
+        { id: 'c', name: 'Gamma', project_id: 'p2', project_name: 'Quiet' },
+      ],
+      ny: { items: [...Array(5)].map(() => mine('a')).concat([mine('b'), mine('b')]) },
+    };
+    const nav = { hidden: true, innerHTML: '' };
+    const run = new Function('S', '$', 'esc', 'ic', 'pinHere', 'fitPinBar', 'tmAttn',
+      `${line('pinCount')}\n${line('pinProjectCount')}\n${body('pinTeams')}\n}\n${body('pinProjects')}\n}\nlet pinSig = '';\n${body('renderPinBar')}\n}\nreturn { renderPinBar, pinProjectCount, pinProjects };`);
+    const esc = (s: string) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+    const r = run(S, () => nav, esc, () => '', () => false, () => {}, () => ({ asks: 0 }));
+    expect(r.pinProjects().map(r.pinProjectCount)).toEqual([7, 0]);
+    r.renderPinBar();
+    const [apollo, quiet] = nav.innerHTML.split('</button>');
+    expect(apollo).toContain('<i class="pinb-n" aria-hidden="true">7</i>');
+    expect(apollo).toContain('title="7 waiting on you in Apollo"');
+    expect(apollo).toContain('aria-label="Choose a team in Apollo. 7 waiting on you in Apollo"');
+    expect(quiet).not.toContain('pinb-n');
+    expect(quiet).toContain('title="Quiet" aria-label="Choose a team in Quiet"');
+    (S.ny as { items: unknown[] }).items.push(mine('c')); // a new count redraws the bar
+    r.renderPinBar();
+    expect(nav.innerHTML.split('</button>')[1]).toContain('<i class="pinb-n" aria-hidden="true">1</i>');
+    expect(line('projectPinItem')).toContain('pinProjectCount(p)'); // the +N menu shows the same number
   });
   it('redraws when a pin changes and when the screen changes', () => {
     expect(body('tmRefreshPins')).toContain('renderPinBar()');

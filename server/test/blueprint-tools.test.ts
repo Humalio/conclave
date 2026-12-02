@@ -266,7 +266,7 @@ describe('bp_report and its cadence (§7)', () => {
     expect(app.db.prepare("SELECT 1 FROM security_alerts WHERE type='bp_escalation'").get()).toBeTruthy();
     expect(errCode(await CA('bp_report', { health: 'at_risk', blockers: ['Echo 47'] }))).toBe('rate_limited');
     app.teams.requestStatus(teamA, 'before the review', { kind: 'admin', id: adminId });
-    const asked = ok(await CA('bp_report', { health: 'at_risk', blockers: ['Echo 47'] }));
+    const asked = ok(await CA('bp_report', { health: 'at_risk', blockers: ['Echo 47'], answer: 'Ready for the review.' }));
     expect(asked.requested).toBe(true);
     expect(JSON.parse(lastReport().fields).requested).toBe('before the review');
     // A day later with nothing moved: refused; a new blocker is news.
@@ -290,13 +290,70 @@ describe('bp_report and its cadence (§7)', () => {
     const statusRows = () => (app.db.prepare('SELECT COUNT(*) n FROM team_status_reports WHERE team_id=?').get(teamA) as { n: number }).n;
     const [n0, s0, v0] = [reports(), statusRows(), v()];
     spend(1_000_000);
-    expect(errCode(await CA('bp_report', { health: 'at_risk', blockers: ['Run 47', 'Coil late'] }))).toBe('rate_limited');
+    expect(errCode(await CA('bp_report', { health: 'at_risk', blockers: ['Run 47', 'Coil late'], answer: 'One more is coming.' }))).toBe('rate_limited');
     expect([reports(), statusRows(), v()]).toEqual([n0, s0, v0]);
     expect(app.teams.statusRequest(teamA)?.note).toBe('one more');
     spend(0);
-    const r = ok(await CA('bp_report', { health: 'at_risk', blockers: ['Run 47', 'Coil late'] }));
+    const r = ok(await CA('bp_report', { health: 'at_risk', blockers: ['Run 47', 'Coil late'], answer: 'One more is coming.' }));
     expect([r.requested, reports(), statusRows()]).toEqual([true, n0 + 1, s0 + 1]);
     expect(app.teams.statusRequest(teamA)).toBeUndefined();
+  });
+});
+
+describe('a note is a question the next report answers (docs/blueprint.md §6, §7)', () => {
+  const ask = (note: string) => { app.teams.requestStatus(teamA, note, { kind: 'admin', id: adminId }); return app.teams.statusRequest(teamA)!; };
+  const notice = () => app.db.prepare("SELECT id, body FROM agent_notices WHERE agent_id=? AND kind='status_request' AND instr(body, ?)>0 ORDER BY seq DESC LIMIT 1").get(coordA, `(${teamA})`) as { id: string; body: string };
+
+  it('puts the question first in the notice and refuses a report without an answer while it is open', async () => {
+    ask('How long until Run 47 is done?');
+    expect(notice().body).toMatch(/Their question: "How long until Run 47 is done\?"\. Answer it in bp_report's answer field/);
+    const r = await CA('bp_report', { health: 'at_risk', blockers: ['Run 47', 'Coil late', 'Echo'] });
+    expect(errCode(r)).toBe('invalid_argument');
+    expect(text(r)).toMatch(/The operator asked: "How long until Run 47 is done\?"/);
+    expect(app.teams.statusRequest(teamA)?.note).toBe('How long until Run 47 is done?');
+  });
+
+  it('closes the request on the answering report and lists the answer under the question', async () => {
+    const filed = ok(await CA('bp_report', { health: 'at_risk', blockers: ['Run 47', 'Coil late', 'Echo'], answer: 'About two hours: the coil arrives at 15:00.' }));
+    expect(filed.requested).toBe(true);
+    expect(app.teams.statusRequest(teamA)).toBeUndefined();
+    const [q] = app.teams.statusAnswers(teamA);
+    expect(q).toMatchObject({ note: 'How long until Run 47 is done?', answered_by: filed.key, answer: 'About two hours: the coil arrives at 15:00.', answered_by_agent: coordA });
+    const { cookie } = await adminLogin(base);
+    const st = await (await fetch(`${base}/api/teams/${teamA}/status`, { headers: { cookie } })).json() as any;
+    expect(st.requested_at).toBeNull();
+    expect(st.request_delivery).toBeNull();
+    expect(st.asked[0]).toMatchObject({ note: 'How long until Run 47 is done?', answer: 'About two hours: the coil arrives at 15:00.' });
+  });
+
+  it('says plainly how far an open request got: waiting, seen, not delivered, no reply', () => {
+    const rq = ask('Is the dish fixed?');
+    const at = (ms: number) => app.teams.statusDelivery(teamA, rq.requested_at + ms)!;
+    app.db.prepare('UPDATE agents SET last_seen_at=? WHERE id=?').run(rq.requested_at - 60_000, coordA);
+    expect(at(60_000).state).toBe('waiting');
+    // Nobody connected for 10 minutes since the request: not delivered, with when it was last seen.
+    expect(at(11 * 60_000)).toMatchObject({ state: 'not_delivered', problem: null, last_seen_at: rq.requested_at - 60_000 });
+    // Connected all along but never fetched it: no reply after 30 minutes, nothing seen.
+    app.db.prepare('UPDATE agents SET last_seen_at=? WHERE id=?').run(rq.requested_at + 60_000, coordA);
+    expect(at(11 * 60_000).state).toBe('waiting');
+    expect(at(31 * 60_000)).toMatchObject({ state: 'no_reply', seen_at: null });
+    // Another team's notice fetched by the same coordinator does not count as seen.
+    const other = app.db.prepare("SELECT seq FROM agent_notices WHERE agent_id=? ORDER BY seq DESC LIMIT 1").get(coordA) as { seq: number };
+    app.db.prepare("INSERT INTO agent_notices(id,agent_id,seq,kind,body,created_at,delivered_at) VALUES ('ntc_other',?,?,'status_request','asks for a status update of team \"Other\" (team_other).',?,?)")
+      .run(coordA, other.seq + 1, rq.requested_at + 1000, rq.requested_at + 2000);
+    expect(at(5 * 60_000)).toMatchObject({ state: 'waiting', seen_at: null });
+    // A rate-limited run resumes by itself: still waiting, naming the problem.
+    app.db.prepare("INSERT INTO wake_runs(agent_id,machine_id,state,updated_at,problem) VALUES (?,?,'paused',?,'rate_limited')").run(coordA, pcId, rq.requested_at + 1000);
+    expect(at(60_000)).toMatchObject({ state: 'waiting', problem: 'rate_limited' });
+    // A woken run that stopped on a problem since the request: not delivered at once, naming the problem.
+    app.db.prepare("INSERT INTO wake_runs(agent_id,machine_id,state,updated_at,problem) VALUES (?,?,'stopped',?,'claude_signed_out') ON CONFLICT(agent_id) DO UPDATE SET problem=excluded.problem, updated_at=excluded.updated_at").run(coordA, pcId, rq.requested_at + 1000);
+    expect(at(60_000)).toMatchObject({ state: 'not_delivered', problem: 'claude_signed_out' });
+    // Fetched by the coordinator: seen, then no reply after 30 minutes without a report.
+    const seenAt = rq.requested_at + 2 * 60_000;
+    app.db.prepare('UPDATE agent_notices SET delivered_at=? WHERE id=?').run(seenAt, notice().id);
+    expect(at(5 * 60_000)).toMatchObject({ state: 'seen', seen_at: seenAt, problem: null });
+    expect(at(33 * 60_000).state).toBe('no_reply');
+    app.db.prepare('DELETE FROM wake_runs WHERE agent_id=?').run(coordA);
   });
 });
 
@@ -383,7 +440,8 @@ describe('writing for the operator (docs/blueprint.md §2.7)', () => {
 
   it('bp_read {plain: "issues"} lists only what does not read plainly, with why; without it the text is unchanged', async () => {
     const plain = await CA('bp_read', { team_id: teamA, plain: 'issues' });
-    const lines = own(plain).split('\n').slice(1);
+    // After the head come the capacity lines (the project's and the part's), then one line per item.
+    const lines = own(plain).split('\n').slice(1).filter((l) => !/^(Project|Team part) capacity: /.test(l));
     expect(lines.length).toBeGreaterThan(0);
     expect(lines.every((l) => l.includes(' · not plain: '))).toBe(true);
     expect(own(plain)).toMatch(/S2m A6 gate read.* · not plain: title codes: S2m, A6/);

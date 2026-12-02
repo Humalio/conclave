@@ -14,6 +14,7 @@ import { sha256Hex } from '../util/crypto.js';
 import { newId } from '../util/ids.js';
 import { Vault, VaultError, isText } from './vault.js';
 import { unifiedDiff } from './diff.js';
+import { peopleOf } from '../modules/people.js';
 
 export const MAX_BLOB = 16 * 1024 * 1024;         // platform pre-images / new content kept as blobs
 export const MAX_EXTERNAL_BLOB = 2 * 1024 * 1024; // observed external text kept as blobs
@@ -21,10 +22,10 @@ export const MAX_TRACK = 64 * 1024 * 1024;        // larger files are not tracke
 export const MAX_CONTENT = 2 * 1024 * 1024;       // content accepted in one write call
 
 /** A person writing in the console (docs/vault.md "People writing in the vault"): the author kind and the console user id. */
-export interface Person { kind: 'operator' | 'collaborator'; userId: string }
+export interface Person { kind: string; userId: string }
 export interface Who { agentId?: string | null; credentialId?: string | null; adminId?: string | null; person?: Person | null; recheck?: () => void; allowLarge?: boolean }
 export interface FileRow { id: string; path: string; current_revision: string | null; size: number | null; mtime: number | null; is_text: number; deleted_at: number | null; created_at: number; updated_at: number }
-export interface RevisionRow { id: string; file_id: string; revision: string; parent_revision: string | null; path_at_revision: string; op: string; origin: string; recovered: number; agent_id: string | null; credential_id: string | null; admin_id: string | null; author_kind: 'operator' | 'collaborator' | null; user_id: string | null; size: number | null; created_at: number }
+export interface RevisionRow { id: string; file_id: string; revision: string; parent_revision: string | null; path_at_revision: string; op: string; origin: string; recovered: number; agent_id: string | null; credential_id: string | null; admin_id: string | null; author_kind: string | null; user_id: string | null; size: number | null; created_at: number }
 export interface ConflictRow { id: string; file_id: string; source: string; base_revision: string | null; revisions: string; conflict_path: string | null; status: string; resolution: string | null; agent_id: string | null; resolved_by_admin: string | null; created_at: number; resolved_at: number | null }
 /** Fired after a revision is committed (graph indexing hooks in here). `bytes` is null for deletes and renames. */
 export interface RevisionEvent { fileId: string; path: string; revision: string; op: string; origin: string; agentId: string | null; bytes: Buffer | null }
@@ -141,16 +142,16 @@ export class VaultStore {
   /** Remove a blob's bytes (retention GC, after it removed the row in the same synchronous step). */
   deleteBlobSync(hash: string): void { rmSync(this.blobPath(hash), { force: true }); }
   /**
-   * An owned folder (ADR-016): a folder whose hub mark names a collaborator as owner takes writes only from him and his agents. The admin's console
+   * An owned folder (ADR-016): a folder whose hub mark names a person as owner takes writes only from them and their agents. The admin's console
    * edits and edits on disk stay allowed (audited as ever). The refusal is audited as vault.file.refused and names no one else's notes.
    */
   private assertOwned(rel: string[], who: Who): void {
-    const rows = this.db.prepare('SELECT path, owner_user_id FROM vault_folder_flags WHERE owner_user_id IS NOT NULL').all() as { path: string; owner_user_id: string }[];
+    const people = peopleOf(this.db), rows = people.folderOwners().map((f) => ({ path: f.path, owner_user_id: f.owner }));
     if (!rows.length) return;
     const key = '/' + rel.join('/');
     const hit = rows.filter((r) => key.startsWith(r.path)).sort((a, b) => b.path.length - a.path.length)[0];
     if (!hit) return;
-    const agentOwner = who.agentId ? (this.db.prepare('SELECT owner_user_id o FROM agents WHERE id=?').get(who.agentId) as { o: string | null } | undefined)?.o ?? null : null;
+    const agentOwner = who.agentId ? people.agentOwner(who.agentId) : null;
     const ok = who.person?.kind === 'operator' || (!who.agentId && !who.person) || who.person?.userId === hit.owner_user_id || agentOwner === hit.owner_user_id;
     if (ok) return;
     this.audit.event({ kind: who.agentId ? 'agent' : 'admin', id: who.agentId ?? who.person?.userId ?? null, ...(who.agentId ? {} : { role: 'member' as const }) }, 'vault.file.refused', { kind: 'vault_folder', id: hit.path }, { reason: 'owned_folder', path: key });
@@ -287,12 +288,15 @@ export class VaultStore {
 
   private static key(rel: string[]): string { return rel.join('/'); }
 
-  /** How agents see a person author: the kind and a label ("Operator", or the collaborator's display name), never the user id. */
-  personLabel(kind: string | null, userId: string | null): { kind: 'operator' | 'collaborator'; label: string } | null {
+  /**
+   * How agents see a person author: the kind and a label ("Operator", or the person's display name and stored kind), never
+   * the user id. Any stored kind other than the operator's is a person's, also one written while a provider that is now off ran.
+   */
+  personLabel(kind: string | null, userId: string | null): { kind: string; label: string } | null {
     if (kind === 'operator') return { kind, label: 'Operator' };
-    if (kind !== 'collaborator') return null;
+    if (!kind) return null;
     const u = userId ? this.db.prepare('SELECT display_name FROM admin_users WHERE id=?').get(userId) as { display_name: string | null } | undefined : undefined;
-    return { kind, label: `${u?.display_name || 'A collaborator'} (collaborator)` };
+    return { kind, label: `${u?.display_name || 'Someone'} (${kind})` };
   }
 
   /** The tracked live file whose path differs from this one only by letter case, if any (any file system). */

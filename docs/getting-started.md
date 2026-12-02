@@ -60,7 +60,7 @@ The script asks for your vault and network mode, starts the hub, and checks its 
 
 After an interrupted setup, use `deploy/setup.sh --resume` to keep your data, configuration and keys. The script only allows `--force` before an admin login or database exists. For daily operation use `docker compose up -d --build`, `docker compose logs -f` and `docker compose down`. To configure by hand instead, copy [`.env.example`](../.env.example) to `.env`. HTTPS is enabled by its `COMPOSE_FILE` and `HTTPS_*` lines. Remove `ADMIN_PASSWORD` once you can sign in.
 
-To clear hub data, open **Lockdown → Danger zone → Delete hub data**. Review what will be removed, then confirm with `RESET`, your password and a two-factor code if enrolled. A full backup must succeed before reset. See [what reset keeps](operations.md#kept-by-reset).
+To clear hub data, open **Settings → Database → Danger zone → Delete hub data** (admins only). Review what will be removed, and under **Links cleared** the records that stay but lose a link to something removed, then confirm with `RESET`, your password and a two-factor code if enrolled. A full backup must succeed before reset. See [what reset keeps](operations.md#kept-by-reset).
 
 Check `/health` and confirm that MCP rejects an unauthenticated request. Back up the database, blobs, vault and configuration together. Keep `KEY_PEPPER` with the backup. Changing it invalidates existing keys. The hub verifies applied migration checksums during startup. See [Backups](operations.md#backups) and [server settings](../server/src/config.ts).
 
@@ -78,7 +78,23 @@ The build and hub startup check the core SQL files against the checked-in migrat
 
 A fresh hub starts at core schema 230. Modules manage their own tables and migration ledgers.
 
-Keep a coordinated backup of the database, vault, blobs and configuration before upgrading. Restore with a version that supports the backup's schema. Databases older than schema 230 require an older compatible version and an offline conversion before running this release.
+Keep a coordinated backup of the database, vault, blobs and configuration before upgrading. Restore with a version that supports the backup's schema. A release refuses a database that a newer release migrated and changes nothing; the way back is that backup ([operations](operations.md#going-back-after-an-upgrade)).
+
+A database from release 2.0.0 (core schema 225) upgrades in place on the first start. Schema 230 is the same schema, so the hub converts only the migration ledger: it checks the database's integrity and foreign keys, the recorded 2.0.0 migrations 0212 to 0225 and their checksums, and every core table, index and trigger against `0230_core_baseline.sql`. When all of them match, it replaces the core ledger rows with one row for 0230 in a single transaction, then applies the later migrations as usual. A hub that reached 2.0.0 through the 1.0 releases has its `tasks` columns in another order; a table that differs only in that order is rebuilt in the same transaction with the baseline's definition, keeping every row, so its schema then equals a fresh hub's. Module tables and their ledger rows stay as they are. If anything differs, the hub refuses to start, lists what differs, and changes nothing. After the conversion, release 2.0.0 no longer opens the database, so a rollback means restoring the backup taken before the upgrade.
+
+Databases older than release 2.0.0 must be opened with release 2.0.0 first.
+
+### Lost two-factor device
+
+If you lose the authenticator for the operator account, reset its two-factor sign-in from the host. The hub must be stopped:
+
+```
+docker compose stop agent-hub
+docker compose run --rm agent-hub node dist/setup/resetTwoFactor.js
+docker compose start agent-hub
+```
+
+The command clears the operator account's authenticator, signs that account out everywhere and records `user.totp_reset` in the audit trail. Your password stays the same. Sign in with it, and the console asks you to set up a new authenticator. The command changes no other account and does not upgrade the database. Outside Docker, run `node dist/setup/resetTwoFactor.js` in `server/` with `DATA_DIR` set to the hub's data folder. A person with another account who loses their device asks the operator, who resets it in the Users module.
 
 ### Trusting the LAN certificate
 

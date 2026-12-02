@@ -320,7 +320,8 @@ export interface DynamicsHost {
   /** Who takes a review from a member going on standby, once only `staying` are active; null: it waits. */
   reviewerAfter(team: TeamRow, taskId: string, from: string, staying: Set<string>): string | null;
   rewire(teamId: string): void;
-  activeDeciders(teamId: string): number;
+  /** How many of the team's approvers (TeamApprovals) can act now. */
+  activeApprovers(teamId: string): number;
   /** The reviews a member holds in a team go to another member who may review, or wait for it. */
   passReviews(agentId: string, teamId: string, now: number): void;
   /** A member's started tasks whose check-in time passed while it was away get a new one. */
@@ -565,7 +566,7 @@ export class Dynamics {
     if (coordinators.length && !coordinators.some((m) => activeIds.has(m.agent_id))) blockers.push({ message: 'Keep a coordinator active.' });
     const mayReview = (m: MemberRow, coordinatorReviews: number) => m.role === 'reviewer' || (m.role === 'coordinator' && !!coordinatorReviews);
     const policy = { from: effectivePolicy(project, from?.def), to: effectivePolicy(project, def) };
-    if (policy.to !== 'none' && !this.host.activeDeciders(teamId)
+    if (policy.to !== 'none' && !this.host.activeApprovers(teamId)
       && members.some((m) => !standbyNow.has(m.agent_id) && mayReview(m, t.coordinator_reviews))
       && !members.some((m) => activeIds.has(m.agent_id) && mayReview(m, settings.coordinator_reviews))) {
       blockers.push({ message: 'Review is on, but nobody active could review: keep a reviewer active, or let the coordinator review.' });

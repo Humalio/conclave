@@ -1,20 +1,21 @@
 /**
  * The hub and the connector each keep a list of the items a delivery order may carry (docs/connector.md, "Delivery
- * orders"). A connector refuses a whole order with one kind it does not know, so every kind the hub sends must be on the
- * connector's lists, with words of its own for the prompt line and for the wake.
+ * orders"). A connector before 1.0.11 refuses a whole order with one kind it does not know, so every kind the hub sends it
+ * must be on the connector's lists, with words of its own for the prompt line and for the wake: an update request and a request
+ * for more detail go to it as the known kind NOTICE_WIRE names.
  */
 import { describe, it, expect } from 'vitest';
 import { validateOrder } from '../../deploy/client/connector/orders.mjs';
 import { NOTICE_WORDS, deliveryLine } from '../../deploy/client/connector/deliveries.mjs';
 import { promptFor } from '../../deploy/client/connector/wake.mjs';
-import { NOTICE_MIN_VERSION } from '../src/connector/connector.js';
+import { NOTICE_MIN_VERSION, NOTICE_WIRE } from '../src/connector/connector.js';
 import { ALL_TURN_NOTICES as TURN_NOTICES } from './builtins.js';
 import { compareVersions } from '../src/version.js';
 
 const order = (notice: string) => ({ id: 'pca_notice00001', kind: 'deliver', payload: { agent_id: 'agent-dev', items: [{ notice, task: 'task_x1' }] } });
 
 describe('every item the hub puts into a delivery order, the connector knows', () => {
-  it.each([...TURN_NOTICES, 'message'])('%s is accepted and has its own words', (notice) => {
+  it.each([...new Set([...TURN_NOTICES, 'message'].map((k) => NOTICE_WIRE[k] ?? k))])('%s is accepted and has its own words', (notice) => {
     expect(validateOrder(order(notice)).ok).toBe(true);
     expect(deliveryLine([{ notice }])).toContain((NOTICE_WORDS as Record<string, string[]>)[notice]![0]);
     expect(promptFor([{ notice }], null)).not.toContain('work waits');
@@ -28,6 +29,15 @@ describe('every item the hub puts into a delivery order, the connector knows', (
   it('sends a question about a task to the notice that names it', () => {
     expect(promptFor([{ notice: 'task_question' }], null))
       .toMatch(/a question was asked about a task\. Call task_question_read \(session_whoami lists the notice that names the task\) for the details/);
+  });
+
+  it('sends an update request and a request for more detail to an older connector as kinds it knows', () => {
+    expect(NOTICE_WIRE).toEqual({ status_request: 'plan_request', decision_needs_info: 'decision', request: 'plan_request' });
+    for (const [hub, wire] of Object.entries(NOTICE_WIRE)) {
+      expect(TURN_NOTICES.has(hub), hub).toBe(true);
+      expect(validateOrder(order(wire)).ok, wire).toBe(true);
+      expect(NOTICE_MIN_VERSION[wire], wire).toBeUndefined();
+    }
   });
 
   it('keeps the kinds that 1.0.3 refuses for newer connectors only', () => {

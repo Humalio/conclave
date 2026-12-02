@@ -12,7 +12,7 @@ const between = (a: string, b: string) => { const i = js.indexOf(a), j = js.inde
 // The helpers, cut from the console source and run here with small stand-ins for the console's own.
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const S = { me: { role: 'admin' } as { role: string } | null };
-const make = () => new Function('esc', 'S', 'AG', 'ic', 'dt', `${between('const DELIV = ', 'async function reassignSheet')}\nreturn { delivText, delivLine, atTime, nyOffline };`)(
+const make = () => new Function('esc', 'S', 'AG', 'ic', 'dt', `const wakeBtn = (a, k) => \`<button data-wakeagain="\${a}|\${k}">Wake again</button>\`;\n${between('const DELIV = ', 'async function reassignSheet')}\nreturn { delivText, delivLine, atTime, nyOffline };`)(
   esc, S, (id: string) => ({ ag_w: 'Developer 2' } as Record<string, string>)[id] ?? '', () => '', (t: number) => `on ${new Date(t).toISOString().slice(0, 10)}`) as {
   delivText: (u: unknown) => string; nyOffline: (r: unknown, t: string) => string; delivLine: (k: unknown, teamId: string) => string; atTime: (t: number) => string };
 const { delivText, delivLine, atTime, nyOffline } = make();

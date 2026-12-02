@@ -555,6 +555,9 @@ describe('a project, a team and a new PC', () => {
     skew = 0;
     app.db.prepare('UPDATE assistant_changes SET created_at=0').run();
     ({ cookie, csrf } = await adminLogin(base));
+    // A prompt for a new PC needs an approved signed connector release (the hub says so otherwise: onboarding.test.ts).
+    await ok('POST', '/connector/versions', { version: '1.0.0' });
+    await ok('POST', '/connector/versions/1.0.0/approve');
     rid = await ask('Create a project Rockets with a team, and give me the prompt for its PC.');
   });
 
@@ -663,17 +666,17 @@ describe('the role ends', () => {
   });
   it('and when their two-factor changes, or they stop being an active administrator', async () => {
     ({ cookie, csrf } = await adminLogin(base));
-    const set = (column: 'totp_secret' | 'role', value: string | null) => app.db.prepare(`UPDATE admin_users SET ${column}=? WHERE username='admin'`).run(value);
+    const set = (column: 'totp_secret' | 'status', value: string | null) => app.db.prepare(`UPDATE admin_users SET ${column}=? WHERE username='admin'`).run(value);
     await give(holder.id);
     set('totp_secret', 'changed');
     expect(await holds(holder)).toBe(false);
     expect(audit('assistant.role_end').at(-1)!.details.reason).toBe('operator_sign_in_changed');
     set('totp_secret', null);
     await give(holder.id);
-    set('role', 'member');
+    set('status', 'disabled'); // the role lives with an account module; core alone has the status
     expect(await holds(holder)).toBe(false);
     expect(audit('assistant.role_end').at(-1)!.details.reason).toBe('operator_inactive');
-    set('role', 'admin');
+    set('status', 'active');
   });
   it('when the agent is archived', async () => {
     const temp = await agent('Temporary');

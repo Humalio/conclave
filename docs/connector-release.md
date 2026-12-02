@@ -40,6 +40,32 @@ Before onboarding a new PC, make the approved signed release available through G
 
    Two things the check depends on. The hub reads `release.mjs` and `release-keys.json` from the client folder (`dist/client` after a build, else `deploy/client`), so the hub user must be able to enter every folder on the way to it and read the files: a deploy folder of mode 711 (enter, not list) and a client folder of 755 do that, while a deploy folder created under `umask 077` does not, and the hub then logs "client folder not found or not readable by the hub user" once at start and skips every check. And GitHub writes the owner and repository in the letter case they were created with (`Humalio/conclave`); the hub compares that part of a release link without case, and the tag and file names exactly.
 
+## Upload to the hub
+
+A release can go live from the hub alone, with no GitHub release. After `sign`:
+
+```
+ADMIN_USERNAME=… ADMIN_PASSWORD=… ADMIN_TOTP=… node deploy/release/connector-release.mjs upload --dir "../connector-release-output" --hub https://<hub>
+```
+
+(or `--env <file>` holding `ADMIN_USERNAME` and `ADMIN_PASSWORD`; `--version <v>` for another version than the checkout's;
+a hub with its own CA needs `NODE_EXTRA_CA_CERTS=<its ca.pem>`). The script checks the folder as a PC would, uploads the five
+files over the admin session, waits for the hub to check them against the release keys, and reads each one back from the
+hub's public route to compare it byte for byte. The hub refuses an unsigned or changed release, and a different file under
+the name of a release it already checked, and says why. Each upload is in the audit log. Then the Connector versions card
+shows the version with "Signature checked · on this hub"; it is approved by itself when **Approve signed connector releases
+automatically** is on. PCs fetch it from the hub first and from GitHub only for a file the hub does not give; see
+[Releases on the hub](connector.md#releases-on-the-hub).
+
+**Publishing the same files on GitHub later.** Upload the folder that was uploaded, unchanged, or take the hub's own set:
+
+```
+node deploy/release/connector-release.mjs fetch --hub https://<hub> --out "../connector-release-from-hub"
+gh release create connector-v<version> ../connector-release-from-hub/*
+```
+
+`fetch` writes the five files the hub serves into an empty folder and verifies them, so GitHub gets the same bytes.
+
 ## Changing the release key
 
 ```

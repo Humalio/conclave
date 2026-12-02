@@ -62,6 +62,8 @@ export interface Config {
   /** CONCLAVE_MODULES_DIR: the native path list of protected module folders (docs/architecture.md); unset loads none. */
   modulesDir?: string;
   withoutModules?: readonly string[];
+  /** CONCLAVE_MODULES_UNSAFE_DEV=1: a developer's opt-in to load folder modules without the owner and mode checks; honoured only on a loopback hub (loader.ts, devModules). */
+  modulesUnsafeDev?: boolean;
 }
 
 /** TRUST_PROXY: true / false, or a comma list of addresses, CIDR ranges or the names loopback, linklocal, uniquelocal. Unset trusts only a proxy on the hub's own host (loopback): X-Forwarded-For from any other address is ignored, so a host on the LAN that reaches the hub's port directly cannot fake its address. The HTTPS compose file sets it to the Caddy container's fixed address. */
@@ -112,6 +114,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     backupDir: resolve(env.BACKUP_DIR ?? join(dataDir, 'backups')),
     // Read here only: loading a module runs its code, so no console setting or route sets this.
     ...(env.CONCLAVE_MODULES_DIR?.trim() ? { modulesDir: env.CONCLAVE_MODULES_DIR.trim() } : {}),
+    ...(env.CONCLAVE_MODULES_UNSAFE_DEV?.trim() === '1' ? { modulesUnsafeDev: true } : {}),
     ...(env.CONCLAVE_REPO_HOSTS?.trim() ? { repoHosts: env.CONCLAVE_REPO_HOSTS.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) } : {}),
   };
 }

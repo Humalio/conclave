@@ -194,4 +194,44 @@ describe('share_upload with local_folder through the connector', () => {
     const theirs = await f.reviewer.call('share_info', { share_id: sid });
     expect(theirs.data.uploads).toBeUndefined();
   });
+  it('a PC with only setup-proposed folders leaves the check to the connector: an upload from the agent\'s own folder is offered', async () => {
+    const other = pc('setup-only-pc', true);
+    const f = await team('Setup only', other);
+    // Bridge setup proposed a folder that is not this agent's; no row names the agent.
+    app.db.prepare("INSERT INTO machine_folders(machine_id,path,status,proposed_at) VALUES (?,?,'approved',?)").run(other.id, join(root, 'setup-folder'), Date.now());
+    const sid = (await f.worker.call('share_create', { name: 'Setup only', with: [f.reviewer.id] })).data.share_id as string;
+    const dir = join(f.worker.folder, 'out');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'a.txt'), 'one\n');
+    const ok = await f.worker.call('share_upload', { share_id: sid, local_folder: dir });
+    expect(ok.error, ok.text).toBe(false);
+  });
+  it('once the connector reported the agent\'s own folder, a path outside it is refused at once, before any channel opens', async () => {
+    const other = pc('reported-pc', true);
+    const f = await team('Reported', other);
+    const row = app.db.prepare("INSERT INTO machine_folders(machine_id,path,status,proposed_at,agent_id) VALUES (?,?,'proposed',?,?)");
+    row.run(other.id, f.worker.folder, Date.now(), f.worker.id);
+    row.run(other.id, f.reviewer.folder, Date.now(), f.reviewer.id);
+    const sid = (await f.worker.call('share_create', { name: 'Reported', with: [f.reviewer.id] })).data.share_id as string;
+    const outside = join(root, 'elsewhere-reported');
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, 'x.txt'), 'x');
+    mkdirSync(join(f.reviewer.folder, 'theirs'), { recursive: true });
+    writeFileSync(join(f.reviewer.folder, 'theirs', 'y.txt'), 'y');
+    const before = app.db.prepare('SELECT COUNT(*) n FROM data_channels').get();
+    // Outside every folder, and inside another agent's folder of the same PC.
+    for (const p of [outside, join(f.reviewer.folder, 'theirs')]) {
+      const bad = await f.worker.call('share_upload', { share_id: sid, local_folder: p });
+      expect(bad.error).toBe(true);
+      expect(bad.text).toContain('outside your agent folder on this PC');
+    }
+    expect(app.db.prepare('SELECT COUNT(*) n FROM data_channels').get()).toEqual(before);
+    // Inside the reported folder the upload is offered as before, and the answer says where to follow it.
+    const dir = join(f.worker.folder, 'out');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'a.txt'), 'one\n');
+    const ok = await f.worker.call('share_upload', { share_id: sid, local_folder: dir });
+    expect(ok.error, ok.text).toBe(false);
+    expect(ok.text).toContain('share_info');
+  });
 });

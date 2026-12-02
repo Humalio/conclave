@@ -18,7 +18,7 @@ import type { Config } from '../config.js';
 import { authorize, canReach, validateRules, parseResource, explicitlyDenied } from '../policy/engine.js';
 import type { Rule, Cap } from '../policy/engine.js';
 import type { OwnerScope } from '../policy/ownerScope.js';
-import type { MemberScope } from './memberScope.js';
+import type { PersonScope } from '../modules/people.js';
 import { BASE_TOOLS } from '../policy/catalogue.js';
 import { hashPassword, randomToken, safeEqualHex, sha256Hex, verifyPasswordAsync } from '../util/crypto.js';
 import { newId } from '../util/ids.js';
@@ -34,7 +34,6 @@ import type { Messaging } from '../messaging/messaging.js';
 import type { Teams } from '../teams/teams.js';
 import { registerTeams } from './teams.js';
 import { TeamStart } from '../teams/teamStart.js';
-import { registerMemberBoard } from './memberBoard.js';
 import { registerWorkFeed } from './workFeed.js';
 import { registerResetApi } from './resetApi.js';
 import { LoginGuard } from './loginGuard.js';
@@ -43,10 +42,12 @@ import { registerDemoApi } from './demoApi.js';
 import type { DemoController } from '../demo/demo.js';
 import { registerTelemetryApi } from './telemetryApi.js';
 import { registerDecisionsApi } from './decisionsApi.js';
+import { registerRequestsApi } from './requestsApi.js';
 import type { Blueprint } from '../blueprint/blueprint.js';
 import { registerDirectivesApi } from './directivesApi.js';
 import type { Directives } from '../directives/directives.js';
 import type { Decisions } from '../teams/decisions.js';
+import type { Requests } from '../teams/requests.js';
 import type { Feedback } from '../feedback/feedback.js';
 import type { VaultStore } from '../vault/store.js';
 import { registerPhase5 } from './phase5.js';
@@ -60,6 +61,7 @@ import { registerOnboardingApi } from './onboardingApi.js';
 import { PAIRING_MS, caCheck } from '../connector/identity.js';
 import type { HubCertificate } from '../connector/hubCertificate.js';
 import type { ReleaseCache } from '../connector/releaseCache.js';
+import type { HubReleases } from '../connector/hubReleases.js';
 import { registerConnectorApi } from './connectorApi.js';
 import type { Relays } from '../relay/relays.js';
 import { registerRelayApi } from './relayApi.js';
@@ -77,19 +79,20 @@ import type { ClientFiles } from '../onboarding/http.js';
 import { secretPrompt, toolsLine, clientOf } from '../keys/keyPrompt.js';
 import { clientViews } from '../clients.js';
 import { NeedsYou, NEEDS_PAGE_MAX, sourceReply, type Viewer, type CheckoutNeeds } from './needsYou.js';
-import type { OperatorAccounts, UserRow } from './operatorAccounts.js';
+import type { People, Person, UserRow } from '../modules/people.js';
 import { operatorSeat } from './operatorSeat.js';
-import { scopeOf, MEMBER_LIVE, MEMBER_READY, BEFORE_TOTP, ADMIN_ONLY } from './scopes.js';
-import type { Routing } from './routing.js';
+import { scopeOf, MEMBER_LIVE, BEFORE_TOTP, ADMIN_ONLY } from './scopes.js';
+import type { TeamApprovals } from '../modules/people.js';
 import { BpRouting } from './bpRouting.js';
 import { HUB_VERSION } from '../version.js';
+import { wakeBlocks } from '../connector/deliveryWhy.js';
 
 const COOKIE = 'ah_admin';
 const SESSION_MS = 12 * 60 * 60 * 1000;
 
-export interface AdminDeps { /** Public or Private certificate mode of the hub. */ hubCertificate?: HubCertificate; /** The module registry (src/modules); default: every module on. */ modules?: ModuleRegistry; /** Switches modules (Hub settings → Modules). */ moduleSwitch?: ModuleSwitch; chiefOfStaff: import('../links/chiefOfStaff.js').ChiefOfStaff; users: OperatorAccounts; additionalAccounts?: () => boolean; routing: Routing; demo?: DemoController; db: Db; keys: Keys; audit: Audit; vault: Vault; store: VaultStore; config: Config; loginLimit: RateLimit; setup: Setup; links: Links; messaging: Messaging; teams: Teams; phase5: Omit<Phase5Deps, 'db' | 'keys' | 'audit' | 'vault'>; graph: Graph; feedback: Feedback; decisions: Decisions; directives: Directives; onboarding: Onboarding; clientFiles: ClientFiles; blueprint: Blueprint; checkouts?: Checkouts; checkoutKeys?: CheckoutKeys; packs?: TransferPacks; delegations?: Delegations; mirror?: Mirror; ownerScope?: OwnerScope; handovers?: Handovers; taskAttachments?: TaskAttachments; connector?: Connector; vaultSync?: VaultSync; relays?: Relays; /** The hub's own copy of the approved connector release (docs/connector.md). */ releaseCache?: ReleaseCache | null; /** The Assistant (docs/assistant.md). */ assistant?: AssistantService }
-interface AdminCtx { id: string; username: string; csrf: string; totp: boolean; role: 'admin' | 'member'; user: UserRow }
-declare module 'fastify' { interface FastifyRequest { admin?: AdminCtx; member?: MemberScope } }
+export interface AdminDeps { /** Public or Private certificate mode of the hub. */ hubCertificate?: HubCertificate; /** The module registry (src/modules); default: every module on. */ modules?: ModuleRegistry; /** Switches modules (Hub settings → Modules). */ moduleSwitch?: ModuleSwitch; chiefOfStaff: import('../links/chiefOfStaff.js').ChiefOfStaff; users: People; additionalAccounts?: () => boolean; approvals: TeamApprovals; demo?: DemoController; db: Db; keys: Keys; audit: Audit; vault: Vault; store: VaultStore; config: Config; loginLimit: RateLimit; setup: Setup; links: Links; messaging: Messaging; teams: Teams; phase5: Omit<Phase5Deps, 'db' | 'keys' | 'audit' | 'vault'>; graph: Graph; feedback: Feedback; decisions: Decisions; /** Requests (docs/workflow-reference.md, "Requests"). */ requests?: Requests; directives: Directives; onboarding: Onboarding; clientFiles: ClientFiles; blueprint: Blueprint; checkouts?: Checkouts; checkoutKeys?: CheckoutKeys; packs?: TransferPacks; delegations?: Delegations; mirror?: Mirror; ownerScope?: OwnerScope; handovers?: Handovers; taskAttachments?: TaskAttachments; connector?: Connector; vaultSync?: VaultSync; relays?: Relays; /** The hub's own copy of the approved connector release (docs/connector.md). */ releaseCache?: ReleaseCache | null; /** Signed connector releases uploaded to the hub (docs/connector.md, "Releases on the hub"). */ hubReleases?: HubReleases | null; /** The Assistant (docs/assistant.md). */ assistant?: AssistantService }
+interface AdminCtx { id: string; username: string; csrf: string; totp: boolean; role: 'admin' | 'member'; user: Person }
+declare module 'fastify' { interface FastifyRequest { admin?: AdminCtx; member?: PersonScope } }
 
 const DUMMY_HASH = hashPassword('not-a-real-password');
 /** Password checks running at once; more sign-ins wait their turn with a 429 instead of queueing scrypt work. */
@@ -136,14 +139,16 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
   const { defaultTools, grantedTools, adminScope } = modules.contributions;
   const routes: string[] = [];
   const operator = operatorSeat(db, config.adminUsername);
-  const allowsIdentity = (account: Pick<UserRow, 'id' | 'role' | 'external'>) =>
+  const allowsIdentity = (account: Pick<Person, 'id' | 'role' | 'external'>) =>
     d.additionalAccounts?.() === true || (account.id === operator && account.role === 'admin' && !account.external);
 
-  const sessionFor = (sid: string | undefined) => sid
-    ? db.prepare(`SELECT s.admin_id, s.csrf_token, s.expires_at session_expires_at, u.* FROM admin_sessions s JOIN admin_users u ON u.id=s.admin_id WHERE s.id_hash=?`)
-      .get(Buffer.from(sha256Hex(sid), 'hex')) as (UserRow & { admin_id: string; csrf_token: string; session_expires_at: number }) | undefined
-    : undefined;
-  const visibleModule = (account: UserRow, id: string) => {
+  // The account's role, external flag and expiry come from People (the account module), never from admin_users.
+  const sessionFor = (sid: string | undefined): (Person & { admin_id: string; csrf_token: string; session_expires_at: number }) | undefined => {
+    const r = sid ? db.prepare(`SELECT s.admin_id, s.csrf_token, s.expires_at session_expires_at, u.* FROM admin_sessions s JOIN admin_users u ON u.id=s.admin_id WHERE s.id_hash=?`)
+      .get(Buffer.from(sha256Hex(sid), 'hex')) as (UserRow & { admin_id: string; csrf_token: string; session_expires_at: number }) | undefined : undefined;
+    return r ? { ...r, ...users.facts(r.admin_id) } : undefined;
+  };
+  const visibleModule = (account: Person, id: string) => {
     const module = modules.all.find((entry) => entry.id === id);
     if (!module || !modules.isOn(module.id)) return undefined;
     if (account.role === 'admin' || module.accounts) return module;
@@ -177,7 +182,7 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
       const passed = req.headers[PASS_HEADER];
       if (passed !== undefined) {
         const p = typeof passed === 'string' ? d.assistant?.core.passes.take(passed, req.method, req.url) : null;
-        const who = p && p.pattern === pattern ? db.prepare('SELECT * FROM admin_users WHERE id=?').get(p.adminId) as UserRow | undefined : undefined;
+        const who = p && p.pattern === pattern ? users.row(p.adminId) ?? undefined : undefined;
         if (!who || !allowsIdentity(who) || who.status !== 'active' || who.role !== 'admin' || users.isExpired(who) || !users.ready(who)) return reply.code(401).send({ error: 'unauthenticated', message: 'Sign in first.' });
         // The tag is checked here too: a pass never opens a route that waits on the operator or is theirs alone.
         if (!['read', 'read_request', 'undo'].includes(d.assistant!.core.tagOf(key))) return reply.code(403).send({ error: 'denied', message: `${key} is not open to the Assistant.` });
@@ -206,7 +211,7 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
         return;
       }
       // Undeclared routes are admin-only (fail closed); members reach only the scopes that are filtered for them.
-      if (row.role !== 'admin' && (!scope || !(MEMBER_LIVE.has(scope) || ((scope === 'filtered' || scope === 'decider') && MEMBER_READY.has(key))))) return reply.code(403).send(ADMIN_ONLY);
+      if (row.role !== 'admin' && (!scope || !(MEMBER_LIVE.has(scope) || ((scope === 'filtered' || scope === 'routed') && users.readyRoutes.has(key))))) return reply.code(403).send(ADMIN_ONLY);
       // A member's view of the hub, rebuilt on every call so a revoked grant applies at once (§2).
       if (row.role !== 'admin') req.member = users.memberScope(row.id, !!row.external);
     });
@@ -223,7 +228,7 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     api.addHook('onSend', async (req, _reply, payload) => {
       if (!req.member || typeof payload !== 'string') return payload;
       let out = payload;
-      // A collaborator's writer label (`member:<id>|<name>`): his own name on his own items, a nameless one on everyone else's.
+      // A person's writer label (`member:<id>|<name>`): their own name on their own items, a nameless one on everyone else's.
       if (out.includes('member:')) out = out.replace(/member:([A-Za-z0-9_-]+)\|((?:\\.|[^"\\])*)/g, (_m, id: string, name: string) => (id === req.member!.userId ? `member:${name}` : 'member:'));
       for (const { id } of db.prepare('SELECT id FROM admin_users').all() as { id: string }[]) if (out.includes(id)) out = out.split(`operator:${id}`).join('operator').split(id).join('operator');
       return out;
@@ -251,7 +256,7 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     const cred = (id: string): Credential => { const c = keys.credential(id); if (!c) throw new KeyError('not_found', 'key not found'); return c; };
 
     /** On a demo hub the .env operator's password is fixed (Replay signs in with it). */
-    const passwordLocked = (u: UserRow) => !!(config.demoMode && config.adminUsername && u.role === 'admin' && u.username.toLowerCase() === config.adminUsername.toLowerCase());
+    const passwordLocked = (u: Person) => !!(config.demoMode && config.adminUsername && u.role === 'admin' && u.username.toLowerCase() === config.adminUsername.toLowerCase());
 
     // ───── login / session ─────
     api.post('/api/login', async (req, reply) => {
@@ -264,7 +269,8 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
         audit.auth({ subject: 'admin', outcome: 'rate_limited', source: req.ip });
         return reply.code(429).send({ error: 'rate_limited', message: 'Too many failed sign-ins. Try again later.' });
       }
-      const u = db.prepare('SELECT * FROM admin_users WHERE username=?').get(b.username) as UserRow | undefined;
+      const found = db.prepare('SELECT id FROM admin_users WHERE username=?').get(b.username) as { id: string } | undefined;
+      const u = found ? users.row(found.id) ?? undefined : undefined;
       if (verifying >= MAX_VERIFYING) return reply.code(429).send({ error: 'rate_limited', message: 'Sign-in is busy. Try again in a moment.' });
       verifying++;
       let okPw = false;
@@ -294,8 +300,8 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     // shows the login page without a refused /api/me in the browser's log.
     api.get('/api/session', async (req) => {
       const sid = req.cookies[COOKIE];
-      const row = sid ? db.prepare('SELECT s.expires_at, u.status, u.id, u.role, u.external FROM admin_sessions s JOIN admin_users u ON u.id=s.admin_id WHERE s.id_hash=?').get(Buffer.from(sha256Hex(sid), 'hex')) as (Pick<UserRow, 'id' | 'role' | 'external' | 'status'> & { expires_at: number }) | undefined : undefined;
-      return { signed_in: !!row && allowsIdentity(row) && row.expires_at >= Date.now() && row.status === 'active' };
+      const row = sid ? db.prepare('SELECT s.expires_at, u.status, u.id FROM admin_sessions s JOIN admin_users u ON u.id=s.admin_id WHERE s.id_hash=?').get(Buffer.from(sha256Hex(sid), 'hex')) as (Pick<UserRow, 'id' | 'status'> & { expires_at: number }) | undefined : undefined;
+      return { signed_in: !!row && allowsIdentity({ id: row.id, ...users.facts(row.id) }) && row.expires_at >= Date.now() && row.status === 'active' };
     });
     // The hub's liveness and release version: the same number /health, the MCP handshake and the Account page show.
     api.get('/api/health', async () => ({ ok: true, version: HUB_VERSION }));
@@ -310,17 +316,14 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
           (u.role === 'admin' && !entry.on && !entry.console_script && !entry.console_style && !modules.sources.has(entry.id)))),
         // The agent clients the hub knows (src/clients.ts): the console's labels and provider lists come from here.
         clients: clientViews() };
-      // Members get their grants and decider teams, and no hub URL or demo state (§2).
+      // Other people get their grants and what the team approvals add (TeamApprovals.personView), and no hub URL or demo state (§2).
       // agents: the ones this person owns, with their effective scope, for Account (accountView.ts); no key, machine or secret.
       // Each team adds what the delegation permits there (docs/authorization.md#owner-enforcement), and owner_enforcement
       // says whether the hub enforces it yet.
       if (u.role !== 'admin') {
         const ops = d.ownerScope ? d.ownerScope.scopes(u.id) : new Map<string, Map<string, unknown[]>>();
         const agents = users.accountAgents(u.id, !!u.external).map((a) => ({ ...a, teams: a.teams.map((t) => ({ ...t, operations: ops.get(a.id)?.get(t.id) ?? [] })) }));
-        const decides = d.routing.decidesFor(u.id);
-        // The teams they decide for that nobody has started: their console offers Start team (see the optional module documentation).
-        const draft_teams = decides.map((id) => d.teams.team(id)).filter((t) => t?.status === 'draft').map((t) => ({ id: t!.id, name: t!.name, project_id: t!.project_id }));
-        return { ...me, grants: users.grants(u.id), folder_grants: users.folderGrants(u.id), decider_teams: users.deciderTeams(u.id), deciding_now: decides, draft_teams,
+        return { ...me, grants: users.grants(u.id), folder_grants: users.folderGrants(u.id), ...d.approvals.personView(u.id),
           agents, owner_enforcement: d.ownerScope ? d.ownerScope.enforced() : false };
       }
       return { ...me, public_url: config.publicUrl, demo: !!(config.demoMode && d.demo) };
@@ -345,7 +348,7 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
         failed('rate_limited');
         throw new KeyError('rate_limited', 'Too many failed attempts. Try again later.');
       }
-      const u = db.prepare('SELECT * FROM admin_users WHERE id=?').get(me.id) as unknown as UserRow;
+      const u = users.row(me.id)!;
       if (!(await verifyPasswordAsync(b.current, u.password_hash))) {
         loginGuard.failForSession(me.username, req.ip, now);
         failed('invalid');
@@ -386,10 +389,10 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
       return { ok: true };
     });
 
-    // ───── decider routing ─────
+    // ───── Needs you ─────
     // Needs you and For awareness (docs/dashboard-ux.md "Attention words"): one list per viewer; Home reads it whole, a
     // team, a project and Blueprint Review read it filtered, and every entrance counts the same rows.
-    const bpRouting = new BpRouting(db, d.blueprint, d.routing);
+    const bpRouting = new BpRouting(db, d.blueprint, d.approvals);
     // Checkout steps come from the checkout API itself (its needs_operator), read as the signed-in admin.
     const checkoutNeeds = (req: FastifyRequest) => async () => {
       // The Assistant's read has no cookie: the nested call takes a pass of its own.
@@ -398,13 +401,15 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
       const r = await f.inject({ method: 'GET', url: '/api/checkouts?open=1', headers });
       return r.statusCode === 200 ? (r.json() as { checkouts: Awaited<ReturnType<CheckoutNeeds>> }).checkouts : [];
     };
-    const needs = (req: FastifyRequest) => new NeedsYou(db, { contrib: modules.contributions, designsOn: () => modules.isOn('designs'), routing: d.routing, bpRouting, blueprint: d.blueprint, teams: d.teams, onboarding: d.onboarding, attachments: d.taskAttachments, ...(d.connector ? { connector: d.connector } : {}), ...(d.hubCertificate ? { hubCertificate: () => d.hubCertificate!.status() } : {}), ...(d.checkouts ? { checkouts: checkoutNeeds(req) } : {}) });
+    const needs = (req: FastifyRequest) => new NeedsYou(db, { contrib: modules.contributions, designsOn: () => modules.isOn('designs'), approvals: d.approvals, bpRouting, blueprint: d.blueprint, teams: d.teams, onboarding: d.onboarding, attachments: d.taskAttachments, ...(d.connector ? { connector: d.connector } : {}), ...(d.hubCertificate ? { hubCertificate: () => d.hubCertificate!.status() } : {}), ...(d.checkouts ? { checkouts: checkoutNeeds(req) } : {}) });
     const viewer = (req: FastifyRequest): Viewer => ({ id: req.admin!.id, isAdmin: req.admin!.role === 'admin', can: (pid, c) => !!req.member?.has(pid, c as never) });
     const needsQuery = z.object({ team: z.string().max(100).optional(), project: z.string().max(100).optional(), review: z.enum(['1', 'true']).optional(), shared: z.enum(['1', 'true']).optional(), cursor: z.string().max(20).optional(), limit: z.coerce.number().int().min(1).max(NEEDS_PAGE_MAX).optional() }).strict();
     api.get('/api/needs-you', async (req) => {
-      const q = needsQuery.parse(req.query ?? {}), f = { team: q.team, project: q.project, review: !!q.review, shared: !!q.shared }, v = viewer(req);
-      const list = await needs(req).list(v, f, { cursor: q.cursor, limit: q.limit });
-      return { ...list, awareness: needs(req).awareness(v, f) };
+      const q = needsQuery.parse(req.query ?? {}), f = { team: q.team, project: q.project, review: !!q.review, shared: !!q.shared }, v = viewer(req), n = needs(req);
+      // For awareness rows set aside are listed with the rest under `later`, so the one Later list and its count hold them.
+      const { later: aside, ...awareness } = n.awareness(v, f);
+      const list = await n.list(v, f, { cursor: q.cursor, limit: q.limit }, Date.now(), aside);
+      return { ...list, awareness };
     });
     // A resolving action from any entrance: the row must still wait for this viewer at the version they saw (checked by
     // reading that row's own queue only); then the source workflow's own route runs as this viewer and checks its rights
@@ -421,9 +426,11 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
       if (r.statusCode >= 400) return reply.code(r.statusCode).send({ ...out, total });
       return { ok: true, result: out, total };
     });
-    // One endpoint hides a row for this viewer, by kind: a For awareness row is dismissed for its episode; a Needs you row
-    // is set aside with Later (record: the row id, episode: its version) until `until`, or until it changes when `until`
-    // is null or left out, and at most 7 days. The wrong kind for the row is refused. Bring back now ends a Later.
+    // One endpoint hides a row for this viewer, by kind: a For awareness row is dismissed for its episode; any row of these
+    // lists (a Needs you row by id and version, a For awareness row by record and episode, a team page's plan requirement or
+    // task by its record) is set aside with Later until `until`, or until it changes when `until` is null or left out, and
+    // at most 7 days. A Needs you row cannot be dismissed. Bring back ends a Later. Later is a view setting of this
+    // operator's own: the item does not change, and each choice is audited.
     api.post('/api/needs-you/dismiss', async (req) => {
       const b = body(z.object({ record: z.string().min(1).max(300), episode: z.string().max(2000), kind: z.enum(['dismiss', 'later']).optional(), until: z.number().int().positive().nullable().optional() }).strict(), req);
       if (b.kind !== 'later') {
@@ -431,7 +438,9 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
         await needs(req).dismiss(viewer(req), b.record, b.episode);
         return { ok: true };
       }
-      return { ok: true, later: await needs(req).later(viewer(req), b.record, b.episode, b.until ?? null) };
+      const later = await needs(req).later(viewer(req), b.record, b.episode, b.until ?? null);
+      audit.event(actor(req), 'attention.later', { kind: 'attention', id: b.record }, { until: later.until, until_it_changes: later.changes });
+      return { ok: true, later };
     });
     // Pin to top: this viewer's own order only. Unpin takes it off; a changed version ends it by itself.
     api.post('/api/needs-you/pin', async (req) => {
@@ -447,6 +456,7 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     api.post('/api/needs-you/bring-back', async (req) => {
       const b = body(z.object({ record: z.string().min(1).max(300) }).strict(), req);
       needs(req).bringBack(viewer(req), b.record);
+      audit.event(actor(req), 'attention.bring_back', { kind: 'attention', id: b.record });
       return { ok: true };
     });
     // The attention settings (off by default): stall warnings per team, missed milestones per project. Audited.
@@ -482,7 +492,8 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     });
 
     api.get('/api/agents', async (req) => {
-      if (!req.member) return { agents: keys.agents() };
+      // wake_block: the agent's wakes fail because Claude Code is signed out on its PC (docs/connector.md), so Logged in never stands alone.
+      if (!req.member) { const wb = wakeBlocks(db); return { agents: keys.agents().map((a) => ({ ...a, wake_block: wb.get(a.id) ?? null })) }; }
       // Members (§2): agents of granted teams with tasks; label, role and status, no credential, PC or key fields.
       const ids = req.member.agents('tasks');
       return { agents: keys.agents().filter((a) => ids.has(a.id)).map((a) => ({ id: a.id, label: a.label, role: a.role, status: a.status })) };
@@ -664,7 +675,7 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     // The team lets the console open the task: its route needs both the team and the task.
     const taskRef = (id: string | undefined) => {
       if (!id) return null;
-      const t = db.prepare('SELECT id, title, status, team_id, origin_owner_id o FROM tasks WHERE id=?').get(id) as { id: string; title: string; status: string; team_id: string | null; o: string | null } | undefined;
+      const t = db.prepare(`SELECT id, title, status, team_id, ${d.users.sql.taskOrigin('id')} o FROM tasks WHERE id=?`).get(id) as { id: string; title: string; status: string; team_id: string | null; o: string | null } | undefined;
       if (!t) return { id, title: null, status: null, team_id: null, origin_owner: null };
       return { id: t.id, title: t.title, status: t.status, team_id: t.team_id, origin_owner: t.o && d.ownerScope ? d.ownerScope.label(t.o) : null };
     };
@@ -727,22 +738,21 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     });
 
     registerPhase2(api, { db, keys, setup: d.setup, links: d.links, chiefOfStaff: d.chiefOfStaff, config, audit, connector: d.connector }, actor);
-    if (d.connector) registerConnectorApi(api, { keys, connector: d.connector, messaging: d.messaging }, actor);
+    if (d.connector) registerConnectorApi(api, { keys, connector: d.connector, messaging: d.messaging, hubReleases: d.hubReleases ?? null }, actor);
     registerPhase3(api, { db, keys, messaging: d.messaging }, actor);
     registerVaultAccess(api, { db, keys, vault, ...(d.ownerScope ? { ownerScope: d.ownerScope } : {}), ...(d.vaultSync ? { vaultSync: d.vaultSync } : {}), teams: d.teams });
     registerVaultPathRule(api, { keys, vault, ...(d.vaultSync ? { vaultSync: d.vaultSync } : {}) }, actor);
-    registerTeams(api, { db, keys, teams: d.teams, routing: d.routing, openPart: (id, a, o) => { d.blueprint.openTeamPart(id, { kind: 'operator', id: a.id }, o); }, waitingOf: d.connector ? (ids) => d.connector!.waitingFor(ids) : undefined, setupOf: (id) => d.onboarding.setupOfTeam(id), attachments: d.taskAttachments, teamStart: d.connector ? new TeamStart(d.teams, keys, d.connector, audit) : undefined }, actor);
-    if (d.taskAttachments) registerAttachmentApi(api, { attachments: d.taskAttachments, store: d.store, teams: d.teams, routing: d.routing, audit }, actor);
-    registerMemberBoard(api, { db, keys, teams: d.teams, attachments: d.taskAttachments });
+    registerTeams(api, { db, keys, teams: d.teams, approvals: d.approvals, openPart: (id, a, o) => { d.blueprint.openTeamPart(id, { kind: 'operator', id: a.id }, o); }, waitingOf: d.connector ? (ids) => d.connector!.waitingFor(ids) : undefined, setupOf: (id) => d.onboarding.setupOfTeam(id), attachments: d.taskAttachments, teamStart: d.connector ? new TeamStart(d.teams, keys, d.connector, audit) : undefined }, actor);
+    if (d.taskAttachments) registerAttachmentApi(api, { attachments: d.taskAttachments, store: d.store, teams: d.teams, approvals: d.approvals, audit }, actor);
     registerWorkFeed(api, { db });
-    registerPhase5(api, { db, keys, audit, vault, routing: d.routing, ...d.phase5 }, actor);
+    registerPhase5(api, { db, keys, audit, vault, approvals: d.approvals, ...d.phase5 }, actor);
     registerResetApi(api, { db, audit, config, loginLimit, users, maintenance: d.phase5.maintenance, modules: d.modules?.all }, actor);
     if (d.phase5.maintenance.health) registerDbHealthApi(api, { db, audit, loginLimit, users, health: d.phase5.maintenance.health }, actor);
     if (d.moduleSwitch) registerModulesApi(api, { db, audit, loginLimit, users, moduleSwitch: d.moduleSwitch, ...(d.modules?.teamModules ? { teamModules: d.modules.teamModules } : {}) }, actor);
     if (config.demoMode && d.demo) registerDemoApi(api, { demo: d.demo, audit, moduleSwitch: d.moduleSwitch }, actor);
     registerTelemetryApi(api, { db, audit, ...(d.connector ? { connector: d.connector } : {}) }, actor);
     registerDirectivesApi(api, { directives: d.directives }, actor);
-    registerOnboardingApi(api, { keys, onboarding: d.onboarding, files: d.clientFiles, config, connector: d.connector, relays: d.relays, hubCertificate: d.hubCertificate, releases: d.releaseCache ?? null }, actor);
+    registerOnboardingApi(api, { keys, onboarding: d.onboarding, files: d.clientFiles, config, connector: d.connector, relays: d.relays, hubCertificate: d.hubCertificate, hubReleases: d.hubReleases ?? null, releases: d.releaseCache ?? null }, actor);
     if (d.relays) registerRelayApi(api, { relays: d.relays }, actor);
     if (d.checkouts && d.checkoutKeys) registerCheckoutApi(api, { checkouts: d.checkouts, checkoutKeys: d.checkoutKeys, packs: d.packs, delegations: d.delegations, teams: d.teams, label: (a) => keys.agent(a)?.label ?? a,
       restoreNow: d.connector ? (id, who) => d.connector!.restoreIfOneDestination(id, who) : undefined,
@@ -757,7 +767,8 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
       agentProfile: d.connector ? (a) => { const p = d.connector!.agentProfile(a); return p && 'name' in p ? p.name : null; } : undefined,
       agentProvider: (a) => { const c = keys.agent(a)?.client; return c === 'codex' ? 'codex' : c === 'hermes' ? 'hermes' : 'claude_code'; },
       stale: new StaleAgents(db, keys, audit), releasesOf: d.connector ? (id) => d.connector!.releasesOf(id) : undefined, restoreNotesOf: d.connector ? (id) => d.connector!.restoreNotesOf(id) : undefined }, actor);
-    registerDecisionsApi(api, { db, decisions: d.decisions, teams: d.teams, vault, routing: d.routing, blueprint: d.blueprint, keys, attachments: d.taskAttachments, store: d.store }, actor);
+    registerDecisionsApi(api, { db, decisions: d.decisions, teams: d.teams, vault, approvals: d.approvals, blueprint: d.blueprint, keys, attachments: d.taskAttachments, store: d.store }, actor);
+    if (d.requests) registerRequestsApi(api, { requests: d.requests }, actor);
     // Every module's routes (src/modules), inside this scoped plugin, after every hook above; the gate answers for those off.
     const moduleKit = { api, d: { ...d, bpRouting }, actor };
     modules.adminRoutes(moduleKit, 'builtin');
@@ -772,19 +783,16 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     // ───── audit ─────
     const limit = (req: FastifyRequest, max = 200) => Math.min(max, Math.max(1, Number((req.query as { limit?: string }).limit ?? 200) || 200));
     api.get('/api/audit', async (req) => {
-      // target: one object's rows. actor: what one console user did; with decider=1 only their acts as a decider.
-      const q = req.query as { target?: string; actor?: string; decider?: string };
+      // target: one object's rows. actor: what one console user did; the account module may narrow it further (People.auditFilter).
+      const q = req.query as { target?: string; actor?: string } & Record<string, unknown>;
       const where: string[] = [], args: string[] = [];
       if (q.target) { where.push('target_id=?'); args.push(q.target); }
       // actor=assistant: what the Assistant did for the operator (docs/assistant.md, "Audit").
       if (q.actor === 'assistant') where.push("json_extract(details,'$.on_behalf_of')='operator'");
       const person = q.actor === 'assistant' ? undefined : q.actor;
-      if (person || q.decider === '1') {
-        const filter = d.additionalAccounts?.() ? users.auditFilter(person, q.decider === '1') : null;
-        if (!filter) throw new KeyError('denied', 'Per-account audit filters are unavailable.');
-        where.push(...filter.where);
-        args.push(...filter.args);
-      }
+      const filter = d.additionalAccounts?.() ? users.auditFilter(person, q) : null;
+      if (person && !filter) throw new KeyError('denied', 'Per-account audit filters are unavailable.');
+      if (filter) { where.push(...filter.where); args.push(...filter.args); }
       if (modernLogQuery(q)) {
         const page = await readLog(db, 'audit', q, { audit: where.map((sql) => ({ sql, args: args.splice(0, (sql.match(/\?/g) ?? []).length) })) });
         return { events: page.rows.map((row) => row.value), ...page };

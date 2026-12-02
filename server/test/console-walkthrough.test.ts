@@ -32,7 +32,7 @@ describe('1. Add PC', () => {
   it('a taken name points to the PC and to Re-enrol PC, since the code is shown only once', () => {
     expect(create).toContain("if (e.code !== 'conflict') throw e;");
     expect(create).toContain('already exists.');
-    expect(create).toContain('use <b>Re-enrol PC</b> for a new code.');
+    expect(create).toContain('Open its page to check pairing or get a new code.');
     expect(create).toContain("$('#jnOpenPc', sh).onclick = () => { closeSheet(); openD('pc', p.id); };");
   });
 });

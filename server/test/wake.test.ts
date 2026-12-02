@@ -267,3 +267,41 @@ describe('the completion check after a run', () => {
     } finally { app.connector.turns = saved; }
   });
 });
+
+describe("the operator's Wake again", () => {
+  it('sends one delivery of the held task with its own notice, audited; refuses with nothing held or a live run; the failed state clears once a run reports', async () => {
+    const w = await world('wake-again'), a = w.agent('again agent');
+    const saved = app.connector.turns;
+    let held: { task_id: string; phase: string }[] = [];
+    app.connector.turns = { ...saved!, held: (x) => (x === a ? held : saved!.held(x)) };
+    try {
+      // Nothing held: nothing to wake it for.
+      const none = await api('POST', `/agents/${a}/wake/again`, {});
+      expect(none.status).toBe(409);
+      expect(none.body.message).toContain('Nothing waits on this agent');
+      // The last wake failed because Claude Code was signed out: the agent list says so.
+      await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'ended', task: 'task_wa', problem: 'claude_signed_out' });
+      expect((await api('GET', '/agents')).body.agents.find((x: any) => x.id === a).wake_block).toMatchObject({ problem: 'claude_signed_out', pc: w.pc, pc_name: 'wake-again' });
+      held = [{ task_id: 'task_wa', phase: 'review' }];
+      expect((await api('POST', `/agents/${a}/wake/again`, { task_id: 'task_other' })).status).toBe(409);
+      expect((await api('POST', `/agents/${a}/wake/again`, { task_id: 'task_wa', extra: 1 })).status).toBe(400);
+      const r = await api('POST', `/agents/${a}/wake/again`, {});
+      expect(r.status).toBe(200);
+      expect(r.body).toMatchObject({ task: 'task_wa', pc: w.pc, pc_name: 'wake-again' });
+      const o = app.db.prepare('SELECT machine_id, kind, payload, created_by FROM pc_actions WHERE id=?').get(r.body.order) as { machine_id: string; kind: string; payload: string; created_by: string };
+      expect(o).toMatchObject({ machine_id: w.pc, kind: 'deliver' });
+      expect(JSON.parse(o.payload).items).toEqual([expect.objectContaining({ notice: 'review_requested', task: 'task_wa' })]);
+      expect(audits(a, 'connector.wake_again')).toBe(1);
+      // The PC fetches it like any order.
+      expect((await cn('GET', '/orders', w.appKey)).body.orders.some((x: any) => x.id === r.body.order)).toBe(true);
+      // The wake runs: the failed state clears with that report, and a live run refuses another wake.
+      await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_wa', session_id: 'sess-wa', last_activity: Date.now() });
+      expect((await api('GET', '/agents')).body.agents.find((x: any) => x.id === a).wake_block).toBeNull();
+      const live = await api('POST', `/agents/${a}/wake/again`, {});
+      expect(live.status).toBe(409);
+      expect(live.body.message).toContain('woken turn now');
+      // Admins only, and an unknown agent is not found.
+      expect((await api('POST', '/agents/agent_nobody/wake/again', {})).status).toBe(404);
+    } finally { app.connector.turns = saved; }
+  });
+});

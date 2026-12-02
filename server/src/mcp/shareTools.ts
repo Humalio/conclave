@@ -126,13 +126,13 @@ export function registerShareTools(reg: Reg, d: ShareToolDeps): void {
     // Refused before anything moves: the version is only built when the transfer ends.
     if (a.from_version && shares.version(sh.id, a.from_version)?.status !== 'published') throw new ToolError('not_found', 'from_version does not exist');
     const paths = a.local_folder ? [a.local_folder as string] : (a.local_paths as string[]);
-    const resolved = paths.map((p) => channels.resolveLocal(ctx.app.machine_id, p, 'The path', 'send'));
+    const resolved = paths.map((p) => channels.resolveLocal(ctx.app.machine_id, p, 'The path', 'send', s.agent.id));
     const c = channels.open({
       from: { agentId: s.agent.id, credId: s.cred.id, machineId: ctx.app.machine_id, appId: ctx.app.id }, openedWith: 'share_upload', targetKind: 'share', target: sh.id, direction: 'send', mode: 'bridge',
       baseRevision: a.from_version ? String(a.from_version) : undefined,
       fromLocalPath: a.local_folder ? resolved[0]! : resolved.length === 1 && !a.local_paths ? resolved[0]! : JSON.stringify(resolved), framing: 'tar', purpose: a.note ?? `upload to ${sh.name}`,
     });
-    return { text: `Your PC's bridge is uploading to ${sh.id} through channel ${c.id}. The next version is published when it finishes; share_info shows the upload's state (uploading, published, or failed with the reason).`, data: { share_id: sh.id, channel_id: c.id, status: c.status } };
+    return { text: `Your PC's bridge is uploading to ${sh.id} through channel ${c.id}. The next version is published when it finishes. Your PC can still refuse a path after this answer (one outside your own folder, for example): call share_info to see the upload's state (uploading, published, or failed with the reason).`, data: { share_id: sh.id, channel_id: c.id, status: c.status } };
   });
 
   reg('share_list', 'Shares you made or can read: name, author, versions.', { mine: z.boolean().optional() }, true, async (ctx, a) => {

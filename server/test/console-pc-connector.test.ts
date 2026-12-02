@@ -47,6 +47,24 @@ describe('Setup timeline and agents', () => {
     expect(js).not.toContain('waiting_for_keys'); // shown as Ready to open, Next: Continue setup on the PC
     expect(js).toContain('${a.next ? ` · Next: ${esc(a.next.action)} (${esc(CN_WHO[a.next.who] || a.next.who)})` : \'\'}');
   });
+  it('keeps a failed step to a count with Show which, and retired agents to one quiet clean-up line that asks first', () => {
+    expect(js).toContain('<details class="cn-which"><summary>Show which</summary>');
+    expect(js).toContain('data-cn-key="${esc(a.agent_id)}"'); // each refused key has its own New key
+    expect(js).toContain("openD('new', `${p.id}|${b.dataset.cnKey}`)");
+    // $ is querySelector (one element or null): a forEach on it throws and leaves every later PC page handler unbound.
+    expect(view('pc')).toContain("$$('[data-cn-key]').forEach(");
+    expect(view('pc')).not.toMatch(/(^|[^$\w])\$\([^()]*\)\.forEach\(/);
+    // A finished clean-up says what it did, and which agents it kept and why.
+    expect(js).toContain('The last clean-up removed ${plural(c.removed, \'agent\')}');
+    expect(js).toContain('<summary>Show which were kept</summary>');
+    expect(js).toContain('TF_KEPT[k.reason] || k.reason');
+    expect(js).toContain("retired agents still have`} a folder on this PC.");
+    expect(js).toContain('<div class="cn-retired"><span class="meta">'); // muted words, no pill, no red
+    expect(js).toContain('`/pcs/${encodeURIComponent(p.id)}/cleanup-retired`');
+    expect(js).toContain("overline('Kept')");
+    expect(view('pc')).toContain('(tl?.retired?.agents || [])'); // retired agents are not in the Agents card either
+    expect(css).toContain('.cn-retired{');
+  });
   it("adds only the PC's own facts about an agent, said as the PC's report", () => {
     expect(js).toContain("const CN_PCREP = { repair_connection: 'the PC reports it cannot reach the hub', chat_in_use: 'the PC reports its chat is in use', open: 'open on the PC' };");
   });
@@ -74,7 +92,7 @@ describe('PC page header', () => {
 describe('PC actions', () => {
   const v = view('pc');
   it('offers Check this PC, Restore, Update and Suspend access', () => {
-    expect(js).toContain("const CN_ACT = { check: 'Check this PC', restore: 'Restore', update: 'Update', disconnect: 'Disconnect', reach: 'Check machines' };");
+    expect(js).toContain("const CN_ACT = { check: 'Check this PC', open_console: 'Open connector console', restore: 'Restore', update: 'Update', disconnect: 'Disconnect', reach: 'Check machines' };");
     for (const id of ['pcCheck', 'pcRestore', 'pcUpdate', 'pcSus']) expect(v).toContain(`id="${id}"`);
     expect(v).toContain("label: 'Suspend access'");
   });
@@ -138,7 +156,7 @@ describe('Connector versions', () => {
 describe('Usage and messages', () => {
   it('the usage card says "at API list prices" and reads Unknown without a price', () => {
     const v = view('pc');
-    expect(v).toContain("kd('Usage · 30 days', '<span class=\"meta\">at API list prices</span>')");
+    expect(v).toContain("kd('Usage · 30 days')");
     expect(v).toContain("kv('Cost', cnCost(use.total.cost_usd))");
     expect(v).toContain("kv('Turns', use.total.turns === null ? CN_UNK");
     expect(js).toContain("const cnCost = (c) => (c === null ? CN_UNK : `$${c.toFixed(2)}<span class=\"kv-sub\"> at API list prices</span>`);");

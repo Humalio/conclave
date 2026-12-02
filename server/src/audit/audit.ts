@@ -1,19 +1,20 @@
-import type { Db } from '../db/db.js';
+import { tx, type Db } from '../db/db.js';
 import { newId } from '../util/ids.js';
 import { OFFLINE_ALERT, expected, waitingTurns } from '../connector/offlineWork.js';
 import { attribution } from './attribution.js';
+import { peopleOf } from '../modules/people.js';
 
-/** `via`: a routed act (see the optional module documentation), recorded in the event details as `via` and `via_team`. */
-type Via = { via: 'decider' | 'admin_fallback' | 'admin_override'; team: string };
+/** `via`: a routed act (TeamApprovals.act, modules/people.ts), recorded in the event details as `via` and `via_team`. */
+type Via = { via: string; team: string };
 /**
  * Who did it. A console user is kind 'admin' with a role ('admin' or 'member'): audit_events
- * keeps actor_kind 'admin' for every console user (the table is append-only) and records the role in actor_role. The
+ * keeps actor_kind 'admin' for every console user (the table is append-only); the Users module marks a member's rows (People.markMemberEvent). The
  * console always sets the role; a kind 'admin' actor without one is the admin. Service code tells the admin from a
- * member decider with isAdmin(), never with the kind alone.
+ * member with isAdmin(), never with the kind alone.
  */
 export type Actor = { kind: 'admin' | 'agent' | 'system'; id: string | null; role?: 'admin' | 'member'; via?: Via };
 
-/** The admin: a console user who is not a member. A member (a team's decider) is kind 'admin' too, with role 'member'. */
+/** The admin: a console user who is not a member. A member (another person of the hub) is kind 'admin' too, with role 'member'. */
 export const isAdmin = (a: Actor): boolean => a.kind === 'admin' && a.role !== 'member';
 
 /** Conclave key and token shapes (exported for the vault copy's page filter, mirror.ts). */
@@ -67,6 +68,8 @@ export const SETTLES: Record<string, string> = {
   checkout_overdue: "SELECT 1 FROM checkouts WHERE id=a.subject AND status='restoring' AND overdue_at IS NOT NULL",
   // A stalled member, only while one of its running teams has stall warnings on (off by default, migration 0123).
   stalled_member: "SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id WHERE m.agent_id=a.subject AND m.removed_at IS NULL AND t.status='running' AND t.stall_warnings=1",
+  // A PC that refused a connector update because a file did not match its signature, until its next update goes through.
+  connector_update_refused: "SELECT 1 FROM connector_update_results u WHERE u.machine_id=a.subject AND u.ok=0",
 };
 
 export class Audit {
@@ -86,8 +89,11 @@ export class Audit {
       actor = { kind: 'agent', id: forAgent.agentId };
       details = { ...asObject(details), ...forAgent.details };
     }
-    this.db.prepare('INSERT INTO audit_events(actor_kind,actor_id,actor_role,action,target_kind,target_id,details,created_at) VALUES (?,?,?,?,?,?,?,?)')
-      .run(actor.kind, actor.id, actor.kind === 'admin' ? (actor.role ?? 'admin') : null, action, target?.kind ?? null, target?.id ?? null, details === undefined ? null : JSON.stringify(redact(details)), Date.now());
+    const insert = () => this.db.prepare('INSERT INTO audit_events(actor_kind,actor_id,action,target_kind,target_id,details,created_at) VALUES (?,?,?,?,?,?,?)')
+      .run(actor.kind, actor.id, action, target?.kind ?? null, target?.id ?? null, details === undefined ? null : JSON.stringify(redact(details)), Date.now());
+    // A member's row and its mark are written together, so no member event is ever left unmarked.
+    if (actor.kind === 'admin' && actor.role === 'member') tx(this.db, () => peopleOf(this.db).markMemberEvent(Number(insert().lastInsertRowid)));
+    else insert();
   }
 
   auth(e: { subject: 'app_key' | 'session_key' | 'admin'; credentialId?: string | null; adminId?: string | null; keyId?: string | null; outcome: string; source?: string | null }): void {

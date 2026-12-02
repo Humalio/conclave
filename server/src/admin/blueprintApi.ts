@@ -1,8 +1,8 @@
 /**
  * Admin routes of the Project Blueprint (docs/blueprint.md §6), behind the /api cookie and CSRF hook, bounded
  * and paged; the operator writes as `operator` and is never held by lockdown or pause. Members (see the optional module documentation)
- * read granted projects only, and a team's decider decides the proposals routed to that team and takes the
- * operator acts of its part (bpRouting.ts); the rest stays admin-only. The import route is the docs import (§8).
+ * read granted projects only, and a person who approves for a team (TeamApprovals) decides the proposals routed to that team
+ * and takes the operator acts of its part (bpRouting.ts); the rest stays admin-only. The import route is the docs import (§8).
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash } from 'node:crypto';
@@ -17,7 +17,7 @@ import { adminOnly } from './scopes.js';
 import { Blueprint, type BpActor, type Item, type Op, type Proposal } from '../blueprint/blueprint.js';
 import { statusMeanings, MEANING_KINDS } from '../blueprint/blueprint.js';
 import { BlueprintViews } from '../blueprint/views.js';
-import { browse, itemActions, BROWSE_MAX } from '../blueprint/browse.js';
+import { browse, itemActions, paperDrop, paperStep, PAPER_DROP_NOTE, PAPER_STEPS, PAPER_STEP_NOTE, BROWSE_MAX, type PaperStep } from '../blueprint/browse.js';
 import { BlueprintArchive } from '../blueprint/archive.js';
 import { citedSources, issueText } from '../blueprint/plain.js';
 import type { Sources, Source } from '../blueprint/sources.js';
@@ -26,7 +26,7 @@ import { questions, QUESTION_STATUS } from '../blueprint/questions.js';
 import { DEFAULT_LIMITS, LIMIT_SETTINGS, MAX_OPS, MAX_BODY, milestoneLate, type BpLimits } from '../blueprint/kinds.js';
 import { MAX_RESTORE_TEXT } from '../blueprint/restore.js';
 import { parseSystems, refsOf, refUrl, SYSTEMS_MAX, TEMPLATE_MAX } from '../blueprint/external.js';
-import type { Routing } from './routing.js';
+import { anA, approvalsOf, capFirst, type TeamApprovals } from '../modules/people.js';
 import { heldForAdmin, type BpRouting } from './bpRouting.js';
 import { Keywords } from '../teams/keywords.js';
 import { ProjectDelete } from '../blueprint/projectDelete.js';
@@ -34,7 +34,7 @@ import { writeDbBackup } from '../safety/resetBackup.js';
 import type { Config } from '../config.js';
 import { registerBlueprintViewsApi } from './blueprintViewsApi.js';
 
-export interface BlueprintApiDeps { /** Whether a Blueprint sub-feature is on (module settings); default: all on. */ featureOn?: (key: string) => boolean; db: Db; /** Where a project delete writes its backup and looks for vault files. */ modules?: readonly ModuleManifest[]; config?: Pick<Config, 'backupDir' | 'dataDir' | 'vaultDir'>; blueprint: Blueprint; teams?: Teams; routing?: Routing; bpRouting?: BpRouting; sources?: Sources; meetings?: Meetings }
+export interface BlueprintApiDeps { /** Whether a Blueprint sub-feature is on (module settings); default: all on. */ featureOn?: (key: string) => boolean; db: Db; /** Where a project delete writes its backup and looks for vault files. */ modules?: readonly ModuleManifest[]; config?: Pick<Config, 'backupDir' | 'dataDir' | 'vaultDir'>; blueprint: Blueprint; teams?: Teams; approvals: TeamApprovals; bpRouting?: BpRouting; sources?: Sources; meetings?: Meetings }
 
 import type { Teams } from '../teams/teams.js';
 
@@ -105,8 +105,8 @@ export function forMember(db: Db, out: Record<string, unknown>, userId: string, 
     const [kind, ...rest] = a.split(':'), id = rest.join(':');
     if (kind === 'agent') return id ? (db.prepare('SELECT label FROM agents WHERE id=?').get(id) as { label: string } | undefined)?.label ?? 'an agent' : 'an agent';
     if (kind === 'operator') return 'operator';
-    // A collaborator: his own name on his own items, "a collaborator" on every other (§1.5).
-    if (kind === 'member') { const [uid, ...nm] = id.split('|'); return uid === userId ? (nm.join('|') || 'you') : 'a collaborator'; }
+    // A person other than the operator: their own name on their own items, "another person" on every other (§1.5).
+    if (kind === 'member') { const [uid, ...nm] = id.split('|'); return uid === userId ? (nm.join('|') || 'you') : 'another person'; }
     return a;
   };
   // A field that holds an agent's id (an owner, an author) reads that agent's label.
@@ -155,15 +155,15 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
   };
   const pref = (p: { id: string; key: string; name: string }) => ({ id: p.id, key: p.key, name: p.name });
   /**
-   * The actor of a routed act on a team's part: an active decider of that team acts with `via: decider`; a
-   * member who can see the item but does not decide for it gets 403 not_decider; anything else answers like an unknown
-   * id. The admin acts always, recorded `admin_override` or `admin_fallback` when the team has deciders.
+   * The actor of a routed act on a team's part, as the team approvals record it (TeamApprovals.act). A person who can
+   * see the item but does not approve for it gets the approvals' refusal (403); anything else answers like an unknown id.
+   * The operator acts always.
    */
+  const approvals = d.approvals ?? approvalsOf(db);
   const routed = (req: FastifyRequest, teamId: string | null, visible: boolean, notFound: string): Actor => {
     const a = actor(req);
-    if (!req.member) return d.routing ? d.routing.act(a, undefined, teamId) : a;
-    if (teamId && d.routing?.isDecider(req.member.userId, teamId)) return { ...a, via: { via: 'decider', team: teamId } };
-    if (visible) throw new KeyError('not_decider', 'Only a decider of this team can do this; the admin decides the rest.');
+    if (!req.member || (teamId && approvals.isApprover(req.member.userId, teamId))) return approvals.act(a, req.member, teamId, notFound);
+    if (visible) throw approvals.refusal(`Only ${anA(approvals.noun)} of this team can do this; the admin decides the rest.`);
     throw new KeyError('not_found', notFound);
   };
   const bpActor = (a: Actor): BpActor => ({ kind: 'operator', id: a.id });
@@ -198,7 +198,7 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     return { project: projectOut(p) };
   });
   api.patch('/api/projects/:id', async (req) => {
-    const { keywords, ...b } = body(z.object({ name: z.string().max(200).optional(), kind: z.enum(['implementation', 'research']).optional(), status: z.enum(['active', 'paused', 'closed']).optional(), review_policy: z.enum(['required', 'per_task', 'none']).optional(), task_intake: z.enum(['backlog', 'open']).optional(), prep_found_cap:z.number().int().min(0).max(20).optional(), member_board: z.boolean().optional(), single_team: z.boolean().optional(), lead_team_id: z.string().max(100).nullable().optional(), parent_id: z.string().max(100).nullable().optional(), external_systems: systemsIn, keywords: kwList, status_meanings: meaningsBody }).strict(), req);
+    const { keywords, ...b } = body(z.object({ name: z.string().max(200).optional(), kind: z.enum(['implementation', 'research']).optional(), status: z.enum(['active', 'paused', 'closed']).optional(), review_policy: z.enum(['required', 'per_task', 'none']).optional(), task_intake: z.enum(['backlog', 'open']).optional(), prep_found_cap:z.number().int().min(0).max(20).optional(), board_shared: z.boolean().optional(), single_team: z.boolean().optional(), lead_team_id: z.string().max(100).nullable().optional(), parent_id: z.string().max(100).nullable().optional(), external_systems: systemsIn, keywords: kwList, status_meanings: meaningsBody }).strict(), req);
     const id = project(req).id, a = op(req);
     if (keywords) K.valid(keywords); // refused before anything changes
     const p = bp.updateProject(id, b, a);
@@ -264,9 +264,9 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
       const ws = issues.get(i.key) ?? [];
       return undef.length || ws.length ? { ...i, plain: { undef, empty_ac: ws.some((w) => w.kind === 'empty_ac'), issues: ws.map(issueText) } } : i;
     });
-    // A section's first page carries the counts of its browse list (§6.1: All, Open, Dropped and the statuses it offers),
-    // so the console's filter row needs no request of its own.
-    const counts = q.section && !q.cursor ? (({ counts: c, statuses }) => ({ counts: c, statuses }))(browse(db, p, { section: q.section, team: q.team, shared: !!q.shared, limit: 1 })) : undefined;
+    // A section's first page carries the counts of its browse list (§6.1: All, Open, Dropped, the statuses it offers and the
+    // status chips' counts, which ignore the selection), so the console's filter row and status chips need no request of their own.
+    const counts = q.section && !q.cursor ? (({ counts: c, statuses, status_counts }) => ({ counts: c, statuses, status_counts }))(browse(db, p, { section: q.section, team: q.team, shared: !!q.shared, limit: 1 })) : undefined;
     return { ...r, items, next_cursor: cursorOf('items', r.next_cursor), project_id: p.id, ...(counts ? { browse: counts } : {}) };
   });
   // Keys may hold a slash (FR-TEAM-04/AC1, PAP-1/C3): the client encodes it (%2F).
@@ -277,7 +277,7 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     const p = project(req), out = views.detail(p.id, params(req).key!);
     // What this viewer may do with it (§6.1); the route of each action checks it again.
     const di = out['item'] as Omit<Item, 'archived'> & { archived: boolean };
-    out['actions'] = itemActions({ ...di, archived: di.archived ? 1 : 0 }, (out['history'] as { revisions: { rev: number; note: string | null; snapshot: Record<string, unknown> }[] }).revisions, !req.member && isAdmin(actor(req)));
+    out['actions'] = itemActions({ ...di, archived: di.archived ? 1 : 0 }, (out['history'] as { revisions: { rev: number; note: string | null; snapshot: Record<string, unknown> }[] }).revisions, !req.member && isAdmin(actor(req)), (out['dropped'] as { from: string } | undefined) ?? null, (out['step'] as { from: string } | undefined) ?? null);
     // The tasks that name an item are part of the `tasks` component, and so are a hypothesis's experiment runs. A milestone's
     // progress comes from these counts, so a viewer without the component sees none (§6.1).
     if (req.member && !req.member.has(p.id, 'tasks')) {
@@ -364,7 +364,7 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     return { ...r, next_cursor: browseCursor(next, sig), prev_cursor: browseCursor(prev, sig), project_id: p.id, may_archive: !req.member && isAdmin(a) };
   });
   // Archive a dropped item with its subtree, or bring it back (§6.1), one write each. Rights as for any operator write that
-  // is not a decider's status move (§1.3): the admin's (op), and the route scope is admin. The kind table decides what may
+  // is not an approver's status move (§1.3): the admin's (op), and the route scope is admin. The kind table decides what may
   // go: only a retired status (RETIRED in kinds.ts), never a status report; archive.ts checks both again in the transaction.
   for (const to of ['archive', 'unarchive'] as const) {
     api.post(`/api/projects/:id/items/:key/${to}`, async (req) => {
@@ -386,55 +386,154 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
   });
 
   // ───── writing, proposals, requests ─────
-  api.post('/api/projects/:id/items/:key/resolve-missed', async (req) => {
-    const who = op(req), p = project(req), key = params(req).key!;
-    const rev = z.number().int().positive();
-    const outcome = body(z.discriminatedUnion('action', [
-      z.object({ rev, action: z.literal('move'), target_at: z.number().int().max(8.64e15) }).strict(),
-      z.object({ rev, action: z.enum(['reach', 'drop']) }).strict(),
-    ]), req);
+  // Late milestones, one or several at once (the team page): move the date, mark reached, or drop with a reason. All or
+  // nothing; each is audited, the Blueprint keeps the history, and each owning team's coordinators get one notice.
+  const rev = z.number().int().positive();
+  const reason = z.string().trim().min(1).max(500);
+  const outcomeSchema = <T extends z.ZodRawShape>(extra: T) => z.discriminatedUnion('action', [
+    z.object({ ...extra, action: z.literal('move'), target_at: z.number().int().max(8.64e15), reason: reason.optional() }).strict(),
+    z.object({ ...extra, action: z.literal('reach'), reason: reason.optional() }).strict(),
+    z.object({ ...extra, action: z.literal('drop'), reason }).strict(),
+  ]);
+  type Outcome = { action: 'move'; target_at: number; reason?: string } | { action: 'reach' | 'drop'; reason?: string };
+  const resolveMissed = (req: FastifyRequest, targets: { key: string; rev: number }[], outcome: Outcome) => {
+    const who = op(req), p = project(req);
     if (outcome.action === 'move' && outcome.target_at <= Date.now()) throw new KeyError('invalid_argument', 'Choose a future date.');
+    if (new Set(targets.map((t) => t.key)).size !== targets.length) throw new KeyError('invalid_argument', 'Each milestone may be listed once.');
+    return tx(db, () => {
+      const items = targets.map((t) => {
+        const item = bp.item(p.id, t.key);
+        if (!item || item.kind !== 'milestone' || item.archived) throw new KeyError('not_found', `No such milestone: ${t.key}.`);
+        if (item.rev !== t.rev || !milestoneLate({ status: item.status, target_at: item.fields.target_at })) {
+          throw new KeyError('conflict', `Milestone ${t.key} changed. Reopen the team page to see its current state.`);
+        }
+        return item;
+      });
+      const changed = items.map((item) => {
+        // A moved date keeps a milestone that is under way in progress; a missed one goes back to planned.
+        const status = outcome.action === 'move' ? (item.status === 'in_progress' ? 'in_progress' : 'planned') : outcome.action === 'reach' ? 'reached' : 'dropped';
+        return { item, status };
+      });
+      const what = outcome.action === 'move' ? 'Moved the missed milestone to a new date' : `Marked the missed milestone ${outcome.action === 'reach' ? 'reached' : 'dropped'}`;
+      const note = outcome.reason ? `${what}: ${outcome.reason}` : what;
+      // One write per team part, so each item keeps its own team's history note.
+      for (const team of new Set(changed.map((c) => c.item.team_id))) {
+        const mine = changed.filter((c) => c.item.team_id === team);
+        bp.write(p.id, { version: bp.project(p.id)!.version, note, item_note: note, team_id: team, ops: mine.map(({ item, status }) => (
+          { op: 'upsert' as const, kind: 'milestone', key: item.key, rev: item.rev, status, ...(outcome.action === 'move' ? { fields: { target_at: outcome.target_at } } : {}) })) }, who);
+        if (team) {
+          const keys = mine.map((c) => c.item.key), date = outcome.action === 'move' ? new Date(outcome.target_at).toISOString().slice(0, 10) : '';
+          const done = outcome.action === 'move' ? `moved to ${date}` : outcome.action === 'reach' ? 'marked reached' : 'dropped';
+          bp.tellCoordinators(team, `The operator ${done} your team's missed milestone${keys.length === 1 ? '' : 's'} ${keys.join(', ')} in ${p.key}${outcome.reason ? `. Reason: ${outcome.reason}` : ''}. Read them with bp_read; plan follow-up work if the change needs it.`);
+        }
+      }
+      for (const { item, status } of changed) {
+        audit.event(actor(req), 'blueprint.milestone_resolved', { kind: 'bp_item', id: item.id }, {
+          milestone: item.key, project_id: p.id, team_id: item.team_id, from: item.status, to: status,
+          ...(outcome.action === 'move' ? { target_at: outcome.target_at } : {}), ...(outcome.reason ? { reason: outcome.reason } : {}),
+          ...(targets.length > 1 ? { batch: targets.length } : {}),
+        });
+      }
+      return changed.map(({ item }) => bp.item(p.id, item.key)!);
+    });
+  };
+  api.post('/api/projects/:id/items/:key/resolve-missed', async (req) => {
+    const { rev: r, ...outcome } = body(outcomeSchema({ rev }), req);
+    return { item: resolveMissed(req, [{ key: params(req).key!, rev: r }], outcome)[0] };
+  });
+  api.post('/api/projects/:id/milestones/resolve-missed', async (req) => {
+    const { items, ...outcome } = body(outcomeSchema({ items: z.array(z.object({ key: z.string().min(1).max(100), rev }).strict()).min(1).max(50) }), req);
+    return { items: resolveMissed(req, items, outcome) };
+  });
+  // Drop a paper the operator no longer pursues, from any status (submitted included), or bring a dropped one back to the
+  // status it had. The operator's own act, applied at once: one write with the reason as its history note, an audit event,
+  // and one notice to the owning team's coordinators. Claims, findings and the manuscript link stay; a dropped paper's
+  // deadline no longer counts, since every paper list that reads it (team page, Home, Research) leaves dropped papers out.
+  const paperMove = (req: FastifyRequest, to: 'drop' | 'back', b: { rev: number; reason?: string }) => {
+    const who = op(req), p = project(req), key = params(req).key!;
     return tx(db, () => {
       const item = bp.item(p.id, key);
-      if (!item || item.kind !== 'milestone' || item.archived) throw new KeyError('not_found', 'No such milestone.');
-      if (item.rev !== outcome.rev || !milestoneLate({status:item.status,target_at:item.fields.target_at})) {
-        throw new KeyError('conflict', 'This milestone changed. Reopen the team page to see its current state.');
+      if (!item || item.kind !== 'paper' || item.archived || item.deleted_at) throw new KeyError('not_found', `No such paper: ${key}.`);
+      if (item.rev !== b.rev) throw new KeyError('conflict', `Paper ${key} changed. Reopen it to see its current state.`);
+      if ((to === 'drop') === (item.status === 'dropped')) throw new KeyError('conflict', to === 'drop' ? `Paper ${key} is already dropped.` : `Paper ${key} is not dropped.`);
+      const status = to === 'drop' ? 'dropped' : paperDrop(bp.revisions(item.id).map((r) => ({ rev: r.rev, at: r.at, note: r.change_note, snapshot: r.snapshot })))!.from;
+      const note = to === 'drop' ? (b.reason ? `${PAPER_DROP_NOTE}: ${b.reason}` : PAPER_DROP_NOTE) : `Brought the paper back to ${status}`;
+      bp.write(p.id, { version: bp.project(p.id)!.version, note, item_note: note, team_id: item.team_id, ops: [{ op: 'upsert', kind: 'paper', key, rev: item.rev, status }] }, who);
+      if (item.team_id) {
+        bp.tellCoordinators(item.team_id, to === 'drop'
+          ? `The operator dropped your team's paper ${key} in ${p.key}${b.reason ? `. Reason: ${b.reason}` : ''}. Stop planning work for it; its claims, findings and manuscript stay in the Blueprint.`
+          : `The operator brought your team's paper ${key} in ${p.key} back to ${status}. Read it with bp_read and plan its work again.`);
       }
-      // A moved date keeps a milestone that is under way in progress; a missed one goes back to planned.
-      const moved = item.status === 'in_progress' ? 'in_progress' : 'planned';
-      const status = outcome.action === 'move' ? moved : outcome.action === 'reach' ? 'reached' : 'dropped';
-      const note = outcome.action === 'move' ? 'Moved the missed milestone to a new date' : `Marked the missed milestone ${status}`;
-      bp.write(p.id, { version: p.version, note, item_note: note, team_id: item.team_id, ops: [
-        { op: 'upsert', kind: 'milestone', key, rev: item.rev, status, ...(outcome.action === 'move' ? { fields: { target_at: outcome.target_at } } : {}) },
-      ] }, who);
-      audit.event(actor(req), 'blueprint.milestone_resolved', { kind: 'bp_item', id: item.id }, {
-        milestone: key, project_id: p.id, team_id: item.team_id, from: item.status, to: status,
-        ...(outcome.action === 'move' ? { target_at: outcome.target_at } : {}),
+      audit.event(actor(req), to === 'drop' ? 'blueprint.paper_dropped' : 'blueprint.paper_brought_back', { kind: 'bp_item', id: item.id }, {
+        paper: key, project_id: p.id, team_id: item.team_id, from: item.status, to: status, ...(b.reason ? { reason: b.reason } : {}),
       });
-      return { item: bp.item(p.id, key) };
+      return bp.item(p.id, key)!;
     });
-  });
+  };
+  api.post('/api/projects/:id/items/:key/drop-paper', async (req) => ({ item: paperMove(req, 'drop', body(z.object({ rev, reason: reason.optional() }).strict(), req)) }));
+  api.post('/api/projects/:id/items/:key/bring-back-paper', async (req) => ({ item: paperMove(req, 'back', body(z.object({ rev }).strict(), req)) }));
+  // The operator's steps after submission (PAPER_STEPS): a submitted paper accepted, rejected or published, an accepted one
+  // published, a rejected one back to drafting; `undo` returns the paper to the status it had before the last such step.
+  // Applied at once like a drop: one write with the step (and the operator's note: a venue, DOI or link) as its history note,
+  // an audit event and one notice to the owning team's coordinators. A published paper leaves the live lists (views.ts).
+  const PAPER_TOLD: Record<PaperStep, string> = {
+    accepted: 'Read it with bp_read and plan any final work before it is published.',
+    rejected: 'The operator decides next whether it goes back to drafting for resubmission or is dropped; plan no work for it until then.',
+    published: 'It leaves the live paper list and its deadline no longer counts; its claims, findings and manuscript stay in the Blueprint.',
+    drafting: 'Read it with bp_read and plan its work for resubmission.',
+  };
+  const stepPaper = (req: FastifyRequest, b: { rev: number; to: PaperStep | 'undo'; note?: string }) => {
+    const who = op(req), p = project(req), key = params(req).key!;
+    return tx(db, () => {
+      const item = bp.item(p.id, key);
+      if (!item || item.kind !== 'paper' || item.archived || item.deleted_at) throw new KeyError('not_found', `No such paper: ${key}.`);
+      if (item.rev !== b.rev) throw new KeyError('conflict', `Paper ${key} changed. Reopen it to see its current state.`);
+      let status: string, note: string;
+      if (b.to === 'undo') {
+        const last = paperStep(bp.revisions(item.id).map((r) => ({ rev: r.rev, at: r.at, note: r.change_note, snapshot: r.snapshot })));
+        if (!last) throw new KeyError('conflict', `Paper ${key} has no step to undo.`);
+        status = last.from; note = `Undid the last step: back to ${status}`;
+      } else {
+        if (!(PAPER_STEPS[item.status ?? ''] ?? []).includes(b.to)) throw new KeyError('conflict', `Paper ${key} is ${item.status}, so it cannot move to ${b.to}.`);
+        status = b.to; note = b.note ? `${PAPER_STEP_NOTE[b.to]}: ${b.note}` : PAPER_STEP_NOTE[b.to];
+      }
+      bp.write(p.id, { version: bp.project(p.id)!.version, note, item_note: note, team_id: item.team_id, ops: [{ op: 'upsert', kind: 'paper', key, rev: item.rev, status }] }, who);
+      if (item.team_id) {
+        bp.tellCoordinators(item.team_id, b.to === 'undo'
+          ? `The operator undid the last step on your team's paper ${key} in ${p.key}: it is ${status} again. Read it with bp_read.`
+          : b.to === 'drafting'
+            ? `The operator moved your team's paper ${key} in ${p.key} back to drafting${b.note ? `. Note: ${b.note}` : ''}. ${PAPER_TOLD.drafting}`
+            : `The operator marked your team's paper ${key} in ${p.key} ${b.to}${b.note ? `. Note: ${b.note}` : ''}. ${PAPER_TOLD[b.to]}`);
+      }
+      audit.event(actor(req), b.to === 'undo' ? 'blueprint.paper_step_undone' : 'blueprint.paper_step', { kind: 'bp_item', id: item.id }, {
+        paper: key, project_id: p.id, team_id: item.team_id, from: item.status, to: status, ...(b.note ? { note: b.note } : {}),
+      });
+      return bp.item(p.id, key)!;
+    });
+  };
+  api.post('/api/projects/:id/items/:key/paper-step', async (req) => ({ item: stepPaper(req, body(z.object({ rev, to: z.enum(['accepted', 'rejected', 'published', 'drafting']), note: reason.optional() }).strict(), req)) }));
+  api.post('/api/projects/:id/items/:key/undo-paper-step', async (req) => ({ item: stepPaper(req, { ...body(z.object({ rev }).strict(), req), to: 'undo' }) }));
   api.post('/api/projects/:id/ops', async (req) => {
     const b = body(z.object({ version: z.number().int().min(0), ops: z.array(opSchema).min(1).max(MAX_OPS), note: z.string().max(2000).nullable().optional(), team_id: z.string().max(100).nullable().optional() }).strict(), req);
     const p = project(req), watch = bp.supportWatch(p.id, b.ops as Op[]);
-    // A decider writes only the operator acts of §1.3 in their team's part; everything else is the admin's (D2).
+    // A person who approves for a team writes only the operator acts of §1.3 in their team's part; everything else is the admin's (D2).
     const team = d.bpRouting?.actTeam(p.id, b.ops as Op[], b.team_id) ?? null;
-    if (req.member && !team) throw new KeyError('not_decider', 'A decider makes the operator\'s status moves in their team\'s part (agree, drop or reopen a requirement, decide a decision entry, move a paper on), except on items an open re-plan marks; the admin makes every other change.');
+    if (req.member && !team) throw approvals.refusal(`${capFirst(anA(approvals.noun))} makes the operator's status moves in their team's part (agree, drop or reopen a requirement, decide a decision entry, move a paper on), except on items an open re-plan marks; the admin makes every other change.`);
     if (!req.member) op(req);
     const who = routed(req, team, true, 'No such project.');
-    const r = bp.write(p.id, { version: b.version, ops: b.ops as Op[], note: b.note?.trim() || (req.member ? 'decider' : 'operator'), item_note: b.note?.trim() || null, team_id: b.team_id ?? null }, bpActor(who));
+    const r = bp.write(p.id, { version: b.version, ops: b.ops as Op[], note: b.note?.trim() || (req.member ? approvals.noun : 'operator'), item_note: b.note?.trim() || null, team_id: b.team_id ?? null }, bpActor(who));
     bp.deps.audit?.event(who, 'blueprint.write', { kind: 'project', id: p.id }, { key: p.key, version: r.version, ops: b.ops.length });
     return { project_id: p.id, ...r, support_changed: watch(r) };
   });
-  // A collaborator's own writes (see the optional module documentation): the hub checks guards, validity and rights, in that order.
+  // A person's own writes (see the account module's documentation): the hub checks guards, validity and rights, in that order.
   api.post('/api/projects/:id/member-ops', async (req) => {
     const b = body(z.object({ version: z.number().int().min(0), ops: z.array(opSchema).min(1).max(MAX_OPS), note: z.string().max(2000).nullable().optional() }).strict(), req);
     const p = project(req);
-    if (!req.member) throw new KeyError('invalid_argument', 'An admin writes with ops; this route is for collaborators.');
+    if (!req.member) throw new KeyError('invalid_argument', 'An admin writes with ops; this route is for the other people of the hub.');
     const c = req.member.collab(p.id);
-    if (c.collab === 'viewer' || !c.teams.length || !c.role) throw new KeyError('read_only', 'You can read this project; you do not write in it.');
+    if (c.collab === 'viewer' || !c.teams.length) throw new KeyError('read_only', 'You can read this project; you do not write in it.');
     const u = db.prepare('SELECT username, display_name FROM admin_users WHERE id=?').get(req.member.userId) as { username: string; display_name: string | null } | undefined;
-    const r = bp.memberWrite(p.id, req.member.userId, { version: b.version, ops: b.ops as Op[], reason: b.note ?? null }, { teams: c.teams, collab: c.collab, role: c.role, label: u?.display_name || u?.username || 'a collaborator' });
+    const r = bp.memberWrite(p.id, req.member.userId, { version: b.version, ops: b.ops as Op[], reason: b.note ?? null }, { teams: c.teams, collab: c.collab, approves: c.approves, label: u?.display_name || u?.username || 'a person' });
     return { project_id: p.id, ...r };
   });
   const wallsBody = z.object({ teams: z.array(z.string().max(100)).max(20), into: z.string().max(100).nullable().optional(), move: z.union([z.enum(['all', 'none']), z.array(z.string().max(100)).max(500)]).optional() }).strict();
@@ -457,10 +556,10 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     if (!req.member) return { project_id: p.id, ...bp.acceptSource(p.id, b.claim, op(req)) };
     const c = req.member.collab(p.id);
     const claim = bp.item(p.id, b.claim);
-    if (c.collab === 'viewer' || c.role !== 'decider' || !claim || claim.kind !== 'claim' || !claim.team_id || !c.teams.includes(claim.team_id)) throw new KeyError('read_only', 'You can read this project; you do not write in it.');
+    if (c.collab === 'viewer' || !c.approves || !claim || claim.kind !== 'claim' || !claim.team_id || !c.teams.includes(claim.team_id)) throw new KeyError('read_only', 'You can read this project; you do not write in it.');
     return { project_id: p.id, ...bp.acceptSource(p.id, b.claim, { kind: 'member', id: req.member.userId }) };
   });
-  // The collaborator takes back one of his own open requests.
+  // The person takes back one of their own open requests.
   api.post('/api/proposals/:id/withdraw', async (req) => {
     z.object({}).strict().parse(req.body ?? {});
     if (!req.member) throw new KeyError('invalid_argument', 'An admin rejects a proposal; only the proposer withdraws.');
@@ -479,27 +578,28 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
         : bp.proposalsPage(p.id, { status: q.status, limit, offset });
       return { project: pref(p), proposals: r.proposals, total: r.total, next_cursor: cursorOf('proposals', offset + limit < r.total ? offset + limit : null) };
     }
-    // A decider lists the proposals routed to the teams they decide for now, and reads those of their teams that wait for
+    // A person who approves lists the proposals routed to the teams they approve for now, and reads those of their teams that wait for
     // the admin (`needs_admin`, never theirs to decide); filtered before paging.
-    const mine = new Set(d.routing?.decidesFor(req.member.userId) ?? []);
+    const mine = new Set(approvals.approverTeams(req.member.userId));
     const list = !mine.size ? [] : q.id ? (target ? [target] : []) : bp.proposals(p.id, { status: q.status });
     const routes = d.bpRouting?.routes(p.id, list) ?? new Map<string, string | null>();
     const all = list.flatMap((x) => { const t = routes.get(x.id) ?? null; return t && mine.has(t) ? [x] : d.bpRouting && heldForAdmin(x, t, mine) ? [{ ...x, needs_admin: true }] : []; }).reverse(); // newest first
     return { project: pref(p), proposals: all.slice(offset, offset + limit).map(unnamed), total: all.length, next_cursor: cursorOf('proposals', offset + limit < all.length ? offset + limit : null) };
   });
-  /** A member reads no other collaborator's name (§1.5): where a kept change line lists the deciders, theirs names the team. */
+  /** A person reads no other person's name (§1.5): where a kept change line lists the approvers, theirs names the team. */
   const unnamed = <T extends Proposal>(pr: T): T => {
     if (!pr.verdicts) return pr;
     const team = (db.prepare('SELECT name FROM teams WHERE id=?').get(pr.team_id) as { name: string } | undefined)?.name ?? 'this team';
-    return { ...pr, verdicts: pr.verdicts.map((v) => v.to && v.to !== 'the admin' && !v.to.startsWith('a decider for ') ? { ...v, to: `a decider for ${team}` } : v) };
+    const forTeam = `${anA(approvals.noun)} for `;
+    return { ...pr, verdicts: pr.verdicts.map((v) => v.to && v.to !== 'the admin' && !v.to.startsWith(forTeam) ? { ...v, to: forTeam + team } : v) };
   };
   const decided = (req: FastifyRequest, r: { proposal: Proposal }) => ({ project_id: r.proposal.project_id, ...r, proposal: req.member ? unnamed(r.proposal) : r.proposal });
   /**
-   * The actor deciding a proposal: routed to the deciders of the team that owns everything it touches (§1.3). A member
+   * The actor deciding a proposal: routed to the approvers of the team that owns everything it touches (§1.3). A person
    * decides only proposals routed to them, so any other, one they may read included, answers like an unknown proposal.
    * Audited with `via`.
    */
-  const decider = (req: FastifyRequest): Actor => {
+  const decidesProposal = (req: FastifyRequest): Actor => {
     const pr = bp.proposal(params(req).id);
     if (!req.member) op(req);
     if (!pr) { if (req.member) throw new KeyError('not_found', 'No such proposal.'); return actor(req); }
@@ -512,20 +612,20 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
   api.post('/api/proposals/:id/apply', async (req) => {
     // `ops`: the op numbers (1-based) to apply; the others are declined (partial apply, docs/blueprint.md §2.6).
     const b = body(z.object({ note: z.string().max(2000).nullable().optional(), ops: z.array(z.number().int().min(1)).min(1).max(500).optional() }).strict(), req);
-    const who = decider(req), r = bp.applyProposal(params(req).id, bpActor(who), b.note ?? null, b.ops?.map((i) => i - 1));
+    const who = decidesProposal(req), r = bp.applyProposal(params(req).id, bpActor(who), b.note ?? null, b.ops?.map((i) => i - 1));
     audited(who, r.proposal.status === 'stale' ? 'stale' : 'applied', r.proposal);
     return decided(req, r);
   });
   api.post('/api/proposals/:id/reject', async (req) => {
     const b = body(z.object({ note: z.string().max(2000).nullable().optional() }).strict(), req);
-    const who = decider(req), pr = bp.rejectProposal(params(req).id, bpActor(who), b.note ?? null);
+    const who = decidesProposal(req), pr = bp.rejectProposal(params(req).id, bpActor(who), b.note ?? null);
     audited(who, 'rejected', pr);
     return decided(req, { proposal: pr });
   });
   // Ask for a fresh one (docs/blueprint.md §4): whoever decides the proposal asks its proposer and the proposing team's coordinators.
   api.post('/api/proposals/:id/ask-fresh', async (req) => {
     body(z.object({}).strict(), req);
-    const who = decider(req), pr = bp.askFreshProposal(params(req).id);
+    const who = decidesProposal(req), pr = bp.askFreshProposal(params(req).id);
     bp.deps.audit?.event(who, 'blueprint.proposal_ask_fresh', { kind: 'bp_proposal', id: pr.id }, { project: pr.project_id });
     return { ok: true, project_id: pr.project_id, proposal_id: pr.id };
   });
@@ -533,12 +633,12 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     const b = body(z.object({ note: z.string().trim().max(500).optional(), team_id: z.string().max(100).optional() }).strict(), req);
     const p = project(req);
     if (!req.member) op(req);
-    // A decider asks their own team for a report on its part; the admin asks one team or every running team.
+    // A person who approves asks their own team for a report on its part; the admin asks one team or every running team.
     if (req.member && !b.team_id) throw new KeyError('invalid_argument', 'Name the team (team_id) whose part you ask a report for.');
     const inProject = !!b.team_id && !!db.prepare('SELECT 1 FROM teams WHERE id=? AND project_id=?').get(b.team_id, p.id);
     if (b.team_id && !inProject) throw new KeyError(req.member ? 'not_found' : 'invalid_argument', req.member ? 'team not found' : `Team ${b.team_id} is not part of project ${p.key}.`);
     const who = b.team_id ? routed(req, b.team_id, true, 'team not found') : actor(req);
-    const r = bp.requestReport(p.id, b.note || null, bpActor(who), { ...(b.team_id ? { teamId: b.team_id } : {}), as: who, ...(req.member ? { by: 'A decider of your team' } : {}) });
+    const r = bp.requestReport(p.id, b.note || null, bpActor(who), { ...(b.team_id ? { teamId: b.team_id } : {}), as: who, ...(req.member ? { by: `${capFirst(anA(approvals.noun))} of your team` } : {}) });
     return { project: r.project, project_id: r.project.id, teams: r.teams };
   });
 

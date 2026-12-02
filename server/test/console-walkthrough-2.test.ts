@@ -97,8 +97,8 @@ describe('3. Needs you folds identical items', () => {
     expect(cards([q('q1'), q('q2')])).toHaveLength(2);
   });
   it('the screen and the team page both use it, and the fold opens and closes', () => {
-    expect(js).toContain("    : nyCards(rest).join('') + (bl.length ? nyBacklogCard(bl, blTo('')) : '')");
-    expect(js).toContain('const need = nyCards(ny?.items || []);');
+    expect(js).toContain("    : nyCards(f.shared === '1' ? [...rest].sort((a,b) => attentionOrder(a) - attentionOrder(b)) : rest).join('') + (bl.length ? nyBacklogCard(bl, blTo('')) : '')");
+    expect(js).toContain('const need = nyCards([...(ny?.items || [])].sort((a,b) => attentionOrder(a) - attentionOrder(b)));');
     expect(js).toContain("const nyg = t.closest('[data-ny-grp-btn]'); if (nyg) { nyGrpToggle(nyg); return; }");
     expect(fn('function nyGrpToggle(')).toContain("b.querySelector('span').textContent = on ? 'Show fewer' : `Show ${n} more like this`;");
     expect(css).toContain('.ny-grp-more[hidden]{display:none}');

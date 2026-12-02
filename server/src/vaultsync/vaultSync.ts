@@ -12,6 +12,7 @@ import { authorize, type Rule } from '../policy/engine.js';
 import type { OwnerScope } from '../policy/ownerScope.js';
 import type { VaultStore, RevisionEvent } from '../vault/store.js';
 import { hmacHex, randomToken, sha256Hex } from '../util/crypto.js';
+import { peopleOf } from '../modules/people.js';
 
 /** The only actions a reader's rules may allow: it can never write. */
 export const READER_ACTIONS = ['fs.list', 'fs.read', 'fs.search', 'fs.history', 'fs.download'] as const;
@@ -33,7 +34,7 @@ export interface ScopeRule { effect: 'allow' | 'deny'; resource: string }
 export type FeedEntry = { kind: 'put'; path: string; revision: string | null; size: number | null } | { kind: 'delete'; path: string } | { kind: 'rename'; path: string; from: string; revision: string | null };
 
 interface ChangeRow { seq: number; file_id: string; kind: 'put' | 'delete' | 'rename'; path: string; old_path: string | null; revision: string | null }
-const COLS = 'id,agent_id,credential_id,machine_id,name,owner_user_id,state,code_status,code_issues,created_at,last_sync_at,files,bytes,removed_at';
+const cols = (db: Db): string => `id,agent_id,credential_id,machine_id,name,${peopleOf(db).sql.readerOwner('vault_readers.id')} AS owner_user_id,state,code_status,code_issues,created_at,last_sync_at,files,bytes,removed_at`;
 
 /** What a reader may mirror: the current decision for one reader, built once per request. */
 export interface Scope { may(path: string): boolean; fingerprint: string }
@@ -188,7 +189,7 @@ export class VaultSync {
   /** A download: the current rules decide again, at the moment of the request. */
   mayDownload(r: ReaderRow, path: string): boolean { return this.scope(r).may(path); }
   isExternalOwner(r: ReaderRow): boolean {
-    return !!r.owner_user_id && !!(this.db.prepare('SELECT external FROM admin_users WHERE id=?').get(r.owner_user_id) as { external: number } | undefined)?.external;
+    return !!r.owner_user_id && !!peopleOf(this.db).row(r.owner_user_id)?.external;
   }
   /** Bytes served to a reader since its last run entry, kept for the run's audit entry. */
   served1(r: ReaderRow, bytes: number): void {
@@ -213,9 +214,9 @@ export class VaultSync {
   }
 
   // ───────────── Readers (the console) ─────────────
-  reader(id: string): ReaderRow | null { return (this.db.prepare(`SELECT ${COLS} FROM vault_readers WHERE id=?`).get(id) as unknown as ReaderRow) ?? null; }
-  byCredential(credentialId: string): ReaderRow | null { return (this.db.prepare(`SELECT ${COLS} FROM vault_readers WHERE credential_id=?`).get(credentialId) as unknown as ReaderRow) ?? null; }
-  private active(): ReaderRow[] { return this.db.prepare(`SELECT ${COLS} FROM vault_readers WHERE state='active'`).all() as unknown as ReaderRow[]; }
+  reader(id: string): ReaderRow | null { return (this.db.prepare(`SELECT ${cols(this.db)} FROM vault_readers WHERE id=?`).get(id) as unknown as ReaderRow) ?? null; }
+  byCredential(credentialId: string): ReaderRow | null { return (this.db.prepare(`SELECT ${cols(this.db)} FROM vault_readers WHERE credential_id=?`).get(credentialId) as unknown as ReaderRow) ?? null; }
+  private active(): ReaderRow[] { return this.db.prepare(`SELECT ${cols(this.db)} FROM vault_readers WHERE state='active'`).all() as unknown as ReaderRow[]; }
   private rulesOf(scope: ScopeRule[]): Omit<Rule, 'id'>[] {
     if (!Array.isArray(scope) || scope.length === 0 || scope.length > 100) throw new SyncError('invalid_argument', 'scope: 1 to 100 rules');
     return scope.map((s) => {
@@ -229,7 +230,7 @@ export class VaultSync {
     return { id: r.id, name: r.name, agent_id: r.agent_id, owner_user_id: r.owner_user_id, machine_id: r.machine_id, pc: pc?.name ?? null, state: r.state, scope: rules,
       pairing: r.code_status, created_at: r.created_at, last_sync_at: r.last_sync_at, files: r.files, bytes: r.bytes };
   }
-  list() { return (this.db.prepare(`SELECT ${COLS} FROM vault_readers WHERE state<>'removed' ORDER BY created_at DESC`).all() as unknown as ReaderRow[]).map((r) => this.view(r)); }
+  list() { return (this.db.prepare(`SELECT ${cols(this.db)} FROM vault_readers WHERE state<>'removed' ORDER BY created_at DESC`).all() as unknown as ReaderRow[]).map((r) => this.view(r)); }
   get(id: string) { const r = this.reader(id); if (!r || r.state === 'removed') throw new SyncError('not_found', 'vault reader not found'); return this.view(r); }
 
   /** A reader: a teamless agent with one key bound to the PC, its scope as rules, and a single-use pairing code (shown only here). */
@@ -243,8 +244,9 @@ export class VaultSync {
       const k = this.keys.createSessionKey({ agentId: agent.id, label: `Vault reader: ${name}`, machineId: i.machineId }, actor);
       this.keys.setRules(k.credential.policy_id, rules, 'vault sync scope', actor, { source: 'vault_sync' });
       const code = `cnv_vsync_${randomToken(17).slice(0, 26)}`, id = `vrd_${randomToken(8)}`;
-      this.db.prepare("INSERT INTO vault_readers(id,agent_id,credential_id,machine_id,name,owner_user_id,state,code_verifier,created_at) VALUES (?,?,?,?,?,?,'pending',?,?)")
-        .run(id, agent.id, k.credential.id, i.machineId, name, i.owner, hmacHex(this.pepper, code), this.now());
+      this.db.prepare("INSERT INTO vault_readers(id,agent_id,credential_id,machine_id,name,state,code_verifier,created_at) VALUES (?,?,?,?,?,'pending',?,?)")
+        .run(id, agent.id, k.credential.id, i.machineId, name, hmacHex(this.pepper, code), this.now());
+      peopleOf(this.db).setReaderOwner(id, i.owner);
       this.audit.event(actor, 'vault_sync.create', { kind: 'vault_reader', id }, { name, pc: i.machineId, owner: i.owner, rules: rules.length });
       return { reader: this.view(this.reader(id)!), code };
     });
@@ -288,7 +290,7 @@ export class VaultSync {
   /** The code buys the reader's key, once; a lost response is retried with the same nonce. Returns the key and the reader. */
   redeem(code: string, nonce: string): { key: string; reader: ReaderRow } {
     const row = /^cnv_vsync_[a-z2-7]{26}$/.test(String(code).trim())
-      ? this.db.prepare(`SELECT ${COLS}, code_nonce_hash FROM vault_readers WHERE code_verifier=?`).get(hmacHex(this.pepper, String(code).trim())) as unknown as (ReaderRow & { code_nonce_hash: string | null }) | undefined
+      ? this.db.prepare(`SELECT ${cols(this.db)}, code_nonce_hash FROM vault_readers WHERE code_verifier=?`).get(hmacHex(this.pepper, String(code).trim())) as unknown as (ReaderRow & { code_nonce_hash: string | null }) | undefined
       : undefined;
     if (typeof nonce !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(nonce)) throw new SyncError('invalid_argument', 'nonce: 16 to 128 characters of A-Z, a-z, 0-9, _ or -');
     if (!row || row.code_status === 'revoked' || row.state === 'removed') throw new SyncError('unauthorized', 'This pairing code is not valid. Ask the administrator for a new one.');

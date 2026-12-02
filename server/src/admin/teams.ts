@@ -9,17 +9,17 @@ import { tagFilter, parseTags, parseTagList } from '../teams/teams.js';
 import { wakeText } from '../teams/turns.js';
 import { SHORT_SUMMARY_MAX } from '../teams/shortSummary.js';
 import { KeyError } from '../keys/keys.js';
-import type { Component } from './operatorAccounts.js';
-import type { Routing } from './routing.js';
+import type { Component } from '../modules/people.js';
+import { approvalsOf, type TeamApprovals } from '../modules/people.js';
 import { Keywords } from '../teams/keywords.js';
 import { Audit } from '../audit/audit.js';
-import { deliveryWhy } from '../connector/deliveryWhy.js';
+import { deliveryWhy, wakeBlock } from '../connector/deliveryWhy.js';
 import { sniff, type TaskAttachments } from '../shares/taskAttachments.js';
 import type { TeamStart } from '../teams/teamStart.js';
 import { registerDynamics } from './dynamicsApi.js';
 
 export interface TeamsDeps {
-  db: Db; keys: Keys; teams: Teams; routing?: Routing;
+  db: Db; keys: Keys; teams: Teams; approvals: TeamApprovals;
   /** Opens a new team's Blueprint part (ADR-001, docs/blueprint.md §4): the operator creating a team approves it. */
   openPart?: (teamId: string, actor: Actor, o: { moreTeams: boolean }) => void;
   /** The setup record of the onboarding request that created the team (docs/onboarding.md#setup-progress), for its page. */
@@ -115,6 +115,8 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
       return x ? { phase: x.phase, holder: x.holder, holder_label: d.keys.agent(x.holder)?.label ?? x.holder, since: x.since, seen_at: x.seen_at, due_at: x.due_at,
         delivered_at: x.delivered_at, delivery_reason: x.delivery_reason,
         ...(x.delivered_at || x.seen_at ? { pc_offline_since: null, waiting_behind: null } : deliveryWhy(d.db, x.holder, id)),
+        // A turn its holder has not seen while the holder's wakes fail (Claude Code signed out on its PC) says so, even when delivered.
+        wake_block: x.seen_at === null ? wakeBlock(d.db, x.holder) : null,
         round: x.phase === 'review' ? rounds.get(id) ?? null : null, wake_text: x.seen_at === null ? wakeText(x.phase, id) : null } : null;
     };
   };
@@ -218,8 +220,8 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     reply.code(201);
     return { team: adminView(teams.mustTeam(t.id)), warnings: teams.chatWarnings(t.id) };
   });
-  /** The actor for a decider act on this team : an active decider, or the admin (with via when the team has deciders). */
-  const routed = (req: FastifyRequest, teamId: string) => (d.routing ? d.routing.act(actor(req), req.member, teamId, 'team not found') : actor(req));
+  /** The actor for a routed act on this team, as the team approvals record it: an active approver, or the admin. */
+  const routed = (req: FastifyRequest, teamId: string) => (d.approvals ? d.approvals.act(actor(req), req.member, teamId, 'team not found') : actor(req));
   const teamOut = (req: FastifyRequest, t: ReturnType<typeof teams.mustTeam>) => (req.member ? memberView(t) : { ...teams.view(t), stall_warnings: stallWarnings(t.id) });
   api.get('/api/teams/:id', async (req) => {
     if (req.member) return { team: memberView(visibleTeam(req, p(req).id, 'tasks')) };
@@ -235,7 +237,7 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     if (keywords) setKw(req, id, keywords);
     return { team: adminView(teams.mustTeam(id)) };
   });
-  // Start a draft team: the operator, or one of its active deciders.
+  // Start a draft team: the operator, or one of its active approvers.
   api.post('/api/teams/:id/start', async (req) => ({ team: teamOut(req, teams.start(p(req).id, routed(req, p(req).id))) }));
   // An optional end time (any length: the operator's) and reason (see the optional module documentation); on a paused team it changes that pause.
   api.post('/api/teams/:id/pause', async (req) => {
@@ -276,7 +278,7 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     if (!t || t.team_id !== p(req).id || (req.member && !req.member.team(t.team_id, 'tasks'))) return { task: null, events: [] };
     const events = teams.taskEvents(t.id) as { actor_kind: string; actor_id: string | null }[];
     // A member sees no console user id: the operator's events carry a null actor id.
-    // A member gets the count only here; a decider reads the files through the review's routes while the task waits for them.
+    // A member gets the count only here; an approver reads the files through the review's routes while the task waits for them.
     const count = d.attachments?.count(t.id) ?? 0;
     if (req.member) return { task: { ...teams.taskView(t), attachments_count: count }, events: events.map((e) => (e.actor_kind === 'admin' ? { ...e, actor_id: null } : e)) };
     return { task: { ...teams.taskView(t), attachments_count: count, attachments: d.attachments?.consoleView(t.id) ?? { brief: null, rounds: [] }, turn: turnsOf([t.id])(t.id), module_panels:teams.taskPanel?.(t.id) ?? [] }, events };
@@ -330,8 +332,8 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
   api.post('/api/teams/:id/tasks/:taskId/review', async (req) => {
     const b = z.object({ review: z.enum(['required', 'none']), reason: z.string().trim().min(1).max(400) }).strict().parse(req.body ?? {});
     const who = routed(req, p(req).id);
-    // A decider switches a task's review only where the project lets the task decide (per_task); the policy stays admin-only.
-    if (req.member && teams.reviewPolicy(p(req).id) !== 'per_task') throw new KeyError('not_decider', "Only an admin can change a task's review under this project's review policy.");
+    // An approver switches a task's review only where the project lets the task decide (per_task); the policy stays admin-only.
+    if (req.member && teams.reviewPolicy(p(req).id) !== 'per_task') throw (d.approvals ?? approvalsOf(d.db)).refusal("Only an admin can change a task's review under this project's review policy.");
     return { task: teams.taskView(teams.adminSetReview(p(req).id, p(req).taskId!, b.review, b.reason, who)) };
   });
   const prepSelection = z.object({ id:z.string().min(1).max(100), version:z.number().int().min(1) }).strict();
@@ -536,7 +538,8 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     const t = visibleTeam(req, p(req).id, 'tasks', 'blueprint');
     // The newest open request, asked of this team or of its whole project.
     const rq = teams.statusRequest(t.id);
-    return { reports: teams.statusReports(t.id, 20), requested_at: rq?.requested_at ?? null, request_note: rq?.note ?? null, request_scope: rq?.scope ?? null };
+    return { reports: teams.statusReports(t.id, 20), requested_at: rq?.requested_at ?? null, request_note: rq?.note ?? null, request_scope: rq?.scope ?? null,
+      request_delivery: teams.statusDelivery(t.id), asked: teams.statusAnswers(t.id) };
   });
   api.post('/api/teams/:id/status-request', async (req) => {
     const b = body(z.object({ note: z.string().trim().max(500).optional() }), req);

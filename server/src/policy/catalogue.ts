@@ -77,6 +77,9 @@ export function builtinTemplates(vaultAlias: string): TemplateDef[] {
   ];
 }
 
+/** The actions an access-request ceiling may hold: vault actions only, never admin, keys, tools or agents. */
+export const CEILING_ACTIONS: string[] = ALL_ACTIONS.filter((a) => a.startsWith('fs.'));
+
 const KNOWN = new Set<string>(ALL_ACTIONS);
 const NAMESPACES = new Set<string>(ALL_ACTIONS.map((a) => a.slice(0, a.indexOf('.'))));
 

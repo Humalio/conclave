@@ -12,7 +12,7 @@ const cut = (from: string, to: string) => { const a = js.indexOf(from), b = js.i
 const line = (head: string) => cut(head, '\n');
 
 const CODE = [
-  ...['const midTrunc = ', 'const selField = ', 'const raw = ', 'const txt = ', 'const safeHref = ', 'const cap = ', 'const LOG_TABS = ', 'const ACTN = ', 'const AUD_CAT = ', 'const auTime = '].map(line),
+  ...['const midTrunc = ', 'const selField = ', 'const raw = ', 'const txt = ', 'const safeHref = ', 'const cap = ', 'const LOG_TABS = ', 'const ACTN = ', 'const AUD_CAT = ', 'const audCats = ', 'const auTime = '].map(line),
   cut('function row(', '\n/* Key-value row'),
   cut('/* An id in the audit lists by its name', 'async function auditList('),
 ].join('\n');
@@ -35,7 +35,7 @@ function consoleWith() {
     agLabel: (id: string) => agents.find((a) => a.id === id)?.label ?? 'removed agent', keyName: (k: { name: string }) => k.name, keyAgentOf: () => null,
     argText: (s: string) => s || '', clock: () => '12:00', ic: () => '', pill: (t: string, tone: string) => `<span class="pill ${tone}">${esc(t)}</span>`,
     vaultFileLink: (p: string) => `<a data-vf="${esc(p)}">${esc(p.split('/').pop())}</a>`, dt: () => 'today',
-    auSentence: (a: string) => a, auEventRow: () => '<event>', asstOn: () => true,
+    auSentence: (a: string) => a, auEventRow: () => '<event>', asstOn: () => true, peopleLabels: () => null,
     openSheet: (o: { html: string }) => { sheet.html = o.html; return {}; }, closeSheet: () => {},
     $: (sel: string) => (els[sel] ??= {}),
   };
@@ -152,5 +152,12 @@ describe('console: the Auditing filters', () => {
     c.auditFilterSheet('calls', null, new URLSearchParams('tool=file_read'), [], (p) => { patch = p; });
     c.els['#auClear']!.onclick!();
     expect(patch).toMatchObject({ tool: null, agent: null, credential: null, result: null, category: null });
+  });
+});
+
+describe('the people category of the Audit filter', () => {
+  it('takes its value from the people.labels slot, so core names no category of its own', () => {
+    expect(js).toContain("(F.cat === peopleLabels()?.auditCategory[0] ? e.actor_role === 'member'");
+    expect(js).not.toContain("'@member'");
   });
 });

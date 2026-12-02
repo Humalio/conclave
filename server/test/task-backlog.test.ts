@@ -307,6 +307,27 @@ describe('intake open', () => {
     expect((await create(X)).status).toBe('backlog');
   });
 
+  it('a team finding sent to the backlog says why, in its history note and in the tool\'s answer', async () => {
+    const X = await team('Why backlog', 'open');
+    app.blueprint.updateProject(X.project, { prep_found_cap: 2 }, sys);
+    const why = async (args: Record<string, unknown> = {}) => {
+      const r = await X.c.call('task_create', { team_id: X.id, title: `Finding ${Math.random().toString(36).slice(2, 7)}`, found_from: 'team', ...args });
+      const t = ok(r).task;
+      return { status: t.status as string, said: text(r), note: events(t.id)[0]!.note ?? '' };
+    };
+    expect((await why()).status).toBe('open');
+    expect((await why()).status).toBe('open');
+    const capped = await why();
+    expect(capped).toMatchObject({ status: 'backlog', note: 'backlog: 2 team findings are already waiting to start (the project\'s limit is 2)' });
+    expect(capped.said).toContain('Created in Preparation (backlog: 2 team findings are already waiting to start (the project\'s limit is 2))');
+    expect((await why({ tags: ['spec'] })).note).toBe('backlog: it carries the spec tag, so the operator accepts it first');
+    expect((await why({ found_from: 'message', found_ref: 'msg_1' })).note).toBe('backlog: a finding from message waits for the operator to accept it');
+    app.db.prepare('UPDATE projects SET task_intake=? WHERE id=?').run('backlog', X.project);
+    const intake = await why();
+    expect(intake.note).toBe('backlog: the project\'s task intake is backlog, so the operator accepts every new task first');
+    expect(intake.said).toContain('(backlog: the project\'s task intake is backlog');
+  });
+
   it('tasks the hub raises itself keep their behaviour under backlog intake', async () => {
     const X = await team('Hub');
     const h = app.teams.hubTask(X.id, { title: 'Stale evidence', description: 'd' })!;

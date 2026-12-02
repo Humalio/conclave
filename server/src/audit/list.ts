@@ -7,6 +7,7 @@ import { redact } from './audit.js';
 import { auditPageAsync, InvalidLogCursor } from './page.js';
 import { auditSubstring, eventField, invocationGroup, revisionGroup, accessGroup, sqlLogSource, type EventRow, type SqlCondition, type SqlStream } from './rows.js';
 import type { Db } from '../db/db.js';
+import { peopleOf } from '../modules/people.js';
 
 export type Log = 'audit' | 'calls' | 'files';
 export const AUDIT_CSV_COLUMNS = ['id','created_at','actor_kind','actor_id','action','target_kind','target_id','details'] as const;
@@ -30,7 +31,7 @@ const schema = z.object({
   result: z.enum(['ok', 'denied', 'error', 'conflict', 'rate_limited', 'incident', 'failed']).optional(),
   // Files: one kind of change, or who made it.
   change: z.enum(['create', 'edit', 'rename', 'delete', 'outside']).optional(), who: z.enum(['admin', 'outside']).optional(),
-  // Audit: action families ("agent|link|team"), @member for what collaborators did, and the Assistant's own acts.
+  // Audit: action families ("agent|link|team"), @member for what the other people of the hub did, and the Assistant's own acts.
   category: z.string().max(100).regex(/^(@member|[a-z_]+(\|[a-z_]+)*)$/).optional(), actor: z.string().max(100).optional(),
   run: z.string().max(300).optional(),
   problems: z.enum(['0', '1']).optional(), fold: z.enum(['0', '1']).optional(),
@@ -78,14 +79,14 @@ const NAMED = [
   ['machines', 'name'], ['admin_users', 'username'], ['admin_users', 'display_name'],
 ] as const;
 /** A literal scan that also finds a row by the name of anyone or anything it points at. A member's file rows name only
-    agents and collaborators, so for a member nobody else's name finds a row. */
+    agents and people other than the operator, so for a member nobody else's name finds a row. */
 function search(db: Db, log: Log, query: string, member = false): (row: EventRow) => boolean {
   const text = auditSubstring(query, SEARCHED[log].text), part = query.trim().toLowerCase();
   const named = new Set(NAMED.flatMap(([table, column]) =>
     (db.prepare('SELECT id FROM ' + table + ' WHERE instr(lower(' + column + '),?)>0 LIMIT 500').all(part) as { id: string }[]).map((row) => row.id)));
   const ids = member ? ['agent_id', 'user_id'] : SEARCHED[log].ids;
-  // An operator's writes carry their account in user_id too.
-  const shown = (row: EventRow, column: string) => !member || column !== 'user_id' || row.author_kind === 'collaborator';
+  // An operator's writes carry their account in user_id too; any other stored author kind is a person's.
+  const shown = (row: EventRow, column: string) => !member || column !== 'user_id' || (row.author_kind != null && row.author_kind !== 'operator');
   return (row) => text(row) || ids.some((column) => shown(row, column) && named.has(row[column] as string));
 }
 
@@ -110,7 +111,7 @@ export async function readLog(db: Db, log: Log, query: unknown, scope: LogScope 
       ? [{ table: 'audit', decorate: (rows) => rows.map((row) => ({ ...row, category: auditCategory(String(row.action), String(row.details ?? '').includes('\"on_behalf_of\":\"operator\"')) })), conditions: [
           ...(scope.audit ?? []), ...eventField('actor_kind',opts.actor_kind), ...eventField('actor_id',opts.actor_id ?? opts.agent), ...eventField('action',opts.action),
           ...(opts.actor === 'assistant' ? [condition("json_extract(r.details,'$.on_behalf_of')='operator'")] : []),
-          ...(opts.category === '@member' ? [condition("r.actor_role='member'")] : opts.category ? [familySql(opts.category,'r.action')] : []),
+          ...(opts.category === '@member' ? [condition(peopleOf(db).sql.memberEvent('r'))] : opts.category ? [familySql(opts.category,'r.action')] : []),
           ...(problem ? [condition(security('r.action',"json_extract(r.details,'$.on_behalf_of')='operator'"))] : []),
         ] }]
       : [
@@ -146,7 +147,7 @@ export function summary(db: Db, log: Log, query: unknown) {
   const options = log === 'calls' ? { tools: (db.prepare("SELECT DISTINCT value FROM audit_hourly_leaders WHERE stream='calls' AND hour BETWEEN ? AND ? AND kind='action' ORDER BY value LIMIT 500")
     .all(Math.floor(from/HOUR)*HOUR, Math.floor(to/HOUR)*HOUR) as { value: string }[]).map((row) => row.value) } : {};
   const unavailable = opts.q ? 'Hourly counts are unavailable for text search.' :
-    opts.category === '@member' ? 'Hourly counts are unavailable for collaborators.' :
+    opts.category === '@member' ? 'Hourly counts are unavailable for this category.' :
     log === 'files' && folder?.includes('/') ? 'Hourly counts are available for top-level folders only.' : null;
   if (unavailable) return { total:0, problems:0, denied:0, bars:[], top:[], countedFrom:null,
     from,to,archiveCutoff:now-365*DAY,estimated:true,unavailable,...options };

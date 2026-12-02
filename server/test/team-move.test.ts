@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { buildApp, type App } from '../src/app.js';
+import { HAS_ACCOUNT_PROVIDER } from './builtins.js';
 import type { Config } from '../src/config.js';
 import type { Credential } from '../src/keys/keys.js';
 import type { Who } from '../src/teams/teams.js';
@@ -547,13 +548,14 @@ describe('old agents with no PC', () => {
       .run(waiting, Date.now());
     const other = member('Someone else\'s');
     const u = app.db.prepare('SELECT id FROM admin_users LIMIT 1').get() as { id: string };
-    app.db.prepare("INSERT INTO admin_users(id,username,role,status,created_at,password_hash) SELECT 'usr_other','other','member','active',?,password_hash FROM admin_users WHERE id=?").run(Date.now(), u.id);
-    app.db.prepare("UPDATE agents SET owner_user_id='usr_other' WHERE id=?").run(other);
+    app.db.prepare("INSERT INTO admin_users(id,username,status,created_at,password_hash) SELECT 'usr_other','other','active',?,password_hash FROM admin_users WHERE id=?").run(Date.now(), u.id);
+    // Only an account module keeps agent owners: on core alone the other person's agent is the operator's, and so stale.
+    if (HAS_ACCOUNT_PROVIDER) { app.db.prepare("INSERT INTO user_accounts(user_id,role) VALUES ('usr_other','member')").run(); app.users.setAgentOwner(other, 'usr_other'); }
 
     const list = await api('GET', `/teams/${s.teamId}/stale-agents`);
     expect(list.status, JSON.stringify(list.body)).toBe(200);
-    expect(list.body.agents.map((a: { id: string }) => a.id).sort()).toEqual([old1, old2].sort());
-    expect([live, busy, waiting, other, ...s.agents.map((a) => a.agent_id)].some((x) => list.body.agents.some((a: { id: string }) => a.id === x))).toBe(false);
+    expect(list.body.agents.map((a: { id: string }) => a.id).sort()).toEqual([old1, old2, ...(HAS_ACCOUNT_PROVIDER ? [] : [other])].sort());
+    expect([live, busy, waiting, ...(HAS_ACCOUNT_PROVIDER ? [other] : []), ...s.agents.map((a) => a.agent_id)].some((x) => list.body.agents.some((a: { id: string }) => a.id === x))).toBe(false);
 
     // One that stopped being stale refuses the whole call.
     const ref = await api('POST', `/teams/${s.teamId}/stale-agents/remove`, { agent_ids: [old1, live] });
@@ -566,7 +568,7 @@ describe('old agents with no PC', () => {
     expect(ok.body.removed.map((a: { label: string }) => a.label).sort()).toEqual(['Old dev 1', 'Old dev 2']);
     for (const id of [old1, old2]) expect(app.keys.agent(id)!.status).toBe('archived');
     expect(app.teams.members(s.teamId).some((m) => m.agent_id === old1)).toBe(false);
-    expect((await api('GET', `/teams/${s.teamId}/stale-agents`)).body.agents).toEqual([]);
+    expect((await api('GET', `/teams/${s.teamId}/stale-agents`)).body.agents.map((a: { id: string }) => a.id)).toEqual(HAS_ACCOUNT_PROVIDER ? [] : [other]);
     expect(app.db.prepare("SELECT COUNT(*) n FROM audit_events WHERE action='team.stale_removed' AND target_id=?").get(s.teamId)).toEqual({ n: 1 });
   });
 });

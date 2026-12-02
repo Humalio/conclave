@@ -23,6 +23,7 @@
  *   conclave hardware [on | off]          on a compute machine: measuring its CPU, memory and GPU use for the hub, on or off
  *   conclave checks [on | off]            whether a hub may ask this PC to check that machines on its network answer
  *                                         (the whole machine, numbers only)
+ *   conclave short-login <agent> <hold>   the SSH command for that agent's current short-lived login to the machine it holds
  *   conclave rollback [--dry-run]         go back to the previous verified build; --dry-run says what it would do and changes nothing
  *   conclave wake on|off <agent label | --all> [--yes] | status [--json]
  *                                         the wake's switches for a PC with no display; turning it on asks for a typed confirm or --yes
@@ -401,22 +402,25 @@ if (cmd === 'mcp') {
   const { updateTo, pickUpdate, updateLine, failedVersions } = await import('./connector/update.mjs');
   const kf = readKeyFile(home);
   if (!kf.ok) { process.stderr.write(`conclave: ${line(kf.reason)}\n`); process.exit(1); }
-  let approved = null;
+  let approved = null, from = null;
   const tried = []; // one line per hub that did not answer: its address and why (the status the hub sent, or the fixed reason the connection failed)
   for (const s of Object.values(kf.data.hubs)) {
     const c = connect(s);
     if (!c.ok) { tried.push(`${s.origin ?? 'a hub'}: ${c.reason}`); continue; }
     const r = await request(c.hub, 'GET', '/connector/v1/versions/approved', { headers: { Authorization: `Bearer ${s.app_key}` } }).catch((e) => ({ failed: e?.reason ?? 'hub_unreachable' }));
-    if (r?.status === 200 && Array.isArray(r.json?.versions)) { approved = r.json.versions; break; }
+    if (r?.status === 200 && Array.isArray(r.json?.versions)) { approved = r.json.versions; from = { hub: c.hub, auth: { Authorization: `Bearer ${s.app_key}` } }; break; }
     tried.push(`${c.hub.origin}: ${r.failed ?? `HTTP ${r.status}${r.json?.error ? ` ${r.json.error}` : ''}`}`);
   }
   if (!approved) { process.stderr.write(`conclave: no hub answered with its approved versions${tried.length ? ':\n' + tried.map((t) => `  ${t}`).join('\n') : ' (the key file holds no hub)'}\n`); process.exit(1); }
   const want = pickUpdate(approved, CONNECTOR_VERSION, failedVersions(home));
   if (!want) { process.stdout.write(`Version ${CONNECTOR_VERSION} is the newest approved version.\n`); process.exit(0); }
   if (f.check) { process.stdout.write(`Version ${want} is approved; this PC runs ${CONNECTOR_VERSION}.\n`); process.exit(0); }
-  const u = await updateTo(home, { version: want, approved });
-  if (!u.ok) { process.stderr.write(`conclave: ${updateLine(u.reason)}\n`); process.exit(1); }
-  process.stdout.write(`Updated to ${want}. The service starts on it at its next restart.\n`);
+  // From the hub that answered first, from GitHub when that hub cannot give a file; the hub keeps the outcome (an older hub answers 404).
+  const u = await updateTo(home, { version: want, approved, hub: from.hub });
+  const where = u.source === 'hub' ? ' from the hub' : u.source === 'github' ? ' from GitHub' : u.source === 'hub+github' ? ' from the hub and GitHub' : '';
+  await request(from.hub, 'POST', '/connector/v1/update-result', { headers: from.auth, body: { version: want, ok: !!u.ok, reason: u.ok ? null : (/^[a-z_]{1,40}$/.test(String(u.reason ?? '')) ? u.reason : null), source: ['hub', 'github', 'hub+github'].includes(u.source) ? u.source : null } }).catch(() => {});
+  if (!u.ok) { process.stderr.write(`conclave: ${updateLine(u.reason, u)}${where ? ` (files${where})` : ''}\n`); process.exit(1); }
+  process.stdout.write(`Updated to ${want}${where}. The service starts on it at its next restart.\n`);
 } else if (cmd === 'rollback') {
   const { rollback, rollbackPlan } = await import('./connector/builds.mjs');
   const dry = rest.includes('--dry-run');

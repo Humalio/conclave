@@ -11,7 +11,7 @@ const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf
 describe('console doors and names', () => {
   it('shows the optional Share action on each folder, desktop and phone, when registered', () => {
     expect(js).toContain('id="vaShare"');
-    expect(js).toContain("{ label: 'Share', icon: 'user', fn: () => vaultShare()?.(vpRel(state.path)");
+    expect(js).toContain("{ label: 'Grant folder access', icon: 'user', fn: () => vaultShare()?.(vpRel(state.path)");
     expect(js.match(/!state\.file && vaultShare\(\) \?/g)?.length).toBe(2);
     expect(js).toContain("const sh = $('#vaShare')");
   });

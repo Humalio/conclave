@@ -363,18 +363,20 @@ describe('task workflow', () => {
     expect(rq.body.team.status_requested_at).toBeGreaterThan(0);
     const n = (await X.C('session_whoami', {})).structuredContent.notices as { kind: string; body: string }[];
     expect(n.some((x) => x.kind === 'status_request' && x.body.includes('bp_report') && x.body.includes('Before Friday'))).toBe(true);
-    expect((await X.C('bp_report', { team_id: X.tid, health: 'on_track', done: ['2 done, 1 doing'] })).isError).toBeFalsy();
+    expect((await X.C('bp_report', { team_id: X.tid, health: 'on_track', done: ['2 done, 1 doing'] })).structuredContent.error).toBe('invalid_argument');
+    expect((await X.C('bp_report', { team_id: X.tid, health: 'on_track', done: ['2 done, 1 doing'], answer: 'Yes, by Thursday.' })).isError).toBeFalsy();
     const t = (await api('GET', `/teams/${X.tid}`)).body.team;
     expect(t.status_report.body).toContain('2 done');
     expect(t.status_requested_at).toBeNull();
     // One report a day unless the operator asks again (docs/blueprint.md §7).
     expect((await X.C('bp_report', { team_id: X.tid, health: 'on_track', done: ['second'] })).structuredContent.error).toBe('rate_limited');
     await api('POST', `/teams/${X.tid}/status-request`, { note: 'Again' });
-    expect((await X.C('bp_report', { team_id: X.tid, health: 'at_risk', done: ['second'] })).isError).toBeFalsy();
+    expect((await X.C('bp_report', { team_id: X.tid, health: 'at_risk', done: ['second'], answer: 'One item slipped.' })).isError).toBeFalsy();
     const st = (await api('GET', `/teams/${X.tid}/status`)).body;
     expect(st.reports).toHaveLength(2);
     expect(st.reports[0].body).toContain('second');
     expect(st.reports[1].body).toContain('2 done');
+    expect(st.asked.map((a: { note: string; answer: string }) => [a.note, a.answer])).toEqual([['Again', 'One item slipped.'], ['Before Friday', 'Yes, by Thursday.']]);
     expect((await X.W1('bp_report', { team_id: X.tid, health: 'on_track', done: ['not mine'] })).structuredContent.error).toBe('denied');
   });
 
@@ -619,10 +621,15 @@ describe('workflow options from the ECHO trial', () => {
     const on = await api('PATCH', `/teams/${X.tid}`, { coordinator_reviews: true, close_on_approve: true });
     expect(on.body.team).toMatchObject({ coordinator_reviews: true, close_on_approve: true });
     const t = await runToReview(X, X.c.id);
-    const r1 = (await X.C('task_review', { task_id: t.id, decision: 'approve', comments: 'good', version: 1000 })).structuredContent;
+    const r1 = (await X.C('task_review', { task_id: t.id, decision: 'approve', comments: 'good', version: 1000, request_id: 'verdict-1' })).structuredContent;
     expect(r1.task.status).toBe('done');
-    const r2 = (await X.C('task_review', { task_id: t.id, decision: 'approve', comments: 'good', version: 1000 })).structuredContent;
+    // A lost reply is retried with the same request_id and gets the same answer; a separate second verdict is refused (docs: a verdict is recorded once).
+    const r2 = (await X.C('task_review', { task_id: t.id, decision: 'approve', comments: 'good', version: 1000, request_id: 'verdict-1' })).structuredContent;
     expect(r2.task.status).toBe('done');
+    const r3 = await X.C('task_review', { task_id: t.id, decision: 'approve', comments: 'good', version: 1000 });
+    expect(r3.isError).toBe(true);
+    expect(r3.structuredContent.error).toBe('conflict');
+    expect(app.db.prepare('SELECT status FROM tasks WHERE id=?').get(t.id)).toEqual({ status: 'done' });
     expect(app.db.prepare("SELECT COUNT(*) n FROM task_events WHERE task_id=? AND to_status='approved'").get(t.id)).toMatchObject({ n: 1 });
     expect(await kinds(X.C)).not.toContain('task_approved');
     // the coordinator cannot review a task assigned to itself
@@ -645,7 +652,8 @@ describe('workflow options from the ECHO trial', () => {
     await X.W1('task_start', { task_id: t.id });
     const no = (await X.W1('task_submit', { task_id: t.id, summary: 'done' })).structuredContent;
     expect(no.error).toBe('invalid_state');
-    expect(JSON.stringify(no)).toContain('This team has no reviewer. Add a reviewer agent or a Decider.');
+    // Core alone names only a reviewer agent; an account provider adds the people who approve (" or a Decider" with Users).
+    expect(JSON.stringify(no)).toMatch(/This team has no reviewer\. Add a reviewer agent( or an? [A-Z][a-z]+)?\./);
     // the coordinator names a reviewer on the started task; an ineligible one and the assignee are refused
     const v = () => app.teams.task(t.id)!.version;
     expect((await X.C('task_update', { task_id: t.id, version: v(), reviewer: X.w2.id })).structuredContent.error).toBe('invalid_argument');
@@ -734,7 +742,11 @@ describe('workflow options from the ECHO trial', () => {
     const sooner = Date.now() + 1800_000;
     await X.W1('task_progress', { task_id: t.id, note: 'still running', until: sooner });
     expect(app.teams.task(t.id)!.lease_expires_at).toBe(sooner);
+    // A note with no estimate keeps the check-in time already given (fb_yqhl6xh4texmi); once that passed, the team's default applies.
     await X.W1('task_progress', { task_id: t.id, note: 'no estimate' });
+    expect(app.teams.task(t.id)).toMatchObject({ lease_expires_at: sooner, progress_until: sooner });
+    app.db.prepare('UPDATE tasks SET progress_until=? WHERE id=?').run(Date.now() - 1000, t.id);
+    await X.W1('task_progress', { task_id: t.id, note: 'no estimate, late' });
     expect(Math.abs(app.teams.task(t.id)!.lease_expires_at! - (Date.now() + 180 * 60_000))).toBeLessThan(5000);
   });
 

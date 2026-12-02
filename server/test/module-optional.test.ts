@@ -21,8 +21,10 @@ it('serves core routes and builds its tools without the three optional modules r
     expect(ownedTables(app.db)).toEqual([]);
     expect(tables(app.db)).toContain('machines');
     expect(app.connector.measureOnly('pc_missing')).toBe(false);
-    expect(app.connector.skills).toBeNull();
-    expect(app.channels.ideaAttach).toBeNull();
+    // No module adds a check-in field or a channel target, so the check-in and channels are core's alone.
+    expect(app.modules.contributions.checkInFields.size).toBe(0);
+    expect(app.modules.contributions.channelTargets.size).toBe(0);
+    expect(app.channels.moduleTarget('idea_attach')).toBeNull();
     const login = await app.fastify.inject({ method: 'POST', url: '/api/login', payload: { username: ADMIN_USERNAME, password: ADMIN_PASSWORD } });
     expect(login.statusCode).toBe(200);
     const cookie = login.cookies.map(({ name, value }) => name + '=' + value).join('; ');

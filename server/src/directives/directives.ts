@@ -24,6 +24,7 @@ import type { Audit, Actor } from '../audit/audit.js';
 import type { Teams } from '../teams/teams.js';
 import { randomToken } from '../util/crypto.js';
 import { l2 } from '../notices/l2.js';
+import { peopleOf } from '../modules/people.js';
 
 export type ScopeKind = 'hub' | 'project' | 'team' | 'role' | 'agent';
 /** The fixed category list (migration 0024 checks it too). Order is the console's order. */
@@ -108,7 +109,7 @@ export interface DirectivePlan {
 
 export class Directives {
   constructor(private readonly db: Db, private readonly keys: Keys, private readonly teams: Teams, private readonly audit: Audit) {}
-  accountGrants?: (id: string) => import('../admin/operatorAccounts.js').ProjectGrantRecord[];
+  accountGrants?: (id: string) => import('../modules/people.js').ProjectGrantRecord[];
 
   private row(id: string): DirectiveRow | null { const r = this.db.prepare('SELECT * FROM directives WHERE id=?').get(id); return r ? parse(r) : null; }
   private rows(sql: string, ...args: (string | number | null)[]): DirectiveRow[] { return this.db.prepare(sql).all(...args).map(parse); }
@@ -141,7 +142,7 @@ export class Directives {
     const enforced = this.keys.ownerEnforcement(), owners = new Map<string, { admin: boolean; teams: Set<string> } | null>();
     const ownerOf = (userId: string) => {
       if (owners.has(userId)) return owners.get(userId)!;
-      const u = this.db.prepare('SELECT role, status, expires_at FROM admin_users WHERE id=?').get(userId) as { role: string; status: string; expires_at: number | null } | undefined;
+      const u = peopleOf(this.db).row(userId);
       let o: { admin: boolean; teams: Set<string> } | null = null;
       if (u && u.status === 'active' && (u.expires_at === null || u.expires_at > Date.now())) {
         o = { admin: u.role === 'admin', teams: new Set() };

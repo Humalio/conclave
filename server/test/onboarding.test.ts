@@ -691,6 +691,58 @@ describe('approval and pickup', () => {
     expect(t.agents.filter((x: any) => x.state === 'key_refused')).toHaveLength(1);
     expect(t.steps.find((x: any) => x.step === 'agents_connected')).toMatchObject({ state: 'failed' });
   });
+  it('retired agents never count in the steps; one clean-up of them is a release order, and a real problem is a count (docs/connector.md)', async () => {
+    const pc = await addAndEnrol('retired-pc');
+    expect((await cnr('POST', '/check-in', pc.key, { version: '1.0.6' })).status).toBe(200);
+    const rid = await fileApproved(pc.key);
+    const p = await ob('POST', '/pickup', { key: pc.key, body: { request_id: rid } });
+    const c = await ob('POST', '/pickup/confirm', { key: pc.key, body: { pickup_id: p.body.pickup_id, written: p.body.agents.map((x: { session_var: string }) => x.session_var) } });
+    const teamId = c.body.team_id as string;
+    const roleOf = (id: string) => app.teams.members(teamId).find((m) => m.agent_id === id)!.role;
+    const [w1, w2] = p.body.agents.filter((a: any) => roleOf(a.agent_id) === 'worker');
+    const [cur, last] = p.body.agents.filter((a: any) => roleOf(a.agent_id) !== 'worker');
+    const keyOf = (a: any) => app.keys.verifyKey(a.secret, 'session_key').id;
+    const k1 = keyOf(w1), k2 = keyOf(w2), kc = keyOf(cur);
+    // w1 is archived and w2 leaves the team, both with their keys revoked; cur stays a member but its key is refused.
+    app.keys.archiveAgent(w1.agent_id, sys);
+    app.teams.removeMember(teamId, w2.agent_id, sys);
+    for (const k of [k1, k2, kc]) if (app.keys.credential(k)!.status !== 'revoked') app.keys.setStatus(k, 'revoked', 'test', sys);
+    const tl = async () => (await api('GET', `/pcs/${pc.pc}/setup-timeline`)).body;
+    const t = await tl();
+    expect(t.agents.map((a: any) => a.agent_id).sort()).toEqual([cur.agent_id, last.agent_id].sort());
+    expect(t.retired.agents.map((a: any) => a.agent_id).sort()).toEqual([w1.agent_id, w2.agent_id].sort());
+    expect(t.retired).toMatchObject({ cleanup: null, can_clean_up: true });
+    expect(t.steps.find((x: any) => x.step === 'agents_connected')).toMatchObject({ state: 'failed', reason: "1 agent can't sign in.", next: { action: 'Give the agent a new key', who: 'you' } });
+    expect(JSON.stringify(t.steps)).not.toContain(cur.agent_id); // the step names no one: the console's Show which does, by label
+    expect((await cnr('GET', '/setup', pc.key)).body.retired).toBeUndefined(); // the PC's own view carries no clean-up
+    // Clean up: one release order with each retired agent's key on this PC, ids only; a second while it is open is refused.
+    const r = await api('POST', `/pcs/${pc.pc}/cleanup-retired`, {});
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.agents).toBe(2);
+    expect((await api('POST', `/pcs/${pc.pc}/cleanup-retired`, {})).status).toBe(409);
+    expect(JSON.parse(auditOf('pc.cleanup_retired').at(-1)!.details).agents.sort()).toEqual([w1.agent_id, w2.agent_id].sort());
+    const orders = (await cnr('GET', '/orders', pc.key)).body.orders as any[];
+    const o = orders.find((x) => x.id === r.body.action);
+    expect(o.kind).toBe('release');
+    expect(o.payload.checkout_id).toMatch(/^retired_/);
+    expect(o.payload.entries).toEqual(expect.arrayContaining([{ agent_id: w1.agent_id, credential_id: k1, key_id: app.keys.credential(k1)!.key_id }, { agent_id: w2.agent_id, credential_id: k2, key_id: app.keys.credential(k2)!.key_id }]));
+    expect((await tl()).retired.cleanup).toMatchObject({ id: r.body.action, state: 'fetched' });
+    // The PC answers for both (one folder kept for its work): the line goes, the result stays readable.
+    const res = await cnr('POST', `/orders/${o.id}/result`, pc.key, { state: 'done', result: { removed: [w1.agent_id], kept: [{ agent_id: w2.agent_id, reason: 'unmerged_work' }] } });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const after = await tl();
+    expect(after.retired.agents).toEqual([]);
+    expect(after.retired.cleanup).toMatchObject({ state: 'done', removed: 1, kept: 1 });
+    expect(after.retired.cleanup.kept_agents).toEqual([{ agent_id: w2.agent_id, label: w2.label, reason: 'unmerged_work' }]);
+    expect(after.retired.cleanup.finished_at).toBeGreaterThan(0);
+    expect((await api('POST', `/pcs/${pc.pc}/cleanup-retired`, {})).status).toBe(409); // nothing left to clean up
+    // Retiring the refused one too leaves every step green, with only the new retired agent to clean up.
+    app.keys.archiveAgent(cur.agent_id, sys);
+    app.db.prepare('UPDATE agents SET connected_at=? WHERE id=?').run(Date.now(), last.agent_id);
+    const green = await tl();
+    expect(green.steps.every((s: any) => s.state === 'done'), JSON.stringify(green.steps)).toBe(true);
+    expect(green.retired.agents.map((a: any) => a.agent_id)).toEqual([cur.agent_id]);
+  });
   it('cancelling a pickup reopened by Re-enrol keeps the working agents as members', async () => {
     const pc = await addAndEnrol('reenrol-cancel-pc');
     const rid = await fileApproved(pc.key);

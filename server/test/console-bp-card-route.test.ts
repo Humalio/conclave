@@ -15,7 +15,9 @@ describe('console: the Project popup routes', () => {
   it('names the team in every section link', () => {
     expect(pop).toContain('to = (tab) => bpArg(pid, tab, id)');
     expect(pop).toContain("bpArg(pid, tab, id, '', bpFiltStr({ kind, sel }))");
-    expect(pop).toContain("bpArg(pid, 'mtg', id)");
+    // Meeting notes open from the team page's Meetings popup, with the team named the same way.
+    expect(pop).not.toContain("'mtg'");
+    expect(js).toContain("openD('blueprint', bpArg(pid, 'mtg', id))");
     expect(pop).toContain("bpArg(pid, 'q', id)");
     expect(pop).toContain("bpArg(pid, 'dropped', id)");
   });

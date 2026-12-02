@@ -111,7 +111,25 @@ Before every run the hub writes a backup. Its own backups (`health-…`) are rot
 
 Reset writes a folder `reset-<date>-<time>` before it deletes anything: SQLite's online backup of the database (`agent-hub.db`), the stored files (`blobs/`), a copy of the vault folder (`vault/`) and `config.env` with the settings the hub runs with (including `KEY_PEPPER`; the folder and file are readable only by the hub's account), and `SHA256SUMS` with the checksum of each file. It is written under a temporary name and renamed when complete. If any part fails, the folder is removed and the reset does not run: nothing is deleted, no `system.reset` event is written, and the console shows the reason. The confirmation names the folder it will write, and the answer and the audit event name the one it did.
 
+### Going back after an upgrade
+
+A core migration can change tables so that an older release no longer reads them, for example when it [parks a module's columns](modules.md#module-data-parked-by-core). Such a database is refused by the older release ("This database was upgraded by a newer hub … Nothing was changed."). To go back, stop the hub and restore the backup taken before the upgrade (database, vault, blobs and configuration together); anything done since that backup is lost. A deploy writes that backup before it starts the new release.
+
+To check an upgrade that moved columns out of core on a copy first, keep the copy from before and compare: `node deploy/moved-columns-compare.mjs <before.db> <after.db>` opens both read-only and prints, for each moved column, how many values were adopted by their module, are still parked, went with their row, or changed or went missing. It prints counts only, never a value, and exits with 1 when a value changed or went missing.
+
+### Removed data
+
 Removed data still exists in the backups until they age out, and in the audit archives, which are never rotated: keep that in mind for a privacy request. The backups folder is created readable only by the hub's account. The page shows the backups' count and total size.
+
+### The secrets folder
+
+`secrets/` in the hub's data folder holds keys the hub makes and uses itself, never one an agent or a person sends. Today that is one file: the signing key a module uses to grant [short-lived task logins](connector.md#short-lived-task-logins), made the first time a login is set up, and only when the hub's administrator has turned short logins on.
+
+- **Owner-only.** The folder is created readable by the hub's account only (0700) and the key file likewise (0600). The hub refuses to use the key when the file is a link, larger than a key, readable by group or others (Linux and macOS), or when `secrets/` lies inside the vault folder, where it would be synced, indexed or copied.
+- **Left out of backups.** None of the hub's own backups holds it: a `health-…` backup is the database alone, and a Reset backup holds the database, `blobs/`, the vault and `config.env`. Leave `secrets/` out of any backup you make yourself as well: a deploy's backup, a host snapshot or a copy off the host. Whoever holds a copy of the key can sign logins that every machine trusting it accepts, without any of the hub's checks, for as long as the copy exists; a backup lives longer and in more places than the hub does.
+- **Nothing is lost by leaving it out.** A hub restored without `secrets/` makes a new key the next time it needs one. It signs no login for a machine until that machine's administrator has installed the new public line and the operator has confirmed it, so logins on each machine pause until then.
+- **Replace and stop.** The operator can replace the key (the old public line is kept for reference, and every machine needs the new one) or stop all signing at once. Reset of agents or devices deletes the key and every record of the logins it signed.
+- **If a copy may have leaked,** replace the key and remove the old public line from every machine that trusted it. A certificate already signed stays valid until it ends, at most 30 minutes.
 
 ### A single-host install
 
@@ -126,7 +144,7 @@ Removed data still exists in the backups until they age out, and in the audit ar
 
 ## Kept by Reset
 
-The run history and the audit horizon are configuration and survive Reset, like the audit trail. The daily counts are part of **Activity logs**, and the key tombstones part of **Agents, keys and permissions**.
+The run history and the audit horizon are configuration and survive Reset, like the audit trail. The daily counts are part of **Activity logs**, and the key tombstones part of **Agents, keys and permissions**. A record that only links to a removed row (the schema clears the link) stays with the link cleared, and the preview says so under **Links cleared** with counts, for example "2 leases lose their agent and task".
 
 ## API
 
@@ -143,7 +161,7 @@ All admin only (`403 admin_only` for members).
 
 ### Audit browsing
 
-Audit, Calls and Files offer cursor paging, hourly summaries and bounded JSON or CSV export. Keep the query stable when passing its next cursor. Export gives the next cursor in the `X-Audit-Next` header. The hub rebuilds hourly counts in bounded batches and trims them at the 365-day retention horizon. Summaries use hour-level counts. Search walks at most 50,000 records per request and yields between batches.
+Audit, Calls and Files offer cursor paging, hourly summaries and bounded JSON or CSV export. Keep the query stable when passing its next cursor. Export gives the next cursor in the `X-Audit-Next` header. The hub rebuilds hourly counts in bounded batches and trims them at the 365-day retention horizon. Summaries use hour-level counts. Search walks at most 50,000 records per request and yields between batches. Measured on .5 with 3 million calls over 30 days: the Calls summary and first 50 failures answer in under 80 ms and block the event loop for no longer, and the backfill moves 2,000 records per round, 55 ms at the slowest. The Files summary over 30 days grows with the records of the window: about 0.3 to 0.45 s at 400,000 file records.
 
 ## Signed container work
 

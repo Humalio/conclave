@@ -257,7 +257,7 @@ describe('the console', () => {
     expect(view).toContain('<h4>Questions');
   });
   it('shows each question with the idea status line and refreshes it every 5 seconds', () => {
-    expect(view).toContain('m.status ? ideaStatusLine(m)');
+    expect(view).toContain('m.status ? deliveryLine(m)');
     expect(js).toContain('function taskQLive(arg, path, count)');
     expect(js).toMatch(/tqLiveT = setInterval\(async \(\) => \{[\s\S]*?\}, 5000\);/);
   });

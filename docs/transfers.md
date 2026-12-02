@@ -36,7 +36,12 @@ bridge routes, and the hub writes them into the task's brief, submission or work
 - **Which files:** only files inside the calling agent's own folder, as the connector registered it for that agent on this
   hub; never another folder of the PC, even one the operator approved. The hub puts the agent's id on the send job, and the
   connector resolves the real path (links and junctions followed) and checks it against that folder's real path. A path
-  outside it, or a link pointing outside it, fails the upload with a message saying where files may come from.
+  outside it, or a link pointing outside it, fails the upload with a message saying where files may come from. Once the
+  connector has reported the calling agent's own folders (see connector.md "Folders"; the hub keeps whose folder each one
+  is), the hub refuses a path outside them at once, with `denied`, before any channel opens. Without such a row (only
+  folders proposed at bridge setup, a folder past the per-PC cap, an agent added since the last report) the hub cannot tell,
+  and only the connector refuses, after the tool answered. So the `share_upload` answer says to follow the upload with
+  `share_info` (uploading, published, or failed with the reason).
 - **A job is answered:** a transfer job the connector cannot read is reported back as failed with the reason, never
   dropped. Connectors up to 1.0.1 do drop one whose agent name has anything but ASCII letters, digits, spaces and `. _ -`
   (a team agent's `·`, say), so the hub sends such a job with the id alone.

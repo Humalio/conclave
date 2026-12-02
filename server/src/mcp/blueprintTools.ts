@@ -4,6 +4,7 @@
  * Rights are the service's (§4, rights.ts): the tools resolve the caller's project and team and pass them on.
  */
 import { z } from 'zod';
+import type { Requests } from '../teams/requests.js';
 import { forOperator, BP_WRITING } from './writing.js';
 import { warningText, warn, citedSources, classifySource, type Warning, type PlainCheck } from '../blueprint/plain.js';
 import type { OwnerScope } from '../policy/ownerScope.js';
@@ -37,7 +38,7 @@ const WRITE_RULES = 'How bp_write works: ops are upsert {kind, key, title, body,
   + 'check: true runs the whole write as a dry run and writes nothing: whether it would apply, become a proposal or be refused, each op\'s verdict, what it would add, change and remove, and every problem at once; check a large write first. '
   + 'restore (in place of ops) proposes restoring the Blueprint, or one part (team_id, tracks), from its Markdown or JSON export in one step, keeping keys, links, criteria and fields; it is always a proposal, and with check: true you get the plan only.';
 
-export function registerBlueprintTools(reg: Reg, d: { blueprint: Blueprint; teams: Teams; ToolError: ToolErrorCtor; messageBudget?: (credId: string) => void; lockdown?: Lockdown; sources?: Sources; ownerScope?: OwnerScope }): void {
+export function registerBlueprintTools(reg: Reg, d: { blueprint: Blueprint; teams: Teams; ToolError: ToolErrorCtor; messageBudget?: (credId: string) => void; lockdown?: Lockdown; sources?: Sources; ownerScope?: OwnerScope; requests?: Requests }): void {
   const { blueprint: bp, teams, ToolError } = d;
   const who = (ctx: any): Who => { const s = ctx.session; return { agentId: s.agent.id, credId: s.cred.id, tokenHash: s.tokenHash, rules: s.rules, cap: s.cap }; };
   /** One line per op; a reason the message above already gave is not repeated. */
@@ -295,16 +296,21 @@ ${extra}` : '') + contrib;
     return { text: list.length ? list.map(propLine).join('\n') : 'No proposals.', data: { project: p.key, proposals: list.map((x) => ({ id: x.id, type: x.type, replan_id: x.replan_id, status: x.status, ops: x.ops, base_version: x.base_version, note: x.note, decided_at: x.decided_at, created_at: x.created_at })) } };
   });
 
-  reg('bp_report', 'Coordinator: file a status report in your team\'s part of the blueprint, post it to the team room and tell the stakeholders. Write only when something moved (milestone, health, a new blocker, a paper deadline with claims not supported, the operator asked, a week of activity); at most one a day unless the operator asked or health dropped; refused when nothing moved. A request from the operator to the project is answered per team: your report answers it for your team only. health, then at most 3 bullets each (≤ 140 characters each: a plain sentence a person takes in at a glance, with the item key in backticks where it helps). The hub adds the facts: tasks done, status moves, claims whose support changed, team_ask questions still open. The report is filed, posted and charged to your message limit together: if any step fails, nothing is filed and you can retry.', {
+  reg('bp_report', 'Coordinator: file a status report in your team\'s part of the blueprint, post it to the team room and tell the stakeholders. Write only when something moved (milestone, health, a new blocker, a paper deadline with claims not supported, the operator asked, a week of activity); at most one a day unless the operator asked or health dropped; refused when nothing moved. A request from the operator to the project is answered per team: your report answers it for your team only. health, then at most 3 bullets each (≤ 140 characters each: a plain sentence a person takes in at a glance, with the item key in backticks where it helps). When the request carries a note, that note is the operator\'s question: answer it in answer, or the report is refused. The hub adds the facts: tasks done, status moves, claims whose support changed, team_ask questions still open. The report is filed, posted and charged to your message limit together: if any step fails, nothing is filed and you can retry.', {
     team_id: z.string().max(100).optional(), project: z.string().max(40).optional(), health: z.enum(['on_track', 'at_risk', 'off_track']),
     done: z.array(z.string().max(140)).max(3).optional().describe(forOperator('What moved, one sentence each.')), next: z.array(z.string().max(140)).max(3).optional(), blockers: z.array(z.string().max(140)).max(3).optional().describe(forOperator('What stops the team and who can unblock it.')),
     escalate: z.boolean().optional().describe('true: the operator should look now'), refs: z.array(key).max(20).optional(),
-  }, true, async (ctx, a) => {
+    answer: z.string().max(1000).optional().describe(forOperator("Your answer to the operator's question: required while an open status request carries a note.")),
+    request_id: z.string().max(100).optional().describe("The operator's request this report answers (req_…). Left out on a turn the request woke, the hub links the one request open for you."),
+  }, true, async (ctx, ra) => {
+    const { request_id: rqId, ...a } = ra;
     const w = who(ctx);
     const { teamId } = await gated(ctx, a, true, true);
     await run(() => teams.mayReport(w, teamId!));
+    const rq = d.requests ? await run(() => d.requests!.resolve(w, teamId!, rqId)) : null;
     // Charged and posted inside the filing: a spent budget or a failed post files nothing, so a retry is not held by the 24 h rule.
     const r = await run(() => bp.fileReport(teamId!, w.agentId, a, (x) => { d.messageBudget?.(ctx.session.cred.id); teams.announceReport(w, teamId!, x.key, x.short); }));
+    d.requests?.link('report', r.key, rq, bp.projectOfTeam(teamId!)?.id ?? null);
     const f = r.facts;
     const facts = [f.tasks_done.length ? `tasks done ${f.tasks_done.join(', ')}` : '', f.moved.length ? `moved ${f.moved.join(', ')}` : '', f.claims.length ? `claims ${f.claims.join(', ')}` : '', f.open_team_asks.length ? `open team asks ${f.open_team_asks.join(', ')}` : '', f.blocking ? `${f.blocking} ${f.blocking === 1 ? 'item blocks' : 'items block'} work` : '', coverageLine(f.coverage)].filter(Boolean);
     return { text: `Filed ${r.key} (version ${r.version})${r.requested ? ', answering the operator\'s request' : ''}. Posted to the team room.${facts.length ? ` Hub facts: ${facts.join('; ')}.` : ''}`, data: { key: r.key, version: r.version, requested: r.requested, facts: { ...f, support: undefined } } };

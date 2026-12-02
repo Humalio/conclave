@@ -1,7 +1,7 @@
 /**
  * The collaborator console, simplified: Home shows Needs you only when something waits (else it starts with the project
  * cards), a project card is its name and a chevron, a project's Overview shows its Needs you block only for what waits (else only For awareness, else
- * nothing), and the account page says "Collaborator" alone. Static: the functions from public/app.js run with stubs.
+ * nothing), and the account page names the role alone. Static: the functions from public/app.js run with stubs.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -47,8 +47,8 @@ describe('collaborator Home and project cards', () => {
     expect(js.slice(at('  async home() {'), at('  async projects() {'))).not.toContain('Teams · ');
   });
 
-  it('the account page says Collaborator alone', () => {
-    expect(js).toContain("kv('Role', 'Collaborator')");
+  it('the account page names the role the account module gives, alone (Users: Collaborator)', () => {
+    expect(js).toContain("kv('Role', esc(me.role_label || 'Member'))");
     expect(js).not.toContain("'Colleague')}`");
   });
 });

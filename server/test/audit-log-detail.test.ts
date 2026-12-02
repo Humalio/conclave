@@ -58,10 +58,10 @@ beforeAll(async () => {
   rev.run('r-delete', 'tombstone', 'sha256:e', 'delete', 'platform', null, 'adm_x', null, now - 100_000);
   db.prepare(`INSERT INTO resource_access_events(id,agent_id,path,action,decision,created_at) VALUES ('x-deny','agent-two','/vault/private/a.md','fs.read','deny',?)`).run(now - 90_000);
 
-  const event = db.prepare('INSERT INTO audit_events(actor_kind,actor_id,actor_role,action,target_kind,target_id,details,created_at) VALUES (?,?,?,?,?,?,?,?)');
-  event.run('admin', 'adm_x', 'admin', 'key.revoke', 'credential', 'crd_a', null, now - 80_000);
-  event.run('agent', 'agent-one', null, 'team.create', 'team', 'team_1', null, now - 75_000);
-  event.run('agent', 'agent-two', null, 'policy.update', 'agent', 'agent-two', '{"on_behalf_of":"operator"}', now - 65_000);
+  const event = db.prepare('INSERT INTO audit_events(actor_kind,actor_id,action,target_kind,target_id,details,created_at) VALUES (?,?,?,?,?,?,?)');
+  event.run('admin', 'adm_x', 'key.revoke', 'credential', 'crd_a', null, now - 80_000);
+  event.run('agent', 'agent-one', 'team.create', 'team', 'team_1', null, now - 75_000);
+  event.run('agent', 'agent-two', 'policy.update', 'agent', 'agent-two', '{"on_behalf_of":"operator"}', now - 65_000);
   const rollup = new AuditRollup(db);
   while (rollup.upkeep()) { /* until every row is counted */ }
 });
@@ -126,9 +126,9 @@ describe('a search', () => {
 describe('a member\'s search of the file records', () => {
   it('finds rows by agent and collaborator names only, never by the operator or a key', async () => {
     const db = app.db, at = now - 7_200_000; // before the window the other tests ask for
-    const user = db.prepare("INSERT INTO admin_users(id,username,password_hash,display_name,role,created_at) VALUES (?,?,'x',?,?,1)");
-    user.run('adm_x', 'olivia', 'Olivia Owner', 'admin');
-    user.run('usr_c', 'colin', 'Colin Guest', 'member');
+    const user = db.prepare("INSERT INTO admin_users(id,username,password_hash,display_name,created_at) VALUES (?,?,'x',?,1)");
+    user.run('adm_x', 'olivia', 'Olivia Owner');
+    user.run('usr_c', 'colin', 'Colin Guest');
     db.prepare("INSERT INTO credentials(id,kind,agent_id,label,key_id,verifier,policy_id,created_at) VALUES ('crd_n','session_key','agent-one','Night runner','k','v','p',1)").run();
     const rev = db.prepare(`INSERT INTO file_revisions(id,file_id,revision,path_at_revision,op,origin,agent_id,credential_id,admin_id,author_kind,user_id,created_at)
       VALUES (?,'fil_1',?,'notes/plan.md','update','platform',?,?,?,?,?,?)`);

@@ -12,7 +12,7 @@ import { VaultError } from '../vault/vault.js';
 import type { VaultStore, Who, Person } from '../vault/store.js';
 import { MAX_CONTENT } from '../vault/store.js';
 import { MIRROR_FOLDER } from '../mirror/folder.js';
-import type { MemberScope } from './memberScope.js';
+import { peopleOf, type PersonScope } from '../modules/people.js';
 
 export const READ_ONLY = 'This folder is read only for you.';
 export const RESERVED_FOLDER = `${MIRROR_FOLDER} is the hub's folder: nobody can write there.`;
@@ -75,20 +75,20 @@ export function registerVaultWriteApi(api: FastifyInstance, d: VaultWriteDeps, a
 
   /**
    * The person writing, with a check run just before the commit point. A member must see the path (else it answers as
-   * missing) and hold Contribute on it through a folder grant (MemberScope.canWrite, which keeps restricted folders
+   * missing) and hold Contribute on it through a folder grant (PersonScope.canWrite, which keeps restricted folders
    * out; else read only), now and again at save. Agents write through their own tools, not here.
    */
   const person = (req: FastifyRequest, relStrs: string[]): Who => {
     const m = req.member;
     if (!m) { const id = actor(req).id!; return { adminId: id, person: { kind: 'operator', userId: id } satisfies Person }; }
-    const check = (scope: MemberScope) => {
+    const check = (scope: PersonScope) => {
       for (const p of relStrs) {
         if (!scope.canSee(p)) throw new VaultError('not_found', 'no such file');
         if (!scope.canWrite(p)) throw new KeyError('read_only', READ_ONLY);
       }
     };
     check(m);
-    return { person: { kind: 'collaborator', userId: m.userId }, recheck: () => {
+    return { person: { kind: peopleOf(db).personKind, userId: m.userId }, recheck: () => {
       const current = m.reload();
       if (!current) throw new VaultError('not_found', 'no such file');
       check(current);

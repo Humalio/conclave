@@ -6,7 +6,7 @@
  * actions. A row with no resolving action is never listed ("Open" or "Dismiss" alone never qualify).
  *
  * Who gets a row is decided by the same routing the source workflow checks when it acts: a member gets what is routed
- * to them as a team's active decider; the admin gets what routing sends to the admin (no active decider, escalated, or
+ * to them as a team's active approver; the admin gets what routing sends to the admin (no active approver, escalated, or
  * outside the team's ceiling) plus the admin's own queues. Counts are of distinct source decisions after routing and
  * the filter, before paging, so every entrance counts the same rows.
  *
@@ -17,10 +17,17 @@
  * Later (SPEC-ATTENTION-05, migration 0132): a viewer may set one Needs you row aside, for themselves, until a time or
  * until its version changes, and never for more than LATER_MAX_MS. The decision still waits for everyone. A set-aside row
  * leaves this viewer's list and counts and is reported under `later`; when its time passes or its version changes it is
- * listed again, marked `back_from_later`.
+ * listed again, marked `back_from_later`. The mark lasts one week after the row came back (LATER_MAX_MS); then its entry is
+ * deleted and the row is plain again. A row that came back by a version change before its time is stamped back then
+ * (its entry's `until` is set to that moment), so its week counts from when it came back.
+ *
+ * Later covers every row the operator reads in these lists, not only Needs you: a For awareness row (by its record, until its
+ * episode changes) and the team page's own rows the hub does not list here, a plan requirement (`plan:<team>:<key>`, until
+ * its revision changes) and a task (`task:<id>`, until its version or last update changes). The item itself never changes;
+ * only this viewer's list does. Every Later row of the entrance is reported under `later`, whatever its kind.
  */
 import { tx, type Db } from '../db/db.js';
-import type { Routing } from './routing.js';
+import type { TeamApprovals } from '../modules/people.js';
 import type { BpRouting } from './bpRouting.js';
 import type { Blueprint } from '../blueprint/blueprint.js';
 import { BP_RULES, milestoneLate, type BpRule } from '../blueprint/kinds.js';
@@ -103,10 +110,25 @@ export interface NeedsRow {
 type Raw = Omit<NeedsRow, 'tier' | 'reach' | 'why' | 'quick'>;
 /** A row this viewer set aside: when it ends (at most LATER_MAX_MS after it was set), and whether it was "until it changes". */
 export interface LaterRow extends NeedsRow { later: { until: number; changes: boolean; at: number } }
+/** When a Later ends, whether it was "until it changes", and when it was set. */
+type LaterEnd = { until: number; changes: boolean; at: number };
+/**
+ * A row set aside that is not a Needs you row: a For awareness row, or a plan requirement or task of the team page. It has
+ * the fields the Later list draws (no tier, no actions): `id` is the record Bring back names.
+ */
+export interface LaterItem {
+  id: string; kind: string; source: { kind: string; id: string; version: string }; scope: Scope;
+  title: string; reason: string; open: NeedsOpen; at: number; actions: NeedsAction[]; later: LaterEnd;
+}
+/** The records of the team page's own rows that Later can set aside (Teams.plan requirements, board tasks). */
+const PLAIN = /^(plan|task):/;
+type LaterEntry = { record: string; episode: string; until: number | null; dismissed_at: number };
+/** When a Later entry ends: its time, and at most LATER_MAX_MS after it was set ("until it changes" included). */
+const laterEnd = (e: LaterEntry): number => Math.min(e.until ?? Infinity, e.dismissed_at + LATER_MAX_MS);
 /** Later lasts at most a week, "until it changes" included. */
 export const LATER_MAX_MS = 7 * 24 * 3600_000;
-/** An operator's idea message no coordinator has taken in this long raises a row. */
-export const IDEA_WAIT_MS = 10 * 60_000;
+/** A message no one has taken in this long (an operator question, or a module's own) raises a row. */
+export const UNDELIVERED_WAIT_MS = 10 * 60_000;
 /** A Later end a little past the week (the console's clock against the hub's) is accepted and cut to the week. */
 const LATER_SLACK_MS = 5 * 60_000;
 /**
@@ -160,6 +182,8 @@ export interface AwareRow {
   title: string; reason: string; open: NeedsOpen; at: number;
   until?: number | null;
   revision?: number;
+  /** This viewer had set it aside with Later, and its time passed or its episode changed. */
+  back_from_later?: boolean;
 }
 /** The filtered entrances: one team, one project, or Blueprint Review (the Blueprint decisions of a project). */
 export interface NeedsFilter {
@@ -200,7 +224,7 @@ const qOptions = (raw: string): { key: string; label: string; effect: string | n
 export class NeedsYou {
   constructor(private readonly db: Db, private readonly d: {
     /** The connector: PCs that still run a retired version, and PCs with something waiting for approval. */ connector?: { pcsOnOldVersion(): { machine_id: string; name: string; version: string; since: number | null; auto_update: boolean | null }[]; approvedVersions(): string[]; waitingPcs(): { pc_id: string; pc_name: string; version: string | null; version_since: number | null; paths: { path: string; agent?: string }[]; paths_since: number | null }[] };
-    /** False while the Designs module is off: a design question is then an ordinary question row, not a link to design screens that answer "module off". */ designsOn?: () => boolean; routing: Routing; bpRouting: BpRouting; blueprint: Blueprint; teams: Teams; onboarding?: Onboarding; checkouts?: CheckoutNeeds; /** The hub's own certificate check (docs/connector.md, Certificates); asked for the admin's warning. */ hubCertificate?: () => { mode: string; valid_to: number | null };
+    /** False while the Designs module is off: a design question is then an ordinary question row, not a link to design screens that answer "module off". */ designsOn?: () => boolean; approvals: TeamApprovals; bpRouting: BpRouting; blueprint: Blueprint; teams: Teams; onboarding?: Onboarding; checkouts?: CheckoutNeeds; /** The hub's own certificate check (docs/connector.md, Certificates); asked for the admin's warning. */ hubCertificate?: () => { mode: string; valid_to: number | null };
     /** The loaded modules' row kinds and rows (modules/contributions.ts); none without it. */
     contrib?: Contributions;
     /** Task attachments: a team whose attachments near their limit (docs/specification.md, Tasks "Attachments"). */
@@ -262,13 +286,13 @@ export class NeedsYou {
     const want = (src: string) => !only || only === src || (only === 'delivery' && src === 'task');
     const out: Raw[] = [];
     const scope = (team_id: string | null) => ({ project_id: this.teamProject(team_id), team_id });
-    // Routing per team, read once: a member's teams, or for the admin the teams with no active decider.
-    const mine = new Set(v.isAdmin ? [] : this.d.routing.decidesFor(v.id));
+    // Routing per team, read once: a member's teams, or for the admin the teams with no active approver.
+    const mine = new Set(v.isAdmin ? [] : this.d.approvals.approverTeams(v.id));
     const active = new Map<string, boolean>();
-    const adminDecides = (t: string | null) => !t || !(active.get(t) ?? active.set(t, this.d.routing.activeDeciders(t).length > 0).get(t)!);
+    const adminDecides = (t: string | null) => !t || !(active.get(t) ?? active.set(t, this.d.approvals.activeApprovers(t).length > 0).get(t)!);
     const routedHere = (t: string | null) => (v.isAdmin ? adminDecides(t) : !!t && mine.has(t));
 
-    // Questions for this decider (open), and relayed answers waiting to be confirmed; a question waiting for the agent's
+    // Questions for this approver (open), and relayed answers waiting to be confirmed; a question waiting for the agent's
     // reply (needs_info) is the agent's, not the viewer's.
     type Q = { id: string; team_id: string; agent_id: string; question: string; status: string; relay_state: string | null; escalated_at: number | null; created_at: number; updated_at: number; relayed_at: number | null;
       context: string | null; options: string; recommended: string | null; refs: string; task_id: string | null; task_title: string | null };
@@ -281,7 +305,7 @@ export class NeedsYou {
       const un = !relay ? unclearOf.get(q.id) : undefined;
       if (un) {
         out.push({
-          id: `question:${q.id}`, kind: 'unclear', source: { kind: 'decision', id: q.id, version: String(q.updated_at) }, scope: { project_id: un.project_id, team_id: q.team_id },
+          id: `question:${q.id}`, kind: 'unclear', source: { kind: 'decision', id: q.id, version: String(q.updated_at) }, scope: { project_id: this.teamProject(q.team_id) ?? un.project_id, team_id: q.team_id },
           title: `${un.key} · ${un.title}`, reason: `${this.agentName(q.agent_id)} asks what is unclear${this.teamName(q.team_id) === 'A team' ? '' : ` for ${this.teamName(q.team_id)}`}`,
           open: { kind: 'item', id: un.key, project_id: un.project_id, team_id: q.team_id },
           actions: [{ id: 'clarify', label: 'Clarify', path: `/api/decisions/${enc(q.id)}/answer`, input: true }],
@@ -321,7 +345,7 @@ export class NeedsYou {
     }
 
     // Access requests inside this viewer's ceiling (a member), or that routing leaves to the admin.
-    const within = (r: { team_id: string | null; actions: string[]; resource: string; requested_duration_s: number | null }) => this.d.routing.withinCeiling(r);
+    const within = (r: { team_id: string | null; actions: string[]; resource: string; requested_duration_s: number | null }) => this.d.approvals.withinCeiling(r);
     type R = { id: string; agent_id: string; team_id: string | null; actions: string; resource: string; requested_duration_s: number | null; created_at: number; asked_via: string; machine_id: string | null };
     if (want('request')) for (const r of (this.db.prepare("SELECT id, agent_id, team_id, actions, resource, requested_duration_s, created_at, asked_via, machine_id FROM access_requests WHERE status='pending'").all() as R[]).map((x) => ({ ...x, actions: JSON.parse(x.actions) as string[] }))) {
       const ok = v.isAdmin ? adminDecides(r.team_id) || !within(r) : !!r.team_id && mine.has(r.team_id) && within(r);
@@ -336,7 +360,7 @@ export class NeedsYou {
       });
     }
 
-    // Human checkpoints (approved and waiting for the decider's approval), eligible unblocks (not held by a question, nor an
+    // Human checkpoints (approved and waiting for the approver's approval), eligible unblocks (not held by a question, nor an
     // assignee's own block while a coordinator can take it) and
     // submitted tasks no agent reviews (see the optional module documentation).
     type T = { id: string; team_id: string; title: string; status: string; version: number; updated_at: number; blocked_reason: string | null; assignee_agent_id: string | null; short_summary: string | null; description: string | null; summary: string | null; review_rounds: number };
@@ -392,7 +416,7 @@ export class NeedsYou {
    * Give each row its tier, reach and why, and put them in order: what waits for an approval on a PC first, then tier, then reach (more agents stopped first), then age
    * (oldest first). Reach counts agents, with one rule per kind: a connector_old row counts the agents on that PC, a paused
    * team its members, a task, question or undelivered message its one assignee; anything else 0. Only the admin gets the first
-   * two kinds, so a decider's count stays inside their own scope.
+   * two kinds, so an approver's count stays inside their own scope.
    */
   private rank(rows: Raw[]): NeedsRow[] {
     const onPc = this.db.prepare(ON_PC);
@@ -546,7 +570,7 @@ export class NeedsYou {
    */
   private questionRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }) {
     type Q = { id: string; task_id: string; to_agent_id: string; created_at: number; wake_why: string | null; delivery_reason: string | null; title: string; team_id: string | null };
-    const cutoff = Date.now() - IDEA_WAIT_MS;
+    const cutoff = Date.now() - UNDELIVERED_WAIT_MS;
     for (const m of this.db.prepare(`SELECT q.id, q.task_id, q.to_agent_id, MIN(q.created_at) AS created_at, q.wake_why, q.delivery_reason, k.title, k.team_id
         FROM task_questions q JOIN tasks k ON k.id=q.task_id
         WHERE q.author_kind='operator' AND q.delivered_at IS NULL AND q.created_at < ?
@@ -557,7 +581,7 @@ export class NeedsYou {
       const why = (m.team_id && this.d.teams.dynamics.state(m.team_id, m.to_agent_id) ? QUESTION_WHY['standby'] : null)
         || (m.wake_why && QUESTION_WHY[m.wake_why]) || (m.delivery_reason && QUESTION_WHY[m.delivery_reason]) || "Waiting for the agent's PC to pick it up.";
       out.push({ id: `taskq:${m.task_id}:${m.to_agent_id}`, kind: 'task_question_undelivered', source: { kind: 'task', id: m.task_id, version: m.id }, scope: scope(m.team_id),
-        title: `Your question on "${m.title}" hasn't reached ${who}`, reason: why, open: { kind: 'task', id: m.task_id, team_id: m.team_id }, actions: [], at: m.created_at + IDEA_WAIT_MS, by: who,
+        title: `Your question on "${m.title}" hasn't reached ${who}`, reason: why, open: { kind: 'task', id: m.task_id, team_id: m.team_id }, actions: [], at: m.created_at + UNDELIVERED_WAIT_MS, by: who,
         summary: `${why} It is stored on the task and ${who} reads it when it is woken.` });
     }
   }
@@ -596,7 +620,8 @@ export class NeedsYou {
     if (want('backlog')) for (const k of this.db.prepare(`SELECT team_id,COUNT(*) n, SUM(version) changed, MIN(COALESCE(prep_stage_at,created_at)) since
       FROM tasks WHERE status='backlog' AND prep_stage='ready' AND postponed_at IS NULL AND team_id IS NOT NULL GROUP BY team_id`).all() as Ready[]) {
       out.push({ id:'backlog:'+k.team_id,kind:'backlog',source:{kind:'team',id:k.team_id,version:k.n+':'+k.changed},scope:scope(k.team_id),
-        title:'Preparation · '+k.n+' ready',reason:this.teamName(k.team_id),open:{kind:'preparation',id:k.team_id,team_id:k.team_id},
+        // The title names the team: Home lists several teams' rows side by side, and its compact row shows no team.
+        title:'Preparation · '+k.n+' ready in '+this.teamName(k.team_id),reason:this.teamName(k.team_id),open:{kind:'preparation',id:k.team_id,team_id:k.team_id},
         summary:'Cards ready to start',actions:[],at:k.since });
     }
     if (want('onboarding')) for (const q of (this.d.onboarding?.list('submitted') ?? []).filter((x) => x.kind !== 'checkout')) {
@@ -694,7 +719,7 @@ export class NeedsYou {
     const declined = this.db.prepare("SELECT 1 FROM decisions WHERE id=? AND status='declined'");
     if (want('unclear')) for (const x of this.db.prepare("SELECT project_id, key, title, body, fields, team_id, rev, updated_at, json_extract(fields,'$.unclear_ask') AS unclear_ask FROM bp_items WHERE kind IN ('fr','nfr') AND deleted_at IS NULL AND archived=0 AND COALESCE(status,'') <> 'dropped' AND json_extract(fields,'$.unclear')=1").all() as U[]) {
       if (x.unclear_ask && openAsk.get(x.unclear_ask)) continue; // its ask's row stands for it (above)
-      out.push({ id: `unclear:${x.project_id}:${x.key}`, kind: 'unclear', source: { kind: 'bp_item', id: `${x.project_id}:${x.key}`, version: String(x.rev) }, scope: { project_id: x.project_id, team_id: x.team_id },
+      out.push({ id: `unclear:${x.project_id}:${x.key}`, kind: 'unclear', source: { kind: 'bp_item', id: `${x.project_id}:${x.key}`, version: String(x.rev) }, scope: { project_id: this.teamProject(x.team_id) ?? x.project_id, team_id: x.team_id },
         title: `${x.key} · ${x.title}`, reason: x.unclear_ask && declined.get(x.unclear_ask) ? 'Marked unclear · its question was declined' : 'Marked unclear · no question was asked', open: { kind: 'item', id: x.key, project_id: x.project_id, team_id: x.team_id }, summary: null,
         actions: [{ id: 'ask_team', label: "Ask the team what's unclear", path: `/api/projects/${enc(x.project_id)}/items/${enc(x.key)}/ask-unclear` }], at: x.updated_at, item: itemOf(x) });
     }
@@ -704,31 +729,74 @@ export class NeedsYou {
    * The rows one entrance shows: filtered, counted, then paged. `cursor` is the offset the previous page ended at.
    * `projects` counts the filtered rows per project before paging, so a project's count is exact past the first page.
    */
-  async list(v: Viewer, f: NeedsFilter = {}, page: { cursor?: string; limit?: number } = {}, now = Date.now()) {
-    const { live: all, later } = this.split(v, filtered(await this.rows(v), f), now);
+  /**
+   * `aside` is the entrance's For awareness rows this viewer set aside (awareness().later): the one Later list holds them
+   * with the Needs you rows and the team page's plan and task rows, so "Later · N" counts every row set aside here.
+   * `later.back` names the plan and task records whose Later ended or whose item changed, for the team page to mark.
+   */
+  async list(v: Viewer, f: NeedsFilter = {}, page: { cursor?: string; limit?: number } = {}, now = Date.now(), aside: LaterItem[] = []) {
+    const every = await this.rows(v);
+    const { live: all, later } = this.split(v, filtered(every, f), now);
+    const plain = this.plainLater(v, f, new Set(every.map((r) => r.id)), now);
     const from = page.cursor ? Math.max(0, Number(page.cursor) || 0) : 0, limit = Math.min(page.limit ?? NEEDS_PAGE, NEEDS_PAGE_MAX);
     const items = all.slice(from, from + limit), projects: Record<string, number> = {};
     for (const r of all) for (const p of new Set((r.scopes ?? [r.scope]).map((s) => s.project_id))) if (p) projects[p] = (projects[p] ?? 0) + 1;
+    const set: (LaterRow | LaterItem)[] = [...later, ...aside, ...plain.later].sort((a, b) => a.later.until - b.later.until || a.id.localeCompare(b.id));
     return { items, total: all.length, projects, next_cursor: from + limit < all.length ? String(from + limit) : null,
-      later: { items: later.sort((a, b) => a.later.until - b.later.until || a.id.localeCompare(b.id)), total: later.length }, filter: { team: f.team ?? null, project: f.project ?? null, review: !!f.review } };
+      later: { items: set, total: set.length, back: plain.back }, filter: { team: f.team ?? null, project: f.project ?? null, review: !!f.review } };
+  }
+  /**
+   * This viewer's Later entries, by record. An entry whose Later ended more than a week ago is deleted first: its row was
+   * back from Later for a week (or left), so its "Back from Later" mark is over. Entries written before this rule go the same way.
+   */
+  private laterSet(v: Viewer, now = Date.now()): Map<string, LaterEntry> {
+    this.db.prepare("DELETE FROM attention_dismissals WHERE user_id=? AND kind='later' AND MIN(COALESCE(until, dismissed_at + ?), dismissed_at + ?) < ?")
+      .run(v.id, LATER_MAX_MS, LATER_MAX_MS, now - LATER_MAX_MS);
+    return new Map((this.db.prepare("SELECT record, episode, until, dismissed_at FROM attention_dismissals WHERE user_id=? AND kind='later'").all(v.id) as LaterEntry[]).map((x) => [x.record, x]));
+  }
+  /**
+   * Whether this viewer's entry `e` still sets its row aside at `version` now. A row whose version changed before the entry's
+   * end is back from that moment: the entry's end is moved to now, once, so laterSet deletes it a week later.
+   */
+  private stillAside(v: Viewer, e: LaterEntry, version: string, now: number): boolean {
+    const end = laterEnd(e);
+    if (end <= now) return false;
+    if (e.episode === version) return true;
+    this.db.prepare("UPDATE attention_dismissals SET until=? WHERE user_id=? AND record=? AND kind='later'").run(now, v.id, e.record);
+    e.until = now;
+    return false;
+  }
+  /**
+   * The plan and task rows this viewer set aside at this entrance: still aside (same version, before the end), or back (the
+   * item changed or the time passed) while the item is still there. A record that is a Needs you row now is that row's.
+   */
+  private plainLater(v: Viewer, f: NeedsFilter, needsIds: Set<string>, now: number): { later: LaterItem[]; back: string[] } {
+    const later: LaterItem[] = [], back: string[] = [];
+    if (f.review) return { later, back };
+    for (const e of this.laterSet(v, now).values()) {
+      if (!PLAIN.test(e.record) || needsIds.has(e.record)) continue;
+      const x = this.plain(v, e.record);
+      if (!x || !match(x.scope, f)) continue;
+      if (this.stillAside(v, e, x.source.version, now)) later.push({ ...x, later: { until: laterEnd(e), changes: e.until === null, at: e.dismissed_at } });
+      else back.push(e.record);
+    }
+    return { later, back };
   }
   /** How many rows wait for this viewer at one entrance (after an action: the entrance it was taken from). */
   async total(v: Viewer, f: NeedsFilter = {}, now = Date.now()): Promise<number> { return this.split(v, filtered(await this.rows(v), f), now).live.length; }
 
   /**
    * This viewer's rows split by Later: the ones set aside now (same version, before their end), and the rest, where a row
-   * whose Later ended or whose version changed is marked back_from_later until the viewer sets it aside again or it leaves.
+   * whose Later ended or whose version changed is marked back_from_later until the viewer sets it aside again, it leaves, or a week passes (laterSet).
    */
   private split(v: Viewer, rows: NeedsRow[], now: number): { live: NeedsRow[]; later: LaterRow[] } {
-    type L = { record: string; episode: string; until: number | null; dismissed_at: number };
-    const set = new Map((this.db.prepare("SELECT record, episode, until, dismissed_at FROM attention_dismissals WHERE user_id=? AND kind='later'").all(v.id) as L[]).map((x) => [x.record, x]));
+    const set = this.laterSet(v, now);
     const pins = new Map((this.db.prepare("SELECT record, episode FROM attention_dismissals WHERE user_id=? AND kind='pin'").all(v.id) as { record: string; episode: string }[]).map((x) => [x.record, x.episode]));
     const live: NeedsRow[] = [], later: LaterRow[] = [];
     for (const r of rows) {
       const e = set.get(r.id);
       if (!e) { live.push(pins.get(r.id) === r.source.version ? { ...r, pinned: true } : r); continue; }
-      const until = Math.min(e.until ?? Infinity, e.dismissed_at + LATER_MAX_MS);
-      if (e.episode === r.source.version && until > now) later.push({ ...r, later: { until, changes: e.until === null, at: e.dismissed_at } });
+      if (this.stillAside(v, e, r.source.version, now)) later.push({ ...r, later: { until: laterEnd(e), changes: e.until === null, at: e.dismissed_at } });
       else live.push({ ...r, back_from_later: true });
     }
     // A pinned row is first, in the order of the rest among themselves; a pin of an older version no longer counts.
@@ -756,15 +824,16 @@ export class NeedsYou {
   }
 
   /**
-   * Set one Needs you row aside for this viewer (Later): until `until` (epoch ms), or until its version changes when
-   * `until` is null, and at most LATER_MAX_MS either way. Only a row that waits for them now, at the version they saw.
+   * Set one row aside for this viewer (Later): until `until` (epoch ms), or until it changes when `until` is null, and at
+   * most LATER_MAX_MS either way. The row is a Needs you row (id, version), a For awareness row (record, episode) or a plan
+   * or task row of the team page (record, version: plain()); only one this viewer sees now, at the version they saw.
    * Setting it aside again replaces the earlier choice. Returns when it ends.
    */
   async later(v: Viewer, id: string, version: string, until: number | null, now = Date.now()): Promise<{ until: number; changes: boolean }> {
-    if (this.awareness(v, {}, now).items.some((r) => r.record === id)) throw new KeyError('invalid_argument', 'For awareness rows are dismissed, not set aside with Later.');
-    const row = (await this.rows(v, id.slice(0, id.indexOf(':')))).find((r) => r.id === id);
-    if (!row) throw new KeyError('not_found', 'Nothing to set aside: this no longer waits for you.');
-    if (row.source.version !== version) throw new KeyError('conflict', 'This changed since you opened it. The list is refreshed.');
+    const at = id.indexOf(':'), row = at > 0 ? (await this.rows(v, id.slice(0, at))).find((r) => r.id === id) : undefined;
+    const seen = row ? row.source.version : this.awareAll(v, {}, now).find((r) => r.record === id)?.episode ?? (PLAIN.test(id) ? this.plain(v, id)?.source.version : undefined);
+    if (seen === undefined) throw new KeyError('not_found', 'Nothing to set aside: this is no longer on your list.');
+    if (seen !== version) throw new KeyError('conflict', 'This changed since you opened it. The list is refreshed.');
     if (until !== null && until <= now) throw new KeyError('invalid_argument', 'Choose a time in the future.');
     if (until !== null && until > now + LATER_MAX_MS + LATER_SLACK_MS) throw new KeyError('invalid_argument', 'Later lasts at most 7 days.');
     const end = until === null ? null : Math.min(until, now + LATER_MAX_MS);
@@ -777,7 +846,7 @@ export class NeedsYou {
     return { until: end ?? now + LATER_MAX_MS, changes: end === null };
   }
 
-  /** Bring back now: end this viewer's Later on one row; it is listed again at once, without the "Back from Later" mark. */
+  /** Bring back: end this viewer's Later on one row; it is listed again at once, without the "Back from Later" mark. */
   bringBack(v: Viewer, id: string): void {
     if (!this.db.prepare("DELETE FROM attention_dismissals WHERE user_id=? AND record=? AND kind='later'").run(v.id, id).changes) throw new KeyError('not_found', 'This is not set aside for you.');
   }
@@ -801,8 +870,50 @@ export class NeedsYou {
 
   // ───── For awareness ─────
 
-  /** For awareness rows this viewer may see, without the ones they dismissed for the current episode. */
-  awareness(v: Viewer, f: NeedsFilter = {}, now = Date.now()): { items: AwareRow[]; total: number } {
+  /**
+   * For awareness rows this viewer may see, without the ones they dismissed for the current episode, split by Later like
+   * Needs you: a row set aside (same episode, before its end) is under `later`; one whose Later ended or whose episode
+   * changed is listed again, marked back_from_later.
+   */
+  awareness(v: Viewer, f: NeedsFilter = {}, now = Date.now()): { items: AwareRow[]; total: number; later: LaterItem[] } {
+    const set = this.laterSet(v, now), items: AwareRow[] = [], later: LaterItem[] = [];
+    for (const r of this.awareAll(v, f, now)) {
+      const e = set.get(r.record);
+      if (!e) { items.push(r); continue; }
+      if (this.stillAside(v, e, r.episode, now)) later.push({ id: r.record, kind: r.kind, source: { kind: 'awareness', id: r.record, version: r.episode }, scope: r.scope, title: r.title, reason: r.reason, open: r.open, at: r.at, actions: [], later: { until: laterEnd(e), changes: e.until === null, at: e.dismissed_at } });
+      else items.push({ ...r, back_from_later: true });
+    }
+    return { items, total: items.length, later };
+  }
+  /**
+   * Later on a team page's own rows, which are neither Needs you nor For awareness rows. A team page row by its record, as it is now, when this viewer may read it: a plan requirement (`plan:<team>:<key>`,
+   * version its revision, so a clarified or edited requirement is a new version) or a task (`task:<id>`, version its
+   * version and its last update, so news from its holder is a change too). Null when it is gone or not theirs to read.
+   */
+  private plain(v: Viewer, record: string): Omit<LaterItem, 'later'> | null {
+    const [kind, ...rest] = record.split(':');
+    if (kind === 'plan') {
+      const team = rest[0] ?? '', key = rest.slice(1).join(':');
+      const t = this.db.prepare('SELECT id, project_id FROM teams WHERE id=?').get(team) as { id: string; project_id: string | null } | undefined;
+      if (!t?.project_id || !key || !(v.isAdmin || v.can(t.project_id, 'blueprint'))) return null;
+      const i = this.db.prepare("SELECT key, title, status, fields, rev, updated_at FROM bp_items WHERE project_id=? AND key=? AND kind IN ('fr','nfr','hypothesis') AND deleted_at IS NULL AND archived=0").get(t.project_id, key) as { key: string; title: string; status: string | null; fields: string; rev: number; updated_at: number } | undefined;
+      if (!i) return null;
+      const fl = JSON.parse(i.fields) as Record<string, unknown>, pri = typeof fl['priority'] === 'string' ? fl['priority'] : 'must';
+      const word = i.status === 'dropped' || i.status === 'refuted' ? 'Dropped' : i.status === 'verified' || i.status === 'confirmed' ? 'Met' : fl['unclear'] ? 'Unclear' : 'Open';
+      return { id: record, kind: 'requirement', source: { kind: 'bp_item', id: `${t.project_id}:${i.key}`, version: String(i.rev) }, scope: { project_id: t.project_id, team_id: t.id },
+        title: i.title, reason: `${pri.charAt(0).toUpperCase()}${pri.slice(1)} · ${word}`, open: { kind: 'item', id: i.key, project_id: t.project_id, team_id: t.id }, at: i.updated_at, actions: [] };
+    }
+    if (kind === 'task') {
+      const k = this.db.prepare('SELECT id, team_id, title, status, version, updated_at, overdue_at FROM tasks WHERE id=?').get(rest.join(':')) as { id: string; team_id: string; title: string; status: string; version: number; updated_at: number; overdue_at: number | null } | undefined;
+      const p = k ? this.teamProject(k.team_id) : null;
+      if (!k || !(v.isAdmin || (p && v.can(p, 'tasks')))) return null;
+      return { id: record, kind: 'task', source: { kind: 'task', id: k.id, version: `${k.version}:${k.updated_at}` }, scope: { project_id: p, team_id: k.team_id },
+        title: k.title, reason: k.overdue_at ? 'Past its check-in time' : `${k.status.charAt(0).toUpperCase()}${k.status.slice(1).replace(/_/g, ' ')}`, open: { kind: 'task', id: k.id, team_id: k.team_id }, at: k.updated_at, actions: [] };
+    }
+    return null;
+  }
+  /** Every For awareness row this viewer may see at this entrance, without the ones they dismissed, newest first. */
+  private awareAll(v: Viewer, f: NeedsFilter, now: number): AwareRow[] {
     const out: AwareRow[] = [];
     // Stalled members, only in teams that switched stall warnings on.
     for (const t of this.db.prepare("SELECT * FROM teams WHERE stall_warnings=1 AND status='running'").all() as unknown as (TeamRow & { project_id: string | null })[]) {
@@ -901,7 +1012,7 @@ export class NeedsYou {
     type Ru = { project_id: string; team_id: string; team: string | null; rule: string; keys: number; created_at: number };
     const ruled = this.db.prepare("SELECT e.project_id, e.team_id, t.name AS team, json_extract(e.rule,'$.rule') AS rule, json_array_length(e.rule,'$.keys') AS keys, e.created_at FROM bp_events e LEFT JOIN teams t ON t.id=e.team_id WHERE e.rule IS NOT NULL AND e.team_id IS NOT NULL AND e.created_at>? ORDER BY e.created_at").all(now - RULES_AWARE_DAYS * 864e5) as Ru[];
     if (ruled.length) {
-      const seen = new Map((this.db.prepare("SELECT record, MAX(dismissed_at) AS at FROM attention_dismissals WHERE user_id=? AND record LIKE 'rules:%' GROUP BY record").all(v.id) as { record: string; at: number }[]).map((x) => [x.record, x.at]));
+      const seen = new Map((this.db.prepare("SELECT record, MAX(dismissed_at) AS at FROM attention_dismissals WHERE user_id=? AND kind='dismiss' AND record LIKE 'rules:%' GROUP BY record").all(v.id) as { record: string; at: number }[]).map((x) => [x.record, x.at]));
       const rows = new Map<string, { project_id: string; team_id: string; team: string; rules: Set<string>; n: number; at: number }>();
       for (const e of ruled) {
         if (!v.isAdmin && !v.can(e.project_id, 'blueprint')) continue;
@@ -947,9 +1058,8 @@ export class NeedsYou {
       for (const s of this.contrib.needsSources) out.push(...(s.aware?.(kit) ?? []).filter((r) => r.id.startsWith(`${s.source}:`)));
     }
     const gone = new Set((this.db.prepare("SELECT record, episode FROM attention_dismissals WHERE user_id=? AND kind='dismiss'").all(v.id) as { record: string; episode: string }[]).map((x) => `${x.record}\u0000${x.episode}`));
-    const items = out.filter((r) => match(r.scope, f) && (!f.review || r.kind === 'claim_not_supported' || r.kind === 'missed_milestone' || r.kind === 'blocking_work' || r.kind === 'proposal_admin') && !gone.has(`${r.record}\u0000${r.episode}`))
+    return out.filter((r) => match(r.scope, f) && (!f.review || r.kind === 'claim_not_supported' || r.kind === 'missed_milestone' || r.kind === 'blocking_work' || r.kind === 'proposal_admin') && !gone.has(`${r.record}\u0000${r.episode}`))
       .sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
-    return { items, total: items.length };
   }
 
   /**
@@ -957,7 +1067,7 @@ export class NeedsYou {
    * Needs you row never can (it can be set aside with Later).
    */
   async dismiss(v: Viewer, record: string, episode: string, now = Date.now()): Promise<void> {
-    const row = this.awareness(v, {}, now).items.find((r) => r.record === record);
+    const row = this.awareAll(v, {}, now).find((r) => r.record === record);
     if (!row && record.includes(':') && (await this.rows(v, record.slice(0, record.indexOf(':')))).some((r) => r.id === record)) throw new KeyError('invalid_argument', 'A decision that waits for you cannot be dismissed. Set it aside with Later instead.');
     if (!row) throw new KeyError('not_found', 'Nothing to dismiss: it is not on your list.');
     if (row.episode !== episode) throw new KeyError('conflict', 'This changed since you opened it. The list is refreshed.');

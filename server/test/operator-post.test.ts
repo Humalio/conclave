@@ -229,7 +229,7 @@ describe('POST /api/conversations/:id/messages', () => {
 describe('the console composer', () => {
   it('shows only in a live team room for an admin, and says so when the room is archived', () => {
     const js = readFileSync(join(__dirname, '../public/app.js'), 'utf8');
-    expect(js).toContain("r.room.kind === 'team' && !r.room.archived && S.me?.role === 'admin' ? rmPostH()");
+    expect(js).toContain("r.room.kind === 'team' && !r.room.archived && S.me?.role === 'admin' ? rmPostH(rmTeam(id))");
     expect(js).toContain('This conversation is archived.');
   });
 });

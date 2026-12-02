@@ -48,7 +48,7 @@ describe('the scope a screen asks for', () => {
 
   it('shows project-level proposals in a team list and acts with the same filter', () => {
     expect(js).toContain("const bpPropIn = (p, team) => !team || p.team_id === null || (team !== 'project' && p.team_id === team);");
-    expect(view).toContain('props.proposals.filter((p) => every || bpPropIn(p, team))');
+    expect(view).toContain('(props?.proposals ?? []).filter((p) => proposalId ? p.id === proposalId : every || bpPropIn(p, team))');
     expect(view).toContain('.map((p) => (bpPart(team) && p.team_id === null ? { ...p, project_level: true } : p));');
     expect(fn('function nyAct(')).toContain("for (const k of ['review', 'shared']) if (fl.get(k)) filter[k] = true;");
   });
@@ -57,7 +57,7 @@ describe('the scope a screen asks for', () => {
     expect(view).toContain("const every = tab === 'prop' && status === 'all';");
     expect(view).toContain("(every && !one ? 'Proposals across teams' : 'Proposals')");
     // A filter's link leaves the team to go, so a one-team project's link keeps it.
-    expect(view).toContain('const goF = (nf, st = status) => go(tab, undefined, st, bpFiltStr(nf));');
+    expect(view).toContain('const goF = (nf, st = stx) => go(tab, undefined, st, bpFiltStr(nf));');
     expect(fn('function bpSummary(')).toContain("go('2', undefined, '', bpFiltStr({ sel: s }))");
   });
 });

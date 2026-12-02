@@ -15,8 +15,9 @@ import { createHash } from 'node:crypto';
 import { PAIRING_MS, caCheck, connectorPrompt, type ConnectorPromptIn } from '../connector/identity.js';
 import type { HubCertificate } from '../connector/hubCertificate.js';
 import type { ReleaseCache } from '../connector/releaseCache.js';
+import type { HubReleases } from '../connector/hubReleases.js';
 
-export interface OnboardingApiDeps { keys: Keys; onboarding: Onboarding; files: ClientFiles; config: Config; connector?: Connector; relays?: Relays; hubCertificate?: HubCertificate; /** The hub's own checked copy of the approved release, fetched from GitHub (null with CONNECTOR_RELEASE_DIR or the fetch off). */ releases?: ReleaseCache | null }
+export interface OnboardingApiDeps { keys: Keys; onboarding: Onboarding; files: ClientFiles; config: Config; connector?: Connector; relays?: Relays; hubCertificate?: HubCertificate; /** The hub's own checked copy of the approved release, fetched from GitHub (null with CONNECTOR_RELEASE_DIR or the fetch off). */ releases?: ReleaseCache | null; /** Signed releases uploaded to the hub: held first, before the folder and the GitHub copy. */ hubReleases?: HubReleases | null }
 
 const folder = z.object({ path: z.string(), access: z.enum(['read', 'write']) });
 const role = z.object({ name: z.string(), team_role: z.enum(['coordinator', 'worker', 'reviewer', 'stakeholder', 'curator']), count: z.number().int(), job: z.string(), reviews: z.array(z.string()).optional(), folders: z.array(folder).optional() });
@@ -49,7 +50,10 @@ export function onboardingPairing(d: OnboardingApiDeps) {
   const installer = () => {
     const version = d.connector?.approvedVersions().at(-1) ?? null;
     let sha: string | null = null, held = false;
-    if (version && config.connectorReleaseDir) {
+    // A release the release script uploaded and the hub checked comes first (docs/connector.md, "Releases on the hub").
+    const uploaded = version ? d.hubReleases?.installerSha(version) ?? null : null;
+    if (uploaded) { held = true; sha = uploaded; }
+    else if (version && config.connectorReleaseDir) {
       const f = join(config.connectorReleaseDir, `conclave-install-${version}.mjs`);
       try {
         if (existsSync(f)) {

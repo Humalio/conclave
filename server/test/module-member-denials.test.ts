@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildApp, type App } from '../src/app.js';
-import { COMPONENTS, type Component } from '../src/admin/operatorAccounts.js';
+import { COMPONENTS, type Component } from '../src/modules/people.js';
 import { ROUTE_SCOPES } from '../src/admin/scopes.js';
 import { BUILTIN_MODULES } from '../src/modules/builtin.js';
 import { defineModule, ModuleRegistry, MODULE_API, type ModuleManifest } from '../src/modules/registry.js';
@@ -88,6 +88,9 @@ async function call(route: string, project: string, auth: Session) {
   return { status: r.statusCode, error: (r.body.startsWith('{') ? r.json().error : undefined) as string | undefined };
 }
 const REFUSED = { status: 403, error: 'admin_only' };
+/** The refusal a member gets on a route: core's admin_only, or, on a route the account provider opens to members itself
+ * (People.readyRoutes, such as the Users task board), that route's own 403, which never says whether the project exists. */
+const refused = (route: string) => (app.users.readyRoutes.has(route) ? { status: 403, error: expect.stringMatching(/_denied$/) } : REFUSED);
 
 /** The modules a person with these grants may be told about: the account provider, and those placed on a part they hold. */
 const reachable = (parts: Iterable<Component>) => {
@@ -139,7 +142,7 @@ describe.runIf(HAS_ACCOUNT_PROVIDER)('members and module project routes', () => 
     const full = await member([{ project: projectA, parts: allBut() }]);
     const open = moduleRoutes().filter((route) => partOf(route));
     for (const route of open) expect([route, (await call(route, projectA, full.auth)).error]).not.toEqual([route, 'admin_only']);
-    for (const route of moduleRoutes().filter((route) => !partOf(route))) expect([route, await call(route, projectA, full.auth)]).toEqual([route, REFUSED]);
+    for (const route of moduleRoutes().filter((route) => !partOf(route))) expect([route, await call(route, projectA, full.auth)]).toEqual([route, refused(route)]);
     await expectModules(full, allBut());
   });
 
@@ -153,7 +156,7 @@ describe.runIf(HAS_ACCOUNT_PROVIDER)('members and module project routes', () => 
         handled = [];
         for (const route of moduleRoutes()) {
           if (partOf(route) && partOf(route) !== part) continue;
-          expect([part, route, await call(route, projectA, without.auth)]).toEqual([part, route, REFUSED]);
+          expect([part, route, await call(route, projectA, without.auth)]).toEqual([part, route, refused(route)]);
         }
         expect(handled).toEqual([]);
         await expectModules(without, allBut(part));
@@ -163,13 +166,13 @@ describe.runIf(HAS_ACCOUNT_PROVIDER)('members and module project routes', () => 
     it(`refuses ${who} of another project on every module project route`, async () => {
       const elsewhere = await member([{ project: projectB, parts: allBut() }], external);
       handled = [];
-      for (const route of moduleRoutes()) expect([route, await call(route, projectA, elsewhere.auth)]).toEqual([route, REFUSED]);
+      for (const route of moduleRoutes()) expect([route, await call(route, projectA, elsewhere.auth)]).toEqual([route, refused(route)]);
       expect(handled).toEqual([]);
     });
 
     it(`tells ${who} with no grant about the account module only`, async () => {
       const none = await member([], external);
-      for (const route of moduleRoutes()) expect([route, await call(route, projectA, none.auth)]).toEqual([route, REFUSED]);
+      for (const route of moduleRoutes()) expect([route, await call(route, projectA, none.auth)]).toEqual([route, refused(route)]);
       await expectModules(none, []);
     });
 
@@ -179,7 +182,7 @@ describe.runIf(HAS_ACCOUNT_PROVIDER)('members and module project routes', () => 
       const removed = await app.fastify.inject({ method: 'PUT', url: `/api/users/${gone.id}/grants`, headers: admin, payload: { grants: [] } });
       expect(removed.statusCode).toBe(200);
       handled = [];
-      for (const route of moduleRoutes()) expect([route, await call(route, projectA, gone.auth)]).toEqual([route, REFUSED]);
+      for (const route of moduleRoutes()) expect([route, await call(route, projectA, gone.auth)]).toEqual([route, refused(route)]);
       expect(handled).toEqual([]);
       await expectModules(gone, []);
     });

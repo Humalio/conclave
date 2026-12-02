@@ -7,8 +7,12 @@ import type { Keys } from '../keys/keys.js';
 import { ACTION_KINDS, DESTINATION_RE, type Connector } from '../connector/connector.js';
 import type { Messaging } from '../messaging/messaging.js';
 import { PRICES_DATE, EUR_PER_USD } from '../connector/prices.js';
+import type { HubReleases, HubReleaseInfo } from '../connector/hubReleases.js';
 
-export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; connector: Connector; messaging: Messaging }, actor: (req: FastifyRequest) => Actor): void {
+/** The largest upload of one release file: the bundle's limit (deploy/client/connector/release.mjs MAX_BUNDLE) and a byte to tell it apart. */
+const RELEASE_UPLOAD_MAX = 25 * 1024 * 1024 + 1;
+
+export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; connector: Connector; messaging: Messaging; hubReleases?: HubReleases | null }, actor: (req: FastifyRequest) => Actor): void {
   const { keys, connector: cn } = d;
   const idOf = (req: FastifyRequest) => (req.params as { id: string }).id;
   const pc = (req: FastifyRequest) => { const id = idOf(req); if (!keys.machine(id)) throw new KeyError('not_found', 'PC not found'); return id; };
@@ -23,6 +27,11 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
     z.object({}).strict().parse(req.body ?? {});
     return { action: cn.cancelAction(pc(req), (req.params as { aid: string }).aid, actor(req)) };
   });
+  // Clean up the retired agents' folder entries on this PC (docs/connector.md, "Clean up retired agents"): one release order.
+  api.post('/api/pcs/:id/cleanup-retired', async (req) => {
+    z.object({}).strict().parse(req.body ?? {});
+    return cn.cleanupRetired(pc(req), actor(req));
+  });
   api.post('/api/pcs/:id/disconnect', async (req) => {
     z.object({}).strict().parse(req.body ?? {});
     return cn.disconnect(pc(req), actor(req));
@@ -33,6 +42,11 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
   api.post('/api/agents/:id/wake/stop', async (req) => {
     z.object({}).strict().parse(req.body ?? {});
     return cn.stopRun(agent(req), actor(req));
+  });
+  // Wake again: one new delivery of work the agent holds (docs/connector.md, "Wake again"); task_id picks the task.
+  api.post('/api/agents/:id/wake/again', async (req) => {
+    const b = z.object({ task_id: z.string().min(1).max(100).optional() }).strict().parse(req.body ?? {});
+    return cn.wakeAgain(agent(req), actor(req), b.task_id);
   });
   api.get('/api/pcs/:id/usage', async (req) => {
     const q = z.object({ days: z.coerce.number().int().min(1).max(90).optional() }).parse(req.query ?? {});
@@ -92,7 +106,35 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
     return { currency: 'EUR', days: 7, prices_date: PRICES_DATE, eur_per_usd: EUR_PER_USD, teams: byTeam, agents };
   });
 
-  api.get('/api/connector/versions', async () => ({ versions: cn.versions(), auto_approve: cn.autoApprove() }));
+  // Each version says whether the hub holds its signed release (checked, with the manifest's date and key) and which PCs refused it, and why.
+  api.get('/api/connector/versions', async () => {
+    const held = d.hubReleases?.all() ?? new Map<string, HubReleaseInfo>();
+    const refusals = cn.updateRefusals();
+    return { versions: cn.versions().map((v) => {
+      const h = held.get(v.version);
+      return { ...v, hub_release: h ? { checked: true, checked_at: h.checked_at, created_at: h.created_at, key_id: h.key_id, files: h.files.length, size: h.files.reduce((n, f) => n + f.size, 0) } : null, update_refused: refusals.get(v.version) ?? [] };
+    }), auto_approve: cn.autoApprove() };
+  });
+  // The release script uploads a signed release to the hub, one raw file per request (docs/connector-release.md, "Upload to the hub").
+  // Admin session and CSRF, as every route here; each upload is audited, and the hub checks the files against the release keys.
+  if (d.hubReleases) {
+    const hr = d.hubReleases;
+    api.register(async (s) => {
+      if (s.hasContentTypeParser('application/octet-stream')) s.removeContentTypeParser('application/octet-stream');
+      s.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: RELEASE_UPLOAD_MAX }, (_r, body, done) => done(null, body));
+      // The session and CSRF checks run before the handler, after the body is read: a request with no session cookie or no CSRF
+      // header is turned away before its up to 25 MB are read. The full check still follows.
+      s.addHook('onRequest', async (req, reply) => {
+        if (!req.headers.cookie) return reply.code(401).send({ error: 'unauthenticated', message: 'Sign in first.' });
+        if (typeof req.headers['x-csrf-token'] !== 'string') return reply.code(403).send({ error: 'csrf', message: 'Missing or wrong x-csrf-token header.' });
+      });
+      s.put('/api/connector/versions/:version/files/:name', { bodyLimit: RELEASE_UPLOAD_MAX, config: { bodyLimitMessage: 'A release file is at most 25 MB.' } }, async (req) => {
+        const { version, name } = req.params as { version: string; name: string };
+        if (!Buffer.isBuffer(req.body)) throw new KeyError('invalid_argument', 'Send the file as raw bytes (content-type application/octet-stream).');
+        return { upload: await hr.upload(version, name, req.body, actor(req)) };
+      });
+    });
+  }
   api.put('/api/connector/auto-approve', async (req) => ({ auto_approve: cn.setAutoApprove(z.object({ on: z.boolean() }).strict().parse(req.body ?? {}).on, actor(req)) }));
   api.post('/api/connector/versions', async (req) => ({ version: cn.addVersion(z.object({ version: z.string().max(40) }).strict().parse(req.body ?? {}).version, actor(req)) }));
   for (const s of ['approve', 'refuse'] as const) {

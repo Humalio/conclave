@@ -47,6 +47,8 @@ export interface NoticeSpec {
   wake?: boolean;
   /** The oldest connector that accepts an order with this notice. */
   minConnector?: string;
+  /** Every deployed connector already takes this notice (it was core's before it moved into a module), so it may wake without minConnector. */
+  anyConnector?: boolean;
   /** What the module does when a delivery order that carried it has a result. */
   delivered?(kit: { db: Db; now: number }, agentId: string, outcome: DeliveryOutcome): void;
 }
@@ -63,6 +65,16 @@ export interface OrderKindSpec {
   onResult(hub: any, pcId: string, orderId: string, state: 'done' | 'failed', result: unknown): void;
 }
 
+/**
+ * Switches the connector reports in its check-in for a module (docs/connector.md, "Check-in"): fields named `<word>_opt_in`,
+ * each true, false or null. Core keeps none of them: it passes a module its own fields in the check-in's transaction, after
+ * core's report is written, with null for a field the check-in left out.
+ */
+export interface CheckInSwitches {
+  fields: readonly string[];
+  report(kit: { db: Db; now: number }, machineId: string, values: Record<string, boolean | null>): void;
+}
+
 /** Tasks made from a module's own records (a promoted idea). */
 export interface TaskOrigin {
   /** The task history event, one of the module's auditEvents. */
@@ -77,13 +89,71 @@ export interface TaskOrigin {
   notATask?: { prefix: string; message(id: string): string };
 }
 
+/** What a module's connector route gets for one request, after the hub checked the PC's app key. */
+export interface ConnectorCall {
+  /** The PC behind the app key. */
+  pc: string;
+  params: Record<string, string>;
+  query: unknown;
+  body: unknown;
+  /** For an answer that is not JSON (bytes, headers, another status): send it and return the reply. */
+  reply: import('fastify').FastifyReply;
+  /** The agents whose session key is bound to this PC: the only ones it may ask for or report on. */
+  agents(): Set<string>;
+  /** Text from the PC through the hub's leak guard: a key shape refuses the request (400 contains_key), other secrets are redacted. */
+  scrub<T>(value: T): T;
+}
+/**
+ * A route the connector on a PC calls, authenticated with that PC's app key (docs/modules.md, "Connector routes"). A thrown
+ * KeyError answers with its code (400, 403, 404, 409, 423 as core's connector routes); a zod error answers 400 invalid_argument.
+ */
+export interface ConnectorRoute {
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  /** The whole path, under the module's own `/connector/v1/<module id>`. */
+  url: string;
+  handler(hub: any, call: ConnectorCall): unknown;
+  /** While the module is off the route answers 404 module_disabled, or calls this instead: for a route connectors in the field call whatever the module's state. */
+  whenOff?(hub: any, call: ConnectorCall): unknown;
+  /** While the PC is locked down, answer 423 lockdown with this sentence instead of calling the route. */
+  lockdown?: string;
+  /** A PC whose key Disconnect suspended is handed its cleanup receipt (401 disconnected), as on the check-in; false answers it the plain 401. */
+  receipt?: boolean;
+}
+/** What a module adds to the connector's check-in answer: the value of its field, for this PC. */
+export type CheckInField = (hub: any, pc: { pc: string; agents: string[]; locked: boolean }) => unknown;
+
+/** A channel's sender, as a channel target checks it. */
+export type ChannelUploader = { from_agent_id: string; from_credential_id: string; from_app_credential_id?: string | null; from_machine_id: string | null; opened_with?: string | null; target: string };
+/**
+ * Files a module takes from an agent's PC through a data channel (docs/modules.md, "Channel targets"): the tool that opens the
+ * channel names the target's kind as `openedWith`, and the channel's target is the module's record id.
+ */
+export interface ChannelTarget {
+  /** How channel_status names the destination. */
+  describe(target: string): string;
+  /** Why the upload may not go on (checked before each chunk is staged and again as the files land), or null. */
+  refusal(hub: any, c: ChannelUploader): { reason: string; message: string } | null;
+  /** The files, complete and scanned by the leak guard: store them. What it returns is the channel's result. */
+  commit(hub: any, c: ChannelUploader & { id: string }, files: { path: string; bytes: Buffer }[]): Promise<Record<string, unknown>>;
+  /** The most one upload may carry, and one file. */
+  maxBytes: number; fileMax: number;
+}
+
 export interface Contributes {
   /** Tool rules a team member's role gets on top of the team tools: a tool or a prefix, never `tool:*`. */
   roleTools?(role: string): string[];
   tools?: { default?: readonly string[]; granted?: readonly string[]; readOnly?: readonly string[] };
+  /** Whether a session of this agent lists the module's tools; without it, as any tool. Calls are checked as usual. */
+  listsTools?(hub: any, agentId: string): boolean;
+  /** Routes the connector calls with the PC's app key. */
+  connectorRoutes?: readonly ConnectorRoute[];
+  /** Fields the module adds to every check-in answer, asked whatever the module's state (off, it can tell the PC to undo what it installed). A measure-only PC gets none. */
+  checkIn?: Record<string, CheckInField>;
+  /** Files the module takes from a PC through a data channel, by the kind the opening tool names. */
+  channelTargets?: Record<string, ChannelTarget>;
   /** "METHOD /api/..." of the module's own admin routes. An undeclared route is admin-only. */
   adminScopes?: Record<string, Scope>;
-  memberRoutes?: Record<string, import('../admin/operatorAccounts.js').Component>;
+  memberRoutes?: Record<string, import('./people.js').Component>;
   /** What the Assistant may do with those routes (admin/assistantTags.ts). Built-in modules only; without one, never. */
   assistantTags?: Record<string, AssistantTag>;
   assistantCardStates?: Record<string, CardState>;
@@ -97,6 +167,8 @@ export interface Contributes {
     onboarding: import('../onboarding/onboarding.js').Onboarding) => unknown>;
   auditEvents?: readonly string[];
   taskOrigin?: TaskOrigin;
+  /** The PC user's switches for the module in the check-in report; `checkIn` is what the answer carries. */
+  checkInSwitches?: CheckInSwitches;
 }
 
 /** Every loaded module's entries, merged. Core's own entries stay where core declares them, except the tool lists below. */
@@ -118,6 +190,12 @@ export interface Contributions {
   orderKinds: ReadonlyMap<string, OrderKindSpec>;
   auditEvents: readonly string[];
   taskOrigins: ReadonlyMap<string, TaskOrigin>;
+  /** Every module's check-in fields, by field name. */
+  checkInFields: ReadonlyMap<string, CheckInField>;
+  /** Every module's channel targets, by kind, with the module that takes them. */
+  channelTargets: ReadonlyMap<string, { module: string; target: ChannelTarget }>;
+  /** The loaded modules' switches in the check-in report, each with its module's handler. */
+  checkInSwitches: readonly CheckInSwitches[];
 }
 
 /** Module default tools go before these core ones, so the order the console and the key prompts show stays as it was. */
@@ -143,6 +221,9 @@ export function contributionsOf(modules: readonly { id: string; contributes?: Co
     orderKinds: new Map(list.flatMap(({ c }) => Object.entries(c.orderKinds ?? {}))),
     auditEvents: list.flatMap(({ c }) => c.auditEvents ?? []),
     taskOrigins: new Map(list.flatMap(({ id, c }) => (c.taskOrigin ? [[id, c.taskOrigin] as const] : []))),
+    checkInFields: new Map(list.flatMap(({ c }) => Object.entries(c.checkIn ?? {}))),
+    channelTargets: new Map(list.flatMap(({ id, c }) => Object.entries(c.channelTargets ?? {}).map(([kind, target]) => [kind, { module: id, target }] as const))),
+    checkInSwitches: list.flatMap(({ c }) => (c.checkInSwitches ? [c.checkInSwitches] : [])),
   };
 }
 

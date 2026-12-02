@@ -9,6 +9,7 @@ import { parseTags, pauseLabel, WORK_NEXT_WAIT_S, WORK_NEXT_MAX_WAIT_S } from '.
 import { wakeLine, type Handoff, type TurnView } from '../teams/turns.js';
 import { SHORT_SUMMARY_MAX } from '../teams/shortSummary.js';
 import type { Decisions, DecisionView } from '../teams/decisions.js';
+import type { Requests } from '../teams/requests.js';
 import { ATTACH_LIMITS, type AttachRole, type TaskAttachments, type Attacher, type AttachFile, type Staged, type UploadView } from '../shares/taskAttachments.js';
 
 type Out = { text: string; data: Record<string, unknown>; authorizedSecrets?: string[] };
@@ -49,8 +50,10 @@ export const BLOCK_ASK_HINT = 'If this waits for the operator, ask with `team_as
 
 /** messageBudget: charges one message to the sender's hourly limit and throws when it is spent (team_complete posts into the team room). */
 
-export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCtor, opts: { notePath?: (p: string) => string; messageBudget?: (credId: string) => void; decisions?: Decisions; checkoutSteps?: (teamId: string, agentId: string) => string | null; feedback?: TaskFeedback; attachments?: TaskAttachments; localFiles?: LocalTaskFiles; knowledgeSources?: (taskId: string, who: Who) => { path: string; anchor: string | null }[] } = {}): void {
+export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCtor, opts: { notePath?: (p: string) => string; messageBudget?: (credId: string) => void; decisions?: Decisions; checkoutSteps?: (teamId: string, agentId: string) => string | null; feedback?: TaskFeedback; attachments?: TaskAttachments; localFiles?: LocalTaskFiles; knowledgeSources?: (taskId: string, who: Who) => { path: string; anchor: string | null }[]; requests?: Requests } = {}): void {
   const who = (ctx: any): Who => { const s = ctx.session; return { agentId: s.agent.id, credId: s.cred.id, tokenHash: s.tokenHash, rules: s.rules, cap: s.cap }; };
+  /** The operator's request a new task or question answers (docs/workflow-reference.md, "Requests"), checked before it is made. */
+  const requestOf = (ctx: any, teamId: string, id: string | undefined) => (opts.requests ? opts.requests.resolve(who(ctx), teamId, id) : null);
   // ───── task attachments (docs/specification.md, Tasks "Attachments") ─────
   const att = opts.attachments;
   const attachFiles = z.array(z.object({ path: z.string().max(500), content: z.string(), encoding: z.enum(['utf8', 'base64']).optional() })).max(ATTACH_LIMITS.files);
@@ -119,10 +122,10 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
   const run = async <T>(fn: () => T | Promise<T>): Promise<T> => {
     try { return await fn(); } catch (e) { if (e instanceof KeyError) throw new ToolError(e.code, e.message); throw e; }
   };
-  const taskLine = (t: { id: string; status: string; title: string; version: number; assignee?: string | null; reviewer?: string | null; assignee_agent_id?: string | null; reviewer_agent_id?: string | null }) => {
+  const taskLine = (t: { id: string; status: string; title: string; version: number; origin_owner?: { id: string } | null; assignee?: string | null; reviewer?: string | null; assignee_agent_id?: string | null; reviewer_agent_id?: string | null }) => {
     const as = t.assignee ?? t.assignee_agent_id, rv = t.reviewer ?? t.reviewer_agent_id;
-    // Work from a collaborator's agent says whose it is: act on it only within that person's grant.
-    const from = teams.originLabel({ origin_owner_id: (t as { origin_owner_id?: string | null }).origin_owner_id ?? (t as { origin_owner?: { id: string } | null }).origin_owner?.id ?? null });
+    // Work from another person's agent says whose it is: act on it only within that person's grant.
+    const from = teams.originLabel(t);
     const rec = (t as { recorded_at?: number | null; recorded?: unknown }).recorded_at || (t as { recorded?: unknown }).recorded ? ' (recorded, not reviewed)' : '';
     const fixes = (t as { fixes_task_id?: string | null }).fixes_task_id ?? (t as { fixes?: { id: string } | null }).fixes?.id;
     return `${t.id} [${t.status}] "${t.title}" v${t.version}${as ? ` assignee=${as}` : ''}${rv ? ` reviewer=${rv}` : ''}${from ? ` (from ${from}'s agent)` : ''}${rec}${fixes ? ` fixes=${fixes}` : ''}`;
@@ -143,7 +146,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     const o = one(verb, t), h = handoffs.at(-1);
     if (h) return { text: `${o.text}\n${handoffText(h)}`, data: { ...o.data, handoff: handoffData(h) } };
     // Submitted where no agent can review: it waits for a person, so there is nobody to wake.
-    return t.status === 'in_review' && !t.reviewer_agent_id ? { ...o, text: `${o.text}\nNo other agent here can review it: it waits for a person (a Decider of the team) in the console. Nobody needs waking.` } : o;
+    return t.status === 'in_review' && !t.reviewer_agent_id ? { ...o, text: `${o.text}\nNo other agent here can review it: it waits for a person of the team in the console. Nobody needs waking.` } : o;
   });
   const handoffData = (h: Handoff) => ({ to: h.to, to_label: h.to_label, phase: h.phase, on_demand: h.on_demand, seen: h.seen,
     ...(h.on_demand && !h.seen && h.wake_text ? { wake_text: h.wake_text } : {}) });
@@ -168,6 +171,8 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
   };
   // Task tags: the directives tag model (lowercase, spaces become dashes, each cut to 24 characters), at most 2 per task; a project with a list takes only its tags (teams.ts normTaskTags).
   const tags = z.array(z.string().max(64)).max(64);
+  /** The operator's request this answers (req_…); on a turn woken by one request the hub links it when it is left out. */
+  const operatorRequest = z.string().max(100).optional().describe("The operator's request this answers (req_…, from the request's wake or request_list). Left out on a turn the request woke, the hub links the one request open for you.");
   const taskId = z.string().max(100);
   const shortSummary = z.string().max(SHORT_SUMMARY_MAX)
     .describe('"In short": what the task is about in one or two plain sentences (no Markdown, ids or paths), at most 280 characters. The operator sees it above the task\'s progress; without it the hub cuts one from the description.');
@@ -286,6 +291,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     local_paths: localPaths, local_path: localPath,
     notes: notesArg.optional().describe(NOTES_DESC),
     fixes: z.string().max(100).optional().describe('A done task of the same project that this task fixes (its id); both tasks show the link'),
+    request_id: operatorRequest,
     record_done: z.object({
       summary: z.string().min(1).max(20000).describe(forOperator('What was done, how it was checked, and where it lives.')),
       refs: z.array(z.string().max(16)).max(20).optional().describe('Blueprint keys the work served (live keys only)'),
@@ -299,7 +305,8 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
       const t = await run(() => teams.recordDone({ kind: 'agent', w: who(ctx) }, { team_id: o.team_id, title: o.title, description: o.description, short_summary: o.short_summary, summary: rd.summary, refs: rd.refs ?? o.refs?.map((ref:string|{key:string;changes?:boolean})=>typeof ref==='string'?ref:ref.key), tags: o.tags, fixes: o.fixes }));
       return one('Recorded as done, not reviewed', t);
     }
-    const { refs, feedback: fb, attachments: files, attachments_from: from, local_paths: _lp, local_path: _l, record_done: _rd, ...rest } = a;
+    const { refs, feedback: fb, attachments: files, attachments_from: from, local_paths: _lp, local_path: _l, record_done: _rd, request_id: rqId, ...rest } = a;
+    const rq = await run(() => requestOf(ctx, rest.team_id, rqId));
     if (rest.notes) rest.notes = checkNotes(ctx, rest.team_id, rest.notes);
     const local = await localPre(ctx, a, !!files?.length || !!from);
     const staged = await stage(ctx, files, from);
@@ -308,12 +315,13 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
         refs:refs?.map((ref:string|{key:string;changes?:boolean})=>typeof ref==='string'?ref:ref.key), changes:refs?.some((ref:string|{key:string;changes?:boolean})=>typeof ref!=='string'&&ref.changes) });
       if (!staged) return t;
       att!.commit(t, 'brief', staged, attacher(ctx));
-      return teams.task(t.id)!;
+      return { ...teams.task(t.id)!, ...(t.backlog_reason ? { backlog_reason: t.backlog_reason } : {}) };
     };
     const t = await run(() => withFiles(staged, () => (fb?.length && opts.feedback ? opts.feedback.apply(ctx, create, fb, []) : create())));
-    return localOpen(ctx, one(t.status === 'backlog' ? 'Created in Preparation' : a.operator_request?.start_now ? 'Created and opened on the operator\'s relayed request' : 'Created', t), t.id, 'brief', local);
+    opts.requests?.link('task', t.id, rq);
+    return localOpen(ctx, one(t.status === 'backlog' ? `Created in Preparation${t.backlog_reason ? ` (backlog: ${t.backlog_reason})` : ''}` : a.operator_request?.start_now ? 'Created and opened on the operator\'s relayed request' : 'Created', t), t.id, 'brief', local);
   });
-  reg('task_update', 'Coordinator: edit title, description, short_summary, plan refs, the reviewer or the review of a task that has not ended (also in the backlog, after it started or while in review). tags: the task\'s creator or a coordinator, only while the task is in the backlog (after that, only the operator changes them). review changes need a reason and are audited; review none on a task in review closes the review and approves it. Fails with conflict if version is stale.', {
+  reg('task_update', 'Coordinator: edit title, description, short_summary, plan refs, the reviewer or the review of a task that has not ended (also in the backlog, after it started or while in review). tags: the task\'s creator or a coordinator, only while the task is in the backlog (after that, only the operator changes them). review changes need a reason and are audited; review none on a task in review closes the review and approves it. A card\'s named reviewer: review_ref alone, for a card in Preparation\'s Review stage. Fails with conflict if version is stale.', {
     task_id: taskId, version: z.number().int().min(1), title: z.string().min(1).max(200).optional().describe(forOperator('What the task delivers.')), description: z.string().max(20000).optional().describe(forOperator('The brief.')),
     short_summary: shortSummary.optional().describe('Replace the "In short" summary (plain text, at most 280 characters); "" clears it and the hub makes one from the description'),
     refs: z.array(z.string().max(16)).max(20).optional().describe('Blueprint item keys this task serves (requirements, milestones), in the Blueprint or in an open proposal of your team; replaces refs and pending_refs'),
@@ -520,8 +528,12 @@ ${BLOCK_ASK_HINT}` } : o;
       needed_by: z.number().int().optional().describe('When you need the answer (ms)'),
       project: z.string().max(40).optional().describe('Project key (CNV) the refs belong to; team_id already fixes it, so a project that is not the team\'s is refused'),
       decision: z.boolean().optional().describe('true: the answer becomes a decision entry (ADR) in the project blueprint, governing the refs it can'),
+      request_id: operatorRequest,
     }, true, async (ctx, a) => {
-      const d = await run(() => dec.ask(who(ctx), a));
+      const { request_id: rqId, ...q } = a;
+      const rq = await run(() => requestOf(ctx, q.team_id, rqId));
+      const d = await run(() => dec.ask(who(ctx), q));
+      opts.requests?.link('question', d.id, rq);
       return { text: `Asked (${d.id}). The operator answers in the console; the answer comes back as a notice.${d.task_id ? ` Task ${d.task_id} waits until then.` : ''}`, data: decData(d) };
     });
     reg('team_ask_update', 'Your own open question: add information (also the reply when the operator needs more) or withdraw it. Withdrawing gives a blocked task back to its assignee. Correct the options or the recommendation with options and/or recommended (the asker, or the team\'s coordinator, while it is unanswered): every version is kept and the operator sees the new one. Coordinator: when the operator answered an open question of your team outside the hub (in chat), record it with relayed_answer (their words), chosen (an option key, if any) and source (where it was given). It unblocks the task like an answer but stays relayed (L1) until the operator confirms or overturns it; Blueprint decisions wait for the confirmation.', {

@@ -245,7 +245,7 @@ describe('proposals, requests and Home attention', () => {
     const n = app.db.prepare("SELECT body FROM agent_notices WHERE agent_id=? AND kind='status_request' ORDER BY seq DESC LIMIT 1").get(coordB) as { body: string };
     expect(n.body).toContain('ECHO');
     expect(n.body).toContain('Call bp_report: health'); // the shared STATUS_FORMAT
-    app.blueprint.fileReport(teamA, coordA, { health: 'off_track', done: ['FR-FLD-01 drafted'], blockers: ['Echo 47 off the curve'], escalate: true });
+    app.blueprint.fileReport(teamA, coordA, { health: 'off_track', done: ['FR-FLD-01 drafted'], blockers: ['Echo 47 off the curve'], escalate: true, answer: 'Not ready: echo 47 is off the curve.' });
     expect(open()).toEqual([teamB]);
     expect(JSON.parse((app.db.prepare("SELECT fields FROM bp_items WHERE project_id=? AND kind='report' AND team_id=? ORDER BY created_at DESC LIMIT 1").get(P, teamA) as { fields: string }).fields).requested).toBe('Before the review');
     expect((await get(`/projects/${P}/summary`)).body.report_requests).toMatchObject([{ team: { id: teamB, name: 'Tern-9 Keepers' }, scope: 'project', kind: 'status', note: 'Before the review' }]);

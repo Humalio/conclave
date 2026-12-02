@@ -5,7 +5,6 @@
  */
 import type { Blueprint } from '../blueprint/blueprint.js';
 import type { Audit } from '../audit/audit.js';
-import type { IdeaAttachHook } from '../channels/channels.js';
 import type { Connector } from '../connector/connector.js';
 import type { Db } from '../db/db.js';
 import type { Keys } from '../keys/keys.js';
@@ -42,38 +41,11 @@ export const NO_BLUEPRINT_FOR_DECISIONS: DecisionsBlueprint = {
   designOf: () => null,
 };
 
-/** What the PC check-in gives Hardware: a compute machine's samples. */
-export const SAMPLE_MAX = 120;
-export interface GpuIn { util_pct: number; mem_used_gb: number; mem_total_gb: number }
-export interface SampleIn { at: number; cpu_pct: number; cpu_count?: number; mem_used_gb: number; mem_total_gb: number; gpus?: GpuIn[] }
-export interface HardwareCheckin {
-  ingest(machineId: string, samples: SampleIn[]): { accepted: number; duplicates: number; skewed: number };
-}
-/** Hardware off: the check-in accepts the samples and drops them, so a connector that measures never sees an error. */
-export const NO_HARDWARE_CHECKIN: HardwareCheckin = {
-  ingest: () => ({ accepted: 0, duplicates: 0, skewed: 0 }),
-};
-
-export interface HardwarePort extends HardwareCheckin { offers(agentId: string): boolean }
-export const NO_HARDWARE: HardwarePort = { ...NO_HARDWARE_CHECKIN, offers: () => false };
-
-export interface SkillsConnectorPort {
-  download(machineId: string, agents: Set<string>, agentId: string, skillId: string, version: number, path: string): Promise<{ bytes: Buffer; sha256: string } | { error: 'skill_not_assigned' | 'stale_manifest' | 'not_found'; message: string }>;
-  report(machineId: string, agents: Set<string>, events: { agent_id: string; skill_id: string; version: number; state: 'installed' | 'removed' | 'quarantined' | 'refused'; reason?: string; files?: string[] }[]): unknown;
-}
-export interface SkillsNeedsPort {
-  quarantined(): { skill_id: string; name: string; project_id: string; machine_id: string; agent_id: string; agent: string; version: number; files: string[]; reported_at: number; restore_at: number | null }[];
-  suggestions?: { open(): { id: string; name: string; project_id: string; new_skill: boolean; agent: { label: string }; task: { team_id: string } | null; note: string; changes: { added: number; changed: number; removed: number }; created_at: number }[] };
-}
-
-export interface SkillsPort extends SkillsConnectorPort, SkillsNeedsPort {
-  manifest(machineId: string, agents: string[], locked: boolean): unknown;
-}
-
+/**
+ * What a module's setup returns: the services it publishes to the modules that depend on it. Calls from core into a
+ * module go through its contributions (contributions.ts), never through a port named for the module.
+ */
 export interface OptionalModulePorts {
-  hardware?: HardwarePort;
-  skills?: SkillsPort;
-  ideaAttach?: IdeaAttachHook;
   services?: Readonly<Record<string, unknown>>;
   /** Factories for services whose permissions or records depend on the consuming module. */
   scopedServices?: Readonly<Record<string, (consumer: ModuleId) => unknown>>;
@@ -86,8 +58,7 @@ export interface OptionalModuleKit {
   requireService<T>(provider: ModuleId, name: string): T;
 }
 
-export function optionalModulePorts(kit: Omit<OptionalModuleKit, 'requireService'>): OptionalModulePorts {
-  const ports: OptionalModulePorts = {};
+export function optionalModulePorts(kit: Omit<OptionalModuleKit, 'requireService'>): void {
   const published = new Map<ModuleId, Pick<OptionalModulePorts, 'services' | 'scopedServices'>>();
   const pending = new Map(kit.modules.all.map((module) => [module.id, module]));
   while (pending.size) {
@@ -103,7 +74,7 @@ export function optionalModulePorts(kit: Omit<OptionalModuleKit, 'requireService
     pending.delete(next.id);
     try {
       if (!next.setup) continue;
-      const { services, scopedServices, ...corePorts } = next.setup({
+      const { services, scopedServices } = next.setup({
         ...kit,
         requireService<T>(provider: ModuleId, name: string): T {
           if (!next.dependsOn.includes(provider)) throw new Error(`Undeclared service dependency: ${provider}.`);
@@ -119,14 +90,12 @@ export function optionalModulePorts(kit: Omit<OptionalModuleKit, 'requireService
         throw new Error('A service name cannot be both shared and scoped.');
       }
       if (services || scopedServices) published.set(next.id, { services, scopedServices });
-      Object.assign(ports, corePorts);
     } catch (error) {
       if (!kit.modules.sources.has(next.id)) throw error;
       const reason = (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 300);
       kit.modules.refuseSetup(next.id, `Service setup failed: ${reason}`);
     }
   }
-  return ports;
 }
 
 /**

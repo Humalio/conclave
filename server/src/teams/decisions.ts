@@ -69,7 +69,7 @@ export class Decisions {
     private readonly store: VaultStore, private readonly vault: Vault) {}
   /** Told after a question is settled (answered, declined, confirmed or overturned): the vault copy rewrites Decisions.md. */
   onSettled?: (teamId: string) => void;
-  /** Told about each new question (the decider routing records where it went). */
+  /** Told about each new question (the team approvals record where it went). */
   onAsked?: (decisionId: string, teamId: string) => void;
 
   private row(id: string): DecisionRow | null { return (this.db.prepare('SELECT * FROM decisions WHERE id=?').get(id) as unknown as DecisionRow) ?? null; }
