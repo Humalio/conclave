@@ -7,12 +7,14 @@ import { KeyError } from '../keys/keys.js';
 import { KINDS } from './kinds.js';
 import { SECTION_KINDS, type BpActor, type BpActorKind } from './blueprint.js';
 // The JSON format is the export's own (views.exportJson, Developer 8's slice): one definition for both directions.
-import { EXPORT_FORMAT, EXPORT_VERSION } from './views.js';
+import { EXPORT_FORMAT, EXPORT_JSON_MAX, EXPORT_VERSION } from './views.js';
 
 const err = (msg: string) => new KeyError('invalid_argument', msg);
 
-/** The longest export text a restore reads (the API's body limit is 2 MB). */
-export const MAX_RESTORE_TEXT = 1_900_000;
+/** The longest export text a restore reads: whatever the hub exports (views.EXPORT_JSON_MAX). The restore route takes a body large enough for it. */
+export const MAX_RESTORE_TEXT = EXPORT_JSON_MAX;
+/** The longest export an agent's restore proposal carries (`bp_write {restore}`): a tool call is bounded at about 2 MB. */
+export const MAX_PROPOSE_RESTORE_TEXT = 1_900_000;
 /** The section titles of the Markdown export (views.exportMarkdown), by number. */
 export const SECTION_TITLES = ['', 'Project Foundation', 'Product Requirements', 'Technical Decisions & Architecture', 'Planning & Execution', 'Tracking & Governance', 'Appendix'];
 
@@ -43,7 +45,7 @@ export interface Snapshot {
 /** Either export, told apart by its first character. */
 export function parseExport(text: string): Snapshot {
   if (typeof text !== 'string' || !text.trim()) throw err('Paste or upload a Blueprint export (Markdown or JSON).');
-  if (text.length > MAX_RESTORE_TEXT) throw err(`An export holds at most ${MAX_RESTORE_TEXT} characters here.`);
+  if (text.length > MAX_RESTORE_TEXT) throw err(`An export holds at most ${MAX_RESTORE_TEXT} characters here, the most the hub exports.`);
   return text.trimStart().startsWith('{') ? parseJson(text) : parseMarkdown(text);
 }
 

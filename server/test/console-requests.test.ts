@@ -6,7 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 // @ts-expect-error plain browser module, no types
-import { rqLine, rqSeg, rqTag, rqCounts, rqMatch, rqSort, rqFanW, RQ_FILTERS, createAsksView } from '../public/asks.js';
+import { rqLine, rqSeg, rqTag, rqCounts, rqMatch, rqSort, rqFanW, rqPlain, rqCut, RQ_FILTERS, createAsksView } from '../public/asks.js';
 
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const css = readFileSync(join(process.cwd(), 'public', 'style.css'), 'utf8').replace(/\r\n/g, '\n');
@@ -132,6 +132,20 @@ describe('the inline answer', () => {
   });
 });
 
+describe('a reply on the line', () => {
+  it('labels it as plain text (bold, code and links lose their marks) and shows the full reply as Markdown in the item list', async () => {
+    const text = "Status, 2 Dec evening: **all of today's work is live** in `release 2`, see [the notes](https://example.com/notes).";
+    expect(rqPlain(text)).toBe("Status, 2 Dec evening: all of today's work is live in release 2, see the notes.");
+    expect(rqCut('one two three four', 10)).toBe('one two…');
+    const q = req({ state: 'working', items: [{ type: 'reply', id: 'r1', title: '', text, final: true, created_at: now - 5 * m, agent_label: 'Coordinator' }] });
+    const v = await createAsksView(stubUi([q])).asks('');
+    expect(v.b).toContain('<span class="ql-l1">Status, 2 Dec evening: all of today&#39;s work is live in release 2, see the notes.</span>');
+    // The full reply goes through the console's Markdown renderer, as task summaries do.
+    expect(v.b).toContain(`<article class="md ql-md">${'<p>' + text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')}</p></article>`);
+    expect(v.b).not.toContain('**');
+  });
+});
+
 describe('the filters and their counts', () => {
   const L = [req({ id: 'a', state: 'needs_you' }), req({ id: 'b', state: 'working' }), req({ id: 'c', state: 'sent' }), req({ id: 'd', state: 'waiting', reason: 'team_paused' }),
     req({ id: 'e', state: 'done', closed_at: now - 60 * m }), req({ id: 'f', state: 'done', closed_at: now - 30 * 60 * m })];
@@ -182,5 +196,7 @@ function stubUi(L: unknown[] = [], pzNoteH = (_t: unknown, _w: string, _who: str
     row: ({ title = '', meta = '' }: { title?: string; meta?: string }) => `<div class="lrow">${esc(title)} ${esc(meta)}</div>`, none: (_i: string, l: string) => `<div class="empty">${l}</div>`,
     openD: () => {}, openSheet: () => null, closeSheet: () => {}, pzNoteH, pzToast: (s: string) => s, teams: () => teams, agentLabel: (id: string) => id.replace('agt_', ''),
     isAdmin: () => true, currentView: () => ['asks', ''], store: { get: () => null, set: () => {} },
+    // A stand-in for the console's Markdown renderer (mdDoc): bold only, enough for this test.
+    mdDoc: (t: string) => `<p>${t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')}</p>`,
   };
 }

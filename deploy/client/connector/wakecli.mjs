@@ -1,9 +1,9 @@
 /**
  * `conclave wake on|off <label | --all>` and `conclave wake status`: the wake's switches from a command line, for a PC with
  * no display (a container, a server) that cannot reach the connector's local screen. It runs as the PC user and changes the
- * same file the screen does (wake.json), so it is the same choice. Waking is on by default for an agent the connector set up, so
+ * same file the screen does (wake.json), so it is the same choice. Waking is on by default for every agent on this PC, so
  * this is mostly where it is turned off (never asks; `off --all` is Pause all waking and also holds agents added later). Turning
- * waking ON (an agent registered by hand, or after a pause) asks for a typed confirmation, or --yes. Each change is one line in connector.log (who: the PC user at this command line), and
+ * waking ON (an agent turned off, or after a pause) asks for a typed confirmation, or --yes. Each change is one line in connector.log (who: the PC user at this command line), and
  * the screen reads the file on every draw, so it shows the change at once. Output never holds a key or a token.
  */
 import { appendFileSync, mkdirSync } from 'node:fs';

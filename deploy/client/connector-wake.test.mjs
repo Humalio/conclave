@@ -241,6 +241,9 @@ describe('a turn starts for the agent', () => {
     assert.doesNotMatch(p([{ notice: 'retry' }], TASK_A), /message arrived/);
     assert.doesNotMatch(p([{ notice: 'limit' }], null), /message arrived/);
     assert.match(p([{ notice: 'retry' }], TASK_A), /still waits on you/);
+    // A request from the operator (1.0.11): named as such, and read with request_list, not in general words.
+    assert.match(p([item(null, 'request')], null), /Conclave woke you: the operator sent you a request\. Call request_list \(each request says what the operator asked and how to answer\) for the details/);
+    assert.doesNotMatch(p([item(null, 'request')], null), /other work waits|session_whoami/);
   });
 
 
@@ -554,15 +557,15 @@ describe('what keeps a turn from starting', () => {
     assert.equal(w.sent('/orders/pca_2/result').some((c) => c.body.state === 'failed'), false, 'not held as chat_in_use');
   });
 
-  test('with no setting at all, an agent the connector set up wakes and one registered by hand is held', async () => {
+  test('with no setting at all, an agent wakes however it was added, and is held once its user turns it off', async () => {
     const w = world();
     rmSync(join(w.home, 'wake.json'), { force: true });
     bindFolder(w.home, w.folder, { hubId: 'hub-w', caSha256: SHA, agent: 'dev', agentId: 'agent-dev', pickup: true });
-    const held = await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev2', [item(TASK_A)]), ORDER_REASONS);
-    assert.deepEqual([held.state, held.code], ['failed', 'wake_held'], 'registered by hand: nobody turned it on');
-    const woke = await w.wake.onDeliver(w.ctx, w.order(2, 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+    const hand = await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev2', [item(TASK_A)]), ORDER_REASONS);
+    assert.equal(hand.state, 'reported', 'registered by hand: wakes with no setting'); await w.idle();
+    const woke = await w.wake.onDeliver(w.ctx, w.order(2, 'agent-dev', [item(TASK_B)]), ORDER_REASONS);
     assert.equal(woke.state, 'reported'); await w.idle();
-    assert.equal(w.started().length, 1);
+    assert.equal(w.started().length, 2);
     setWake(w.home, 'dev', false);
     assert.equal((await w.wake.onDeliver(w.ctx, w.order(3, 'agent-dev', [item(TASK_B)]), ORDER_REASONS)).code, 'wake_held', 'turned off by its user');
   });

@@ -240,7 +240,7 @@ export async function install({ embed = EMBED, self = ownFile(), from, hub = nul
   if (screen && headless) out('This PC has no browser or display. Run `conclave setup` when you can open a browser on this PC (or on a machine that reaches it); it prints the link.');
   else if (screen) spawnSync(process.execPath, [launcher, 'setup', ...(browser ? [] : ['--no-browser'])], { env, stdio: 'inherit' });
   // The wake is the PC user's choice, made at a command line when there is no screen to make it on.
-  if (pair || existsSync(join(home, 'registry.json'))) out('Agents the connector sets up start turns on their own when the hub has work for them (your prompt allowed it). `conclave wake status` shows which, `conclave wake off --all` stops it for all of them, and `conclave wake on <agent>` allows it for an agent you registered by hand.');
+  if (pair || existsSync(join(home, 'registry.json'))) out('The agents on this PC start turns on their own when the hub has work for them (your prompt allowed it). `conclave wake status` shows which, `conclave wake off <agent>` stops it for one, and `conclave wake off --all` for all of them.');
   return { ok: true, version: c.manifest.version, keyId: c.keyId, home };
 }
 

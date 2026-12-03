@@ -657,7 +657,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   // A lost `conclave` command is put back (shim.mjs), and an allowance lapsed only by the connector's own changes is signed again.
   try { const s = restoreShim(home); if (s) log(s.ok ? `the conclave command was put back at ${s.target}` : `the conclave command could not be put back at ${s.target} (${s.reason})`); } catch (e) { log(`the conclave command could not be checked (${e.message})`); }
   try { resignLapsed(home, (m) => log(m)); } catch (e) { log(`lapsed allowances could not be checked (${e.message})`); }
-  // Waking is on by default for agents the connector set up: the one-time move of the old choices and the one notice (wake.mjs).
+  // Waking is on by default for every agent on this PC: the one-time move of the old choices and the one notice (wake.mjs).
   try { applyWakeDefaults(home, (m) => log(m)); } catch (e) { log(`wake defaults could not be applied (${e.message})`); }
   // The broker is how every session gets its turn token (broker.mjs); no other process loads a key.
   let broker = null;

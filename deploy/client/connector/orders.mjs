@@ -49,7 +49,11 @@ function validRelease(p) {
 const AGENT_RE = /^[A-Za-z0-9_-]{1,100}$/;
 /** Why a `deliver` order was sent: a fixed list, never free text (spec review step 3, change 16). None given means item. */
 export const DELIVER_REASONS = ['item', 'team_start', 'write_handout', 'resume', 'reset', 'stop', 'transfer_stop'];
-const NOTICES = ['task_assigned', 'changes_requested', 'review_requested', 'decision', 'task_accepted', 'task_opened', 'team_resumed', 'message', 'plan_request', 'task_approved', 'task_blocked', 'task_unblocked', 'decision_asked', 'idea_comment', 'idea_promoted', 'task_released', 'task_question', 'standby_stop', 'standby_resumed', 'knowledge_jobs'];
+/** The kinds this connector has words of its own for (wake.mjs, deliveries.mjs); an order may carry others. */
+export const NOTICES = ['task_assigned', 'changes_requested', 'review_requested', 'decision', 'task_accepted', 'task_opened', 'team_resumed', 'message', 'plan_request', 'task_approved', 'task_blocked', 'task_unblocked', 'decision_asked', 'idea_comment', 'idea_promoted', 'task_released', 'task_question', 'standby_stop', 'standby_resumed', 'knowledge_jobs', 'status_request', 'decision_needs_info', 'request'];
+/** A kind this connector does not know yet still wakes the agent, in general words (docs/connector.md, "Delivery orders"): a newer hub
+   may add one, and one unknown item must not cost the agent the wake for the others. Only the shape is fixed: a short id, never text. */
+const NOTICE_KIND = /^[a-z][a-z0-9_]{0,39}$/;
 function validDeliver(p) {
   if (!p || typeof p !== 'object' || Array.isArray(p)) return false;
   if (Object.keys(p).some((k) => !['agent_id', 'items', 'agent_msg', 'reason'].includes(k))) return false;
@@ -59,7 +63,7 @@ function validDeliver(p) {
   if (!Array.isArray(p.items) || p.items.length < (p.reason === undefined || p.reason === 'item' ? 1 : 0) || p.items.length > 20) return false;
   if (p.reason !== undefined && p.reason !== 'item' && p.items.length > 0) return false;
   return p.items.every((i) => i && typeof i === 'object' && !Array.isArray(i) && Object.keys(i).every((k) => k === 'notice' || k === 'task')
-    && NOTICES.includes(i.notice) && (i.task === undefined || (typeof i.task === 'string' && AGENT_RE.test(i.task))));
+    && typeof i.notice === 'string' && NOTICE_KIND.test(i.notice) && (i.task === undefined || (typeof i.task === 'string' && AGENT_RE.test(i.task))));
 }
 const HOST_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,252}$/;
 /** The Check address rule, as the hub's: a hostname, an IP address or an SSH alias name; never a leading dash, @, space, slash, % or port. */
@@ -144,7 +148,7 @@ export const ORDER_REASONS = {
   agent_unknown: 'Not delivered: this PC has no folder registered for that agent. Set the agent up on this PC again, or run conclave register in its folder.',
   agent_key_refused: 'Not delivered: the hub no longer accepts the key this PC holds for that agent (it was replaced or revoked). Hand the agent its new key on this PC, or set it up here again.',
   chat_in_use: 'Not delivered: the agent chat is in use.',
-  wake_held: 'Not delivered: waking is off for this agent on this PC (its user turned it off, or it was registered by hand and never turned on). Its user turns it on on the connector screen or with conclave wake on; until then the item shows there and at the next prompt.',
+  wake_held: 'Not delivered: waking is off for this agent on this PC (its user turned it off, or paused all waking). Its user turns it on on the connector screen or with conclave wake on; until then the item shows there and at the next prompt.',
   no_run: 'Nothing to stop: no run of this agent is going.',
   team_paused: 'Not started: the team was paused, so the work that waited for this agent was dropped.',
   disconnect_elsewhere: 'A disconnect is fetched with its receipt credential, not on this poll.',

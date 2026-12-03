@@ -292,7 +292,7 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     return connector.reportUpdate(pc, b);
   }));
   // The PC's own setup timeline, for the connector's local screen (docs/connector.md, "Pairing").
-  f.get('/connector/v1/setup', withPc((pc) => { const { retired: _retired, ...t } = connector.timeline(pc); return t; }, false, true));
+  f.get('/connector/v1/setup', withPc((pc) => { const { retired: _retired, ...t } = connector.timeline(pc, { forConnector: true }); return t; }, false, true));
   f.post('/connector/v1/messages/shown', withPc((pc, req) => {
     const b = z.object({ agent_id: z.string().max(100), room_id: z.string().max(100), seq: count }).strict().parse(req.body ?? {});
     return connector.reportShown(pc, b.agent_id, b.room_id, b.seq);

@@ -8,6 +8,19 @@ export const RQ_FILTERS = [['', 'All'], ['needs', 'Needs you'], ['working', 'Wor
 const RQ_WORKING = ['sent', 'seen', 'working'];
 const TASK_DONE = ['done', 'approved', 'closed', 'cancelled', 'discarded'];
 const Q_OPEN = ['open', 'relayed', 'pending', 'asked', 'more_info', 'needs_info'];
+/* Agents' text as plain inline text for a stop's label: bold, code and italics lose their marks, a link keeps its text. Single
+   underscores are not italics here, so names such as task_one_two stay as typed. */
+export const rqPlain = (s) => String(s ?? '')
+  .replace(/`([^`\n]+)`/g, '$1').replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, '$1')
+  .replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/__([^_\n]+)__/g, '$1')
+  .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, '$1$2')
+  .replace(/^#{1,6}\s+/gm, '').replace(/\s+/g, ' ').trim();
+/* A label cut to n characters on a whole word, with an ellipsis (the line is one line). */
+export const rqCut = (s, n) => {
+  if (s.length <= n) return s;
+  const c = s.slice(0, n), at = c.lastIndexOf(' ');
+  return `${(at > n * 0.5 ? c.slice(0, at) : c).replace(/[\s.,;:!?-]+$/, '')}…`;
+};
 
 /* Why a request waits, in words; the hub's reason codes, else the code itself. */
 export const rqReason = (r) => ({ team_paused: 'team paused', claude_signed_out: 'Claude signed out', wake_held: 'wake held', agent_unknown: 'agent not found', wake_failed: 'wake failed' }[r]
@@ -99,16 +112,16 @@ export const rqGlyph = (state) => `<svg class="ql-g" viewBox="0 0 16 16" width="
 const STATE_WORDS = { done: 'done', now: 'under way', needs: 'waits for you', ahead: 'ahead', end: 'done', pause: 'paused', warn: 'held' };
 
 export function createAsksView(ui) {
-  const { $, $$, api, post, toast, run, esc, ic, ago, trunc, row, none, openD, openSheet, closeSheet, teams, agentLabel, pzNoteH, pzToast, isAdmin, currentView, store } = ui;
+  const { $, $$, api, post, toast, run, esc, ic, ago, trunc, mdDoc, row, none, openD, openSheet, closeSheet, teams, agentLabel, pzNoteH, pzToast, isAdmin, currentView, store } = ui;
   const POLL_MS = 5000;
   const st = { L: [], counts: null, key: '', open: new Set(), to: null, timer: 0, hub: true };
 
   /* A stop as HTML: a button (it opens its object) with its glyph, then its label and one muted line. */
   const stopH = (s, q, seg) => {
     const open = s.kind === 'task' ? `task|${q.team_id}|${s.id}` : s.kind === 'question' ? `dec|${s.id}` : s.kind === 'report' ? `tstatus|${q.team_id}` : `row|${q.id}`;
-    const words = `${s.label}${s.sub ? ', ' + s.sub : ''}, ${STATE_WORDS[s.state] || ''}`;
-    return `<li class="ql-stop ql-${s.state} ql-k-${s.kind}${seg ? ' ql-out-' + seg : ''}"><button type="button" class="ql-dot" data-ql-open="${esc(open)}" aria-label="${esc(words)}" title="${esc(s.label)}">${rqGlyph(s.state)}</button>`
-      + `<span class="ql-lbl"><span class="ql-l1">${esc(trunc(String(s.label), 80))}</span>${s.sub ? `<span class="ql-l2">${esc(s.sub)}</span>` : ''}</span></li>`;
+    const words = `${rqPlain(s.label)}${s.sub ? ', ' + s.sub : ''}, ${STATE_WORDS[s.state] || ''}`;
+    return `<li class="ql-stop ql-${s.state} ql-k-${s.kind}${seg ? ' ql-out-' + seg : ''}"><button type="button" class="ql-dot" data-ql-open="${esc(open)}" aria-label="${esc(words)}" title="${esc(rqPlain(s.label))}">${rqGlyph(s.state)}</button>`
+      + `<span class="ql-lbl"><span class="ql-l1">${esc(rqCut(rqPlain(s.label), 80))}</span>${s.sub ? `<span class="ql-l2">${esc(s.sub)}</span>` : ''}</span></li>`;
   };
   /* The fork: one branch per task, fanned out from the trunk and back into the outcome (SVG curves); "+N more" unfolds the row. */
   const forkH = (f, q, mode) => {
@@ -160,8 +173,10 @@ export function createAsksView(ui) {
   const kindWord = { task: 'Task', question: 'Question', decision: 'Question', report: 'Report', reply: 'Reply' };
   const moreH = (q) => `<div class="ql-more"${st.open.has(q.id) ? '' : ' hidden'}>${(q.items || []).length ? (q.items || []).map((it) => {
     const s = rqStop(it, q), open = s.kind === 'task' || s.kind === 'question' || s.kind === 'report';
-    return row({ one: !s.sub, title: s.label, meta: [kindWord[it.type] || 'Item', s.sub, it.created_at ? ago(it.created_at) + ' ago' : ''].filter(Boolean).join(' · '), chev: open,
-      attrs: open ? { 'data-ql-open': s.kind === 'task' ? `task|${q.team_id}|${s.id}` : s.kind === 'question' ? `dec|${s.id}` : `tstatus|${q.team_id}` } : {} });
+    // A reply's full text, as Markdown, the way task summaries render (the title above is its plain one-line cut).
+    const body = it.type === 'reply' && it.text ? `<article class="md ql-md">${mdDoc(it.text)}</article>` : '';
+    return row({ one: !s.sub, title: rqCut(rqPlain(s.label), 80), meta: [kindWord[it.type] || 'Item', s.sub, it.created_at ? ago(it.created_at) + ' ago' : ''].filter(Boolean).join(' · '), chev: open,
+      attrs: open ? { 'data-ql-open': s.kind === 'task' ? `task|${q.team_id}|${s.id}` : s.kind === 'question' ? `dec|${s.id}` : `tstatus|${q.team_id}` } : {} }) + body;
   }).join('') : `<p class="meta ql-none">Nothing linked yet.</p>`}
     ${isAdmin() ? `<div class="ql-acts">${q.state === 'done' ? `<button type="button" class="btn sm" data-ql-reopen="${esc(q.id)}">${ic('rot')}Reopen</button>` : `<button type="button" class="btn sm" data-ql-close="${esc(q.id)}">${ic('check')}Close</button>`}</div>` : ''}</div>`;
   const rowH = (q, showTeam) => {

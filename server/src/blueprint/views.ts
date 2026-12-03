@@ -20,8 +20,12 @@ const err = (code: string, msg: string) => new KeyError(code, msg);
 /** The JSON export's format name and version (blueprint.md §4.2); a restore reads these. */
 export const EXPORT_FORMAT = 'conclave-blueprint';
 export const EXPORT_VERSION = 1;
-/** The most characters a JSON export may hold, so whatever the hub exports a restore can take back. */
-export const EXPORT_JSON_MAX = 1_900_000;
+/**
+ * The most characters a JSON export may hold, so whatever the hub exports a restore can take back (blueprint.md §7). Well
+ * above what the item limits allow at ordinary length: 20,000 items (the most a project may hold) with bodies of about
+ * 1,000 characters export to about 27 million.
+ */
+export const EXPORT_JSON_MAX = 64_000_000;
 const DAY = 86_400_000;
 /** A report older than this greys out on the card (§7). */
 export const REPORT_STALE_DAYS = 14;
@@ -489,7 +493,7 @@ export class BlueprintViews {
       items, links: this.bp.links(p.id).map((l) => ({ from: l.from_key, to: l.to_key, rel: l.rel, ...(l.pin ? { pin: JSON.parse(l.pin) as unknown } : {}) })),
     };
     const text = `${JSON.stringify(doc, null, 1)}\n`;
-    if (text.length > max) throw err('too_large', `This Blueprint's JSON export would be ${text.length} characters, over the ${max} an export may hold.`);
+    if (text.length > max) throw err('too_large', `This Blueprint's JSON export would be ${text.length} characters, over the ${max} an export may hold. Delete items the project no longer needs, or download the Markdown export (export.md), which has no such limit but leaves out who wrote each item and some field detail.`);
     return { name: `${p.key}-blueprint.json`, text };
   }
 

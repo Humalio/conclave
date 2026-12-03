@@ -949,10 +949,14 @@ describe('register, repair and check', { concurrency: false }, () => {
   }, 30000);
   test('check names one reason, in a fixed order, and changes nothing (no file, no cached token)', tlsOpts, async () => {
     const pki = makePki('Check CA'), hub = await stubHub(pki);
+    let b = null;
     try {
       const s = setup(pki, hub);
       const snap = (d) => readdirSync(d, { recursive: true }).sort().map((p) => { const st = statSync(join(d, p)); return `${p}:${st.isFile() ? readFileSync(join(d, p), 'utf8') : 'dir'}`; }).join('\n');
-      const b = await broker(s);
+      // Woken by default, the agent's probe also looks for the program its turns start with: a program named here, so the test
+      // does not depend on a Claude Code installed on the machine that runs it.
+      setPathSetting(s.home, 'claude-path', process.execPath);
+      b = await broker(s);
       const before = [snap(s.home), snap(s.folder), readFileSync(s.claudeJson, 'utf8')];
       const ok = await runCheck(s.home, s.folder, { claudeJson: s.claudeJson, win: WIN });
       assert.equal(ok.ok, true);
@@ -971,12 +975,16 @@ describe('register, repair and check', { concurrency: false }, () => {
       assert.equal((await runCheck(s.home, s.folder, { claudeJson: s.claudeJson, win: WIN, probe: true })).ok, true);
       hub.valid.clear();
       assert.equal((await runCheck(s.home, s.folder, { claudeJson: s.claudeJson, win: WIN, probe: true })).reason, 'login_refused');
-      await b.close();
+      await b.close(); b = null;
       assert.equal((await runCheck(s.home, s.folder, { claudeJson: s.claudeJson, win: WIN, probe: true })).reason, 'connector_not_running');
       assert.equal((await runCheck(s.home, join(s.base, 'nowhere'), { claudeJson: s.claudeJson })).reason, 'not_registered');
       for (const r of ORDER) assert.ok(REASONS[r], `${r} has a fixed sentence`);
       for (const r of Object.keys(REASONS)) { assert.ok(!/ah_(app|ses)_/.test(line(r))); if (r !== 'denied' && r !== 'allowance_changed') assert.match(line(r), /Run: conclave /); }
-    } finally { await hub.close(); }
+    } finally {
+      // A failed assert must not leave the connector stub listening: the suite would wait for it forever instead of failing.
+      try { await b?.close(); } catch { /* already closing */ }
+      await hub.close();
+    }
   }, 30000);
   test('check reports the first reason that applies: no key, a stale entry, withdrawn trust, a changed folder', tlsOpts, async () => {
     const pki = makePki('Order CA'), hub = await stubHub(pki);

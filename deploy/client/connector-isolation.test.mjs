@@ -275,11 +275,11 @@ describe('the local screen', () => {
     const { s, get, post } = await open(home);
     try {
       const page = await get();
-      assert.match(page, /Standard isolation/);
+      assert.ok(page.includes('Keys protected</div><div class="muted">Standard:'));
       assert.match(page, /does not stop a determined agent/);
       assert.match(page, /key file is encrypted/);
       assert.match(page, /Needs you/);
-      assert.ok(page.includes('<span class="hub" title="Text from the hub">dev-1</span>'));
+      assert.ok(page.includes('<span class="hub">dev-1</span>'));
       assert.ok(page.includes(esc(c)), 'the full folder path is on the row');
       assert.match(page, /claude/);
       assert.doesNotMatch(page, /Allow all/);
@@ -292,7 +292,7 @@ describe('the local screen', () => {
       assert.equal(pickupApproved(home, 'hub-iso@ca', 'obr_9'), true);
     } finally { s.close(); await s.closed; }
   });
-  test('the wake is turned on per agent, with its level beside it, and agent messages are on by default', async () => {
+  test('the wake is on by default and set per agent under Choose agents, and agent messages are on by default', async () => {
     const home = mk();
     withKeys(home);
     const f = join(home, 'agent'); mkdirSync(f);
@@ -300,13 +300,17 @@ describe('the local screen', () => {
     const { s, get, post } = await open(home);
     try {
       let page = await get();
-      assert.ok(page.includes('dev-1</span></b> <span class="muted">· Standard isolation · wake off'));
-      assert.ok(page.includes('(registered by hand)'));
+      assert.ok(page.includes('dev-1</span></b> <span class="muted">· wakes for new work'), 'registered by hand: on');
+      assert.ok(!page.includes('registered by hand'));
+      assert.equal(wakeEnabled(home, 'dev-1'), true);
+      assert.equal((await post('/wake-set', { label: 'dev-1', on: '0' })).status, 303);
       assert.equal(wakeEnabled(home, 'dev-1'), false);
+      page = await get();
+      assert.ok(page.includes('dev-1</span></b> <span class="muted">· turned off by you'));
       assert.equal((await post('/wake-set', { label: 'dev-1', on: '1' })).status, 303);
       assert.equal(wakeEnabled(home, 'dev-1'), true);
       page = await get();
-      assert.match(page, /wake on/);
+      assert.ok(page.includes('dev-1</span></b> <span class="muted">· wakes for new work'));
       await post('/wake-set', { label: 'not-an-agent', on: '1' });
       assert.equal(wakeEnabled(home, 'not-an-agent'), false, 'only a registered agent');
       assert.equal(wakeSettings(home).agent_messages, true, 'on by default');

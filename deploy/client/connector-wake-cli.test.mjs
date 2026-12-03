@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { bindFolder } from './connector/registry.mjs';
-import { wakeSettings, wakeEnabled, wakeKey } from './connector/wake.mjs';
+import { wakeSettings, wakeEnabled, wakeKey, setWake } from './connector/wake.mjs';
 import { wakeCmd } from './connector/wakecli.mjs';
 import { programFinder } from './connector/check.mjs';
 import { setPathSetting, readPathSetting, readSettings } from './connector/settings.mjs';
@@ -28,6 +28,7 @@ function world(...labels) {
   setPathSetting(home, 'claude-path', process.execPath); // a program that is there, whatever this PC has installed
   return home;
 }
+const off = (home, ...labels) => { for (const l of labels) setWake(home, l, false); }; // an agent wakes by default: these start turned off
 const typed = (s) => { const p = new PassThrough(); p.end(`${s}\n`); return p; };
 const cap = () => { const o = { out: [], err: [] }; o.o = (s) => o.out.push(s); o.e = (s) => o.err.push(s); return o; };
 const run = (home, args, o = {}) => { const c = cap(); return wakeCmd(args, { home, out: c.o, err: c.e, ...o }).then((code) => ({ code, out: c.out.join('\n'), err: c.err.join('\n') })); };
@@ -38,13 +39,15 @@ describe('conclave wake', () => {
     const home = world('dev', 'rev');
     const r = await run(home, ['status']);
     assert.equal(r.code, 0);
-    assert.match(r.out, /^dev: wake off$/m);
-    assert.match(r.out, /^rev: wake off$/m);
+    assert.match(r.out, /^dev: wake on$/m, 'on by default, though registered by hand');
+    assert.match(r.out, /^rev: wake on$/m);
     assert.match(r.out, /Agent messages wake an agent: on/);
-    assert.deepEqual(JSON.parse((await run(home, ['status', '--json'])).out), { agents: [{ label: 'dev', hub_id: 'hub-w', wake: false }, { label: 'rev', hub_id: 'hub-w', wake: false }], agent_messages: true, paused: false, notice: null });
+    assert.deepEqual(JSON.parse((await run(home, ['status', '--json'])).out), { agents: [{ label: 'dev', hub_id: 'hub-w', wake: true }, { label: 'rev', hub_id: 'hub-w', wake: true }], agent_messages: true, paused: false, notice: null });
+    off(home, 'dev');
+    assert.match((await run(home, ['status'])).out, /^dev: wake off$/m);
   });
   test('on without a terminal and without --yes changes nothing and asks the user to decide (exit 3)', async () => {
-    const home = world('dev');
+    const home = world('dev'); off(home, 'dev');
     const r = await run(home, ['on', 'dev'], { isTTY: false });
     assert.equal(r.code, 3);
     assert.match(r.err, /--yes/);
@@ -52,7 +55,7 @@ describe('conclave wake', () => {
     assert.equal(logOf(home), '');
   });
   test('on at a terminal needs the agent label typed back; anything else changes nothing', async () => {
-    const home = world('dev');
+    const home = world('dev'); off(home, 'dev');
     const no = await run(home, ['on', 'dev'], { isTTY: true, input: typed('yes') });
     assert.equal(no.code, 3);
     assert.equal(wakeEnabled(home, 'dev'), false);
@@ -61,9 +64,9 @@ describe('conclave wake', () => {
     assert.equal(wakeEnabled(home, 'dev'), true);
   });
   test('--yes turns one agent or all on, the settings file the screen reads shows it, and connector.log has one line per change', async () => {
-    const home = world('dev', 'rev');
+    const home = world('dev', 'rev'); off(home, 'dev', 'rev');
     assert.equal((await run(home, ['on', 'dev', '--yes'])).code, 0);
-    assert.deepEqual(wakeSettings(home).agents, { 'hub-w/dev': true });
+    assert.deepEqual(wakeSettings(home).agents, { 'hub-w/dev': true, 'hub-w/rev': false });
     assert.equal((await run(home, ['on', '--all', '--yes'])).code, 0);
     assert.deepEqual(wakeSettings(home).agents, { 'hub-w/dev': true, 'hub-w/rev': true });
     assert.match((await run(home, ['status'])).out, /^rev: wake on$/m);
@@ -104,7 +107,7 @@ describe('conclave wake', () => {
     assert.deepEqual(wakeSettings(home).agents, {}, 'nothing turned on');
     assert.equal((await run(home, ['on', 'dev', '--hub', 'hub-x', '--yes'])).code, 0);
     assert.deepEqual(wakeSettings(home).agents, { 'hub-x/dev': true }, 'only that hub\'s agent');
-    assert.match((await run(home, ['status'])).out, /^dev \(hub hub-w\): wake off$/m);
+    assert.match((await run(home, ['status'])).out, /^dev \(hub hub-w\): wake on$/m, 'on by default');
     assert.match((await run(home, ['status'])).out, /^dev \(hub hub-x\): wake on$/m);
     assert.equal((await run(home, ['off', '--all', '--hub', 'hub-x'])).code, 0);
     assert.equal(wakeSettings(home).paused, false, 'one hub\'s stop is not a pause of the whole PC');
@@ -114,7 +117,7 @@ describe('conclave wake', () => {
     assert.equal((await run(home, ['on', 'dev', '--hub'])).code, 2);
   });
   test('status says the program is missing instead of "wake on", in words and in --json', async () => {
-    const home = world('dev', 'rev');
+    const home = world('dev', 'rev'); off(home, 'rev');
     await run(home, ['on', 'dev', '--yes']);
     setPathSetting(home, 'claude-path', join(home, 'no-claude'));
     const out = (await run(home, ['status'])).out;
@@ -150,7 +153,7 @@ describe('conclave wake', () => {
     assert.equal(readPathSetting(home, 'claude-path'), null);
   });
   test('the real command line works with no terminal: conclave wake on --all --yes, then status', () => {
-    const home = world('dev');
+    const home = world('dev'); off(home, 'dev');
     const env = { ...process.env, CONCLAVE_HOME: home };
     const on = spawnSync(process.execPath, [CONCLAVE, 'wake', 'on', '--all', '--yes'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     assert.equal(on.status, 0, on.stderr);

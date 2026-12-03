@@ -11,7 +11,7 @@ import type { OwnerScope } from '../policy/ownerScope.js';
 import type { Sources, Viewer } from '../blueprint/sources.js';
 import { KeyError } from '../keys/keys.js';
 import type { Blueprint, Op, ReadItem, ChainLink, ProjectRow, Proposal, CheckResult, OpVerdict, RestoreResult, RestorePlan } from '../blueprint/blueprint.js';
-import { MAX_RESTORE_TEXT } from '../blueprint/restore.js';
+import { MAX_PROPOSE_RESTORE_TEXT } from '../blueprint/restore.js';
 import type { Teams, Who } from '../teams/teams.js';
 import type { Lockdown } from '../safety/lockdown.js';
 import { MAX_OPS, MAX_BODY, rulesText, BP_RULES } from '../blueprint/kinds.js';
@@ -195,7 +195,7 @@ ${extra}` : '') + contrib;
     check: z.boolean().optional().describe('true: a dry run; nothing is written or proposed'),
     request_id: z.number().int().min(1).optional().describe('The id of the refine request named in your notice. The write is then always one proposal, never a direct change: only items in the request scope may change, nothing is deleted (drop with status dropped), and every op needs a reason.'),
     restore: z.object({
-      text: z.string().min(1).max(MAX_RESTORE_TEXT).describe('The whole export: export.json (lossless) or export.md'),
+      text: z.string().min(1).max(MAX_PROPOSE_RESTORE_TEXT, `An export in a restore proposal holds at most ${MAX_PROPOSE_RESTORE_TEXT} characters; ask the operator to restore a larger one.`).describe(`The whole export: export.json (lossless) or export.md, at most ${MAX_PROPOSE_RESTORE_TEXT} characters`),
       team_id: z.string().max(100).nullable().optional().describe('Restore only this team\'s part'), tracks: z.array(key).min(1).max(200).optional().describe('Restore only these top-level keys, each with everything under it'),
       remove_missing: z.boolean().optional().describe('Also remove items and links in scope that the export does not hold (default false)'),
     }).optional().describe('In place of ops: restore from an export (always a proposal)'),

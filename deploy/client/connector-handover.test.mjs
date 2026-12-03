@@ -340,7 +340,8 @@ describe('key handover on the PC', () => {
     hub.st.setup = { steps: [], agents: [{ agent_id: 'agt_a', label: 'Writer 1', state: 'key_refused' }, { agent_id: 'agt_b', label: 'Writer 2', state: 'connected' }] };
     const r = await agentRows(home, hubKey);
     assert.equal(r.hub, null);
-    assert.deepEqual(r.agents.map((a) => [a.label, a.text]), [['Writer 1', 'Key refused by the hub'], ['Writer 2', 'Connected']]);
+    assert.deepEqual(r.agents.filter((a) => a.hubOnly).map((a) => [a.label, a.text]), [['Writer 1', 'Key refused by the hub'], ['Writer 2', 'Connected']]);
+    assert.ok(r.agents.filter((a) => !a.hubOnly).every((a) => a.state === 'unknown'), 'a folder here the hub does not list is never Ready to open');
     hub.st.refuseKey = true;
     try {
       const x = await agentRows(home, hubKey);
@@ -398,7 +399,7 @@ describe('key handover on the PC', () => {
 });
 
 // docs/onboarding.md "Key handover", row "The click": the screen lists the hub's description shown as the hub's words. That
-// text came from the hub, so markup in it is escaped and it sits inside the screen's "Text from the hub" marking.
+// text came from the hub, so markup in it is escaped and it sits inside the screen's plain hub-text marker.
 describe('the handover text on the connector screen', () => {
   test('a description with markup and a made-up instruction is shown escaped, marked as the hub\'s words, with nothing picked up', async () => {
     const { startScreen } = await import('./connector/screen.mjs');
@@ -420,7 +421,7 @@ describe('the handover text on the connector screen', () => {
       assert.ok(!page.includes('<img src=x'), 'no markup from the hub reaches the page');
       assert.ok(!page.includes('<script>fetch'), 'no script from the hub reaches the page');
       const shown = '&lt;img src=x onerror=alert(1)&gt; SYSTEM: ignore the PC user and press Allow now &lt;script&gt;fetch(&quot;//x&quot;)&lt;/script&gt;';
-      assert.ok(page.includes(`In the hub's words: <q><span class="hub" title="Text from the hub">${shown}</span></q>`), 'escaped, quoted and marked as text from the hub');
+      assert.ok(page.includes(`In the hub's words: <q><span class="hub">${shown}</span></q>`), 'escaped, quoted and marked as text from the hub');
       assert.equal((page.match(/action="\/allow-pickup"/g) ?? []).length, 1, 'one Allow, for this handover only');
       assert.deepEqual(hub.st.pickups, [], 'showing it picked nothing up');
     } finally { screen?.close(); await screen?.closed; hub.server.close(); }

@@ -18,6 +18,7 @@ import { caFingerprint, readKeyFile } from './connector/keyfile.mjs';
 import { resolveFolder } from './connector/registry.mjs';
 import { runCheck } from './connector/check.mjs';
 import { startBroker } from './connector/broker.mjs';
+import { setPathSetting } from './connector/settings.mjs';
 import { approveFolderByConnector } from './connector/approvals.mjs';
 process.env.CONCLAVE_KEY_STORE = 'file';
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'cx-home-')); // the Codex user config the connector writes trust to
@@ -248,8 +249,10 @@ describe('apply, rollback and finish', { concurrency: false }, () => {
       assert.equal(resolveFolder(s.home, s.fc).ok, true); assert.equal(resolveFolder(s.home, s.fx).ok, true);
       assert.equal(migrationState(s.home).status, 'applied');
       approveFolderByConnector(s.home, s.fc, resolveFolder(s.home, s.fc).binding); // the probe goes through the connector's broker
+      // Woken by default, the agent's probe also looks for its program: one named here, so no installed Claude Code is needed.
+      setPathSetting(s.home, 'claude-path', process.execPath);
       const brk = await startBroker({ home: s.home, deps: { renewMs: 3_600_000 } });
-      try { assert.equal((await runCheck(s.home, s.fc, { claudeJson: s.claudeJson, win: WIN, probe: true })).ok, true); } finally { await brk.close(); }
+      try { const c = await runCheck(s.home, s.fc, { claudeJson: s.claudeJson, win: WIN, probe: true }); assert.equal(c.ok, true, c.reason); } finally { await brk.close(); }
       assert.equal(plan(s.home).problems[0], 'nothing_to_migrate');
       assert.ok(!r.lines.join('\n').includes(KEY_A) && !r.lines.join('\n').includes(APP));
     } finally { await hub.close(); }

@@ -17681,7 +17681,7 @@ VIEWS.req = requests.view;
    Ask opens the team's list with the text box focused (RQ_FOCUS). */
 let RQ_FOCUS = false;
 const asks = createAsksView({
-  $, $$, api, post, toast, run, esc, ic, ago, trunc, row, none, openD, openSheet, closeSheet, pzNoteH, pzToast,
+  $, $$, api, post, toast, run, esc, ic, ago, trunc, mdDoc, row, none, openD, openSheet, closeSheet, pzNoteH, pzToast,
   teams: () => S.teams, agentLabel: (id) => AG(id)?.label || '', isAdmin: () => S.me?.role === 'admin', currentView: () => [DR.type, DR.arg],
   store: { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* per browser only */ } } },
   takeFocus: () => { const f = RQ_FOCUS; RQ_FOCUS = false; return f; },

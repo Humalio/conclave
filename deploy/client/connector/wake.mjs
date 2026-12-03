@@ -37,6 +37,8 @@ import { ORDER_REASONS } from './orders.mjs';
 import { clientFor } from './clients/index.mjs';
 import { failureOf } from './clients/hermes.mjs';
 import { usageOptIn, registerSession, recordUsageEvent } from './usage.mjs';
+import { checkSignIn as signInOf, saveSignIn, SIGNIN_CHECK_MS } from './signin.mjs';
+import { readPathSetting } from './settings.mjs';
 
 export const INBOX_MAX_MS = 12 * 3600_000;    // an inbox session older than this is not resumed
 export const WAKE_CAP_MS = 10 * 60_000;      // agent messages: one wake per agent per 10 minutes
@@ -80,18 +82,24 @@ const load = (home, hubKey) => { const d = readJson(hubFile(home, hubKey), null)
 const save = (home, hubKey, d) => atomicWrite(hubFile(home, hubKey), JSON.stringify(d) + '\n');
 
 /**
- * Waking is ON by default for an agent the connector set up (a pickup: the team request, a key handover or a recruit), because
- * the PC user consented by running the setup prompt; it is OFF for a folder registered by hand until they turn it on. The PC
- * user's choice is stored explicitly, `true` or `false`, per hub and label (`<hub id>/<label>`): "never chose" (no entry: the
- * default) and "turned off" (`false`) are different, and nothing ever flips a `false` back on. `paused` (Pause all waking) makes
- * the default off for agents added later too, until the PC user turns waking back on for all.
- * wake.json: `{agents: {"hub/label": true|false}, agent_messages: true|false (default true), paused: bool, defaults: 1, notice: {...}}`.
+ * Waking is ON by default for every agent on this PC, however it was added: set up by the connector (a pickup: the team request,
+ * a key handover, a recruit), registered by hand, or moved over by `conclave migrate`. The PC user's choice is stored explicitly,
+ * `true` or `false`, per hub and label (`<hub id>/<label>`): "never chose" (no entry: the default) and "turned off" (`false`) are
+ * different, and nothing ever flips a `false` the PC user chose back on. `paused` (Pause all waking) makes the default off for
+ * agents added later too, until the PC user turns waking back on for all.
+ * wake.json: `{agents: {"hub/label": true|false}, agent_messages: true|false (default true), paused: bool, defaults: 2, notice: {...}}`.
  */
 export const wakeKey = (b) => `${b.hub_id}/${b.agent}`;
-const noticeText = (n) => `Waking stays off for ${n} agent${n === 1 ? '' : 's'} set up before this update. New agents the connector sets up wake with no configuration. Turn it on for all on this screen, or with conclave wake on --all.`;
+const plural = (n) => `${n} agent${n === 1 ? '' : 's'}`;
+/** The notice of the older update (defaults 1): it pinned agents off. Kept so the update after it can tell which `false` was its own. */
+const noticeText = (n) => `Waking stays off for ${plural(n)} set up before this update. New agents the connector sets up wake with no configuration. Turn it on for all on this screen, or with conclave wake on --all.`;
+/** The notice of this update (defaults 2), fixed words: it turned waking on for agents that were off only because of the old default. */
+const onText = (n) => `Waking is now on for ${plural(n)} that ${n === 1 ? 'was' : 'were'} off only because of an older default. Every agent on this PC wakes unless you turn it off: here, under Choose agents or with the Wake agents for new work switch, or with conclave wake off.`;
 /** The stored notice as it is now: only the older agents (its `keys`) that are still off count, and with none left there is no notice. */
 function liveNotice(n, agents, home) {
   if (!n || typeof n !== 'object') return null;
+  if (n.kind === 'on') return Number.isSafeInteger(n.count) && n.count > 0 ? { ...n, text: onText(n.count) } : null; // shown until OK
+
   let keys = Array.isArray(n.keys) ? n.keys.filter((k) => typeof k === 'string') : null;
   if (!keys) { try { keys = allBindings(home).filter((b) => b.pickup === true).map(wakeKey); } catch { keys = []; } } // written before the keys were kept: the connector-built agents
   const count = keys.filter((k) => agents[k] === false).length;
@@ -108,11 +116,11 @@ const bindingsOf = (home, who) => {
   if (who && typeof who === 'object') return [who];
   try { return allBindings(home).filter((b) => b.agent === who); } catch { return []; }
 };
-/** Whether this agent wakes: its explicit choice, else on for a pickup-built agent (unless waking was paused), off for one registered by hand. `who` is a binding, or a label (every hub's agent of that label). */
+/** Whether this agent wakes: its explicit choice, else off while waking is paused, else on, however the agent was added. `who` is a binding, or a label (every hub's agent of that label). */
 export const wakeEnabled = (home, who) => {
   const s = wakeSettings(home);
   const bs = bindingsOf(home, who);
-  return bs.length > 0 && bs.every((b) => (typeof s.agents[wakeKey(b)] === 'boolean' ? s.agents[wakeKey(b)] : s.paused ? false : b.pickup === true));
+  return bs.length > 0 && bs.every((b) => (typeof s.agents[wakeKey(b)] === 'boolean' ? s.agents[wakeKey(b)] : !s.paused));
 };
 /** An agent the PC user chose for (on or off) no longer counts in the "stays off" notice: it is their choice now, not the update's. */
 function chosen(s, keys) { if (s.notice && Array.isArray(s.notice.keys)) s.notice = { ...s.notice, keys: s.notice.keys.filter((k) => !keys.includes(k)) }; }
@@ -135,42 +143,48 @@ export function setAgentMessages(home, on) { const s = wakeSettings(home); s.age
 export function dismissWakeNotice(home) { const s = wakeSettings(home); delete s.notice; writeSettings(home, s); }
 
 /**
- * Once per PC, at the update that made waking the default (and for a fresh install, where it counts nothing): entries that were
- * keyed by label alone move to `hub/label`; a folder the connector set up before this (it has an agent id: pickup and restore
- * give one, a hand registration does not) is marked as a pickup, but an agent that had no choice keeps its state (off): it is
- * pinned as `false`, and ONE notice on the screen and in connector.log offers "Turn on for all". A `false` is never turned on
- * here. Returns the notice, or null.
+ * Once per PC, at the update that made waking on by default for every agent (`defaults: 2`; for a fresh install it counts
+ * nothing). Entries keyed by label alone move to `hub/label`, true or false: both were the PC user's choice. A folder the connector
+ * set up before (it has an agent id) is marked as a pickup, as the update before did. The `false` entries the update before this
+ * one pinned (the agents still listed in its "Waking stays off" notice) were never the PC user's choice, so they are removed and
+ * those agents follow the default again. So does an agent registered by hand or migrated that never chose. A `false` the PC user
+ * chose, and Pause all waking, are kept. ONE notice on the screen and in connector.log says how many agents this turned on. The
+ * items held while an agent was off are not replayed here (work still waiting reaches it through the hub's retries). A notice the PC user dismissed with OK lost its list, so the agents
+ * it pinned cannot be told apart from a choice: they stay off. Returns the notice, or null.
  */
 export function applyWakeDefaults(home, log = () => {}) {
   const raw = readJson(settingsFile(home), {}) ?? {};
-  if (raw.defaults === 1) return null;
+  if (raw.defaults === 2) return null;
   let bs = []; try { bs = allBindings(home); } catch { return null; }
-  if (!bs.length) { // nothing to move or mark; only the marker is kept, so a team set up later is never pinned off by the next worker start
-    if ((!raw.agents || !Object.keys(raw.agents).length) && existsSync(join(home, 'installation.json'))) writeSettings(home, { ...raw, defaults: 1 }); // never creates anything in a folder that is not an installation
+  if (!bs.length) { // nothing to move or mark; only the marker is kept, so the next worker start does not count a team set up later as turned on
+    if ((!raw.agents || !Object.keys(raw.agents).length) && existsSync(join(home, 'installation.json'))) { const o = { ...raw, defaults: 2 }; delete o.notice; writeSettings(home, o); } // never creates anything in a folder that is not an installation
     return null;
   }
   const s = wakeSettings(home);
+  const pinned = new Set(raw.defaults === 1 && s.notice?.keys ? s.notice.keys : []); // the older update's own `false`, still off
   const legacy = raw.agents && typeof raw.agents === 'object' ? raw.agents : {};
   for (const [k, v] of Object.entries(legacy)) {
-    if (k.includes('/') || v !== true) continue;
-    for (const b of bs) if (b.agent === k && typeof s.agents[wakeKey(b)] !== 'boolean') s.agents[wakeKey(b)] = true;
+    if (k.includes('/') || typeof v !== 'boolean') continue;
+    for (const b of bs) if (b.agent === k && typeof s.agents[wakeKey(b)] !== 'boolean') s.agents[wakeKey(b)] = v;
   }
   for (const k of Object.keys(s.agents)) if (!k.includes('/')) delete s.agents[k];
-  const marked = [], markedKeys = [];
+  // What woke before this update: a choice, else (under the update before, unless paused) a connector-built agent; else nothing.
+  const before = (b) => (typeof s.agents[wakeKey(b)] === 'boolean' ? s.agents[wakeKey(b)] : !s.paused && raw.defaults === 1 && b.pickup === true);
+  const was = new Map(bs.map((b) => [wakeKey(b), before(b)]));
   for (const b of bs) if (b.agent_id && b.pickup !== true) { try { markPickup(home, b); } catch { /* the registry is rewritten at the next start */ } b.pickup = true; }
-  // Existing agents keep their state at update: one that never chose stays off (pinned as an explicit false, so the new default
-  // does not reach it), and the PC user turns waking on for all with "Turn on for all" (typed confirm) or conclave wake on --all.
-  for (const b of bs) if (b.pickup === true && typeof s.agents[wakeKey(b)] !== 'boolean') { s.agents[wakeKey(b)] = false; marked.push(b.agent); markedKeys.push(wakeKey(b)); }
-  const n = [...new Set(marked)].length;
-  s.defaults = 1;
-  if (n) s.notice = { count: n, text: noticeText(n), keys: markedKeys, at: new Date().toISOString() };
+  for (const k of pinned) if (s.agents[k] === false) delete s.agents[k];
+  const on = [...new Set(bs.filter((b) => !was.get(wakeKey(b)) && (typeof s.agents[wakeKey(b)] === 'boolean' ? s.agents[wakeKey(b)] : !s.paused)).map(wakeKey))];
+  const n = on.length;
+  s.defaults = 2;
+  delete s.notice;
+  if (n) s.notice = { kind: 'on', count: n, at: new Date().toISOString() };
   writeSettings(home, s);
-  if (n) log(`wake: ${s.notice.text}`);
-  return s.notice ?? null;
+  if (n) log(`wake: ${onText(n)}`);
+  return n ? { ...s.notice, text: onText(n) } : null;
 }
 
 /** The words of a notice, fixed (never text from the hub). */
-const WORDS = { task_assigned: 'a task was assigned to you', changes_requested: 'changes were requested on your task', review_requested: 'a review was requested', decision: 'a decision was answered', task_accepted: 'a backlog task was accepted', task_opened: 'the administrator opened a task for your team', retry: 'a task you worked on still waits on you', limit: 'your earlier turn was cut short by a usage limit', team_resumed: 'your team was resumed', message: 'a message arrived', plan_request: 'the administrator asked for a plan or refinement', task_approved: 'a task was approved', task_blocked: 'a task was blocked', task_unblocked: 'a task was unblocked, carry on with it', idea_comment: 'the administrator wrote in an idea discussion', idea_promoted: 'an idea was promoted', decision_asked: 'an operator question was asked', task_released: 'a task was released: if you were working on it or reviewing it, stop, and if it is open again, reassign it', task_question: 'a question was asked about a task', standby_stop: 'your team changed its way of working and you go on standby: write a short handout with task_progress for each task you hold and start nothing new', standby_resumed: 'you are back from standby and your tasks wait for you', knowledge_jobs: 'knowledge jobs wait for you' };
+const WORDS = { task_assigned: 'a task was assigned to you', changes_requested: 'changes were requested on your task', review_requested: 'a review was requested', decision: 'a decision was answered', task_accepted: 'a backlog task was accepted', task_opened: 'the administrator opened a task for your team', retry: 'a task you worked on still waits on you', limit: 'your earlier turn was cut short by a usage limit', team_resumed: 'your team was resumed', message: 'a message arrived', plan_request: 'the administrator asked for a plan or refinement', task_approved: 'a task was approved', task_blocked: 'a task was blocked', task_unblocked: 'a task was unblocked, carry on with it', idea_comment: 'the administrator wrote in an idea discussion', idea_promoted: 'an idea was promoted', decision_asked: 'an operator question was asked', task_released: 'a task was released: if you were working on it or reviewing it, stop, and if it is open again, reassign it', task_question: 'a question was asked about a task', standby_stop: 'your team changed its way of working and you go on standby: write a short handout with task_progress for each task you hold and start nothing new', standby_resumed: 'you are back from standby and your tasks wait for you', knowledge_jobs: 'knowledge jobs wait for you', status_request: 'the operator asked your team for an update', decision_needs_info: 'the operator needs more detail on your question', request: 'the operator sent you a request' };
 /** The prompt of a reason order (docs/connector.md, "Reason orders"): fixed words per reason, never text from the hub. */
 const REASON_PROMPTS = {
   team_start: 'Conclave woke you for a check-in: your team was started from the console. Call directives_read {unread: true, ack: true} and task_list, start nothing new unless a task assigned to you says so, then end your turn.',
@@ -190,11 +204,17 @@ const readsFor = (items, task) => {
   if (kinds.has('message')) reads.push('message_read');
   // A question's notice carries no task id: the notice text names the task.
   if (kinds.has('task_question')) reads.push('task_question_read (session_whoami lists the notice that names the task)');
-  if (kinds.has('decision') || kinds.has('decision_asked')) reads.push('team_decisions');
+  if (kinds.has('decision') || kinds.has('decision_asked') || kinds.has('decision_needs_info')) reads.push('team_decisions');
+  // An update request is answered with a report: its notice says what the operator asked.
+  if (kinds.has('status_request')) reads.push('session_whoami (the notice says what the operator asked; answer with bp_report)');
+  // A request is answered with the real thing (a task, a question, a report) carrying its request_id: request_list names it.
+  if (kinds.has('request')) reads.push('request_list (each request says what the operator asked and how to answer)');
   if (kinds.has('knowledge_jobs')) reads.push('work_next (until it says idle)');
+  // A kind this connector does not know yet (a newer hub's): the agent's notices say what it is.
+  if ([...kinds].some((k) => !Object.hasOwn(WORDS, k))) reads.push('session_whoami (its notices say what else waits)');
   return reads.length ? reads : ['task_list', 'message_read']; // a notice with no read of its own (a plan request, a usage-limit re-run): both, as before
 };
-export const promptFor = (items, task, reason) => REASON_PROMPTS[reason] ?? (!task && knowledgeOnly(items) ? KNOWLEDGE_PROMPT : `Conclave woke you: ${[...new Set(items.map((i) => WORDS[i.notice] ?? 'work waits'))].join('; ')}${task ? ` (task ${task})` : ''}. Call ${readsFor(items, task).join(' and ')} for the details, do what waits on you, confirm the notices you handled with session_ack (the highest notice_seq you saw), then end your turn.`);
+export const promptFor = (items, task, reason) => REASON_PROMPTS[reason] ?? (!task && knowledgeOnly(items) ? KNOWLEDGE_PROMPT : `Conclave woke you: ${[...new Set(items.map((i) => (Object.hasOwn(WORDS, i.notice) ? WORDS[i.notice] : 'other work waits for you')))].join('; ')}${task ? ` (task ${task})` : ''}. Call ${readsFor(items, task).join(' and ')} for the details, do what waits on you, confirm the notices you handled with session_ack (the highest notice_seq you saw), then end your turn.`);
 
 /** The fixed lines the connector sends the hub about a run (never text from the run). */
 export const STATES = ['running', 'waiting', 'paused_usage', 'needs_approval', 'ended', 'stopped'];
@@ -332,6 +352,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
   const children = new Map(); // `${hubKey}|${agentId}` -> exit code, once the child ended
   const hubs = new Map();     // hubKey -> ctx, kept so a child's exit can finish its turn at once
   const starting = new Set(); // the queued head stays on disk until its child has actually spawned
+  const signInAt = new Map(); // hubKey -> when its agents' sign-in was last checked
 
   // The program is found by absolute path, never from the agent's folder (entries.mjs, clientProgram); `deps.bin` is for tests.
   const program = (provider, folder) => { const b = deps.bin?.(provider); return b ? { file: b, prefix: [] } : (deps.program ? deps.program(provider, { folder }) : programFor(home, provider, folder)); };
@@ -632,6 +653,57 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     return true;
   }
 
+  /**
+   * Asks the Claude Code (and Codex) each woken agent would run whether it is signed in, at start and every SIGNIN_CHECK_MS (no model
+   * call; signin.mjs). Signed out: the agent is held as after a signed-out turn and the hub hears `claude_signed_out`, so the console
+   * says so before a wake fails. Signed in again: the hold and the hub's warning clear, and held work starts, with no restart.
+   * One check per program and account profile. The result is kept for the connector's screen (signin.json).
+   */
+  // A test's stand-in program (deps.bin, deps.program) does not answer a status check: only deps.signIn checks there.
+  const signIn = deps.signIn ?? (deps.bin || deps.program ? null : signInOf);
+  async function checkSignIn(ctx, { force = false } = {}) {
+    if (!signIn) return;
+    const t = now();
+    if (!force && t - (signInAt.get(ctx.hubKey) ?? 0) < SIGNIN_CHECK_MS) return;
+    signInAt.set(ctx.hubKey, t);
+    let d = load(home, ctx.hubKey);
+    const woken = (label) => { const b = folderOf(ctx, label); return !!b && wakeEnabled(home, b) && ['claude', 'codex'].includes(clientFor(b.provider).kind); };
+    const unknown = Object.keys(ctx.section.agents ?? {}).filter((l) => !Object.values(d.ids).includes(l) && woken(l));
+    if (unknown.length) { await labelOf(ctx, null, d); d = load(home, ctx.hubKey); }
+    const byKey = new Map(), checks = [];
+    for (const [agentId, label] of Object.entries(d.ids)) {
+      const bind = folderOf(ctx, label);
+      if (!bind || !wakeEnabled(home, bind)) continue;
+      const provider = clientFor(bind.provider).kind;
+      if (provider !== 'claude' && provider !== 'codex') continue;
+      let prog = null, env = {};
+      try { prog = program(provider, bind.path); env = runEnvironment(process.env, { ...runEnv(home, bind.path), ...(clientFor(provider).runEnv?.(bind.path) ?? {}) }, deps.env); } catch { /* said as missing */ }
+      const key = `${provider}|${prog?.file ?? '-'}|${env.CLAUDE_CONFIG_DIR ?? env.CODEX_HOME ?? '-'}`;
+      if (!byKey.has(key)) {
+        const setting = !!readPathSetting(home, clientFor(provider).program.pathSetting ?? '');
+        const r = await signIn(provider, prog, env, { setting });
+        byKey.set(key, r);
+        checks.push({ provider: r.provider, source: r.source, state: r.state, command: r.command, line: r.line });
+      }
+      const r = byKey.get(key);
+      if (provider !== 'claude' || (r.state !== 'signed_out' && r.state !== 'signed_in')) continue;
+      const x = load(home, ctx.hubKey), a = agentOf(x, agentId, label);
+      if (a.run) continue; // a running turn says how it went when it ends
+      if (r.state === 'signed_out' && !a.signed_out) {
+        a.signed_out = { profile: profileOf(home, bind.path) ?? '-', at: now(), checked: true };
+        save(home, ctx.hubKey, x);
+        log(`wake: ${a.label}: ${r.line}`);
+        await report(ctx, agentId, a, 'ended', { problem: 'claude_signed_out' });
+      } else if (r.state === 'signed_in' && a.signed_out) {
+        delete a.signed_out;
+        save(home, ctx.hubKey, x);
+        log(`wake: ${a.label}: Claude Code is signed in again; held work goes on`);
+        if (a.queue.length) await drain(ctx, agentId); else await report(ctx, agentId, a, 'ended');
+      }
+    }
+    try { saveSignIn(home, ctx.hubKey, t, checks); } catch (e) { log(`wake: the sign-in check could not be saved (${e.message})`); }
+  }
+
   /** The command that signs in the Claude Code this run used: the program the wake starts, with its account profile's folder. For this PC's log only (it holds paths). */
   function signInFor(run) {
     let prog = null, env = {};
@@ -762,6 +834,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     /** Each check-in: finds runs that ended (including ones this process did not start), heartbeats, resumes paused work. */
     async tick(ctx) {
       hubs.set(ctx.hubKey, ctx);
+      await checkSignIn(ctx).catch((e) => log(`wake: the sign-in check failed (${e.message})`));
       for (const agentId of Object.keys(load(home, ctx.hubKey).agents)) {
         // Each agent is read fresh: what an earlier agent's finish or drain saved (or a delivery during its awaits) is on disk.
         const d = load(home, ctx.hubKey), a = d.agents[agentId];
@@ -795,6 +868,8 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
         const x = load(home, ctx.hubKey).agents[id];
         if (x && !x.run && !x.queue.length) await report(ctx, id, x, 'ended');
       }
+      // At start, the sign-in is asked at once: a PC whose Claude Code is signed out shows it before the first wake fails.
+      await checkSignIn(ctx, { force: true }).catch((e) => log(`wake: the sign-in check failed (${e.message})`));
     },
 
     /** The operator's Stop: ends the run (whole process tree) and records it as stopped; the session is kept. */

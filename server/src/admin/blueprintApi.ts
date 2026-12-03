@@ -37,6 +37,8 @@ import { registerBlueprintViewsApi } from './blueprintViewsApi.js';
 export interface BlueprintApiDeps { /** Whether a Blueprint sub-feature is on (module settings); default: all on. */ featureOn?: (key: string) => boolean; db: Db; /** Where a project delete writes its backup and looks for vault files. */ modules?: readonly ModuleManifest[]; config?: Pick<Config, 'backupDir' | 'dataDir' | 'vaultDir'>; blueprint: Blueprint; teams?: Teams; approvals: TeamApprovals; bpRouting?: BpRouting; sources?: Sources; meetings?: Meetings }
 
 import type { Teams } from '../teams/teams.js';
+/** The restore route's body limit: an export of MAX_RESTORE_TEXT characters, JSON-escaped, with room for the other fields. */
+const RESTORE_BODY_LIMIT = 2 * MAX_RESTORE_TEXT + 1024 * 1024;
 
 const SETTINGS_KEY = 'blueprint_limits';
 
@@ -694,7 +696,8 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     return reply.type('application/json; charset=utf-8').header('content-disposition', `attachment; filename="${r.name}"`).header('x-project-id', p.id).send(r.text);
   });
   // Restore from an export in one write (§4.2): the admin's alone; check returns the plan and writes nothing.
-  api.post('/api/projects/:id/restore', async (req) => {
+  // The text can be as long as the largest export (MAX_RESTORE_TEXT), sent JSON-escaped, so the route takes about twice that.
+  api.post('/api/projects/:id/restore', { bodyLimit: RESTORE_BODY_LIMIT, config: { bodyLimitMessage: `The restore is too large: this route takes at most ${RESTORE_BODY_LIMIT} bytes, an export of up to ${MAX_RESTORE_TEXT} characters.` } }, async (req) => {
     const b = body(z.object({
       text: z.string().min(1).max(MAX_RESTORE_TEXT), team_id: z.string().max(100).nullable().optional(), tracks: z.array(z.string().min(1).max(60)).max(200).optional(),
       remove_missing: z.boolean().optional(), check: z.boolean().optional(), note: z.string().max(2000).nullable().optional(),

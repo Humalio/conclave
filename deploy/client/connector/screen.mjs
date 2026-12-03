@@ -8,22 +8,31 @@
  *   address as its Origin (another site's form cannot post here).
  * - It stops on its own after an hour with no visit, and on `close()`.
  *
- * The page, top to bottom: a status line; a "Needs you" card when something waits (Deny and Allow for each folder and key pickup,
- * never "Allow all"; what was just denied stays below it, still allowable); one card per team, collapsed but the first; and the
- * settings as one-line summaries that open on click. Text that came from the hub (team and agent names, roles) is escaped and
- * underlined, so it is never mistaken for the connector's own words.
+ * The page, top to bottom: a status line (all good, or what is wrong and the one action that fixes it, with Check now); at most
+ * one notice (agents the hub removed or retired: one line whose count opens their list, with Clean up); a "Needs you" card when
+ * something waits (Deny and Allow for each folder and key pickup, never "Allow all"; what was just denied stays below it, still
+ * allowable); the teams as a grid of cards
+ * that open to their agents (quiet teams fold into one card); and one Settings card, a row per setting. Text that came from the
+ * hub (team and agent names, roles) is always escaped; one muted line under Teams says where names and notes come from.
  *
  * The pairing code is never shown back, never put in a page, a log or the address. Pages are plain server-rendered
- * HTML with one small inline script for the Copy buttons; nothing is loaded from elsewhere.
+ * HTML with small inline scripts for the Copy buttons and the in-place refresh (`screenClient`); nothing is loaded from elsewhere.
  */
 import http from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { readKeyFile } from './keyfile.mjs';
 import { pair, PAIR_LINES } from './pairing.mjs';
-import { advance, agentRows, retryAgent, pending, AGENT_STATES, SUSPENDED_LINE } from './onboard.mjs';
+import { advance, agentRows, retryAgent, pending, cleanUpGone, roleWords, GONE_STATES, AGENT_STATES, SUSPENDED_LINE } from './onboard.mjs';
+import { setSwitch, autoUpdateOn, readPathSetting } from './settings.mjs';
+import { usageOptIn, setUsageOptIn } from './usage.mjs';
+import { hardwareOptIn } from './hardware.mjs';
+import { clientProgram, setClientPath } from './entries.mjs';
+import { runRemoval } from './uninstall.mjs';
+import { notice } from './notices.mjs';
 import { installPrivateGit, GIT_OFFER } from './git.mjs';
 import { WIN, oneLine } from './paths.mjs';
 import { listDestinations, addDestination, removeDestination, destinationChanged } from './destinations.mjs';
@@ -42,11 +51,12 @@ import { alive } from './run.mjs';
 import { clientFor } from './clients/index.mjs';
 import { checksOff, setChecksOff } from './settings.mjs';
 import { readReachLog } from './reach.mjs';
+import { signInProblems } from './signin.mjs';
 
 export const IDLE_MS = 60 * 60_000;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-/** Text the hub supplied (a team name, an agent label or role, an origin): escaped, and underlined so it reads as the hub's words. */
-const hub = (s) => `<span class="hub" title="Text from the hub">${esc(s)}</span>`;
+/** Text the hub supplied (a team name, an agent label or role, an origin): always escaped. The span is a plain marker, never styled. */
+const hub = (s) => `<span class="hub">${esc(s)}</span>`;
 /** "just now", "3 min ago", "2 h ago", "1 d ago". */
 export function ago(at, now = Date.now()) {
   const s = Math.max(0, Math.round((now - Number(at)) / 1000));
@@ -65,68 +75,129 @@ export const sentFromScreen = (headers, hosts) => {
 };
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 
-// Type is 11, 12, 13 and 16 px in weights 400, 500 and 600; space is on a 4 px grid; chips have 3 px corners (docs/design-guidelines.md).
-const CSS = `:root{color-scheme:light;--bg:#f4f5f8;--panel:#fff;--text:#1b2233;--muted:#566177;--line:#dce1ea;--accent:#9b3422;--accent-ink:#fff;--accent-soft:#fae4dd;--ok:#176745;--warn:#8b5510;--bad:#aa2837;--warn-bg:#fbf4e7;--bad-bg:#fff0f0}
-@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#101217;--panel:#191d27;--text:#edf0f7;--muted:#a8b2c7;--line:#343b4c;--accent:#ff977e;--accent-ink:#271511;--accent-soft:#3c292b;--ok:#7ddcb3;--warn:#ffd08c;--bad:#ff9da7;--warn-bg:#2b241f;--bad-bg:#321f27}}
+// Type is 11, 12, 13 and 16 px in weights 400, 500 and 600; space is on a 4 px grid; chips have 3 px corners, buttons 8, cards 12,
+// switches are round; icons are 16 px with a 1.75 stroke in a 32 px leading column (docs/design-guidelines.md). One column, 880 px at most.
+const CSS = `:root{color-scheme:light;--bg:#f4f5f8;--panel:#fff;--text:#1b2233;--muted:#566177;--line:#dce1ea;--accent:#9b3422;--accent-ink:#fff;--accent-soft:#fae4dd;--ok:#176745;--warn:#8b5510;--bad:#aa2837;--ok-bg:#e6f4ec;--warn-bg:#fbf4e7;--bad-bg:#fff0f0}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#101217;--panel:#191d27;--text:#edf0f7;--muted:#a8b2c7;--line:#343b4c;--accent:#ff977e;--accent-ink:#271511;--accent-soft:#3c292b;--ok:#7ddcb3;--warn:#ffd08c;--bad:#ff9da7;--ok-bg:#1b2e27;--warn-bg:#2b241f;--bad-bg:#321f27}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:400 13px/20px system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:760px;margin:0 auto;padding:24px 16px}h1{font:600 16px/24px system-ui,-apple-system,"Segoe UI",sans-serif;margin:0 0 8px}h2{font:600 13px/20px system-ui;margin:0 0 8px}h3{font:600 13px/20px system-ui;margin:16px 0 4px}
-p{margin:8px 0}.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:12px 0}.muted{color:var(--muted);font-size:12px;line-height:16px}
-.card.needs{border-color:var(--warn);background:var(--warn-bg)}.card.needs h2{color:var(--warn)}
-label{display:block;margin:8px 0 4px;font-weight:500}input[type=text],input[type=url],select{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}
-button{font:600 13px/20px system-ui;min-height:36px;padding:4px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer}button.pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}button.quiet{color:var(--muted)}
+main{max-width:880px;margin:0 auto;padding:24px 16px 48px}h1{font:600 16px/24px system-ui,-apple-system,"Segoe UI",sans-serif;margin:0 0 8px}h2{font:600 13px/20px system-ui;margin:24px 0 4px}h3{font:600 13px/20px system-ui;margin:16px 0 4px}
+p{margin:8px 0}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin:12px 0}.muted{color:var(--muted);font-size:12px;line-height:16px}
+.card.needs{border-color:var(--warn);background:var(--warn-bg)}.card.needs h2{color:var(--warn);margin-top:0}
+label{display:block;margin:8px 0 4px;font-weight:500}label.tick{display:inline-flex;gap:4px;align-items:center;margin:0;font-weight:400}
+input[type=text],input[type=url],select{width:100%;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit}.row input[type=text],.row select{width:auto;flex:1 1 160px;min-width:0}
+button,.btn{display:inline-flex;align-items:center;justify-content:center;font:600 13px/20px system-ui;min-height:32px;padding:4px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer;text-decoration:none;white-space:nowrap}
+button.pri,.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}button.quiet{color:var(--muted)}button.bad{color:var(--bad);border-color:var(--bad);background:var(--bad-bg)}
 a{color:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row.between{justify-content:space-between}.grow{flex:1 1 auto;min-width:0}
-.status{display:flex;gap:4px 16px;flex-wrap:wrap;align-items:center;justify-content:space-between}.status .l{display:flex;gap:4px 16px;flex-wrap:wrap}
-.chip{display:inline-block;font-size:11px;line-height:16px;font-weight:500;padding:0 8px;border-radius:3px;border:1px solid currentColor;white-space:nowrap}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
-.need{border-top:1px solid var(--line);padding:12px 0}.need:first-of-type{border-top:0}.need .path{display:block;margin:4px 0;word-break:break-all}ul.paths{margin:8px 0 0;padding:0;list-style:none}ul.paths li{margin:8px 0}
+.chip{display:inline-block;font-size:11px;line-height:16px;font-weight:500;padding:0 6px;border-radius:3px;border:1px solid currentColor;white-space:nowrap}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.chip.dim{color:var(--muted)}
+.need{border-top:1px solid var(--line);padding:12px 0}.need:first-of-type{border-top:0}.need .path{display:block;margin:4px 0;color:var(--muted);overflow-wrap:anywhere}ul.paths{margin:8px 0 0;padding:0;list-style:none}ul.paths li{margin:8px 0}
 .alert{margin:4px 0;padding:4px 8px;border:1px solid var(--warn);border-radius:6px;color:var(--warn);font-size:12px;line-height:16px}
-.hub{text-decoration:underline dotted;text-underline-offset:2px}
-details{margin:0}details>summary{cursor:pointer;list-style:none;display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:4px 0}details>summary::-webkit-details-marker{display:none}
-details>summary::before{content:"\\25B8";color:var(--muted);width:12px}details[open]>summary::before{content:"\\25BE"}
-.team>summary{padding:0}.team .counts{margin-left:auto}.agentrow{border-top:1px solid var(--line);padding:4px 0}.agentrow:first-of-type{border-top:0}
-.panel{margin:4px 0 8px 20px}.set{border-top:1px solid var(--line)}.set:first-of-type{border-top:0}.set>summary .sum{color:var(--muted);margin-left:auto;text-align:right}
-code,pre{font:12px/16px ui-monospace,Consolas,monospace}pre{white-space:pre-wrap;word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;margin:4px 0}
+details{margin:0}details>summary{cursor:pointer;list-style:none}details>summary::-webkit-details-marker{display:none}
+code,pre{font:12px/16px ui-monospace,Consolas,monospace}code{overflow-wrap:anywhere}pre{white-space:pre-wrap;word-break:break-all;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;margin:4px 0}
 .msg{border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:12px 0;background:var(--panel)}.msg.bad{border-color:var(--bad);background:var(--bad-bg)}
-main:has(.connector-shell){max-width:1184px;padding:32px 28px}
-.connector-head{display:flex;align-items:center;gap:12px;padding-bottom:20px;margin-bottom:20px;border-bottom:1px solid var(--line)}
-.connector-mark{width:44px;height:44px;display:grid;place-items:center;flex:none;border-radius:12px;background:var(--accent-soft);color:var(--accent);font:700 22px/1 system-ui}
-.connector-head h1{font:650 24px/30px system-ui;margin:0;letter-spacing:-.025em}
-.connector-head .muted{margin:2px 0 0}
-.connector-grid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);grid-template-areas:"work connection" "work settings";grid-template-rows:auto 1fr;align-items:start;gap:8px 24px}
-.connector-work{grid-area:work}.connector-connection{grid-area:connection}.connector-settings{grid-area:settings}
-.connector-grid>section,.connector-grid>aside{min-width:0}
-.connector-grid h2{font:650 15px/20px system-ui;margin:0 0 8px}
-.connector-grid .card{padding:16px;border-radius:12px;margin:0 0 12px;min-width:0}
-.connector-grid .card.needs{border-color:var(--line)}
-.connector-grid .card.needs h2{color:var(--text)}
-.connector-grid .need .path{color:var(--muted);overflow-wrap:anywhere;word-break:normal}
-.connector-grid .team .counts{gap:4px}
-.connector-grid .team .panel{margin:12px 0 0}
-.connector-grid .status .l{display:grid;gap:8px;overflow-wrap:anywhere}
-.connector-grid .status{align-items:flex-start;display:grid}
-.connector-settings .set>summary{min-height:42px}
-.connector-settings .panel{margin-left:0}
-.connector-settings .panel .row{margin-bottom:8px}
-@media(max-width:760px){main:has(.connector-shell){padding:20px 16px}.connector-grid{grid-template-columns:1fr;grid-template-areas:"connection" "work" "settings";grid-template-rows:auto;gap:16px}}
-@media(max-width:420px){.connector-head h1{font-size:20px}.connector-grid .card{padding:12px}.connector-grid .team .counts{margin-left:0}}`;
+.head{display:flex;align-items:center;gap:12px;margin-bottom:16px}.head h1{margin:0}.mark{width:32px;height:32px;display:grid;place-items:center;flex:none;border-radius:8px;background:var(--accent-soft);color:var(--accent);font:700 16px/1 system-ui}
+.ico{width:32px;height:32px;display:grid;place-items:center;flex:none;border-radius:8px;background:var(--bg);color:var(--muted)}.ico svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.status{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:0}.status .grow{min-width:200px}.status .ico.ok{background:var(--ok-bg);color:var(--ok)}.status .ico.warn{background:var(--warn-bg);color:var(--warn)}.status .ico.bad{background:var(--bad-bg);color:var(--bad)}
+.status b{display:block;font-size:16px;line-height:24px}.status .acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.notice{display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap;margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}.notice form{display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap;margin-left:auto}
+.notice:has(.gone){align-items:flex-start}.notice .gone{flex:1 1 240px;min-width:0}.notice .gone>summary{min-height:32px;display:flex;align-items:center;flex-wrap:wrap;gap:0 4px}.gone .count{color:var(--accent);font-weight:600}.gone .count::after{content:"›";display:inline-block;margin-left:4px}.gone[open] .count::after{transform:rotate(90deg)}.gone ul{margin:4px 0;padding-left:20px}
+.tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:12px;margin:8px 0}
+.tcard{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px;min-width:0}.tcard[open]{grid-column:1/-1}.tcard.look{border-color:var(--warn)}
+.tcard>summary{display:grid;gap:4px}.tcard>summary .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tcard>summary .roles{color:var(--muted);font-size:12px;line-height:16px}.tcard>summary .chips{display:flex;gap:4px;flex-wrap:wrap}
+.tcard .body{margin-top:12px;border-top:1px solid var(--line);padding-top:4px}.tcard.more .tgrid{margin-top:12px}
+.arow{border-top:1px solid var(--line);padding:8px 0}.arow:first-child{border-top:0}.arow .line{display:flex;gap:4px 8px;align-items:center;flex-wrap:wrap}.arow .line .grow{min-width:120px}.arow .fix{margin:4px 0 0}
+.arow>summary{display:flex;gap:4px 8px;align-items:center;flex-wrap:wrap}.arow .panel{margin:8px 0}
+.srow{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}.srow>.grow{flex:1 1 0;min-width:0}.srow:first-child{border-top:0;padding-top:4px}.srow:last-child{padding-bottom:4px}
+.srow .t{font-weight:600}.srow .ctl{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex:0 0 auto}.srow .ctl:empty{display:none}.srow .more{flex:1 1 100%;min-width:0;padding-left:44px}.srow .more>summary{color:var(--accent);font-size:12px;line-height:16px;font-weight:500}.srow .more .panel{margin:8px 0 0}
+.srow.danger .t,.srow.danger .ico{color:var(--bad)}.srow.danger .ico{background:var(--bad-bg)}
+.switch{position:relative;width:44px;height:24px;min-height:24px;padding:0;border-radius:999px;background:var(--line);border:0;flex:none}.switch::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25)}
+.switch[aria-checked=true]{background:var(--accent)}.switch[aria-checked=true]::after{left:23px}.switch .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.list{margin:4px 0;padding:0;list-style:none}.list li{display:flex;gap:4px 8px;align-items:center;flex-wrap:wrap;padding:4px 0;border-top:1px solid var(--line)}.list li:first-child{border-top:0}.list li>.grow{flex:1 1 0}.list li>form{flex:none}
+@media(max-width:480px){main{padding:16px 16px 40px}.status .acts{width:100%}.notice form{margin-left:0}.tgrid{grid-template-columns:1fr}}`;
 const COPY = `document.addEventListener('click',e=>{const b=e.target.closest('[data-copy]');if(!b)return;navigator.clipboard.writeText(document.getElementById(b.dataset.copy).textContent).then(()=>{b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1500)})})`;
 
-/** Reloads the page every `s` seconds while something waits, but never under someone typing: it skips while a field has focus or holds text the person changed. */
-const REFRESH = (s) => `setTimeout(function t(){var a=document.activeElement,d=!!a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);[].forEach.call(document.querySelectorAll('input,textarea'),function(i){if(i.type!=='hidden'&&i.value!==i.defaultValue)d=true});if(d)setTimeout(t,${s * 1000});else location.replace('/?r=1')},${s * 1000})`;
-function page(title, body, { refresh = 0 } = {}) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head><body><main>${body}</main><script>${COPY}</script>${refresh ? `<script data-refresh="${refresh}">${REFRESH(refresh)}</script>` : ''}</body></html>`;
+/**
+ * The page's own script (docs/connector.md, "Refresh" and "Open boxes are remembered"), sent inline as its source text.
+ * - Every box (`details[data-box]`) keeps its open state in sessionStorage, keyed by box, so a reload opens the same boxes.
+ * - With `every` > 0 it fetches `/?r=1` every `every` seconds with the page's own cookie and changes in place only what
+ *   changed: a node is kept when its tag and box key match, so open boxes, scroll and selection stay. It stops once the
+ *   fetched page no longer refreshes, and reloads only when the fetch is refused (to show why).
+ * - It waits while a field has focus or was changed, while text is selected, and while the pointer is inside an open box.
+ * It runs in the browser; the tests run it against a small DOM of their own.
+ */
+export function screenClient(w, d, every) {
+  const KEY = 'conclave-screen-boxes';
+  const stored = () => { try { return JSON.parse(w.sessionStorage.getItem(KEY) || '{}') || {}; } catch { return {}; } };
+  const keyOf = (n) => (n.nodeType === 1 ? n.getAttribute('data-box') : null);
+  const restore = () => { const s = stored(); for (const b of d.querySelectorAll('details[data-box]')) { const k = b.getAttribute('data-box'); if (Object.prototype.hasOwnProperty.call(s, k) && b.open !== !!s[k]) b.open = !!s[k]; } };
+  d.addEventListener('toggle', (e) => {
+    const k = e.target && e.target.getAttribute ? e.target.getAttribute('data-box') : null;
+    if (!k) return;
+    const s = stored(); s[k] = !!e.target.open;
+    try { w.sessionStorage.setItem(KEY, JSON.stringify(s)); } catch { /* private window: the boxes are simply not remembered */ }
+  }, true);
+  // A form that turns something off asks first (`data-ask`); one that needs a typed word (`data-type`) asks for it and sends it
+  // as `confirm`, which the screen checks again, so nothing is changed by a click alone.
+  d.addEventListener('submit', (e) => {
+    const f = e.target, ask = f.getAttribute ? f.getAttribute('data-ask') : null, word = f.getAttribute ? f.getAttribute('data-type') : null;
+    if (word) {
+      const v = w.prompt(`${ask ? ask + '\n\n' : ''}Type ${word} to confirm.`);
+      if (v === null) { e.preventDefault(); return; }
+      const c = f.querySelector('input[name=confirm]'); if (c) c.value = v;
+    } else if (ask && !w.confirm(ask)) e.preventDefault();
+  }, true);
+  restore();
+  if (!(every > 0)) return;
+  let over = null;
+  d.addEventListener('mouseover', (e) => { over = e.target; });
+  d.addEventListener('mouseout', (e) => { if (!e.relatedTarget) over = null; });
+  const reading = () => {
+    const a = d.activeElement;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
+    for (const i of d.querySelectorAll('input,textarea')) if (i.type !== 'hidden' && i.value !== i.defaultValue) return true;
+    for (const s of d.querySelectorAll('select')) { let k = 0; [...s.options].forEach((o, n) => { if (o.defaultSelected) k = n; }); if (s.selectedIndex !== k) return true; }
+    const sel = w.getSelection ? w.getSelection() : null;
+    if (sel && !sel.isCollapsed && String(sel)) return true;
+    return !!(over && over.isConnected && over.closest && over.closest('details[open]'));
+  };
+  const morph = (a, b) => {
+    if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName || keyOf(a) !== keyOf(b)) { a.replaceWith(b); return; }
+    if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return; }
+    for (const at of [...a.attributes]) if (at.name !== 'open' && !b.hasAttribute(at.name)) a.removeAttribute(at.name);
+    for (const at of [...b.attributes]) if (at.name !== 'open' && a.getAttribute(at.name) !== at.value) a.setAttribute(at.name, at.value);
+    const x = [...a.childNodes], y = [...b.childNodes];
+    y.forEach((n, i) => { if (i < x.length) morph(x[i], n); else a.appendChild(n); });
+    x.slice(y.length).forEach((n) => n.remove());
+  };
+  const later = () => w.setTimeout(tick, every * 1000);
+  async function tick() {
+    if (reading()) return later();
+    let html;
+    try {
+      const r = await w.fetch('/?r=1', { credentials: 'same-origin', cache: 'no-store' });
+      if (!r.ok) { w.location.replace('/?r=1'); return; }
+      html = await r.text();
+    } catch { return later(); }
+    const next = new w.DOMParser().parseFromString(html, 'text/html');
+    const m = d.querySelector('main'), n = next.querySelector('main');
+    if (!m || !n || !n.querySelector('.connector-shell')) { w.location.replace('/?r=1'); return; }
+    if (reading()) return later();
+    morph(m, n);
+    restore();
+    if (next.querySelector('script[data-refresh]')) later();
+  }
+  later();
 }
-/** Shared paired-console layout. Status and approval controls remain on the PC. */
-export function consolePage({ status, needs, teams, settings, message = '', refresh = 0 }) {
+function page(title, body, { refresh = 0 } = {}) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head><body><main>${body}</main><script>${COPY}</script><script data-screen${refresh ? ` data-refresh="${refresh}"` : ''}>(${screenClient})(window,document,${refresh ? Number(refresh) : 0})</script></body></html>`;
+}
+/** The paired screen, one column: the status line, at most one notice, what needs you, the team cards, and the settings card. */
+export function consolePage({ status, notice = '', needs = '', teams, settings, message = '', refresh = 0 }) {
   return page('Conclave connector', `<div class="connector-shell">
-    <header class="connector-head"><span class="connector-mark" aria-hidden="true">C</span>
-      <div><h1>Conclave on this PC</h1><p class="muted">Manage local approvals and the agents that run here.</p></div>
-    </header>${message}
-    <div class="connector-grid">
-      <aside class="connector-connection" aria-label="Connection"><h2>Connection</h2>${status}</aside>
-      <section class="connector-work" aria-label="Approvals and teams">${needs}<h2>Teams</h2>${teams}</section>
-      <section class="connector-settings" aria-label="Settings"><h2>Settings</h2>${settings}</section>
-    </div>
+    <header class="head"><span class="mark" aria-hidden="true">C</span><h1>Conclave on this PC</h1></header>${message}
+    ${status}${notice}${needs}
+    <section aria-label="Teams" id="teams"><h2>Teams</h2><p class="muted">Names and notes come from your hub.</p>${teams}</section>
+    <section aria-label="Settings" id="settings"><h2>Settings</h2>${settings}</section>
   </div>`, { refresh });
 }
 let copyId = 0;
@@ -147,28 +218,45 @@ ${confirm ? '<label><input type="checkbox" name="confirm" value="1"> My administ
 <p class="row"><button class="pri">Pair</button></p></form>`;
 }
 
-const STATE_TONE = (s) => (s === 'connected' ? 'ok' : s === 'failed' || s === 'key_refused' ? 'bad' : 'warn');
-/** The ready, waiting and error counts of a team's agents. Ready is connected; error is failed or key refused; everything else waits. */
+const STATE_TONE = (s) => (s === 'connected' ? 'ok' : s === 'failed' || s === 'key_refused' ? 'bad' : s === 'unknown' || s === 'not_checked' ? 'dim' : 'warn');
+/** Agents a team card does not count: gone from the hub (they are in the notice line), or not known to it. */
+const UNCOUNTED = new Set([...GONE_STATES, 'unknown', 'not_checked']);
+/** The ready, waiting and error counts of a team's agents. Ready is connected; error is failed or key refused; the rest wait. Agents the hub removed, retired or does not know are not counted. */
 export function teamCounts(rows) {
   const c = { ready: 0, waiting: 0, error: 0 };
-  for (const a of rows ?? []) { if (a.state === 'connected') c.ready++; else if (a.state === 'failed' || a.state === 'key_refused') c.error++; else c.waiting++; }
+  for (const a of rows ?? []) { if (UNCOUNTED.has(a.state)) continue; if (a.state === 'connected') c.ready++; else if (a.state === 'failed' || a.state === 'key_refused') c.error++; else c.waiting++; }
   return c;
 }
+/** An agent that needs a look: the hub refused its key, or its setup failed. */
+const needsLook = (a) => a.state === 'key_refused' || a.state === 'failed';
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** One compact agent row: label, role, wake, state, and an Open button that opens the commands. */
-function agentHtml(hubKey, a, wakeOn, level) {
-  const tone = STATE_TONE(a.state);
-  const wake = wakeOn === undefined ? '' : `<span class="muted">wake ${wakeOn ? 'on' : 'off'} · ${esc(level)}</span>`;
-  const head = `${hub(a.label)}<span class="muted">${a.role ? hub(a.role) : ''}</span>${wake}${chip(a.text ?? AGENT_STATES[a.state] ?? a.state, tone)}`;
-  let more = '';
-  if (a.state === 'key_refused') more += '<p>The hub no longer accepts this agent\'s key. Ask your administrator for a new key; it reaches this PC by itself.</p>';
-  if (a.state === 'failed') more += `<p>${esc(a.error ?? 'Setup failed.')}</p><p>${form('/retry', { hub: hubKey, label: a.label }, 'Retry')}</p>`;
+/** A team's roles in words, the coordinator first, then the largest groups: "Coordinator, 4 developers, 2 reviewers, +3". */
+export function rolesLine(rows, most = 3) {
+  const by = new Map();
+  for (const a of rows ?? []) { const r = roleWords(a.role ?? a.team_role) || 'Agent'; by.set(r, (by.get(r) ?? 0) + 1); }
+  const lead = (r) => (/^coordinator$/i.test(r) ? 1 : 0);
+  const groups = [...by].sort((x, y) => lead(y[0]) - lead(x[0]) || y[1] - x[1] || x[0].localeCompare(y[0]));
+  const words = groups.slice(0, most).map(([r, n], i) => { const w = n === 1 ? r : `${n} ${r}${/s$/i.test(r) ? '' : 's'}`; return i === 0 ? w[0].toUpperCase() + w.slice(1) : w.toLowerCase(); });
+  const rest = groups.slice(most).reduce((n, [, k]) => n + k, 0);
+  return words.join(', ') + (rest ? `, +${rest}` : '');
+}
+
+/** One agent row: its name and role in words, its state, and what fixes it; a row ready to open opens to its commands. */
+function agentHtml(hubKey, a, note = '') {
+  const role = roleWords(a.role ?? a.team_role);
+  const head = `<span class="grow"><b>${hub(a.name ?? a.label)}</b>${role ? ` <span class="muted">· ${hub(role)}</span>` : ''}</span>${chip(a.text ?? AGENT_STATES[a.state] ?? a.state, STATE_TONE(a.state))}`;
+  let fix = '';
+  if (a.state === 'key_refused') fix += '<p class="fix">The hub no longer accepts this agent\'s key. Ask your administrator for a new key; it reaches this PC by itself.</p>';
+  if (a.state === 'failed') fix += `<p class="fix">${esc(a.error ?? 'Setup failed.')}</p><p>${form('/retry', { hub: hubKey, label: a.label }, 'Retry', 'pri')}</p>`;
+  if (a.state === 'unknown') fix += '<p class="fix muted">The hub does not list this agent for this PC, so it is not started from here. Ask your administrator whether it moved or was removed.</p>';
+  if (note) fix += `<p class="fix"><b>Waiting for this agent:</b> ${esc(note)} Open its session to pick it up; the next prompt shows it.</p>`;
   if (a.open && a.state !== 'connected') {
-    more += `<p class="muted">${esc(a.open.desktop.line)}</p>${copyBox(a.open.desktop.folder)} ${form('/open', { hub: hubKey, label: a.label }, 'Open agent', 'pri')}`;
-    more += `<p class="muted">In a terminal:</p>${copyBox(a.open.terminal)}${a.codex ? `<p class="muted">With Codex:</p>${copyBox(a.open.codex)}` : ''}${a.hermes ? `<p class="muted">With Hermes (this sets the agent's own home; plain <code>hermes --in</code> would not):</p>${copyBox(a.open.hermes)}` : ''}`;
+    const more = `<p class="muted">${esc(a.open.desktop.line)}</p>${copyBox(a.open.desktop.folder)} ${form('/open', { hub: hubKey, label: a.label }, 'Open agent', 'pri')}`
+      + `<p class="muted">In a terminal:</p>${copyBox(a.open.terminal)}${a.codex ? `<p class="muted">With Codex:</p>${copyBox(a.open.codex)}` : ''}${a.hermes ? `<p class="muted">With Hermes (this sets the agent's own home; plain <code>hermes --in</code> would not):</p>${copyBox(a.open.hermes)}` : ''}`;
+    return `<details class="arow" data-box="${esc(`agent:${hubKey}:${a.label}`)}"><summary>${head}${chip('Open')}</summary>${fix}<div class="panel">${more}</div></details>`;
   }
-  if (!more) return `<div class="agentrow row">${head}</div>`;
-  return `<details class="agentrow"><summary>${head}<span class="grow"></span>${chip('Open')}</summary><div class="panel">${more}</div></details>`;
+  return `<div class="arow"><div class="line">${head}</div>${fix}</div>`;
 }
 
 /** Restore on this PC: what a restore waits for, and how to open each restored agent (inside the team). */
@@ -179,7 +267,7 @@ function restoreNotes(home, hubKey, { claudeJson, win }) {
     h += `<div class="msg"><b>Restore in progress</b> <span class="muted">${esc(r.checkout_id)}</span><br>${esc(r.note ?? 'Working.')}</div>`;
     for (const f of r.waiting) h += `<div class="row"><span>The folder <b>${esc(f)}</b> has agent settings of its own. Approve it only if you trust what is in it.</span>${form('/restore-approve', { hub: hubKey, checkout: r.checkout_id, folder: f }, 'Approve folder', 'pri')}</div>`;
   }
-  for (const r of v.done) h += `<details><summary>Restored: how to open each agent <span class="muted">(${esc(r.checkout_id)})</span></summary><div class="panel">${r.lines.map((l) => copyBox(l)).join('')}</div></details>`;
+  for (const r of v.done) h += `<details data-box="${esc(`restore:${hubKey}:${r.checkout_id}`)}"><summary>Restored: how to open each agent <span class="muted">(${esc(r.checkout_id)})</span></summary><div class="panel">${r.lines.map((l) => copyBox(l)).join('')}</div></details>`;
   return h;
 }
 
@@ -215,10 +303,11 @@ function profilesBody(home, hubs) {
   return h;
 }
 
-/** Items the hub delivered to this PC for its agents (until the wake ships on this platform): fixed words and counts, never an id or any text of the item. */
-function deliveredHtml(home, hubKey) {
-  const w = waiting(home, hubKey), rows = Object.values(w).map((items) => deliveryLine(items)).filter(Boolean);
-  return rows.length ? '<div class="msg"><b>Waiting for an agent on this PC.</b> Open its session to pick it up; the next prompt shows it.<br>' + rows.map((r) => esc(r.replace(/^Conclave: /, ''))).join('<br>') + '</div>' : '';
+/** Items the hub delivered to this PC for its agents, by agent id: `{line, count}`, fixed words and counts, never an id or any text of the item. */
+function deliveredNotes(home, hubKey) {
+  const out = new Map();
+  for (const [id, items] of Object.entries(waiting(home, hubKey) ?? {})) { const l = deliveryLine(items); if (l) out.set(id, { line: l.replace(/^Conclave: /, ''), count: items.length }); }
+  return out;
 }
 
 /** Isolation: what it protects and where the key file's secret lives. */
@@ -235,27 +324,72 @@ function isolationBody(home) {
 function wakeAgents(home) {
   try { const seen = new Map(); for (const b of allBindings(home)) seen.set(wakeKey(b), b); return [...seen.values()].sort((x, y) => x.agent.localeCompare(y.agent)); } catch { return []; /* no registry yet */ }
 }
-/** The wake: on by default for an agent the connector set up (the setup prompt was the PC user's consent), off for one registered by hand. This is where it is turned off. */
-function wakeBody(home) {
-  const agents = wakeAgents(home), s = wakeSettings(home), level = isHardened(home) ? 'Hardened' : 'Standard';
+/**
+ * A switch: a one-button form that sends the other state. Turning something off asks first (`ask`); `type` asks for a typed word
+ * (sent as `confirm`, and checked again by the screen). The state reads as `aria-checked`.
+ */
+function switchForm(action, fields, on, label, { ask = '', type = '', askOn = '' } = {}) {
+  const q = on ? ask : askOn;
+  return `<form method="post" action="${action}"${q ? ` data-ask="${esc(q)}"` : ''}${type && !on ? ` data-type="${esc(type)}"` : ''}>${Object.entries({ ...fields, on: on ? '0' : '1' }).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join('')}${type && !on ? '<input type="hidden" name="confirm" value="">' : ''}<button class="switch" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${esc(label)}"><span class="sr">${on ? 'On' : 'Off'}</span></button></form>`;
+}
+
+/** The connector's last sign-in check (signin.mjs): what stops wakes on this PC, with the command to copy. It clears by itself. */
+const signInBody = (home) => signInProblems(home).map((c) => `<div class="row"><b>${esc(c.command ? c.line.replace(/`[^`]*`/, 'the command below') : c.line)}</b></div>${c.command ? copyBox(c.command) : ''}`).join('');
+
+/** Choose agents: the wake, on by default for every agent on this PC however it was added, one switch per agent, and agent messages. `names` maps an agent id to the hub's label for it. */
+function wakeBody(home, names = new Map(), { notice = true, gone = new Set() } = {}) {
+  const agents = wakeAgents(home).filter((b) => !gone.has(b.agent_id)), s = wakeSettings(home);
   let h = '';
-  if (s.notice) h += `<div class="row between"><span><b>${esc(s.notice.text)}</b></span>${form('/wake-dismiss', {}, 'OK')}</div>`;
-  h += '<p class="muted">When the hub has work for an agent, the connector starts a turn for it in its folder, one fresh session for each task, with nobody here. It is on for the agents the connector set up for you (running the setup prompt was your consent) and you turn it off here, or with <code>conclave wake off</code>. A woken turn has the permissions of its own folder, plus this connector\'s hub tools only: a tool that needs your approval ends the turn, and the console says so. It never holds a long-lived key.</p>';
+  if (s.notice && notice) h += `<div class="row between"><span><b>${esc(s.notice.text)}</b></span>${form('/wake-dismiss', {}, 'OK')}</div>`;
+  h += '<p class="muted">Waking is on for every agent on this PC, however it was added, until you turn it off here. A woken turn is one fresh session in the agent\'s folder for each task, with nobody here. It has the permissions of its own folder plus this connector\'s hub tools only: a tool that needs your approval ends the turn, and the console says so. It never holds a long-lived key. The same as <code>conclave wake on|off</code>.</p>';
   if (!agents.length) h += '<p class="muted">No agent folder is registered on this PC yet.</p>';
-  else h += `<div class="row between"><span>All agents</span><span>${form('/wake-all', { on: '0' }, 'Pause all waking')} <form method="post" action="/wake-all" style="display:inline"><input type="hidden" name="on" value="1"><input name="confirm" placeholder="type all to confirm" size="18" autocomplete="off"> <button>Turn on for all</button></form></span></div>`;
-  for (const b of agents) { const on = wakeEnabled(home, b); h += `<div class="row between"><span><b>${hub(b.agent)}</b> <span class="muted">· ${level} isolation · wake ${on ? 'on' : 'off'}${on ? '' : b.pickup ? ' (turned off by you)' : ' (registered by hand)'}</span></span>${form('/wake-set', { hub_id: b.hub_id, label: b.agent, on: on ? '0' : '1' }, on ? 'Turn off' : 'Turn on', on ? '' : 'pri')}</div>`; }
-  return h + `<div class="row between"><span>Wake an agent when another agent writes to it <span class="muted">· ${s.agent_messages ? 'on' : 'off'}</span>. Only the agent the message is addressed to wakes (the other member of a direct room, an @mention, or the author of the message it answers), at most once in 10 minutes.</span>${form('/wake-messages', { on: s.agent_messages ? '0' : '1' }, s.agent_messages ? 'Turn off' : 'Turn on')}</div>`;
+  h += '<ul class="list">';
+  for (const b of agents) {
+    const on = wakeEnabled(home, b), name = names.get(b.agent_id) ?? b.agent;
+    h += `<li><span class="grow"><b>${hub(name)}</b> <span class="muted">· ${on ? 'wakes for new work' : typeof s.agents[wakeKey(b)] === 'boolean' ? 'turned off by you' : 'all waking paused'}</span></span>${switchForm('/wake-set', { hub_id: b.hub_id, label: b.agent }, on, `Wake ${name}`, { ask: `Stop waking ${name}? Its new work then waits until someone opens its session.` })}</li>`;
+  }
+  return h + `<li><span class="grow"><b>Agent messages</b> <span class="muted">· wake the agent a message is addressed to (a direct room, an @mention, or the author it answers), at most once in 10 minutes</span></span>${switchForm('/wake-messages', {}, s.agent_messages, 'Wake on agent messages', { ask: 'Stop waking agents when another agent writes to them?' })}</li></ul>`;
 }
 
 const connectorRunning = (home) => { try { const w = JSON.parse(readFileSync(workerLockPath(home), 'utf8')); return Number.isSafeInteger(w?.pid) && alive(w.pid); } catch { return false; } };
 
-/** Status line: version and running state, each hub (connected or not), the isolation level; and the idle close on the right. */
-export function statusHtml(home, hubs, reach, idleMs) {
-  const run = connectorRunning(home);
-  const parts = [`<span><b>${esc(CONNECTOR_VERSION)}</b> ${chip(run ? 'running' : 'not running', run ? 'ok' : 'warn')}</span>`];
-  for (const [k, s] of hubs) parts.push(`<span>${hub(s.origin)} ${chip(reach.get(k) === false ? 'not reached' : 'connected', reach.get(k) === false ? 'warn' : 'ok')}</span>`);
-  parts.push(`<span class="muted">${isHardened(home) ? 'Hardened' : 'Standard'} isolation</span>`);
-  return `<div class="card status"><div class="l">${parts.join('')}</div><span class="muted">Closes after ${esc(idleMs >= 3_600_000 ? `${Math.round(idleMs / 3_600_000)} h` : `${Math.round(idleMs / 60_000)} min`)} idle</span></div>`;
+// 16 px line icons, stroke `currentColor` (docs/design-guidelines.md "Icons").
+const ICON_PATHS = {
+  ok: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  alert: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.5"/>',
+  wake: '<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>',
+  update: '<path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/>',
+  network: '<circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v5l-6 5M12 12l6 5"/>',
+  hardware: '<rect x="7" y="7" width="10" height="10" rx="1"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/>',
+  usage: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  profile: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  apps: '<path d="M9 8l-5 4 5 4M15 8l5 4-5 4"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  hubs: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7L11.5 7M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.5-1.5"/>',
+  power: '<path d="M12 3v9M6.3 7a8 8 0 1 0 11.4 0"/>',
+};
+const icon = (name, tone = '') => `<span class="ico ${tone}" aria-hidden="true"><svg viewBox="0 0 24 24">${ICON_PATHS[name]}</svg></span>`;
+const idleWords = (ms) => (ms >= 3_600_000 ? `${Math.round(ms / 3_600_000)} h` : `${Math.round(ms / 60_000)} min`);
+
+/**
+ * The status line: "All good on <PC>" with a check, or the one thing that is wrong in one sentence with the one action that fixes
+ * it; below, how many agents are connected and the connector's version; and Check now. In order: the connector not running,
+ * a hub that suspended this PC or refuses its key, a hub that did not answer, Allow clicks waiting, agents that need a look.
+ */
+export function statusHtml({ pcName = '', running = true, hubState = [], connected = 0, needs = 0, look = 0, idleMs = IDLE_MS, version = CONNECTOR_VERSION } = {}) {
+  let say = '', act = '', tone = 'ok';
+  const suspended = hubState.find((h) => h.hub === 'suspended'), refused = hubState.find((h) => h.hub === 'key_refused' || h.hub === 'key_expired');
+  const silent = hubState.find((h) => !h.reachable && h.hub !== 'suspended');
+  if (!running) { tone = 'bad'; say = 'The connector is not running on this PC, so no agent is woken and your hub does not hear from this PC.'; act = '<span class="muted">Run <code>conclave start</code> in a terminal.</span>'; }
+  else if (suspended) { tone = 'bad'; say = SUSPENDED_LINE; }
+  else if (refused) { tone = 'bad'; say = refused.hub === 'key_expired' ? `This PC's key for ${hub(refused.origin)} expired.` : `${hub(refused.origin)} no longer accepts this PC's key.`; act = '<a class="btn pri" href="/?pair">Pair again</a>'; }
+  else if (silent) { tone = 'warn'; say = silent.error ? `${hub(silent.origin)} could not be checked: ${esc(silent.error)}` : `${hub(silent.origin)} did not answer, so the states below may be old.`; }
+  else if (needs) { tone = 'warn'; say = `${needs === 1 ? 'A chat waits' : `${needs} chats wait`} for your Allow.`; act = '<a class="btn pri" href="#needs">Review</a>'; }
+  else if (look) { tone = 'warn'; say = `${look === 1 ? 'One agent needs' : `${look} agents need`} a look.`; act = '<a class="btn pri" href="#teams">Show</a>'; }
+  const head = say || `All good on ${esc(pcName || 'this PC')}`;
+  const sub = `${plural(connected, 'agent')} connected to your ${hubState.length > 1 ? 'hubs' : 'hub'} · connector ${esc(version)} · this page closes after ${idleWords(idleMs)} idle`;
+  return `<div class="card status" role="status">${icon(tone === 'ok' ? 'ok' : 'alert', tone)}<div class="grow"><b>${head}</b><span class="muted">${sub}</span></div><div class="acts">${act}<a class="btn${act || tone === 'ok' ? '' : ' pri'}" href="/">Check now</a></div></div>`;
 }
 
 /**
@@ -273,7 +407,7 @@ export function needsHtml(p, origins, now = Date.now()) {
   let h = '';
   const waitingN = p.folders.length + p.pickups.length;
   if (waitingN) {
-    h += `<div class="card needs"><h2>Needs you · ${waitingN}</h2>${p.folders.map((f) => folderRow(f, false)).join('')}${p.pickups.map((k) => pickupRow(k, false)).join('')}<p class="muted">Allow only chats you opened yourself. Deny tells the chat it was not allowed.</p></div>`;
+    h += `<div class="card needs" id="needs"><h2>Needs you · ${waitingN}</h2>${p.folders.map((f) => folderRow(f, false)).join('')}${p.pickups.map((k) => pickupRow(k, false)).join('')}<p class="muted">Allow only chats you opened yourself. Deny tells the chat it was not allowed.</p></div>`;
   }
   if (p.denied.length) {
     h += `<div class="card"><h2>Denied · ${p.denied.length} <span class="muted">(remembered for 10 minutes; you can still allow)</span></h2>${p.denied.map((d) => (d.kind === 'pickup' ? pickupRow(d, true) : folderRow(d, true))).join('')}</div>`;
@@ -281,42 +415,161 @@ export function needsHtml(p, origins, now = Date.now()) {
   return h;
 }
 
-/** One team card: the name, counts and hub; expanded, its agents, deliveries and restore notes. */
-async function teamHtml(home, hubKey, section, { win, claudeJson }, open, wake, level) {
-  let rows;
-  try { rows = await agentRows(home, hubKey, { win }); } catch (e) { return { html: `<div class="card"><h2>${hub(section.origin)}</h2><p class="bad">${esc(oneLine(e.message))}</p></div>`, reachable: false }; }
-  const req = rows.request, c = teamCounts(rows.agents);
-  const counts = `<span class="counts row">${c.ready ? chip(`${c.ready} ready`, 'ok') : ''}${c.waiting ? chip(`${c.waiting} waiting`, 'warn') : ''}${c.error ? chip(`${c.error} error`, 'bad') : ''}</span>`;
-  const text = `<span class="muted">${c.ready} ready, ${c.waiting} waiting, ${c.error} with an error</span>`;
-  let h = `<div class="card"><details class="team"${open ? ' open' : ''}><summary><b>${hub(req?.team_name ?? 'Your team')}</b>${counts}<span class="muted">${hub(section.origin)}</span></summary><div class="panel">${text}`;
-  if (rows.git.state === 'offer') h += `<div class="msg">${esc(GIT_OFFER)} ${form('/git', { hub: hubKey }, 'Install private git', 'pri')}</div>`;
-  else if (rows.git.state === 'missing') h += `<div class="msg">${esc(rows.git.line)}</div>`;
-  if (rows.git.codex) h += `<div class="msg">${esc(rows.git.codex)}</div>`;
-  if (rows.hub === 'suspended') h += `<p class="bad">${esc(SUSPENDED_LINE)}</p>`;
-  if (!req) h += '<p>Paired. Ask your coding agent to set up the team with the prompt from the console; it files the request with <code>conclave setup request</code>.</p>';
-  else if (req.state === 'submitted') h += '<p>Waiting for your administrator to approve the team request. You can close this window; Continue setup picks up from here.</p>';
-  else if (req.state === 'needs_changes') h += '<p>Your administrator asked for changes. Ask your coding agent to amend the request.</p>';
-  for (const a of rows.agents) h += agentHtml(hubKey, a, wake.agents[a.label], level);
-  h += deliveredHtml(home, hubKey);
-  h += restoreNotes(home, hubKey, { claudeJson, win });
-  if (pending(home, section.hub_id)) h += `<p class="row">${form('/continue', { hub: hubKey }, 'Continue setup', 'pri')}</p>`;
-  return { html: h + '</div></details></div>', reachable: rows.reachable !== false || rows.hub === 'suspended', busy: rows.agents.some((a) => a.state !== 'connected' && a.state !== 'failed') };
+/**
+ * What the screen shows, gathered once per page: the teams of every paired hub (an agent goes to its hub team; one the hub does not
+ * name goes to the setup's team), the agents the hub removed or retired (never in a team), each hub's state, and the hub's label
+ * for each agent id. The setup's own notes (private git, the request, Continue setup, restores) go on the setup's team.
+ */
+export async function gather(home, hubs, { win, claudeJson } = {}) {
+  const teams = new Map(), gone = [], hubState = [], names = new Map();
+  for (const [k, s] of hubs) {
+    let rows;
+    try { rows = await agentRows(home, k, { win }); } catch (e) { hubState.push({ hubKey: k, origin: s.origin, reachable: false, hub: null, error: oneLine(e.message) }); continue; }
+    hubState.push({ hubKey: k, origin: s.origin, reachable: rows.reachable !== false || rows.hub === 'suspended', hub: rows.hub ?? null });
+    const req = rows.request, notes = deliveredNotes(home, k);
+    const teamOf = (a) => {
+      const id = a.team_id ?? req?.team_id ?? null, key = `${k}:${id ?? ''}`;
+      if (!teams.has(key)) teams.set(key, { key, hubKey: k, origin: s.origin, team_id: id, name: a.team_name ?? (id && id === req?.team_id ? req?.team_name : null) ?? req?.team_name ?? 'Your team', agents: [], notes: 0, extra: '' });
+      return teams.get(key);
+    };
+    for (const a of rows.agents) {
+      if (a.agent_id) names.set(a.agent_id, a.name ?? a.label);
+      if (GONE_STATES.has(a.state)) { gone.push({ hubKey: k, a }); continue; }
+      const t = teamOf(a), n = a.agent_id ? notes.get(a.agent_id) : null;
+      t.agents.push({ a, note: n?.line ?? '' });
+      if (n) t.notes += n.count;
+    }
+    let extra = '';
+    if (rows.git.state === 'offer') extra += `<div class="msg">${esc(GIT_OFFER)} ${form('/git', { hub: k }, 'Install private git', 'pri')}</div>`;
+    else if (rows.git.state === 'missing') extra += `<div class="msg">${esc(rows.git.line)}</div>`;
+    if (rows.git.codex) extra += `<div class="msg">${esc(rows.git.codex)}</div>`;
+    if (rows.hub === 'suspended') extra += `<p class="bad">${esc(SUSPENDED_LINE)}</p>`;
+    if (!req && !rows.agents.length) extra += '<p>Paired. Ask your coding agent to set up the team with the prompt from the console; it files the request with <code>conclave setup request</code>.</p>';
+    else if (req?.state === 'submitted') extra += '<p>Waiting for your administrator to approve the team request. You can close this window; Continue setup picks up from here.</p>';
+    else if (req?.state === 'needs_changes') extra += '<p>Your administrator asked for changes. Ask your coding agent to amend the request.</p>';
+    extra += restoreNotes(home, k, { claudeJson, win });
+    if (pending(home, s.hub_id)) extra += `<p class="row">${form('/continue', { hub: k }, 'Continue setup', 'pri')}</p>`;
+    if (extra) teamOf({ team_id: req?.team_id ?? null, team_name: req?.team_name ?? null }).extra += extra;
+  }
+  return { teams: [...teams.values()], gone, hubState, names };
 }
 
-/** Machine checks (see the optional module documentation): the switch, and the last checks a hub asked for. */
+/** Whether a team needs nothing: every counted agent on, nothing waiting, nothing to look at, no setup note. */
+const quiet = (t) => { const rows = t.agents.map((x) => x.a), c = teamCounts(rows); return c.ready > 0 && c.waiting === 0 && c.error === 0 && !t.notes && !t.extra && !rows.some((a) => UNCOUNTED.has(a.state)); };
+
+/** One team card: the name, its roles in words, "N of M on" and what needs you; opened, its agents (those that need a look first) and the setup's notes. */
+function teamCard(t, multi) {
+  const rows = t.agents.map((x) => x.a), c = teamCounts(rows), total = c.ready + c.waiting + c.error;
+  const look = rows.filter(needsLook).length, unknown = rows.filter((a) => a.state === 'unknown').length;
+  const chips = [];
+  if (total) chips.push(chip(`${c.ready} of ${total} on`, c.ready === total ? 'ok' : 'dim'));
+  if (look) chips.push(chip(`${look} need${look === 1 ? 's' : ''} a look`, 'bad'));
+  if (t.notes) chips.push(chip(`${t.notes} waiting for you`, 'warn'));
+  if (unknown) chips.push(chip(`${unknown} not known to the hub`, 'dim'));
+  const order = [...t.agents].sort((x, y) => needsLook(y.a) - needsLook(x.a) || String(x.a.name ?? x.a.label).localeCompare(String(y.a.name ?? y.a.label), undefined, { numeric: true }));
+  const body = (multi ? `<p class="muted">On ${hub(t.origin)}</p>` : '') + t.extra + order.map((x) => agentHtml(t.hubKey, x.a, x.note)).join('') + (rows.length || t.extra ? '' : '<p class="muted">No agent yet.</p>');
+  return `<details class="tcard${look ? ' look' : ''}" data-box="${esc(`team:${t.key}`)}"><summary><span class="name">${hub(t.name)}</span>${rows.length ? `<span class="roles">${hub(rolesLine(rows))}</span>` : ''}${chips.length ? `<span class="chips">${chips.join('')}</span>` : ''}</summary><div class="body">${body}</div></details>`;
+}
+
+/**
+ * The team grid: teams that need something first, then quiet ones until three cards show; the other quiet teams fold into one
+ * "+ N more teams, all on" card, so 50 agents still fit on the first screen.
+ */
+export function teamsHtml(teams, { multi = false, show = 3 } = {}) {
+  if (!teams.length) return '<p class="muted">No team on this PC yet.</p>';
+  const byName = (x, y) => String(x.name).localeCompare(String(y.name), undefined, { numeric: true });
+  const loud = teams.filter((t) => !quiet(t)).sort(byName), calm = teams.filter(quiet).sort(byName);
+  let shown = calm.slice(0, Math.max(0, show - loud.length)), folded = calm.slice(shown.length);
+  if (folded.length === 1) { shown = calm; folded = []; }
+  let h = loud.concat(shown).map((t) => teamCard(t, multi)).join('');
+  if (folded.length) {
+    const n = folded.reduce((s, t) => s + t.agents.length, 0);
+    h += `<details class="tcard more" data-box="teams:more"><summary><span class="name">+ ${folded.length} more teams, all on</span><span class="roles">${plural(n, 'agent')}</span></summary><div class="tgrid">${folded.map((t) => teamCard(t, multi)).join('')}</div></details>`;
+  }
+  return `<div class="tgrid">${h}</div>`;
+}
+
+/**
+ * The one notice line: agents the hub removed or retired that still have something here, else the wake notice. The gone agents are
+ * one line, "9 retired agents still have folders here.", whose count opens the list of them, with Also delete folders and Clean up.
+ */
+export function noticeHtml(gone, wake) {
+  if (gone.length) {
+    const n = gone.length, retired = gone.every((g) => g.a.state === 'retired'), folders = gone.filter((g) => g.a.folder).length;
+    const who = retired ? `${n} retired ${n === 1 ? 'agent' : 'agents'}` : `${n} ${n === 1 ? 'agent' : 'agents'} removed from the hub`;
+    const what = folders ? (folders === 1 ? 'a folder' : 'folders') : (n === 1 ? 'a setup record' : 'setup records');
+    const ask = `Clean up ${n === 1 ? 'this agent' : `these ${n} agents`}? The connector removes ${n === 1 ? 'its' : 'their'} folder registration and setup record from this PC. Folders stay on disk unless you ticked "Also delete folders".`;
+    const list = gone.map((g) => `<li>${hub(g.a.name ?? g.a.label)} <span class="muted">· ${g.a.state === 'retired' ? 'retired on the hub' : 'removed from its team'}${g.a.team_name ? ` · ${hub(g.a.team_name)}` : ''}</span>${g.a.folder ? `<br><code>${esc(g.a.folder)}</code>` : ''}</li>`).join('');
+    return `<div class="notice" id="notice"><details class="gone" data-box="gone"><summary><span class="count">${who}</span> still ${n === 1 ? 'has' : 'have'} ${what} here.</summary><ul>${list}</ul><p class="muted">These agents are not counted and never open from here. Also delete folders deletes only folders the connector made itself.</p></details><form method="post" action="/clean-up" data-ask="${esc(ask)}"><label class="tick"><input type="checkbox" name="delete" value="1"> Also delete folders</label><button>Clean up</button></form></div>`;
+  }
+  if (wake?.notice) return `<div class="notice" id="notice"><span>${esc(wake.notice.text)}</span>${form('/wake-dismiss', {}, 'OK')}</div>`;
+  return '';
+}
+
+/** Machine checks: what a check does, and the last checks a hub asked for. */
 function checksBody(home) {
-  const off = checksOff(home), log = readReachLog(home).slice(0, 10);
+  const log = readReachLog(home).slice(0, 10);
   const when = (t) => new Date(t).toLocaleString();
   const rows = log.length ? `<ul>${log.map((l) => `<li>${esc(when(l.at))}: ${esc(l.machines)} machine${l.machines === 1 ? '' : 's'}, ${esc(l.answered)} answered</li>`).join('')}</ul>` : '<p class="muted">No check yet.</p>';
-  return `<p>A hub may ask this PC whether machines on its network answer: one ping and a brief connection to ports 22, 3389 and 445, only to local addresses and your SSH aliases (read from your SSH config, never by running ssh). The hub gets only whether each answered.</p>
-<p class="row">${form('/checks-set', { off: off ? '0' : '1' }, off ? 'Allow checking machines from this PC' : "Don't check machines from this PC", off ? 'pri' : '')}</p>${rows}`;
+  return `<p class="muted">One ping and a brief connection to ports 22, 3389 and 445, only to local addresses and your SSH aliases (read from your SSH config, never by running ssh). The same as <code>conclave checks on|off</code>.</p>${rows}`;
 }
-/** The settings: one line each, opened on click. */
-function settingsHtml(home, hubs, firstHubKey) {
-  const agents = wakeAgents(home), w = wakeSettings(home), on = agents.filter((b) => wakeEnabled(home, b)).length;
-  const hard = isHardened(home), st = storeName(home), ps = listProfiles(home), dests = listDestinations(home);
-  const set = (name, sum, body) => `<details class="set"><summary><b>${esc(name)}</b><span class="sum">${sum}</span></summary><div class="panel">${body}</div></details>`;
-  return `<div class="card">${set('Wake', `${on} of ${agents.length} agent${agents.length === 1 ? '' : 's'} on · agent messages ${w.agent_messages ? 'on' : 'off'}${w.notice ? ' · new: waking is on by default' : ''}`, wakeBody(home))}${set('Isolation', esc(`${hard ? 'Hardened' : 'Standard'}${st && !hard ? ` · ${st}` : ''}`), isolationBody(home))}${set('Account profiles', esc(`${ps.length} profile${ps.length === 1 ? '' : 's'}`), profilesBody(home, hubs))}${set('Restore folders', esc(`${dests.length} approved`), restoreFoldersBody(home, firstHubKey))}${set('Machine checks', checksOff(home) ? 'off' : 'on', checksBody(home))}${set('Pair with another hub', 'opens the pairing form', '<p><a href="/?pair">Pair with another hub</a></p>')}</div>`;
+
+/** Coding apps: the Claude, Codex and Hermes programs a woken run would start; the Claude one can be named by hand (`conclave settings claude-path`). */
+function appsFound(home) {
+  const set = readPathSetting(home, 'claude-path');
+  return ['claude', 'codex', 'hermes'].map((p) => {
+    let prog = null;
+    try { prog = clientProgram(p, p === 'claude' && set ? { override: set } : {}); } catch { prog = null; }
+    return { p, label: clientFor(p).shortLabel, file: prog ? (prog.prefix?.[0] ?? prog.file) : null, set: p === 'claude' ? set : null };
+  });
+}
+
+/** The Settings card: one row per setting, each an icon, a title, one muted line and a switch, button or link. */
+export function settingsHtml(home, { hubState = [], names = new Map(), gone = new Set(), firstHubKey = null, hubs = [], wakeNoticeShown = false } = {}) {
+  const row = (ic, title, line, ctl = '', more = '', cls = '') => `<div class="srow${cls ? ' ' + cls : ''}">${icon(ic)}<div class="grow"><div class="t">${title}</div><div class="muted">${line}</div></div><div class="ctl">${ctl}</div>${more}</div>`;
+  const more = (key, label, body) => `<details class="more" data-box="${esc(`set:${key}`)}"><summary>${label}</summary><div class="panel">${body}</div></details>`;
+  const set = (name, on, label, ask) => switchForm('/setting', { name }, on, label, { ask });
+  const agents = wakeAgents(home).filter((b) => !gone.has(b.agent_id)), w = wakeSettings(home), wakeOn = agents.filter((b) => wakeEnabled(home, b)).length;
+  const hard = isHardened(home), ps = listProfiles(home), dests = listDestinations(home), apps = appsFound(home);
+  const found = apps.filter((a) => a.file), missing = apps.filter((a) => !a.file);
+  const appsBody = `<ul class="list">${apps.map((a) => `<li><b>${esc(a.label)}</b>${a.file ? `<code>${esc(a.file)}</code>` : '<span class="muted">not found</span>'}${a.set ? '<span class="muted">(named by you)</span>' : ''}</li>`).join('')}</ul>`
+    + `<form method="post" action="/claude-path" class="row"><input type="text" name="file" required placeholder="The Claude program, e.g. ${esc(WIN ? 'C:\\Users\\you\\.local\\bin\\claude.exe' : '/home/you/.local/bin/claude')}"><button>Use this Claude</button></form>`
+    + (apps[0].set ? `<p>${form('/claude-path', { file: '' }, 'Let the connector find Claude')}</p>` : '')
+    + '<p class="muted">The same as <code>conclave settings claude-path</code>. A file that cannot be started changes nothing.</p>';
+  return `<div class="card settings">${[
+    row('wake', 'Wake agents for new work', agents.length ? `${wakeOn} of ${plural(agents.length, 'agent')} on · agent messages ${w.agent_messages ? 'on' : 'off'}` : 'No agents registered here',
+      !agents.length ? '' : switchForm('/setting', { name: 'wake' }, wakeOn > 0, 'Wake agents for new work', { ask: 'Stop waking every agent on this PC? Their new work then waits until someone opens their sessions.', type: 'all', askOn: 'Waking lets the hub start turns on this PC with nobody here, also for agents you turned off one by one.' }),
+      more('Wake', 'Choose agents', wakeBody(home, names, { notice: !wakeNoticeShown, gone }))) + signInBody(home),
+    row('update', 'Update by itself', `Signed releases only · connector ${esc(CONNECTOR_VERSION)}`, set('auto-update', autoUpdateOn(home), 'Update by itself', 'Stop updating the connector by itself? New signed releases then wait until you update by hand.')),
+    row('network', 'Check machines on this network', 'A hub may ask whether machines here answer; it gets only yes or no for each.', set('checks', !checksOff(home), 'Check machines on this network', 'Stop checking machines from this PC? A hub then can no longer ask whether machines on this network answer.'), more('checks', 'Last checks', checksBody(home))),
+    row('hardware', 'Share this PC\'s hardware', 'CPU, memory and GPU use once a minute, numbers only, for a hub that runs work on this PC.', set('hardware', hardwareOptIn(home), 'Share this PC\'s hardware', 'Stop sharing this PC\'s hardware use? A hub then cannot see how busy it is.')),
+    row('usage', 'Report token usage', 'Totals per agent, never the text.', set('usage', usageOptIn(home), 'Report token usage', 'Stop reporting token usage? The hub then cannot show what this PC\'s agents used.')),
+    row('folder', 'Restore folders', dests.length ? `${plural(dests.length, 'folder')} approved for a restored team` : 'A restore from the console goes only into a folder you approve here.', '', more('Restore folders', dests.length ? 'Show folders · Add folder' : 'Add folder', restoreFoldersBody(home, firstHubKey))),
+    row('profile', 'Account profiles', ps.length ? `${plural(ps.length, 'profile')}: ${ps.map((p) => esc(p.name)).join(', ')}` : 'Separate Claude or Codex logins for some agents.', '', more('Account profiles', ps.length ? 'Show profiles · Add profile' : 'Add profile', profilesBody(home, hubs))),
+    row('apps', 'Coding apps', `${found.length ? `Found ${found.map((a) => esc(a.label)).join(', ')}` : 'None found'}${missing.length ? ` · not found: ${missing.map((a) => esc(a.label)).join(', ')}` : ''}`, '', more('apps', 'Change', appsBody)),
+    row('lock', 'Keys protected', hard ? 'Hardened: a key service under its own account holds every long-lived key.' : 'Standard: agents get a short-lived token for each turn and never open a long-lived key.', '', more('keys', hard ? 'Details' : 'Details and stronger isolation', isolationBody(home))),
+    row('hubs', 'Hubs', hubState.length ? hubState.map((h) => `${hub(h.origin)} ${chip(h.reachable ? 'connected' : 'not reached', h.reachable ? 'ok' : 'warn')}`).join(' ') : 'No hub yet.', '<a class="btn" href="/?pair">Pair another</a>'),
+    row('power', 'Disconnect this PC', 'Removes the connector, its keys and what it set up here, as <code>conclave uninstall</code> does. Your repositories, chats and settings stay.',
+      `<form method="post" action="/disconnect-pc" data-type="disconnect" data-ask="${esc('Disconnect this PC? The connector removes itself, its keys and what it set up here. Agents on this PC stop working for your hubs until it is paired again.')}"><input type="hidden" name="confirm" value=""><button class="bad">Disconnect</button></form>`, '', 'danger'),
+  ].join('')}</div>`;
+}
+
+/**
+ * One settings switch from the screen, changed by the same function as its command (`conclave settings auto-update`,
+ * `conclave hardware`, `conclave usage`, `conclave checks`, `conclave wake`), and read back the same way. Turning waking on for
+ * every agent needs the typed word "all". Returns the screen's message.
+ */
+export function changeSetting(home, name, on, confirm = '') {
+  if (name === 'auto-update') { setSwitch(home, 'auto-update', on); return { text: autoUpdateOn(home) ? 'The connector updates itself to new signed releases.' : 'The connector no longer updates itself; new releases wait until you update by hand.' }; }
+  if (name === 'hardware') { setSwitch(home, 'hardware', on); return { text: hardwareOptIn(home) ? 'This PC shares its CPU, memory and GPU use, numbers only.' : 'This PC no longer shares its hardware use. What the hub already has is kept under its retention rule.' }; }
+  if (name === 'usage') { setUsageOptIn(home, on); return { text: usageOptIn(home) ? 'Token usage is reported: totals per agent, never the text.' : 'Token usage is no longer reported. What the hub already has is kept under its retention rule.' }; }
+  if (name === 'checks') { setChecksOff(home, !on); return { text: checksOff(home) ? 'Machine checks are off. A hub can no longer ask this PC to check machines.' : 'Machine checks are on.' }; }
+  if (name === 'wake') {
+    if (on && confirm.trim().toLowerCase() !== 'all') return { bad: true, text: 'Turning waking on for every agent lets the hub start turns with nobody here, also for agents you turned off one by one. Nothing was changed: type all when the screen asks.' };
+    setAllWake(home, on);
+    return { text: on ? 'Waking is on for every agent.' : 'All waking is paused. It stays off until you turn it back on.' };
+  }
+  return { bad: true, text: 'There is no such setting.' };
 }
 
 /**
@@ -336,7 +589,7 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
   const addr = () => server.address().port;
   const hosts = () => [`127.0.0.1:${addr()}`, `localhost:${addr()}`];
   const send = (res, status, html, extra = {}) => { res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'", ...extra }); res.end(html); };
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'", ...extra }); res.end(html); };
   const back = (res, msg) => { flash = msg ?? null; res.writeHead(303, { location: '/', 'cache-control': 'no-store' }); res.end(); };
   const body = (req) => new Promise((ok, no) => { let s = ''; req.setEncoding('utf8'); req.on('data', (c) => { s += c; if (s.length > 16_384) { req.destroy(); no(new Error('too large')); } }); req.on('end', () => ok(new URLSearchParams(s))); req.on('error', no); });
   const sections = () => { const kf = readKeyFile(home); return kf.ok ? Object.entries(kf.data.hubs) : []; };
@@ -359,20 +612,22 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
     if (!(req.method === 'GET' && u.searchParams.has('r'))) touch(); // the page's own refresh does not keep the screen open
     if (req.method === 'GET' && u.pathname === '/') {
       const msg = flash; flash = null;
+      copyId = 0; // the same page gets the same Copy ids, so an in-place refresh does not touch them
       const hubs = sections();
       if (!hubs.length || u.searchParams.has('pair') || msg?.pairForm) return send(res, 200, page('Pair with Conclave', pairForm(msg, msg?.keep ?? {})));
-      const wake = wakeSettings(home), level = isHardened(home) ? 'Hardened' : 'Standard', origins = new Map(hubs.map(([k, s]) => [s.hub_id, s.origin]).concat(hubs.map(([k, s]) => [k, s.origin])));
-      const teams = [], reach = new Map(), busyTeams = [];
-      let i = 0;
-      for (const [k, s] of hubs) { const t = await teamHtml(home, k, s, opts, i++ === 0, wake, level); teams.push(t.html); reach.set(k, t.reachable); busyTeams.push(t.busy); }
-      const p = pendingList(home);
-      const busy = p.folders.length > 0 || p.pickups.length > 0 || busyTeams.some(Boolean);
+      const origins = new Map(hubs.map(([, s]) => [s.hub_id, s.origin]).concat(hubs.map(([k, s]) => [k, s.origin])));
+      const g = await gather(home, hubs, opts);
+      const p = pendingList(home), rows = g.teams.flatMap((t) => t.agents.map((x) => x.a));
+      // The page keeps checking while something is under way: an Allow click, a setup, or an agent not connected yet.
+      const busy = p.folders.length > 0 || p.pickups.length > 0 || rows.some((a) => !['connected', 'failed', 'key_refused', 'unknown', 'not_checked'].includes(a.state));
+      const wake = wakeSettings(home), noticeLine = noticeHtml(g.gone, wake);
       return send(res, 200, consolePage({
         message: msg ? `<div class="msg ${msg.bad ? 'bad' : ''}">${esc(msg.text)}</div>` : '',
-        status: statusHtml(home, hubs, reach, idleMs),
+        status: statusHtml({ pcName: io.pcName ?? hostname(), running: (io.running ?? connectorRunning)(home), hubState: g.hubState, connected: rows.filter((a) => a.state === 'connected').length, needs: p.folders.length + p.pickups.length, look: rows.filter(needsLook).length, idleMs }),
+        notice: noticeLine,
         needs: needsHtml(p, origins),
-        teams: teams.join(''),
-        settings: settingsHtml(home, hubs, hubs[0]?.[0]),
+        teams: teamsHtml(g.teams, { multi: hubs.length > 1 }),
+        settings: settingsHtml(home, { hubState: g.hubState, names: g.names, gone: new Set(g.gone.map((x) => x.a.agent_id).filter(Boolean)), firstHubKey: hubs[0]?.[0], hubs, wakeNoticeShown: !g.gone.length && !!wake.notice }),
         refresh: busy && !msg ? 5 : 0,
       }));
     }
@@ -404,11 +659,38 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
       setWake(home, b, f.get('on') === '1');
       return back(res, { text: f.get('on') === '1' ? `Wake is on for ${l}.` : `Wake is off for ${l}.` });
     }
-    if (u.pathname === '/wake-all') { if (f.get('on') === '1' && String(f.get('confirm') ?? '').trim().toLowerCase() !== 'all') return back(res, { bad: true, text: 'Turning waking on for every agent lets the hub start turns with nobody here, also for agents you registered by hand. Type all in the box next to the button to confirm.' }); setAllWake(home, f.get('on') === '1'); return back(res, { text: f.get('on') === '1' ? 'Waking is on for every agent.' : 'All waking is paused. It stays off until you turn it back on.' }); }
-    if (u.pathname === '/checks-set') { const off = setChecksOff(home, f.get('off') === '1'); return back(res, { text: off ? 'Machine checks are off. A hub can no longer ask this PC to check machines.' : 'Machine checks are on.' }); }
     if (u.pathname === '/wake-dismiss') { dismissWakeNotice(home); return back(res, { text: 'OK.' }); }
     if (u.pathname === '/wake-messages') { setAgentMessages(home, f.get('on') === '1'); return back(res, { text: f.get('on') === '1' ? 'Agent messages can now wake an agent.' : 'Agent messages no longer wake an agent.' }); }
     if (u.pathname === '/allow-pickup') return back(res, approvePickup(home, String(f.get('key'))) ? { text: 'Allowed. The key pickup carries on.' } : { bad: true, text: 'That pickup is not waiting any more.' });
+    if (u.pathname === '/setting') return back(res, changeSetting(home, String(f.get('name') ?? ''), f.get('on') === '1', String(f.get('confirm') ?? '')));
+    if (u.pathname === '/claude-path') {
+      const file = String(f.get('file') ?? '').trim();
+      if (file && !isAbsolute(file)) return back(res, { bad: true, text: 'Give the full path of the Claude program. Nothing was changed.' });
+      const r = setClientPath(home, 'claude-path', file || null);
+      return back(res, r.ok ? { text: r.file ? `Woken Claude turns now start ${r.file}.` : 'The connector looks for Claude by itself again.' } : { bad: true, text: `${r.file} is not a program that can be started, so nothing was changed.` });
+    }
+    if (u.pathname === '/clean-up') {
+      const out = { cleaned: [], kept: [], deleted: [] };
+      for (const [k] of sections()) {
+        const rows = await agentRows(home, k, { win }).catch(() => null);
+        if (!rows) continue;
+        const r = cleanUpGone(home, k, rows.agents, { deleteFolders: f.get('delete') === '1', claudeJson });
+        if (!r.ok) return back(res, { bad: true, text: 'Another removal is still under way on this PC, so nothing was cleaned up. Try again in a minute.' });
+        out.cleaned.push(...r.cleaned); out.kept.push(...r.kept); out.deleted.push(...r.deleted);
+      }
+      const notMine = out.kept.filter((x) => x.reason === 'not_made_here').length, stuck = out.kept.filter((x) => x.reason === 'not_removed').length;
+      let text = out.cleaned.length ? `Cleaned up ${plural(out.cleaned.length, 'agent')}.` : 'There was nothing to clean up.';
+      if (out.cleaned.length) text += out.deleted.length ? ` ${plural(out.deleted.length, 'folder')} deleted.` : f.get('delete') === '1' ? '' : ' Their folders are still on disk.';
+      if (notMine) text += ` ${plural(notMine, 'folder')} kept: the connector did not make ${notMine === 1 ? 'it' : 'them'}.`;
+      if (stuck) text += ` ${plural(stuck, 'agent')} could not be cleaned up; try again later.`;
+      return back(res, { bad: !!stuck, text });
+    }
+    if (u.pathname === '/disconnect-pc') {
+      if (String(f.get('confirm') ?? '').trim().toLowerCase() !== 'disconnect') return back(res, { bad: true, text: 'Nothing was changed. To disconnect this PC, type disconnect when the screen asks.' });
+      const left = sections().length;
+      const r = (io.removeAll ?? ((h, o) => runRemoval(h, { kind: 'all' }, o)))(home, { claudeJson });
+      return back(res, r.done ? { text: notice(r.kept.length ? 'uninstall_kept' : 'uninstall_done', { count: r.kept.length }) + (left ? ` ${notice('uninstall_offline')}` : '') } : { bad: true, text: 'Conclave could not finish removing itself. Disconnect again, or run conclave uninstall, to resume.' });
+    }
     if (!hubKey || !sections().some(([k]) => k === hubKey)) return back(res, { bad: true, text: 'That hub is not paired on this PC.' });
     if (u.pathname === '/continue') {
       try {

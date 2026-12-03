@@ -437,10 +437,9 @@ if (cmd === 'mcp') {
     for (const [n, k] of Object.entries(SWITCHES)) process.stdout.write(`${n}: ${s[k] === null ? (n === 'hardware' ? 'not set (on)' : 'not set') : s[k] ? 'on' : 'off'}\n`);
     for (const n of Object.keys(PATHS)) pathLine(n);
   } else if (rest.length === 2 && Object.hasOwn(PATHS, rest[0])) {
-    const { clientProgram } = await import('./connector/entries.mjs');
-    const file = rest[1] === 'none' ? null : resolve(rest[1]);
-    if (file && !clientProgram('claude', { override: file })) { process.stderr.write(`conclave: ${file} is not a program that can be started, so nothing was changed.\n`); process.exit(1); }
-    setPathSetting(home, rest[0], file);
+    const { setClientPath } = await import('./connector/entries.mjs');
+    const r = setClientPath(home, rest[0], rest[1] === 'none' ? null : rest[1]);
+    if (!r.ok) { process.stderr.write(`conclave: ${r.file} is not a program that can be started, so nothing was changed.\n`); process.exit(1); }
     pathLine(rest[0]);
   }
   else if (rest.length === 2 && SWITCHES[rest[0]] && ['on', 'off'].includes(rest[1])) { setSwitch(home, rest[0], rest[1] === 'on'); process.stdout.write(`${rest[0]}: ${rest[1]}\n`); }
@@ -477,6 +476,20 @@ if (cmd === 'mcp') {
   process.stdout.write(r.ok ? 'moved to the connector\n' : `not moved: ${r.reason}${r.rolledBack ? ' (rolled back)' : ''}\n`);
   say(r.lines); process.exit(r.ok ? 0 : 1);
 } else usage(cmd ? `unknown command ${cmd}` : 'a command is needed');
+
+/** The sign-in of the clients that wakes start on this PC (connector/signin.mjs): one line per problem, or '' when all is well. */
+async function signInSaid() {
+  try {
+    const { checkFolders } = await import('./connector/signin.mjs');
+    const { allBindings } = await import('./connector/registry.mjs');
+    const { programFor } = await import('./connector/entries.mjs');
+    const { runEnvironment, runEnv, wakeEnabled } = await import('./connector/wake.mjs');
+    const { clientFor } = await import('./connector/clients/index.mjs');
+    const checks = await checkFolders(home, allBindings(home), { programOf: (p, folder) => programFor(home, p, folder), enabled: (b) => wakeEnabled(home, b),
+      envOf: (p, folder) => runEnvironment(process.env, { ...runEnv(home, folder), ...(clientFor(p).runEnv?.(folder) ?? {}) }) });
+    return checks.filter((c) => c.line).map((c) => `${c.line}\n`).join('');
+  } catch { return ''; }
+}
 
 /** `conclave setup …` and `conclave pair` (docs/onboarding.md, "With the Conclave connector"). Returns the exit code. */
 async function setupCmd(cmd, argv) {
@@ -555,6 +568,8 @@ async function setupCmd(cmd, argv) {
     if (sub === 'continue') {
       const r = await ob.advance(home, hubKey, { waitS: Number(f.wait ?? 0) || 0, claudeJson });
       process.stdout.write(`${r.phase === 'waiting' ? (r.declined ? 'The key pickup was declined on this PC. The PC user can still allow it on the connector screen (conclave setup).' : r.stage === 'allow' ? 'Approved. Waiting for the PC user to press Allow on the connector screen (conclave setup) before the keys are picked up.' : 'Waiting for your administrator to approve the request.') : r.phase === 'changes' ? `Changes asked by your administrator (their words): ${r.note ?? ''}` : r.phase === 'closed' ? `The request was ${r.state}.` : r.phase === 'no_request' ? 'No team request yet: file one with conclave setup request --file <path>.' : `Set up: ${r.built.join(', ') || 'none'}.${r.failed.length ? ` Not set up: ${r.failed.map((x) => `${x.label} (${x.error})`).join('; ')}.` : ''}`}\n`);
+      // Setup ends with the sign-in of the Claude Code (or Codex) that wakes will use: one line for each that needs the PC user.
+      if (r.phase === 'set_up') process.stdout.write(await signInSaid());
       return r.phase === 'set_up' ? (r.failed.length ? 1 : 0) : r.phase === 'waiting' ? 3 : 1;
     }
     if (sub === 'status') {
@@ -568,6 +583,7 @@ async function setupCmd(cmd, argv) {
       for (const a of r.agents) process.stdout.write(`${a.label}: ${a.text}${a.error ? ` (${a.error})` : ''}${a.open && a.state !== 'connected' ? `\n  folder: ${a.open.desktop.folder}\n  terminal: ${a.open.terminal}${a.codex ? `\n  codex: ${a.open.codex}` : ''}${a.hermes ? `\n  hermes: ${a.open.hermes}` : ''}` : ''}\n`);
       if (r.git.state !== 'ok') process.stdout.write(`${r.git.line}\n`);
       if (r.git.codex) process.stdout.write(`${r.git.codex}\n`);
+      process.stdout.write(await signInSaid());
       return 0;
     }
     if (sub === 'withdraw') {

@@ -17,6 +17,15 @@ export interface FileReadToolDeps { vault: Vault; guard: LeakGuard; audit: Audit
 /** design/08 caps a response at 100 000 characters, so a read returns at most this many bytes. */
 const MAX_READ = 90_000;
 const DENIED = NOT_ALLOWED;
+/**
+ * What one file_search may do. `entries`: files the session may read and search that it looks at; `examined`: entries of
+ * any kind it walks past, so that a large folder the session may not read cannot keep it walking; `files` and `bytes`: what it
+ * reads; `fileBytes`: the largest file it searches. Each limit that stops a search is named in the answer (`gaps`).
+ * Mutable only so that a test can lower them.
+ */
+export const SEARCH_LIMITS = { entries: 20_000, examined: 200_000, files: 5000, bytes: 64 * 1024 * 1024, fileBytes: 2 * 1024 * 1024 };
+const sizeText = (b: number) => (b >= 1024 * 1024 ? `${+(b / (1024 * 1024)).toFixed(2)} MiB` : `${b} bytes`);
+type Gap = { reason: 'entry_cap' | 'size_skip' | 'budget'; note: string; [k: string]: unknown };
 
 export function registerFileReadTools(reg: Reg, d: FileReadToolDeps): void {
   reg('file_list', 'List a vault folder. Shows only entries you may list or reach.', {
@@ -100,7 +109,7 @@ export function registerFileReadTools(reg: Reg, d: FileReadToolDeps): void {
     };
   });
 
-  reg('file_search', 'Case-insensitive text search over the vault files you may read and search.', {
+  reg('file_search', 'Case-insensitive text search over the vault files you may read and search. Says when it did not cover all of them, and why.', {
     query: z.string().min(1).max(200), path_prefix: z.string().optional(), limit: z.number().int().min(1).max(50).optional(),
   }, true, async (ctx, a) => {
     const limit = a.limit ?? 20;
@@ -115,15 +124,24 @@ export function registerFileReadTools(reg: Reg, d: FileReadToolDeps): void {
     }
     const q = String(a.query).toLowerCase();
     const hits: { path: string; revision: string; snippet: string }[] = [];
-    // At most 5000 files and 64 MiB read per call: one search must not read the whole d.vault.
-    const BYTE_BUDGET = 64 * 1024 * 1024;
-    let scanned = 0, bytesRead = 0, partial = false, hidden = false;
-    for await (const f of d.vault.walk(rel, 20000, { agent: true })) {
+    // One search must not read the whole vault. Files the session may not read and search are not counted against any limit.
+    const L = SEARCH_LIMITS;
+    let scanned = 0, bytesRead = 0, hidden = false, budget: 'files' | 'bytes' | null = null;
+    const tooLarge: string[] = [];
+    let tooLargeCount = 0;
+    const walked = { capped: false, examined: false };
+    const mayRead = (frel: string[]) => {
+      const vp = d.vault.virtual(frel);
+      const ok = authorize(s.rules, s.cap, 'fs.read', `path:${vp}`).allowed && authorize(s.rules, s.cap, 'fs.search', `path:${vp}`).allowed;
+      if (!ok) hidden = true;
+      return ok;
+    };
+    for await (const f of d.vault.walk(rel, L.entries, { agent: true, accept: mayRead, maxExamined: L.examined, stats: walked })) {
       if (hits.length >= limit) break;
-      if (f.size > 2 * 1024 * 1024) continue;
       const vp = d.vault.virtual(f.rel);
-      if (!authorize(s.rules, s.cap, 'fs.read', `path:${vp}`).allowed || !authorize(s.rules, s.cap, 'fs.search', `path:${vp}`).allowed) { hidden = true; continue; }
-      if (scanned >= 5000 || bytesRead + f.size > BYTE_BUDGET) { partial = true; break; }
+      if (f.size > L.fileBytes) { tooLargeCount++; if (tooLarge.length < 5) tooLarge.push(vp); continue; }
+      if (scanned >= L.files) { budget = 'files'; break; }
+      if (bytesRead + f.size > L.bytes) { budget = 'bytes'; break; }
       scanned++;
       let buf: Buffer;
       try { buf = await fs.readFile(await d.vault.resolve(f.rel)); } catch { continue; }
@@ -141,7 +159,16 @@ export function registerFileReadTools(reg: Reg, d: FileReadToolDeps): void {
     // A whole-vault search that found something need not say that other teams' folders were skipped.
     const hiddenNote = hidden && (a.path_prefix !== undefined || hits.length === 0)
       ? `Some files under ${prefix} were not searched because you may not read or search them. If you need them, ask with \`access_request\`.` : null;
-    const note = (partial ? '\n(The search stopped at its reading budget; narrow it with path_prefix.)' : '') + (hiddenNote ? `\n${hiddenNote}` : '');
-    return { text: (hits.length ? hits.map((h) => `${h.path}: …${h.snippet}…`).join('\n') : 'No matches.') + note, data: { trust: 'L2', from: 'external', kind: 'search', hits, scanned, ...(partial ? { partial: true } : {}), ...(hiddenNote ? { hidden_by_permissions: true, note: hiddenNote } : {}) } };
+    // Every readable file the search did not look at, and why: a search that found nothing must not read as "nothing there".
+    const gaps: Gap[] = [];
+    if (walked.capped) gaps.push({ reason: 'entry_cap', limit: L.entries, note: `The search looked at the first ${L.entries} files you may read and did not reach the rest.` });
+    if (walked.examined) gaps.push({ reason: 'entry_cap', limit: L.examined, note: `The search gave up after looking at ${L.examined} entries and did not reach the rest.` });
+    if (tooLargeCount) gaps.push({ reason: 'size_skip', files: tooLargeCount, limit_bytes: L.fileBytes, examples: tooLarge, note: `${tooLargeCount} file${tooLargeCount === 1 ? '' : 's'} you may read ${tooLargeCount === 1 ? 'is' : 'are'} over ${sizeText(L.fileBytes)} and ${tooLargeCount === 1 ? 'was' : 'were'} not searched${tooLarge.length ? ` (${tooLarge.join(', ')}${tooLargeCount > tooLarge.length ? ', …' : ''})` : ''}; read ${tooLargeCount === 1 ? 'it' : 'them'} with \`file_read\`.` });
+    if (budget) gaps.push({ reason: 'budget', limit: budget, files_read: scanned, bytes_read: bytesRead, note: `The search stopped at its reading budget (${budget === 'files' ? `${L.files} files` : `${sizeText(L.bytes)}`}) after reading ${scanned} files and did not reach the rest.` });
+    const narrow = gaps.some((g) => g.reason !== 'size_skip') ? ' Narrow it with path_prefix.' : '';
+    const gapNote = gaps.length ? `\n(${gaps.map((g) => g.note).join(' ')}${narrow})` : '';
+    const note = gapNote + (hiddenNote ? `\n${hiddenNote}` : '');
+    const none = gaps.length ? 'No matches in the files that were searched.' : 'No matches.';
+    return { text: (hits.length ? hits.map((h) => `${h.path}: …${h.snippet}…`).join('\n') : none) + note, data: { trust: 'L2', from: 'external', kind: 'search', hits, scanned, ...(gaps.length ? { partial: true, gaps } : {}), ...(hiddenNote ? { hidden_by_permissions: true, note: hiddenNote } : {}) } };
   });
 }

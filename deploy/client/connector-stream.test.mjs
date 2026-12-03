@@ -50,16 +50,20 @@ const APP = 'ah_app_FAKEappKEYforSTREAMtests0001';
 describe('the deliver order', () => {
   const ok = { id: 'pca_d1', kind: 'deliver', payload: { agent_id: 'agent-abc12', items: [{ notice: 'task_assigned', task: 'task_x1' }, { notice: 'message' }], agent_msg: true } };
   test('is valid with ids and fixed words only', () => { assert.equal(validateOrder(ok).ok, true); });
-  test('is refused as a whole with any other field, notice, or an unsafe id', () => {
+  test('is refused as a whole with any other field, a notice that is not a kind id, or an unsafe id', () => {
     for (const bad of [
       { ...ok, payload: { ...ok.payload, extra: 1 } },
-      { ...ok, payload: { ...ok.payload, items: [{ notice: 'run_this' }] } },
+      { ...ok, payload: { ...ok.payload, items: [{ notice: 'run this now' }] } },
+      { ...ok, payload: { ...ok.payload, items: [{ notice: 'Run_this' }] } },
       { ...ok, payload: { ...ok.payload, items: [{ notice: 'message', body: 'hi' }] } },
       { ...ok, payload: { ...ok.payload, items: [{ notice: 'message', task: '../x' }] } },
       { ...ok, payload: { ...ok.payload, agent_id: 'a/b' } },
       { ...ok, payload: { ...ok.payload, items: [] } },
       { ...ok, payload: { agent_id: 'agent-abc12' } },
     ]) assert.equal(validateOrder(bad).ok, false);
+  });
+  test('wakes for a kind this connector does not know yet, with the others (1.0.11)', () => {
+    assert.equal(validateOrder({ ...ok, payload: { ...ok.payload, items: [...ok.payload.items, { notice: 'run_this' }] } }).ok, true);
   });
 });
 
@@ -75,6 +79,11 @@ describe('what a delivery shows on the PC', () => {
     assert.deepEqual(takeFor(home, hubKey, 'agent-a'), []);
     assert.equal(deliveryLine([]), null);
     assert.equal(deliveryLine([{ notice: 'rm -rf' }]), null);
+    assert.equal(deliveryLine([{ notice: 'review_requested' }, { notice: 'newer_kind' }]), 'Conclave: waiting for you: 1 review asked of you; 1 other item. Check `task_list` and `message_read`.');
+  });
+  test('names a request from the operator in its own words (1.0.11)', () => {
+    assert.equal(validateOrder({ id: 'pca_rq1', kind: 'deliver', payload: { agent_id: 'agent-abc12', items: [{ notice: 'request' }] } }).ok, true);
+    assert.match(deliveryLine([{ notice: 'request' }, { notice: 'request' }]), /2 requests from the operator/);
   });
 });
 

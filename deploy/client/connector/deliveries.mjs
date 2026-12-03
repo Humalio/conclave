@@ -30,7 +30,12 @@ export const NOTICE_WORDS = {
   standby_stop: ['standby notice', 'standby notices'],
   standby_resumed: ['return from standby', 'returns from standby'],
   knowledge_jobs: ['wake for knowledge jobs', 'wakes for knowledge jobs'],
+  status_request: ['update requested', 'updates requested'],
+  decision_needs_info: ['request for more detail', 'requests for more detail'],
+  request: ['request from the operator', 'requests from the operator'],
 };
+/** A kind this connector does not know yet (a newer hub's): counted in general words, never dropped. */
+const OTHER_WORDS = ['other item', 'other items'];
 const pathOf = (home, hubKey) => join(home, 'deliveries', `${createHash('sha256').update(hubKey).digest('hex').slice(0, 24)}.json`);
 
 /** Remembers the items of a delivered order for its agent. Returns how many are waiting for that agent. */
@@ -54,9 +59,9 @@ export function takeFor(home, hubKey, agentId) {
 /** The line for items `[{notice}]`, or null: fixed words and counts only. */
 export function deliveryLine(items) {
   const counts = new Map();
-  for (const i of items ?? []) if (Object.hasOwn(NOTICE_WORDS, i?.notice)) counts.set(i.notice, (counts.get(i.notice) ?? 0) + 1);
+  for (const i of items ?? []) if (typeof i?.notice === 'string' && /^[a-z][a-z0-9_]{0,39}$/.test(i.notice)) { const k = Object.hasOwn(NOTICE_WORDS, i.notice) ? i.notice : ''; counts.set(k, (counts.get(k) ?? 0) + 1); }
   if (!counts.size) return null;
-  const parts = [...counts].map(([k, n]) => `${n} ${NOTICE_WORDS[k][n === 1 ? 0 : 1]}`);
+  const parts = [...counts].map(([k, n]) => `${n} ${(NOTICE_WORDS[k] ?? OTHER_WORDS)[n === 1 ? 0 : 1]}`);
   return `Conclave: waiting for you: ${parts.join('; ')}. Check \`task_list\` and \`message_read\`.`;
 }
 

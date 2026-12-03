@@ -850,9 +850,32 @@ export class Connector {
   }
 
   // ───── agents and the setup timeline ─────
-  timeline(machineId: string) {
+  /**
+   * This PC's agents (any slot of any of its requests, closed ones too) that the hub retired (archived) or that were removed
+   * from every team they were in (each membership row has removed_at, none is live). Labels are the hub labels; the team is the
+   * one of the agent's latest slot on this PC (null for a vault agent).
+   */
+  private removedAgents(machineId: string): { agent_id: string; label: string; reason: 'retired' | 'removed'; team_id: string | null; team_name: string | null }[] {
+    return this.db.prepare(`SELECT x.agent_id, x.label, x.reason, x.team_id, t.name AS team_name FROM (
+        SELECT a.id AS agent_id, a.label, CASE WHEN a.status='archived' THEN 'retired' ELSE 'removed' END AS reason,
+          (SELECT r.team_id FROM onboarding_slots s JOIN onboarding_requests r ON r.id=s.request_id WHERE r.machine_id=?1 AND s.agent_id=a.id ORDER BY s.created_at DESC LIMIT 1) AS team_id
+        FROM agents a
+        WHERE a.id IN (SELECT s.agent_id FROM onboarding_slots s JOIN onboarding_requests r ON r.id=s.request_id WHERE r.machine_id=?1)
+          AND (a.status='archived' OR (EXISTS (SELECT 1 FROM team_members m WHERE m.agent_id=a.id)
+            AND NOT EXISTS (SELECT 1 FROM team_members m WHERE m.agent_id=a.id AND m.removed_at IS NULL)))) x
+      LEFT JOIN teams t ON t.id=x.team_id
+      ORDER BY x.label COLLATE NOCASE, x.agent_id`).all(machineId) as { agent_id: string; label: string; reason: 'retired' | 'removed'; team_id: string | null; team_name: string | null }[];
+  }
+  /**
+   * The PC's setup timeline. `removed` lists its retired or removed agents. With `forConnector` (the connector's own route)
+   * they are left out of `agents`, so the PC never shows them as Ready to open or Key refused, and each slot agent carries its
+   * current hub label, its role, team role and team name. The console's PC page keeps the answer it had, plus `removed`.
+   */
+  timeline(machineId: string, opts: { forConnector?: boolean } = {}) {
     const pc = this.keys.machine(machineId);
     if (!pc) throw fail('not_found', 'PC not found');
+    const removed = this.removedAgents(machineId);
+    const gone = opts.forConnector ? new Set(removed.map((r) => r.agent_id)) : new Set<string>();
     const st = this.status(machineId);
     const reportedRows = new Map(parse((this.db.prepare('SELECT agents FROM connector_reports WHERE machine_id=?').get(machineId) as { agents: string } | undefined)?.agents ?? null, [] as { agent_id: string; state: string; profile?: string; profile_hidden?: true }[]).map((a) => [a.agent_id, a]));
     const bridge = this.db.prepare("SELECT created_at FROM bridge_keys WHERE machine_id=? AND status<>'revoked' ORDER BY created_at DESC LIMIT 1").get(machineId) as { created_at: number } | undefined;
@@ -860,17 +883,18 @@ export class Connector {
     // live: the agent's session keys the hub still accepts. A connected agent with none is never shown as Connected.
     // retired (docs/connector.md, "Only current agents count"): archived, or the PC confirmed its keys for a team and it is in no
     // live team any more. A vault agent (no team) stays current until archived. Retired agents never count in the steps.
-    const all = this.db.prepare(`SELECT s.agent_id, s.label, s.status, r.team_id, a.connected_at, a.last_active_at, a.client,
+    const all = this.db.prepare(`SELECT s.agent_id, s.label, a.label AS hub_label, s.role, s.team_role, s.status, r.team_id, t.name AS team_name, a.connected_at, a.last_active_at, a.client,
         (SELECT COUNT(*) FROM credentials c WHERE c.agent_id=s.agent_id AND c.kind='session_key' AND c.status='active') AS live,
         CASE WHEN a.status='archived' THEN 1 WHEN r.team_id IS NOT NULL AND s.status='confirmed' AND NOT EXISTS (SELECT 1 FROM team_members tm JOIN teams t ON t.id=tm.team_id
           WHERE tm.agent_id=s.agent_id AND tm.removed_at IS NULL AND t.status NOT IN ('done','stopped')) THEN 1 ELSE 0 END AS retired
       FROM onboarding_slots s JOIN onboarding_requests r ON r.id=s.request_id JOIN agents a ON a.id=s.agent_id
-      WHERE r.machine_id=? AND r.kind<>'rotate' AND s.status<>'closed' ORDER BY s.created_at`).all(machineId) as { agent_id: string; label: string; status: string; team_id: string | null; connected_at: number | null; last_active_at: number | null; client: string | null; live: number; retired: number }[];
-    const slots = all.filter((s) => !s.retired);
+        LEFT JOIN teams t ON t.id=r.team_id
+      WHERE r.machine_id=? AND r.kind<>'rotate' AND s.status<>'closed' ORDER BY s.created_at`).all(machineId) as { agent_id: string; label: string; hub_label: string; role: string; team_role: string; status: string; team_id: string | null; team_name: string | null; connected_at: number | null; last_active_at: number | null; client: string | null; live: number; retired: number }[];
+    const slots = all.filter((s) => !s.retired && !gone.has(s.agent_id));
     const retired = this.retiredOn(machineId, all);
 
     type Next = { action: string; who: 'you' | 'pc_user' | 'agent' } | null;
-    type Agent = { agent_id: string | null; label: string; team_id: string | null; state: 'waiting_for_approval' | 'ready_to_open' | 'connected' | 'key_refused'; client?: string; next: Next; connected_at: number | null; last_active_at: number | null; pc_reported: string | null; pc_profile: PcProfile };
+    type Agent = { agent_id: string | null; label: string; team_id: string | null; state: 'waiting_for_approval' | 'ready_to_open' | 'connected' | 'key_refused'; client?: string; role?: string; team_role?: string; team_name?: string | null; next: Next; connected_at: number | null; last_active_at: number | null; pc_reported: string | null; pc_profile: PcProfile };
     const agents: Agent[] = [];
     for (const q of reqs.filter((x) => x.state === 'submitted' || x.state === 'needs_changes')) {
       const roles = parse(q.body, {} as { roles?: { name?: string; count?: number }[] }).roles ?? [];
@@ -884,7 +908,9 @@ export class Connector {
       const refused = s.status !== 'waiting' && !s.live;
       const state = refused ? 'key_refused' as const : s.connected_at ? 'connected' as const : 'ready_to_open' as const;
       const next: Next = refused ? { action: 'Give the agent a new key', who: 'you' } : s.connected_at ? null : s.status === 'waiting' ? { action: 'Continue setup on the PC', who: 'pc_user' } : { action: 'Open the agent on the PC', who: 'pc_user' };
-      agents.push({ agent_id: s.agent_id, label: s.label, team_id: s.team_id, state, client: s.client ?? 'claude', next, connected_at: s.connected_at, last_active_at: s.last_active_at, pc_reported: reportedRows.get(s.agent_id)?.state ?? null, pc_profile: pcProfileOf(reportedRows.get(s.agent_id)) });
+      // The connector's screen gets the hub label as it is now (the slot keeps the label from approval) and the agent's place.
+      const place = opts.forConnector ? { role: s.role, team_role: s.team_role, team_name: s.team_name } : {};
+      agents.push({ agent_id: s.agent_id, label: opts.forConnector ? s.hub_label : s.label, team_id: s.team_id, state, client: s.client ?? 'claude', ...place, next, connected_at: s.connected_at, last_active_at: s.last_active_at, pc_reported: reportedRows.get(s.agent_id)?.state ?? null, pc_profile: pcProfileOf(reportedRows.get(s.agent_id)) });
     }
 
     type Step = { step: string; state: 'done' | 'waiting' | 'failed' | 'not_yet'; at: number | null; reason: string | null; next: { action: string; who: 'you' | 'pc_user' | 'agent' } | null };
@@ -901,7 +927,7 @@ export class Connector {
       if (calls.first !== null) {
         steps.push({ step: 'app_key', state: 'done', at: calls.first, reason: "Its agents log in with this PC's app key; the connector is not paired. Re-enrol PC makes a pairing code if you want the connector.", next: null });
         steps.push({ step: 'agents_connected', state: 'done', at: calls.first, reason: `${calls.n} ${calls.n === 1 ? 'agent has' : 'agents have'} worked through this PC.`, next: null });
-        return { steps, agents, retired };
+        return { steps, agents, retired, removed };
       }
     }
     steps.push(pairedAt !== null ? { step: 'paired', state: 'done', at: pairedAt, reason: null, next: null }
@@ -927,7 +953,7 @@ export class Connector {
       : broken.length ? { step: 'agents_connected', state: 'failed', at: null, reason: `${broken.length} ${broken.length === 1 ? "agent can't" : "agents can't"} reach the hub.`, next: { action: 'Repair the connection on the PC', who: 'pc_user' } }
       : ready.length ? { step: 'agents_connected', state: 'waiting', at: null, reason: `${ready.length} of ${slots.length} agents have not made their first call yet.`, next: { action: 'Open the agent on the PC', who: 'pc_user' } }
       : { step: 'agents_connected', state: 'done', at: Math.max(0, ...agents.map((a) => a.connected_at ?? 0)) || null, reason: null, next: null });
-    return { steps, agents, retired };
+    return { steps, agents, retired, removed };
   }
 
   /** The newest clean-up of retired agents on this PC: a release order whose id names no checkout (`retired_…`). */

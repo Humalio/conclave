@@ -67,7 +67,7 @@ function bindFolderNow(home, folder, { hubId, caSha256, agent, agentId = null, h
   // The hub's origin, so a session pins it from here and never from what the broker answers (docs/connector.md).
   const o = normalizeOrigin(origin) ?? (old && old.hub_id === hubId && old.ca_sha256 === caSha256 ? normalizeOrigin(old.origin) : null);
   if (o) b.origin = o;
-  // Set up by the connector (a pickup), not registered by hand: its waking is on by default (wake.mjs). A re-registration keeps it.
+  // Set up by the connector (a pickup), not registered by hand. Waking no longer depends on it (on by default for all, wake.mjs). A re-registration keeps it.
   if (pickup || (old?.pickup && old.hub_id === hubId && old.ca_sha256 === caSha256)) b.pickup = true;
   // A profile or team binding (profiles.mjs) survives a re-registration that names no team.
   if (old?.profile) b.profile = old.profile;

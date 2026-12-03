@@ -183,9 +183,14 @@ export class Vault {
   agentSkip: string[][] = [];
   private skipped(rel: string[]): boolean { return this.agentSkip.some((s) => s.length <= rel.length && s.every((x, i) => x === rel[i])); }
 
-  /** Walk every visible file below rel (depth-first, bounded). An agent's walk (`o.agent`) skips the agentSkip folders. */
-  async *walk(rel: string[], maxFiles = 20000, o: { agent?: boolean } = {}): AsyncGenerator<{ rel: string[]; size: number }> {
-    let count = 0;
+  /**
+   * Walk every visible file below rel (depth-first, bounded). An agent's walk (`o.agent`) skips the agentSkip folders.
+   * `accept` keeps a file out of the walk and out of the count (a file the caller may not read must not use up its cap).
+   * `maxExamined` bounds the entries looked at, accepted or not. `stats` says why a walk ended early: `capped` when more
+   * accepted files than `maxFiles` exist, `examined` when `maxExamined` was reached first.
+   */
+  async *walk(rel: string[], maxFiles = 20000, o: { agent?: boolean; accept?: (rel: string[], size: number) => boolean; maxExamined?: number; stats?: { capped: boolean; examined: boolean } } = {}): AsyncGenerator<{ rel: string[]; size: number }> {
+    let count = 0, looked = 0;
     if (o.agent && this.skipped(rel)) return;
     const stack: string[][] = [rel];
     while (stack.length) {
@@ -196,12 +201,18 @@ export class Vault {
         if (this.isHidden(d.name)) continue;
         const child = [...cur, d.name];
         if (o.agent && this.skipped(child)) continue;
+        if (o.maxExamined !== undefined && ++looked > o.maxExamined) { if (o.stats) o.stats.examined = true; return; }
         let real: string;
         try { real = await this.resolve(child); } catch { continue; }
         const s = await fs.stat(real).catch(() => null);
         if (!s) continue;
         if (s.isDirectory()) stack.push(child);
-        else { yield { rel: child, size: s.size }; if (++count >= maxFiles) return; }
+        else {
+          if (o.accept && !o.accept(child, s.size)) continue;
+          if (count >= maxFiles) { if (o.stats) o.stats.capped = true; return; }
+          count++;
+          yield { rel: child, size: s.size };
+        }
       }
     }
   }

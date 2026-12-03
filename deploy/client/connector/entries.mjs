@@ -14,7 +14,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'n
 import { atomicWrite, pathKey, readJson, WIN } from './paths.mjs';
 
 import { clientFor } from './clients/index.mjs';
-import { readPathSetting } from './settings.mjs';
+import { readPathSetting, setPathSetting } from './settings.mjs';
 import { SERVER_NAME, STARTUP_TIMEOUT_SEC, TOOL_TIMEOUT_SEC } from './clients/shared.mjs';
 export { SERVER_NAME, STARTUP_TIMEOUT_SEC, TOOL_TIMEOUT_SEC };
 
@@ -124,6 +124,20 @@ export function clientProgram(provider, { env = process.env, win = WIN, folder =
   const remoteBuild = dir && !inside(dir) ? newestBuild(dir, win) : null;
   const build = remoteBuild ?? (win && name === 'claude' ? newestDesktopBuild(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), inside) : null);
   return build ? { file: build, prefix: [] } : null;
+}
+
+/**
+ * Sets the program a woken run starts for a client (`conclave settings claude-path <file>|none`, and the screen's Coding apps
+ * row): `null` removes the setting so the connector looks for it again. A file that is not a program that can be started
+ * changes nothing. Returns `{ok, file}` or `{ok: false, reason: 'not_startable'}`.
+ */
+export function setClientPath(connectorHome, name, file) {
+  const provider = Object.entries({ 'claude-path': 'claude' }).find(([n]) => n === name)?.[1];
+  if (!provider) throw new Error('unknown setting ' + name);
+  const f = file ? resolve(String(file)) : null;
+  if (f && !clientProgram(provider, { override: f })) return { ok: false, reason: 'not_startable', file: f };
+  setPathSetting(connectorHome, name, f);
+  return { ok: true, file: f };
 }
 
 /** `clientProgram` for a woken run of this connector: the PC user's own setting for that client (kept in `connectorHome`) comes first. */

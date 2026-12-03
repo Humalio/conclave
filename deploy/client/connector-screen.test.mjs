@@ -1,6 +1,5 @@
 // The connector screen (docs/connector.md, "The connector's screen"): a status line, a Needs you card with Deny and Allow (never
-// "Allow all"), what was denied kept for ten minutes, one card per team, the settings as one-line summaries; hub text escaped
-// and marked. Deny: a fixed line to the chat, a Denied row that can still be allowed, a declined pickup. Temporary homes only.
+// "Allow all"), what was denied kept for ten minutes, the team cards, one settings card; hub text escaped, never underlined. Deny: a fixed line to the chat, a Denied row that can still be allowed, a declined pickup. Temporary homes only.
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -14,7 +13,7 @@ import { bindFolder, resolveFolder } from './connector/registry.mjs';
 import { wakeEnabled } from './connector/wake.mjs';
 import { startBroker, askBroker } from './connector/broker.mjs';
 import { line as reasonLine, REASONS } from './connector/reasons.mjs';
-import { startScreen, createConsoleOpener, ago, teamCounts, needsHtml, statusHtml } from './connector/screen.mjs';
+import { startScreen, createConsoleOpener, ago, teamCounts, needsHtml, statusHtml, settingsHtml } from './connector/screen.mjs';
 import { validateOrder } from './connector/orders.mjs';
 import { canonicalFolder, folderIdentity, pathKey } from './connector/paths.mjs';
 import { writeMarker } from './connector/isolation.mjs';
@@ -193,28 +192,41 @@ describe('the screen', () => {
     const post = (path, body, h = {}) => fetch(base + path, { method: 'POST', redirect: 'manual', headers: { cookie, origin: base, 'content-type': 'application/x-www-form-urlencoded', ...h }, body: new URLSearchParams(body) });
     return { s, get, post, base, cookie };
   }
-  test('top to bottom: the status line, Needs you, the teams, the settings; nothing to allow means no Needs you card', async () => {
+  test('top to bottom: the status line, the teams, the settings with Disconnect last; nothing to allow means no Needs you card', async () => {
     const home = mk();
     keys(home);
-    const { s, get } = await open(home);
+    const { s, get } = await open(home, { io: { reveal() {}, running: () => true, pcName: 'Studio PC' } });
     try {
       const page = await get();
       const at = (re) => page.search(re);
-      assert.ok(at(/class="card status"/) > 0 && at(/class="card status"/) < at(/class="team"|details class="team"/), 'status, then teams');
-      assert.ok(at(/details class="team"/) < at(/details class="set"/), 'teams, then settings');
-      assert.match(page, /0\.\d+\.\d/); assert.match(page, /Closes after 1 h idle/); assert.match(page, /Standard isolation/);
+      assert.ok(at(/class="card status"/) > 0 && at(/class="card status"/) < at(/id="teams"/), 'status, then teams');
+      assert.ok(at(/id="teams"/) < at(/id="settings"/), 'teams, then settings');
+      assert.match(page, /\d+\.\d+\.\d+/); assert.match(page, /closes after 1 h idle/); assert.match(page, /href="\/">Check now</);
       assert.doesNotMatch(page, /Needs you/, 'only when something waits');
-      for (const name of ['Wake', 'Isolation', 'Account profiles', 'Restore folders', 'Pair with another hub']) assert.ok(page.includes(`<b>${name}</b>`), name);
+      assert.match(page, /<h2>Teams<\/h2><p class="muted">Names and notes come from your hub\.<\/p>/);
+      const rows = [...page.matchAll(/<div class="t">([^<]*)<\/div>/g)].map((m) => m[1]);
+      assert.deepEqual(rows, ['Wake agents for new work', 'Update by itself', 'Check machines on this network', "Share this PC's hardware", 'Report token usage', 'Restore folders', 'Account profiles', 'Coding apps', 'Keys protected', 'Hubs', 'Disconnect this PC']);
       assert.doesNotMatch(page, /Allow all/i);
     } finally { s.close(); await s.closed; }
   });
-  test('the status line says the level the PC is at: Standard, and Hardened once the marker is written', () => {
+  test('the status line: all good with the PC name, else what is wrong in one sentence and the one action that fixes it', () => {
+    const ok = statusHtml({ pcName: 'Studio PC', connected: 3, hubState: [{ origin: 'https://hub.example', reachable: true }], idleMs: 3_600_000 });
+    assert.match(ok, /All good on Studio PC/); assert.match(ok, /3 agents connected to your hub · connector \d+\.\d+\.\d+/); assert.match(ok, /href="\/">Check now/);
+    const down = statusHtml({ running: false });
+    assert.match(down, /The connector is not running on this PC/); assert.match(down, /conclave start/); assert.doesNotMatch(down, /All good/);
+    const refused = statusHtml({ hubState: [{ origin: 'https://hub.example', reachable: false, hub: 'key_refused' }] });
+    assert.match(refused, /no longer accepts this PC's key/); assert.match(refused, /href="\/\?pair">Pair again/);
+    assert.match(statusHtml({ hubState: [{ origin: 'https://hub.example', reachable: false, hub: 'unreachable' }] }), /did not answer/);
+    assert.match(statusHtml({ needs: 2 }), /2 chats wait for your Allow[\s\S]*href="#needs"/);
+    assert.match(statusHtml({ look: 1 }), /One agent needs a look[\s\S]*href="#teams"/);
+  });
+  test('Keys protected says the level the PC is at: Standard, and Hardened once the marker is written; the key store is only in its details', () => {
     const home = mk();
-    assert.match(statusHtml(home, [], new Map(), 3_600_000), /Standard isolation/);
+    const row = (h) => /Keys protected<\/div><div class="muted">([^<]*)</.exec(h)[1];
+    assert.match(row(settingsHtml(home)), /^Standard/);
     writeMarker(home, { address: 'pipe-or-socket', view: 'view', vault: null });
-    const html = statusHtml(home, [], new Map(), 3_600_000);
-    assert.match(html, /Hardened isolation/);
-    assert.doesNotMatch(html, /Standard/);
+    assert.match(row(settingsHtml(home)), /^Hardened/);
+    assert.doesNotMatch(row(settingsHtml(home)), /dpapi|DPAPI/);
   });
   test('Needs you: each row has the full path, the program, how long ago, Deny and Allow; there is no Allow all', async () => {
     const home = mk();
@@ -247,26 +259,30 @@ describe('the screen', () => {
       assert.equal(folderApproved(home, c, bind(c)), true);
     } finally { s.close(); await s.closed; }
   });
-  test('Wake: pausing needs no confirmation, turning waking on for all needs "all" typed, and the page says it is on by default', async () => {
+  test('Wake: on by default, also for an agent registered by hand; the switch asks first to turn off, and asks for "all" typed to turn on for every agent; Choose agents has one switch each', async () => {
     const home = mk();
     keys(home);
     const f = join(home, 'work', 'hand'); mkdirSync(f, { recursive: true });
-    bindFolder(home, f, { hubId: 'hub-scr', caSha256: caFingerprint(pki.caPem), agent: 'hand' });   // registered by hand: off
+    bindFolder(home, f, { hubId: 'hub-scr', caSha256: caFingerprint(pki.caPem), agent: 'hand' });   // registered by hand: on by default
     const { s, get, post } = await open(home);
     try {
-      const page = await get();
-      assert.match(page, /It is on for the agents the connector set up/);
-      assert.match(page, /action="\/wake-all"/); assert.match(page, /Pause all waking/); assert.match(page, /type all to confirm/);
-      assert.equal(wakeEnabled(home, 'hand'), false);
-      const refused = await post('/wake-all', { on: '1' });
-      assert.equal(refused.status, 303);
-      assert.equal(wakeEnabled(home, 'hand'), false, 'no typed word: nothing turned on');
-      await post('/wake-all', { on: '1', confirm: 'yes' });
-      assert.equal(wakeEnabled(home, 'hand'), false, 'a wrong word: nothing turned on');
-      await post('/wake-all', { on: '1', confirm: ' All ' });
+      let page = await get();
+      assert.match(page, /Waking is on for every agent on this PC, however it was added/);
+      assert.doesNotMatch(page, /registered by hand/i);
+      assert.match(page, /Choose agents/); assert.match(page, /hand<\/span><\/b> <span class="muted">· wakes for new work/);
       assert.equal(wakeEnabled(home, 'hand'), true);
-      assert.equal((await post('/wake-all', { on: '0' })).status, 303);
-      assert.equal(wakeEnabled(home, 'hand'), false, 'Pause all waking asks for nothing');
+      assert.match(page, /<form method="post" action="\/setting" data-ask="Stop waking every agent[^"]*"><input type="hidden" name="name" value="wake"><input type="hidden" name="on" value="0"><button class="switch" role="switch" aria-checked="true"/, 'turning off asks first');
+      assert.equal((await post('/setting', { name: 'wake', on: '0' })).status, 303);
+      assert.equal(wakeEnabled(home, 'hand'), false, 'pausing needs no typed word');
+      page = await get();
+      assert.match(page, /<form method="post" action="\/setting" data-ask="[^"]+" data-type="all"><input type="hidden" name="name" value="wake"><input type="hidden" name="on" value="1"><input type="hidden" name="confirm" value=""><button class="switch" role="switch" aria-checked="false"/);
+      assert.match(page, /hand<\/span><\/b> <span class="muted">· turned off by you/);
+      assert.equal((await post('/setting', { name: 'wake', on: '1' })).status, 303);
+      assert.equal(wakeEnabled(home, 'hand'), false, 'no typed word: nothing turned on');
+      await post('/setting', { name: 'wake', on: '1', confirm: 'yes' });
+      assert.equal(wakeEnabled(home, 'hand'), false, 'a wrong word: nothing turned on');
+      await post('/setting', { name: 'wake', on: '1', confirm: ' All ' });
+      assert.equal(wakeEnabled(home, 'hand'), true);
     } finally { s.close(); await s.closed; }
   });
   test('a folder whose settings changed shows a warning on its row', async () => {
@@ -284,27 +300,30 @@ describe('the screen', () => {
     const two = needsHtml(p, new Map([['h1', 'https://one.example'], ['h2', 'https://two.example']]));
     assert.match(two, /one\.example/); assert.doesNotMatch(two, /two\.example/);
   });
-  test('text from the hub is escaped and marked', () => {
+  test('text from the hub is escaped, in a plain marker with no tooltip and no underline', () => {
     const evil = '<img src=x onerror=alert(1)>"\'';
     const html = needsHtml({ folders: [{ key: 'k', folder: '/x', agent: evil, hub_id: 'h', program: 'claude', at: Date.now(), config_changed: false }], pickups: [{ key: 'p', hub_key: 'h', request: 'r', what: evil, at: Date.now() }], denied: [] }, new Map());
     assert.ok(!html.includes('<img'), 'nothing from the hub is markup');
     assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
-    assert.match(html, /class="hub" title="Text from the hub"/);
+    assert.match(html, /<span class="hub">/);
+    assert.doesNotMatch(html, /Text from the hub|title=/);
   });
-  test('the counts of a team are ready, waiting and error', () => {
+  test('the counts of a team are ready, waiting and error; agents the hub removed, retired or does not know are not counted', () => {
     assert.deepEqual(teamCounts([{ state: 'connected' }, { state: 'connected' }, { state: 'ready_to_open' }, { state: 'waiting_for_approval' }, { state: 'failed' }]), { ready: 2, waiting: 2, error: 1 });
+    assert.deepEqual(teamCounts([{ state: 'connected' }, { state: 'retired' }, { state: 'removed' }, { state: 'unknown' }, { state: 'not_checked' }]), { ready: 1, waiting: 0, error: 0 });
     assert.deepEqual(teamCounts([]), { ready: 0, waiting: 0, error: 0 });
   });
-  test('the first team is open and later ones are collapsed; counts are text when collapsed; chips have 3 px corners; light and dark', async () => {
+  test('team cards start collapsed; chips have 3 px corners; nothing is underlined; light and dark', async () => {
     const home = mk();
     keys(home); keys(home, 'hub-two', 'https://127.0.0.2:9');
     const { s, get } = await open(home);
     try {
       const page = await get();
-      assert.equal((page.match(/<details class="team"/g) ?? []).length, 2);
-      assert.equal((page.match(/<details class="team" open>/g) ?? []).length, 1);
-      assert.match(page, /\d+ ready, \d+ waiting, \d+ with an error/);
+      assert.equal((page.match(/<details class="tcard[^"]*" data-box="team:/g) ?? []).length, 2);
+      assert.doesNotMatch(page, /<details class="tcard[^"]*" data-box="[^"]*" open>/, 'every card starts collapsed');
       assert.match(page, /\.chip\{[^}]*border-radius:3px/);
+      assert.doesNotMatch(page, /underline/, 'no text is underlined, and no style marks hub text');
+      assert.doesNotMatch(page, /\.hub\{/);
       assert.match(page, /prefers-color-scheme:dark/);
       assert.doesNotMatch(page, /border-left/, 'no left accents');
       assert.doesNotMatch(page, /https?:\/\/(?!127\.0\.0\.[12]|git-scm|hub\.example)[^"' <)]*\.(?:js|css|png|woff2?)/, 'no external assets');
@@ -325,6 +344,7 @@ describe('the screen', () => {
       assert.equal((await fetch(s.url, { redirect: 'manual' })).status, 403, 'the one-time link is spent');
       const r = await fetch(base + '/', { headers: { cookie } });
       assert.match(r.headers.get('content-security-policy'), /default-src 'none'/);
+      assert.match(r.headers.get('content-security-policy'), /connect-src 'self';/, 'the in-place refresh may fetch this screen only');
       assert.equal(r.headers.get('x-frame-options'), 'DENY');
     } finally { s.close(); await s.closed; }
   });
@@ -346,13 +366,17 @@ describe('refresh and the browser', () => {
       const cookie = (await fetch(s.url, { redirect: 'manual' })).headers.get('set-cookie').split(';')[0];
       const base = `http://127.0.0.1:${s.port}`;
       const get = async (p = '/') => (await fetch(base + p, { headers: { cookie } })).text();
-      assert.doesNotMatch(await get(), /data-refresh/, 'nothing waits');
+      assert.doesNotMatch(await get(), /data-refresh="/, 'nothing waits');
       const c = folderOf(home);
       requestFolder(home, c, bind(c));
-      assert.match(await get(), /document\.activeElement[^<]*i\.value!==i\.defaultValue/, 'it skips while someone is typing');
-      assert.match(await get(), /data-refresh="5"[^<]*location\.replace\('\/\?r=1'\)/);
+      const page = await get();
+      const script = /<script data-screen data-refresh="5">([\s\S]*?)<\/script>/.exec(page)?.[1] ?? '';
+      assert.match(script, /^\(function screenClient[\s\S]*d\.activeElement[\s\S]*i\.value !== i\.defaultValue/, 'it skips while someone is typing');
+      assert.match(script, /w\.fetch\('\/\?r=1', \{ credentials: 'same-origin'/, 'it fetches in place, with the cookie, no token in the address');
+      assert.doesNotMatch(script, /location\.replace\('\/\?r=1'\)\s*;?\s*\}\s*,\s*\d+\)/, 'no timed reload any more');
+      assert.match(page, /\(window,document,5\)<\/script>/);
       denyFolder(home, pendingList(home).folders[0].key);
-      assert.doesNotMatch(await get(), /data-refresh/, 'a denied row does not need a reload');
+      assert.doesNotMatch(await get(), /data-refresh="/, 'a denied row does not need a reload');
       requestFolder(home, folderOf(home, 'b'), bind(c));
       const end = Date.now() + 1500;
       while (Date.now() < end) { await get('/?r=1').catch(() => {}); await new Promise((r) => setTimeout(r, 100)); }

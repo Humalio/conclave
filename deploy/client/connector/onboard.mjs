@@ -9,20 +9,19 @@
  * or the PC was closed, and Retry rebuilds one agent without touching the others. Nothing here prints or returns a key.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { readJson, atomicWrite, canonicalFolder, WIN, oneLine } from './paths.mjs';
-import { readKeyFile, putAgentKey, LABEL_RE } from './keyfile.mjs';
+import { readJson, atomicWrite, canonicalFolder, pathKey, WIN, oneLine } from './paths.mjs';
+import { readKeyFile, putAgentKey, removeAgentKey, LABEL_RE } from './keyfile.mjs';
 import { pickupApproved, requestPickup, spendPickup, pickupDenied, allowWithPickup, allowOwnPickup } from './approvals.mjs';
 import { isHardened } from './isolation.mjs';
 import { connect, request } from './hubclient.mjs';
 import { registerFolder } from './register.mjs';
-import { record } from './manifest.mjs';
-import { runRemoval } from './uninstall.mjs';
-import { rerecord } from './registry.mjs';
-import { nodePath, connectorPath, gitPath } from './entries.mjs';
+import { record, KINDS, entries as manifestEntries } from './manifest.mjs';
+import { runRemoval, readJournal } from './uninstall.mjs';
+import { rerecord, foldersOfHub, unbindFolder } from './registry.mjs';import { nodePath, connectorPath, gitPath } from './entries.mjs';
 import { gitState } from './git.mjs';
 import { clientByName } from './clients/index.mjs';
 import { validateRequest, shellQuote, summary } from './request.mjs';
@@ -41,7 +40,15 @@ export const AGENT_STATES = {
   connected: 'Connected',
   key_refused: 'Key refused by the hub',
   failed: 'Setup failed',
+  removed: 'Removed from its team',
+  retired: 'Retired on the hub',
+  unknown: 'Not known to the hub',
+  not_checked: 'Not checked: the hub did not answer',
 };
+/** States of an agent that left the hub: shown apart, never as an error, and cleaned up from this PC with one click. */
+export const GONE_STATES = new Set(['removed', 'retired']);
+/** A role name in words, as the hub console writes it: `code_reviewer` reads "Code reviewer". */
+export const roleWords = (role) => { const s = String(role ?? '').replace(/[_-]+/g, ' ').trim(); return s ? s[0].toUpperCase() + s.slice(1) : ''; };
 /** What `conclave setup status` and the screen say when the hub answers that this PC or its app key is suspended. */
 export const SUSPENDED_LINE = 'This PC is suspended on this hub; ask the operator to reactivate it.';
 export const DESKTOP_LINE = 'In Claude Desktop, start a new Code session in this folder; the chat shows under that folder.';
@@ -291,6 +298,11 @@ export async function retryAgent(home, hubKey, label, opts = {}) {
 
 // ───────────── what the screen shows ─────────────
 
+/** The manifest kinds that live in (or point at) one agent folder, and its registration: what Clean up takes out of a folder. */
+const FOLDER_KINDS = Object.entries(KINDS).filter(([k, v]) => v.in === 'folder' || k === 'trust_flag' || k === 'registry_entry').map(([k]) => k);
+/** Whether the connector made this folder itself (it did not exist, or was empty, at setup or restore). */
+const madeByConnector = (home, folder) => manifestEntries(home).some((e) => e.kind === 'agent_folder' && pathKey(e.target ?? e.folder ?? '') === pathKey(folder));
+
 const startMsg = (a, team) => `You are ${a.hub_label ?? a.label}, ${a.role} of ${team ?? 'your team'}. Call directives_read {unread: true, ack: true}, then session_whoami, team_info, task_list and message_read, then follow your playbook.`.replace(/["'`$\\]/g, '');
 
 /** The ways to open one agent: the folder for Claude Desktop, and one command each for a terminal and for Codex. */
@@ -318,21 +330,80 @@ export async function agentRows(home, hubKey, { win = WIN, env = process.env } =
   // Suspended (423) and expired (401 key_expired) are held, not refused: pairing again is not the way back for either.
   try { tl = await call(home, hubKey, 'GET', '/connector/v1/setup'); } catch (e) { tl = null; hub = e.status === 423 && e.hub?.error === 'suspended' ? 'suspended' : e.status === 401 || e.status === 403 ? (e.reason === 'key_expired' ? 'key_expired' : 'key_refused') : 'unreachable'; }
   const hubAgents = new Map((tl?.agents ?? []).filter((x) => x.agent_id).map((x) => [x.agent_id, x]));
+  // Agents the hub retired or took off every team (a hub with this answer lists them; an older hub does not, and then they read as unknown).
+  const gone = new Map((Array.isArray(tl?.removed) ? tl.removed : []).filter((x) => x?.agent_id).map((x) => [x.agent_id, x]));
   const git = gitState(home, { env, win, codex: clientOf(s.request?.client).kind === 'codex' });
-  if (!s.agents.length) {
-    // Until the keys are written an agent is not "ready to open", whatever the hub says: it waits for the administrator, for this PC's Allow, or for the pickup.
-    const early = !!s.request && !s.confirmed;
-    const approved = early && s.request.state === 'approved';
-    const local = (x) => (!early || x.state === 'connected' || x.state === 'failed' || x.state === 'key_refused' ? x.state : !approved ? 'waiting_for_approval' : pickupApproved(home, hubKey, s.request.id) ? 'picking_up' : 'waiting_for_allow');
-    return { request: s.request, steps: tl?.steps ?? [], reachable: tl !== null, git, hub, agents: (tl?.agents ?? []).map((x) => { const st = local(x); return { label: x.label, state: st, text: AGENT_STATES[st] ?? st }; }) };
-  }
-  const agents = s.agents.map((a) => {
-    const h = hubAgents.get(a.agent_id);
-    const state = !a.built ? (s.pickup_id ? 'failed' : 'waiting_for_approval') : h?.state === 'key_refused' ? 'key_refused' : h?.state === 'connected' ? 'connected' : 'ready_to_open';
+  const team = (x, fallback = {}) => ({ team_id: x?.team_id ?? fallback.team_id ?? null, team_name: x?.team_name ?? fallback.team_name ?? null });
+  const row = (fields, state) => ({ ...fields, state, text: AGENT_STATES[state] ?? state });
+  const agents = [];
+  const seen = { ids: new Set(), labels: new Set(), paths: new Set() };
+  const mark = (id, label, path) => { if (id) seen.ids.add(id); if (label) seen.labels.add(label); if (path) seen.paths.add(String(path).toLowerCase()); };
+  /** The state of an agent this PC holds (built or registered here): from the hub's answer, never "ready to open" for one the hub does not know. */
+  const known = (id, fallback) => {
+    const g = id && gone.get(id);
+    if (g) return g.reason === 'retired' ? 'retired' : 'removed';
+    const h = id && hubAgents.get(id);
+    if (h) return h.state === 'key_refused' ? 'key_refused' : h.state === 'connected' ? 'connected' : 'ready_to_open';
+    return tl === null ? fallback : 'unknown';
+  };
+  for (const a of s.agents) {
+    const state = !a.built ? (s.pickup_id ? 'failed' : 'waiting_for_approval') : known(a.agent_id, 'ready_to_open');
     const dir = a.dir ?? folderOf(s, a);
-    return { label: a.label, role: a.role, team_role: a.team_role, state, text: AGENT_STATES[state], error: state === 'failed' ? a.error : null, folder: dir, open: a.built ? openWays(dir, a, s.request?.team_name, win, clientOf(a.client).kind) : null, codex: clientOf(a.client).kind === 'codex', hermes: clientOf(a.client).kind === 'hermes' };
-  });
+    const h = hubAgents.get(a.agent_id) ?? gone.get(a.agent_id);
+    mark(a.agent_id, a.label, dir);
+    agents.push(row({ label: a.label, agent_id: a.agent_id ?? null, name: h?.label ?? a.hub_label ?? a.label, role: h?.role ?? a.role, team_role: h?.team_role ?? a.team_role, ...team(h, { team_id: s.request?.team_id, team_name: s.request?.team_name }), error: !a.built && s.pickup_id ? a.error : null, folder: dir, open: a.built && !GONE_STATES.has(state) ? openWays(dir, a, s.request?.team_name, win, clientOf(a.client).kind) : null, codex: clientOf(a.client).kind === 'codex', hermes: clientOf(a.client).kind === 'hermes' }, state));
+  }
+  // Folders registered for this hub outside this setup (handovers, restores, by hand): the same rule.
+  let bindings = [];
+  try { const sec = hubOf(home, hubKey).section; bindings = foldersOfHub(home, sec.hub_id, sec.ca_sha256); } catch { bindings = []; }
+  for (const b of bindings) {
+    if ((b.agent_id && seen.ids.has(b.agent_id)) || seen.labels.has(b.agent) || seen.paths.has(String(b.path).toLowerCase())) continue;
+    const state = known(b.agent_id, 'not_checked');
+    const h = hubAgents.get(b.agent_id) ?? gone.get(b.agent_id);
+    mark(b.agent_id, b.agent, b.path);
+    agents.push(row({ label: b.agent, agent_id: b.agent_id ?? null, name: h?.label ?? b.agent, role: h?.role ?? null, team_role: h?.team_role ?? null, ...team(h, { team_id: b.team, team_name: b.team_name }), error: null, folder: b.path, open: null, codex: clientOf(b.provider).kind === 'codex', hermes: clientOf(b.provider).kind === 'hermes', registered: true }, state));
+  }
+  // What the hub lists for this PC that is not here (yet): until the keys are written an agent is not "ready to open", whatever
+  // the hub says: it waits for the administrator, for this PC's Allow, or for the pickup.
+  const early = !!s.request && !s.confirmed;
+  const approved = early && s.request.state === 'approved';
+  const pickupState = () => (!early ? 'picking_up' : !approved ? 'waiting_for_approval' : pickupApproved(home, hubKey, s.request.id) ? 'picking_up' : 'waiting_for_allow');
+  for (const x of tl?.agents ?? []) {
+    if (x.agent_id && seen.ids.has(x.agent_id)) continue;
+    const st = x.state === 'connected' || x.state === 'failed' || x.state === 'key_refused' ? x.state : x.state === 'waiting_for_approval' ? (early && approved ? pickupState() : 'waiting_for_approval') : pickupState();
+    agents.push(row({ label: x.label, agent_id: x.agent_id ?? null, name: x.label, role: x.role ?? null, team_role: x.team_role ?? null, ...team(x), error: null, folder: null, open: null, hubOnly: true }, st));
+  }
   return { request: s.request, steps: tl?.steps ?? [], reachable: tl !== null, git, hub, agents };
+}
+
+/**
+ * Clean up on this PC (the screen's "Clean up"): for each agent the hub retired or took off its team, the connector's entries
+ * in its folder and the folder's registration go (uninstall.mjs, folder scope), then its setup record and its spent key. The
+ * folder itself stays on disk unless `deleteFolders` (the person ticked it), and even then only a folder the connector made
+ * itself (manifest kind `agent_folder`); any other folder is kept, and said so.
+ * Returns `{ok, cleaned: [label], kept: [{label, reason}], deleted: [path]}`; `busy` when another removal is under way.
+ */
+export function cleanUpGone(home, hubKey, rows, { deleteFolders = false, claudeJson, madeHere = (f) => madeByConnector(home, f), rm = (p) => rmSync(p, { recursive: true, force: true, maxRetries: 2 }) } = {}) {
+  const j = readJournal(home);
+  if (j && j.steps.some((x) => x.state === 'pending')) return { ok: false, reason: 'busy', cleaned: [], kept: [], deleted: [] };
+  const sec = hubOf(home, hubKey).section;
+  const s = loadSetup(home, sec.hub_id);
+  const out = { ok: true, cleaned: [], kept: [], deleted: [] };
+  for (const a of rows.filter((x) => GONE_STATES.has(x.state))) {
+    if (a.folder && canonicalFolder(a.folder) && foldersOfHub(home, sec.hub_id, sec.ca_sha256).some((b) => pathKey(b.path) === pathKey(a.folder))) {
+      const r = runRemoval(home, { kind: 'folder', folder: a.folder, kinds: FOLDER_KINDS }, { claudeJson });
+      if (!r.done) { out.kept.push({ label: a.name ?? a.label, reason: 'not_removed' }); continue; }
+      unbindFolder(home, a.folder);
+    }
+    s.agents = s.agents.filter((x) => !(x.label === a.label || (a.agent_id && x.agent_id === a.agent_id)));
+    removeAgentKey(home, hubKey, a.label);
+    out.cleaned.push(a.name ?? a.label);
+    if (deleteFolders && a.folder && canonicalFolder(a.folder)) {
+      if (madeHere(a.folder)) { rm(a.folder); out.deleted.push(a.folder); } else out.kept.push({ label: a.name ?? a.label, reason: 'not_made_here' });
+    }
+  }
+  save(home, s);
+  return out;
 }
 
 /** Whether a Continue setup is waiting for this hub (a request filed and not finished). */

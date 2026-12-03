@@ -17,11 +17,15 @@ page, so a PC user can compare it. Until this file holds a key, every connector 
 
 ## Provide the installer
 
-Before onboarding a new PC, make the approved signed release available through GitHub Releases or from a hub configured with [`CONNECTOR_RELEASE_DIR`](connector.md#relays-hub-side). A source push alone does not make these files available. For this release the connector version is `1.0.9`. Use the existing signing identity for a connector binary that already trusts it.
+Before onboarding a new PC, make the approved signed release available through GitHub Releases or from a hub configured with [`CONNECTOR_RELEASE_DIR`](connector.md#relays-hub-side). A source push alone does not make these files available. The release has the version set in `deploy/client/connector/version.mjs`. Use the existing signing identity for a connector binary that already trusts it.
+
+## Branches until a publish
+
+The core and module repositories share one shape. `main` is the public line and moves only when the maintainer publishes: one signed commit on top of the remote's `main`, pushed without force. `dev` is the integration line, and deploys are built from it. Until the next publish `dev` carries at most two commits on top of `main`: each batch of reviewed changes is squashed into the open commit (a second one only when a release needs it), never added as separate or merge commits. A branch and its worktree are deleted in the same step as the batch that ships it, because git no longer sees a squashed branch as merged; keep one line per batch saying which branches it shipped. A batch ends with two checks: `dev` is at most two commits ahead of `main`, and the only branches left belong to open work (or are backups kept on purpose).
 
 ## Each release
 
-1. Set the version in `deploy/client/connector/version.mjs`, commit, and merge it as usual.
+1. Set the version in `deploy/client/connector/version.mjs` and ship it to `dev` in a batch.
 2. On your PC, in a clean checkout of that commit:
    ```
    node deploy/release/connector-release.mjs sign --key "../private-release-keys/conclave-release-key.pem" --out "../connector-release-output"

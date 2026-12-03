@@ -78,7 +78,7 @@ No step touches another hub's section on the PC. Every path ends with the closin
 
 The agent runs `node conclave-install-<version>.mjs --pair - --hub <address> --ca <fingerprint>` and writes the code to the installer's standard input. The code is never an argument, a file or part of a URL. If the agent's tool cannot pipe standard input, it stops and tells the user to run the installer in a terminal. The prompt tells the agent: "Pass the code only to the installer command. Don't repeat it, save it or send it anywhere."
 
-**The prompt is also the consent to waking.** It says in one sentence that the agents it sets up on this PC start turns on their own whenever the hub has work for them, and how to turn that off (the connector's screen, or `conclave wake off --all`); the agent tells the user the same after setup (the closing step), and the connector's pickup row repeats it. Waking is therefore on by default for those agents, so after the one pasted prompt a task assigned to an agent starts its work with no further setup ([The wake](connector.md#the-wake)).
+**The prompt is also the consent to waking.** It says in one sentence that the agents it sets up on this PC start turns on their own whenever the hub has work for them, and how to turn that off (the connector's screen, or `conclave wake off --all`); the agent tells the user the same after setup (the closing step), and the connector's pickup row repeats it. Waking is on by default for every agent on the PC (also one registered by hand or migrated from an older install), so after the one pasted prompt a task assigned to an agent starts its work with no further setup ([The wake](connector.md#the-wake)).
 
 After pairing, the hub says what the code was for:
 
