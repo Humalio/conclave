@@ -56,13 +56,13 @@ function screen(type: string, boxAt: [string, string?], state: Record<string, un
   const $ = (sel: string, root?: El) => { const key = root ? `${sel} in ${[...found].find(([, v]) => v === root)?.[0]}` : sel; if (!found.has(key)) found.set(key, new El(root ?? dB)); return found.get(key)!; };
   const timers: (() => void)[] = [], opened: unknown[][] = [], routes: unknown[][] = [];
   const real: Record<string | symbol, unknown> = {
-    $, $$: () => [], document: { activeElement: null as El | null }, DR: { type, arg: '' }, SHEET: null, viewLoading: false, MEM_DRAW: null,
+    $, $$: () => [], document: { activeElement: null as El | null }, DR: { type, arg: '' }, SHEET: null, RQ_POP: null, viewLoading: false, MEM_DRAW: null,
     openD: async (...a: unknown[]) => { opened.push(a); }, focusSel: () => null, setRoute: (...a: unknown[]) => { routes.push(a); }, encodeURIComponent,
     setTimeout: (f: () => void) => timers.push(f), clearTimeout: () => {}, Set, Map, URLSearchParams, String, Object, Boolean, ...state,
   };
   const scope = new Proxy(real, { has: () => true, get: (t, k) => (k === Symbol.unscopables ? undefined : k in t ? t[k] : any) });
   const guard = cut('\nlet viewEdited = false;', cut('\nconst viewInUse = ', '\n'));
-  const refresh = cut('\n    if (!viewLoading && !SHEET && REFRESH_VIEWS.has(DR.type)', '\n    }');
+  const refresh = cut('\n    if (!viewLoading && !SHEET && !RQ_POP && REFRESH_VIEWS.has(DR.type)', '\n    }');
   const wired = new Function('scope', `with (scope) {
     ${line('const onSearch = ')}
     ${line('const keepSearch = ')}
@@ -210,7 +210,7 @@ async function refreshWithFocus(before: string | null, during: string | null) {
   const move = (nav: string | null) => { if (nav) doc.activeElement = button(nav); };
   const real: Record<string | symbol, unknown> = {
     $: (sel: string) => (sel === '#dB' ? dB : sel.startsWith('#dB ') ? { focus: () => focused.push(sel) } : any), $$: () => [],
-    document: doc, CSS: { escape: (s: string) => s }, DR: { type: 'sessions', arg: 'q=tern' }, SHEET: null, viewLoading: false, viewRequest: 0, BP_REDIRECT: {},
+    document: doc, CSS: { escape: (s: string) => s }, DR: { type: 'sessions', arg: 'q=tern' }, SHEET: null, RQ_POP: null, viewLoading: false, viewRequest: 0, BP_REDIRECT: {},
     VIEWS: { sessions: async () => { move(during); return { t: '', b: '' }; } }, Set, Boolean, String,
   };
   const scope = new Proxy(real, { has: () => true, get: (t, k) => (k === Symbol.unscopables ? undefined : k in t ? t[k] : any) });
@@ -220,7 +220,7 @@ async function refreshWithFocus(before: string | null, during: string | null) {
     ${cut('\nconst focusSelIn = ', '\n};')}
     ${line('const focusSel = ')}
     ${cut('\nasync function openD(', '\n}\n')}
-    return async () => { ${cut('\n    if (!viewLoading && !SHEET && REFRESH_VIEWS.has(DR.type)', '\n    }')} };
+    return async () => { ${cut('\n    if (!viewLoading && !SHEET && !RQ_POP && REFRESH_VIEWS.has(DR.type)', '\n    }')} };
   }`)(scope) as () => Promise<void>;
   move(before);
   await refresh();

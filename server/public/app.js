@@ -940,9 +940,9 @@ async function refresh(force = true) {
     const nyR = await nyP; if (!old) { S.nyErr = !nyR; S.ny = nyR || S.ny || null; }
     S.ob = obq ? obq.requests : S.ob || [];
     renderAll(); if (DEMO.info && DEMO.shown !== demoHasStory()) demoDraw(); $('#liveDot').classList.add('pulse'); $('#liveDot').classList.remove('bad');
-    // Not while a sheet is open: the redraw would close it under the operator's hands.
+    // Not while a sheet or the Requests popup (the Assistant icon's) is open: the redraw would close it under the operator's hands.
     // The Topology tab redraws its graph in place (renderAll), never the screen: a rebuild would drop the focus and the pinned agent.
-    if (!viewLoading && !SHEET && REFRESH_VIEWS.has(DR.type) && DR.type !== 'topology' && !viewInUse()) {
+    if (!viewLoading && !SHEET && !RQ_POP && REFRESH_VIEWS.has(DR.type) && DR.type !== 'topology' && !viewInUse()) {
       // openD says what had the focus as it replaced the screen (the operator may move on while it reads); that is focused again.
       const f = await openD(DR.type, DR.arg, true); if (f) $(f)?.focus({ preventScroll: true });
     }
@@ -4562,7 +4562,7 @@ async function hubBack() {
     S.me = me; csrf = me.csrf;
     busy = false; await refresh();
     HUB.stale = false;
-    if (!SHEET) restoreRoute();
+    if (!SHEET && !RQ_POP) restoreRoute();
   } catch { /* 401 shows the sign-in; anything else: the next tick tries again */ } finally { HUB.busy = false; }
 }
 async function hubWatch() {
