@@ -587,7 +587,9 @@ describe('members on standby', () => {
     expect(off.indexOf('mem-sb-pill')).toBeGreaterThan(off.indexOf('lrow-trail'));
     expect(off).toContain(`${t.rel}">W${n} · Release Manager</button></span>`);
     expect(off).not.toContain('9999');
-    expect(off).toContain(`data-tell="${t.rel}"`);
+    // Its trail keeps Run location (Message is in its ⋯ menu); the row has no chat button.
+    expect(off).toContain(`data-member-run="${t.rel}"`);
+    expect(off).not.toContain('data-tell=');
     expect(off).toContain(`data-ses="${t.rel}"`);
   });
 

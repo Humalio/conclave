@@ -265,25 +265,21 @@ describe('the Project button\'s blocking count', () => {
 describe('project actions in the overflow', () => {
   const acts = (role: string, s: unknown, leads: Record<string, string> = {}, accounts = false, secondStatus = 'running') => {
     const S = { me: { role }, teams: ['tm_a', 'tm_b'].map((id) => ({ id, project_id: 'prj_1', status: id === 'tm_a' ? 'running' : secondStatus, lead_id: leads[id] })) };
-    const [briefings, overflow] = new Function('S', 'projectPeople', 'openD', 'prjRefineSheet', 'prjExport', 'prjSettings',`${fn('function prjPopActs(')}\n${fn('function prjBriefingActs(')}\nreturn [prjBriefingActs, prjPopActs];`)(S, () => accounts ? {} : null);
+    const overflow = new Function('S', 'projectPeople', 'prjExport', `${fn('function prjPopActs(')}\nreturn prjPopActs;`)(S, () => accounts ? {} : null);
     const labels = (items: ({ label: string } | null)[]) => items.flatMap((a) => a ? [a.label] : []);
-    return { briefings: labels(briefings('tm_a', s, () => null)), overflow: labels(overflow(s)) };
+    return { overflow: labels(overflow(s)) };
   };
 
-  it('is the administrator\'s: ask, refine, invite, export, settings, and no New team', () => {
-    expect(acts('admin', summary(), { tm_a: 'ag_1', tm_b: 'ag_2' })).toEqual({ briefings: ['Refine requirements'], overflow: ['Export'] });
+  it('is the administrator\'s: invite and export, and no New team', () => {
+    expect(acts('admin', summary(), { tm_a: 'ag_1', tm_b: 'ag_2' })).toEqual({ overflow: ['Export'] });
     expect(acts('admin', summary(), { tm_b: 'ag_1' }, true).overflow).toContain('Invite someone');
-    expect(acts('member', summary(), { tm_b: 'ag_1' })).toEqual({ briefings: [], overflow: [] });
+    expect(acts('member', summary(), { tm_b: 'ag_1' })).toEqual({ overflow: [] });
   });
 
-  it('shows Refine only with a running team that has a coordinator, and never the removed all-team report row', () => {
-    const leads = { tm_a: 'ag_1', tm_b: 'ag_2' };
-    expect(acts('admin', summary(), leads).briefings).not.toContain('Ask all teams for reports');
-    expect(acts('admin', summary(), leads, false, 'paused').briefings).toEqual(['Refine requirements']);
-    expect(acts('admin', summary({ project: { id: 'prj_1', status: 'paused' } }), leads).briefings).toEqual(['Refine requirements']);
-    expect(acts('admin', summary({ contributing: 1 }), { tm_a: 'ag_1' }).briefings).toEqual(['Refine requirements']);
-    expect(acts('admin', summary(), { tm_b: 'ag_2' }, false, 'stopped').briefings).toEqual([]);
-    expect(acts('admin', summary()).briefings).toEqual([]);
+  it('has no Refine requirements row; the Requirements section keeps its own Refine with coordinator', () => {
+    expect(js).not.toContain("label: 'Refine requirements'");
+    expect(js).not.toContain('prjBriefingActs');
+    expect(js).toContain('refineFn = (anchor) => prjRefineSheet({ pid, parts: sum.parts || [], team,');
   });
 });
 
@@ -374,11 +370,11 @@ describe('the team page', () => {
     const meetings = team.slice(team.indexOf('const openMeetings = '), team.indexOf('const popOpen = '));
     const meeting = { label: 'Meeting brief', group: 'briefings' }, past = { label: 'Past meetings', group: 'briefings', section: 'read' };
     const open = (role: string, items: unknown[], { notesOff = false, pid = 'prj_1' } = {}) => {
-      const run = new Function('projectMenu', 'S', 'hasCoord', 't', 'id', 'bps', 'pid', 'prjBriefingActs', 'teamPop', 'modFeatureOff', 'bpArg', 'openD',
+      const run = new Function('projectMenu', 'S', 'hasCoord', 't', 'id', 'bps', 'pid', 'teamPop', 'modFeatureOff', 'bpArg', 'openD',
         `${meetings}\nopenMeetings(null);`);
       let title = '', result: { heading?: string; label?: string; fn?: () => void }[] = [];
       const opened: string[] = [];
-      run(items, { me: { role } }, true, { status: 'running' }, 'tm_a', {}, pid, () => [null],
+      run(items, { me: { role } }, true, { status: 'running' }, 'tm_a', {}, pid,
         (_: unknown, t: string, _body: string, actions: typeof result) => { title = t; result = actions; },
         (m: string, f: string) => notesOff && m === 'blueprint' && f === 'meetingNotes', (...a: string[]) => a.join('|'), (...a: string[]) => opened.push(a.join(' ')));
       return { title, labels: result.map((a) => a.heading ?? a.label ?? ''), notes: result.find((a) => a.label === 'Meeting notes'), opened };

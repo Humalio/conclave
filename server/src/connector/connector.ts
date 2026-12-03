@@ -89,6 +89,8 @@ export const WAKE_STATES = ['running', 'waiting', 'paused_usage', 'needs_approva
 /** The states of a run that still lives, which Stop can end. */
 const WAKE_LIVE: readonly string[] = ['running', 'waiting', 'paused_usage', 'needs_approval'];
 export const DELIVER_REASONS = ['pc_offline', 'chat_in_use', 'wake_held', 'agent_unknown'] as const;
+/** Where a delivered item went (docs/connector.md, Delivery orders): a run the wake started, or the chat that was already open. */
+export const DELIVER_VIA = ['new_session', 'open_session'] as const;
 /**
  * The oldest connector that takes each order kind the hub added after 0.9.3 (docs/connector.md, "Delivery orders"). A PC whose
  * reported version is older is never handed such an order: it waits on the hub, and its items read "connector too old".
@@ -1551,7 +1553,8 @@ export class Connector {
     if (!a || a.state !== 'fetched') throw fail('not_found', 'Order not found');
     const packKind = (PACK_KINDS as readonly string[]).includes(a.kind);
     // A key or pack result keeps only its typed fields (ids, numbers, a public key, fixed words, plain file names), then the leak guard.
-    const clean = a.kind === 'deliver' && state === 'done' ? { delivered_at: this.now() } : a.kind === 'release' && state === 'done' ? this.releaseResult(a, result) : packKind ? this.pcText(machineId, screenPackResult(a.kind as PackKind, state, result)) : this.pcText(machineId, result ?? null);
+    const via = (result as { code?: unknown } | null)?.code;
+    const clean = a.kind === 'deliver' && state === 'done' ? { delivered_at: this.now(), ...((DELIVER_VIA as readonly unknown[]).includes(via) ? { via } : {}) } : a.kind === 'release' && state === 'done' ? this.releaseResult(a, result) : packKind ? this.pcText(machineId, screenPackResult(a.kind as PackKind, state, result)) : this.pcText(machineId, result ?? null);
     this.db.prepare('UPDATE pc_actions SET state=?, result=?, finished_at=? WHERE id=?').run(state, JSON.stringify(clean), this.now(), id);
     if (a.kind === 'deliver') {
       const p = parse(a.payload, { agent_id: '', items: [] as { notice: string; task?: string }[], agent_msg: false });

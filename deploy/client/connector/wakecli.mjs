@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { userInfo } from 'node:os';
 import { allBindings } from './registry.mjs';
-import { wakeSettings, setWake, setAllWake, wakeEnabled, wakeKey } from './wake.mjs';
+import { wakeSettings, setWake, setAllWake, wakeEnabled, wakeKey, setOpenChat } from './wake.mjs';
 import { programFinder } from './check.mjs';
 import { clientFor } from './clients/index.mjs';
 
@@ -52,17 +52,29 @@ export async function wakeCmd(argv, { home, input = process.stdin, isTTY = !!pro
       const on = wakeEnabled(home, b), client = clientFor(b.provider);
       rows.push({ b, on, client, problem: on && !(await found(b)) ? `${client.label} not found` : null });
     }
-    if (rest.includes('--json')) { out(JSON.stringify({ agents: rows.map(({ b, on, problem }) => ({ label: b.agent, hub_id: b.hub_id, wake: on, ...(problem ? { problem } : {}) })), agent_messages: s.agent_messages, paused: s.paused, notice: s.notice?.text ?? null })); return 0; }
+    if (rest.includes('--json')) { out(JSON.stringify({ agents: rows.map(({ b, on, problem }) => ({ label: b.agent, hub_id: b.hub_id, wake: on, ...(problem ? { problem } : {}) })), agent_messages: s.agent_messages, open_chat: s.open_chat, paused: s.paused, notice: s.notice?.text ?? null })); return 0; }
     if (!agents.length) { out(hub ? `No agent of hub ${hub} is registered on this PC.` : 'No agent is registered on this PC yet.'); return 0; }
     for (const { b, on, problem } of rows) out(`${shown(b)}: ${problem ? `${problem}, so no turn can start` : `wake ${on ? 'on' : 'off'}`}`);
     const missing = new Map(rows.filter((r) => r.problem).map((r) => [r.client.label, r.client.program.pathSetting]));
     for (const [label, setting] of missing) out(setting ? `Install ${label}, or name its file: conclave settings ${setting} <file>` : `Install ${label} on this PC.`);
     out(`Agent messages wake an agent: ${s.agent_messages ? 'on' : 'off'}`);
+    out(`An open chat is asked to start a turn for new work: ${s.open_chat ? 'on' : 'off'}`);
     if (s.paused) out('Waking is paused for all agents (conclave wake on --all ends the pause).');
     if (s.notice) out(s.notice.text);
     return 0;
   }
-  if (sub !== 'on' && sub !== 'off') { err('conclave: wake needs on, off or status.\nusage: conclave wake on|off <agent label> | --all [--hub <hub id>] [--yes] | status [--json]'); return 2; }
+  if (sub === 'open-chat') {
+    // Into the open chat (openchat.mjs), for every agent on this PC. Off holds new work for the chat's next prompt; neither starts a second session.
+    const want = rest[0];
+    if (want !== 'on' && want !== 'off') { err('conclave: wake open-chat needs on or off.'); return 2; }
+    const was = s.open_chat;
+    setOpenChat(home, want === 'on');
+    logChange(home, `open-chat ${want}`);
+    out(was === (want === 'on') ? `Open chats were already ${want === 'on' ? '' : 'not '}asked to start a turn for new work.`
+      : want === 'on' ? 'Open chats are now asked to start a turn for new work.' : 'Open chats are no longer asked to start a turn: new work shows at their next message.');
+    return 0;
+  }
+  if (sub !== 'on' && sub !== 'off') { err('conclave: wake needs on, off, open-chat or status.\nusage: conclave wake on|off <agent label> | --all [--hub <hub id>] [--yes] | open-chat on|off | status [--json]'); return 2; }
   const all = rest.includes('--all'), yes = rest.includes('--yes');
   const names = rest.filter((a) => !a.startsWith('--'));
   if (all === (names.length > 0)) { err(`conclave: wake ${sub} needs one agent label, or --all.`); return 2; }

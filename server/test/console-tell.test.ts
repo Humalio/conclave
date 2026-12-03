@@ -1,6 +1,6 @@
 /**
  * Tell the agent (console-systems NAVAGENTS-3, §4.5 E): one compose form and one sheet for the agent page's card and the
- * Message button on a team's Members rows. Static checks on the console source, like console-fixes.test.ts; the API side
+ * Message item in the ⋯ menu of a team's Members rows. Static checks on the console source, like console-fixes.test.ts; the API side
  * (a member gets 403 admin_only on POST /api/agents/:id/notices) is in multiuser-mu1.test.ts.
  */
 import { describe, it, expect } from 'vitest';
@@ -19,16 +19,14 @@ const block = (start: string, end: string) => {
 const count = (s: string) => js.split(s).length - 1;
 
 describe('Tell the agent', () => {
-  it('Message on a Members row is gated on the admin role and sits before More', () => {
+  it('a Members row has no chat button: it trails with Run location, for admins, and then More', () => {
     expect(js).toMatch(/const canTell = \(\) => S\.me\?\.role === 'admin'/);
     const row = block('const memberRow = ', '\n/*');
-    expect(row).toMatch(/\$\{canTell\(\) \? `<button[^>]*data-tell="\$\{esc\(m\.agent_id\)\}"/);
-    expect(row).toContain("${ic('chat')}");
-    expect(row.indexOf('data-tell=')).toBeLessThan(row.indexOf('${tmgMemMore(m)}'));
-    expect(row).toContain('data-member-run=');
-    expect(row.indexOf('data-member-run=')).toBeLessThan(row.indexOf('data-tell='));
+    expect(row).not.toContain('data-tell=');
+    expect(row).not.toContain("${ic('chat')}");
+    expect(row).toMatch(/\$\{canTell\(\) \? `<button[^>]*data-member-run="\$\{esc\(m\.agent_id\)\}"/);
+    expect(row.indexOf('data-member-run=')).toBeLessThan(row.indexOf('${tmgMemMore(m)}'));
     expect(row).not.toContain('data-hand=');
-    expect(row).not.toMatch(/data-tell="[^"]*"[^>]*only-d|only-d" data-tell/);
   });
 
   it('the More menu of a member lists Message first, for admins', () => {

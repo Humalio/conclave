@@ -59,14 +59,17 @@ A request is one thread for one thing the operator asks a team. The operator wri
 
 **Close and reopen.** The operator closes a request when they are done with it. Reopening asks again: the recipient is woken, and what came before no longer makes it done. Only tasks made since the reopen count toward done.
 
-**Who sees what.** An administrator sees and writes every request. A member sees the requests of teams granted to them with tasks. Creating, closing and reopening are the administrator's.
+**Dismiss and restore.** The operator can dismiss a request to take it out of the list. Nothing is deleted: the request keeps a dismissed flag, and the audit records `request.dismiss`. Dismissing a request that is still open (Waiting, Working or Needs you) closes it first, and the console says so before it goes ahead. The console then shows an Undo, which restores the request and reopens it if the dismiss closed it (`request.restore`). Dismissed requests are left out of the list and its counts, and sit behind a quiet "Show dismissed" link at the end of the list, where each can be restored.
+
+**Who sees what.** An administrator sees and writes every request. A member sees the requests of teams granted to them with tasks. Creating, closing, reopening, dismissing and restoring are the administrator's.
 
 The console's routes are under `/api/asks`, because `/api/requests` is the access requests':
 
 - `POST /api/asks` creates a request.
-- `GET /api/asks` lists them. It takes `state`, `team` and `limit`. The answer carries the counts per state, each request with its latest items, and whether each team shown is paused.
+- `GET /api/asks` lists them. It takes `state`, `team`, `limit` and `dismissed` (`1` lists only the dismissed ones; by default they are left out). The answer carries the counts per state, which leave dismissed requests out, how many are dismissed, each request with its latest items, and whether each team shown is paused.
 - `GET /api/asks/:id` gives the request with all its items in time order.
 - `POST /api/asks/:id/close` and `/reopen` close and reopen one.
+- `POST /api/asks/:id/dismiss` dismisses one, closing it first when still open; the answer says whether it closed it. `POST /api/asks/:id/restore` brings it back, and with `{reopen: true}` reopens it too.
 
 A linked question is answered with `POST /api/decisions/:id/answer`. Each needs-you entry carries the `options_version` that route checks. For a question the coordinator answered on the operator's behalf (relayed), the entry's `relayed` field holds what was recorded: the option and its label, the text, where it was given, and who recorded it. The operator confirms or overturns it with the decisions routes.
 

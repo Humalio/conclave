@@ -109,8 +109,8 @@ describe('console: a search does not stop the background refresh', () => {
   });
 
   it('Directives refreshes after a search, with the search kept in its route', async () => {
-    const helpers = [cut('\nfunction dirArgs(', '\n}'), cut('\nfunction dirArgStr(', '\n}'), cut('\nfunction dirSet(', '\n}')].join('\n');
-    const s = screen('directives', ['.csrch-in', '#dlQ'], { arg: '', fa: '', f: { d: '' } }, helpers);
+    const helpers = [cut('\nconst DIR_OLD_KEYS = ', '\n'), cut('\nfunction dirArgs(', '\n}'), cut('\nfunction dirArgStr(', '\n}'), cut('\nfunction dirSet(', '\n}')].join('\n');
+    const s = screen('directives', ['#dlQ'], { arg: '', fa: '', f: { sc: 'hub' } }, helpers);
     await s.search('Tern');
     await s.tick();
     expect(s.DR.arg).toBe('q=tern');

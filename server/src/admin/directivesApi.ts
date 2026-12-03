@@ -73,4 +73,12 @@ export function registerDirectivesApi(api: FastifyInstance, d: DirectivesApiDeps
   api.post('/api/directive-reports/:id/retire', async (req) => ({ report: directives.dismiss(idOf(req), body(z.object({ note: z.string().max(500).nullable().optional() }), req).note ?? null, actor(req)) }));
   api.get('/api/agents/:id/directives', async (req) => directives.agentView(idOf(req)));
   api.get('/api/teams/:id/directives', async (req) => directives.teamView(idOf(req)));
+  api.get('/api/projects/:id/directives', async (req) => directives.projectView(idOf(req)));
+  // Clash hints (docs/directives.md): an Overrides link from a more specific rule to one it replaces; a hint, nothing more.
+  api.post('/api/directives/:id/overrides', async (req) => {
+    const b = body(z.object({ overrides_id: z.string().min(1).max(100), note: z.string().max(500).nullable().optional() }), req);
+    return directives.override(idOf(req), b.overrides_id, b.note ?? null, actor(req));
+  });
+  api.delete('/api/directives/:id/overrides/:overridesId', async (req) =>
+    directives.unoverride(idOf(req), (req.params as { overridesId: string }).overridesId, actor(req)));
 }

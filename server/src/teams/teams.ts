@@ -24,7 +24,13 @@ import { openRequests, type RequestRow } from '../blueprint/requests.js';
 export const STATUS_NO_REPLY_MS = 30 * 60_000;
 /** A status request no coordinator has fetched, with no coordinator connected since, reads "Not delivered" after this long. */
 export const STATUS_UNSEEN_MS = 10 * 60_000;
-export interface StatusDelivery { state: 'waiting' | 'seen' | 'held' | 'not_delivered' | 'no_reply'; seen_at: number | null; problem: string | null; last_seen_at: number | null }
+/**
+ * `via`: where the agent's PC last took this kind of item (docs/connector.md, "Into the open chat"): `open_session` (a turn in the chat
+ * already open), `new_session` (a run the wake started), `next_message` (held for the open chat's next prompt), or null (not known:
+ * no answer yet, or an older connector).
+ */
+export type DeliveryVia = 'open_session' | 'new_session' | 'next_message';
+export interface StatusDelivery { state: 'waiting' | 'seen' | 'held' | 'not_delivered' | 'no_reply'; seen_at: number | null; problem: string | null; last_seen_at: number | null; via?: DeliveryVia | null }
 export interface StatusAnswer { note: string; requested_at: number; answered_at: number; answered_by: string | null; answer: string | null; answered_by_agent: string | null }
 import { hasOpenRequirement } from '../blueprint/milestones.js';
 import type { BpActor } from '../blueprint/blueprint.js';
@@ -2980,18 +2986,30 @@ export class Teams {
   requestReach(teamId: string, ids: string[], kind: string, since: number, marker: string, now: number): StatusDelivery {
     if (!ids.length) return { state: 'not_delivered', seen_at: null, problem: null, last_seen_at: null };
     const q = ids.map(() => '?').join(',');
+    const via = this.deliveryVia(ids, kind, since);
     const seen = (this.db.prepare(`SELECT MIN(delivered_at) AS at FROM agent_notices WHERE agent_id IN (${q}) AND kind=? AND created_at>=? AND delivered_at IS NOT NULL AND instr(body, ?)>0`).get(...ids, kind, since, marker) as { at: number | null }).at;
     const last = (this.db.prepare(`SELECT MAX(last_seen_at) AS at FROM agents WHERE id IN (${q})`).get(...ids) as { at: number | null }).at;
-    if (seen) return { state: now - seen >= STATUS_NO_REPLY_MS ? 'no_reply' : 'seen', seen_at: seen, problem: null, last_seen_at: last };
+    if (seen) return { state: now - seen >= STATUS_NO_REPLY_MS ? 'no_reply' : 'seen', seen_at: seen, problem: null, last_seen_at: last, via };
     const t = this.team(teamId);
-    if (t && t.status === 'paused') return { state: 'held', seen_at: null, problem: 'team_paused', last_seen_at: last };
+    if (t && t.status === 'paused') return { state: 'held', seen_at: null, problem: 'team_paused', last_seen_at: last, via: null };
     const run = this.db.prepare(`SELECT problem FROM wake_runs WHERE agent_id IN (${q}) AND problem IS NOT NULL AND updated_at>=? ORDER BY updated_at DESC LIMIT 1`).get(...ids, since) as { problem: string } | undefined;
     const refused = ids.map((a) => this.reach?.wakeRefused?.(a) ?? null);
     const off = refused.every((r) => r !== null) ? refused[0]! : null;
     const stopped = run && run.problem !== 'rate_limited', age = now - since;
     const state: StatusDelivery['state'] = stopped || off || (age >= STATUS_UNSEEN_MS && (last ?? 0) < since) ? 'not_delivered'
       : age >= STATUS_NO_REPLY_MS ? 'no_reply' : 'waiting';
-    return { state, seen_at: null, problem: run ? run.problem : off, last_seen_at: last };
+    return { state, seen_at: null, problem: run ? run.problem : off, last_seen_at: last, via };
+  }
+  /** The PC's last answer to a delivery order of these agents that carried a `kind` item, answered since `since`, as where it went. */
+  private deliveryVia(ids: string[], kind: string, since: number): DeliveryVia | null {
+    const q = ids.map(() => '?').join(',');
+    const o = this.db.prepare(`SELECT state, result FROM pc_actions WHERE kind='deliver' AND agent_id IN (${q}) AND state IN ('done','failed') AND COALESCE(finished_at, created_at)>=?
+      AND EXISTS (SELECT 1 FROM json_each(payload, '$.items') j WHERE json_extract(j.value, '$.notice')=?) ORDER BY COALESCE(finished_at, created_at) DESC LIMIT 1`).get(...ids, since, kind) as { state: string; result: string | null } | undefined;
+    if (!o) return null;
+    let r: { via?: unknown; code?: unknown } | null = null;
+    try { r = o.result ? JSON.parse(o.result) as { via?: unknown; code?: unknown } : null; } catch { r = null; }
+    if (o.state === 'done') return r?.via === 'open_session' || r?.via === 'new_session' ? r.via : null;
+    return r?.code === 'chat_in_use' ? 'next_message' : null;
   }
   /** The team's last questions (status requests with a note) that a report closed, newest first, with the report's answer. */
   statusAnswers(teamId: string, limit = 5): StatusAnswer[] {

@@ -6,7 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 // @ts-expect-error plain browser module, no types
-import { rqLine, rqSeg, rqTag, rqCounts, rqMatch, rqSort, rqFanW, rqPlain, rqCut, RQ_FILTERS, createAsksView } from '../public/asks.js';
+import { rqLine, rqSeg, rqTag, rqCounts, rqMatch, rqSort, rqFanW, rqPlain, rqCut, rqVia, RQ_FILTERS, createAsksView, rqShort, rqCommon } from '../public/asks.js';
 
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const css = readFileSync(join(process.cwd(), 'public', 'style.css'), 'utf8').replace(/\r\n/g, '\n');
@@ -62,6 +62,20 @@ describe('the request line', () => {
     expect(rqSeg(l.mode, l.outcome)).toBe('dotted');
     expect(rqLine(req({ state: 'waiting', reason: 'claude_signed_out' })).after.at(-1)).toMatchObject({ state: 'warn', label: 'Waiting: Claude signed out' });
     expect(rqTag(req({ state: 'waiting', reason: 'wake_held' }))).toEqual(['Waiting: wake held', 'bad']);
+  });
+  it('says under a sent request where its wake went on the PC, and nothing before the PC answered', async () => {
+    expect(rqVia(req({ state: 'sent', via: 'open_session' }))).toBe('Sent to your open session.');
+    expect(rqVia(req({ state: 'sent', via: 'next_message' }))).toBe('Shows at your next message in its open chat.');
+    expect(rqVia(req({ state: 'sent', via: 'new_session' }))).toBe('Started a new session.');
+    expect(rqVia(req({ state: 'sent', via: null }))).toBeNull();
+    expect(rqVia(req({ state: 'seen', via: 'open_session' })), 'once seen, the row says Seen').toBeNull();
+    expect(rqVia(req({ state: 'sent', via: 'something_newer' })), 'a code this console does not know shows nothing').toBeNull();
+    const v = await createAsksView(stubUi([req({ id: 'rq_v', state: 'sent', via: 'open_session' })])).asks('');
+    expect(v.b).toContain('<p class="ql-via">Sent to your open session.</p>');
+    expect(v.b).not.toContain('Delivered');
+    const none = await createAsksView(stubUi([req({ id: 'rq_w', state: 'sent', via: null })])).asks('');
+    expect(none.b).not.toContain('ql-via');
+    expect(css).toContain('.ql-via{margin:0;font:var(--t-meta);color:var(--muted)}');
   });
   it('ends a done request in the green end stop, says Answered and sinks below the open ones', () => {
     const done = req({ id: 'rq_d', state: 'done', closed_at: now - 1 * m, updated_at: now - 1 * m });
@@ -161,7 +175,7 @@ describe('the filters and their counts', () => {
   });
   it('draws the chips with their counts and the current one pressed', async () => {
     const v = await createAsksView(stubUi(L)).asks('needs');
-    expect(v.b).toContain('<button type="button" class="ql-chip on" aria-pressed="true" data-ql-f="needs">Needs you<span class="ql-n">1</span></button>');
+    expect(v.b).toContain('<button type="button" class="ql-chip on" aria-pressed="true" data-ql-f="needs"><span class="ql-dot-s warn" aria-hidden="true"></span>Needs you<span class="ql-n has warn">1</span></button>');
     expect(v.b.match(/class="ql-row /g)).toHaveLength(1);
   });
 });
@@ -171,7 +185,9 @@ describe('the Ask bar', () => {
     const notes: unknown[][] = [];
     const ui = stubUi([], (t: { name: string }, what: string, who: string) => { notes.push([t.name, what, who]); return `<div class="vnote pz-note">${t.name} is paused</div>`; });
     const v = await createAsksView(ui).treqs('team_p');
-    expect(v.b).toContain('Docs · Coordinator');
+    // The To button names the team alone; its coordinator is in the title.
+    expect(v.b).toContain('title="Docs, through its coordinator doc"');
+    expect(v.b).toContain('<small class="ql-to-k">To</small><span>Docs</span>');
     expect(v.b).toContain('<div id="rqPz"><div class="vnote pz-note">Docs is paused</div></div>');
     expect(notes).toEqual([['Docs', 'ask', 'Its coordinator']]);
     expect(v.b).toContain('<button type="submit" class="btn pri" id="rqGo" disabled>');
@@ -192,8 +208,8 @@ describe('the Ask bar', () => {
     expect(readFileSync(join(process.cwd(), 'src', 'app.ts'), 'utf8')).toContain("asset('asks.js', 'text/javascript; charset=utf-8');");
   });
   it('each request is its own card, with the amber border on one that waits for the operator', () => {
-    expect(css).toContain('.ql-list{display:grid;gap:var(--s3);padding:0}');
-    expect(css).toContain('.ql-row{display:grid;gap:var(--s2);padding:var(--s3) var(--s4);min-inline-size:0;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-md)}');
+    expect(css).toContain('.ql-list{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s3);padding:0;min-inline-size:0}');
+    expect(css).toContain('.ql-row{display:grid;gap:var(--s2);padding:var(--s3) var(--s4);min-inline-size:0;background:var(--panel-2);border:1px solid var(--line-2);border-radius:var(--r-md)}');
     expect(css).toContain('.ql-row.ql-s-needs_you{border-color:var(--warn)}');
     expect(css).not.toContain('.ql-row + .ql-row');
     expect(createAsksViewSrc()).not.toContain('pcard ql-list');
@@ -208,7 +224,7 @@ describe('the Ask bar', () => {
     expect(js).toContain('let RQ_POP = null, RQ_TICKET = 0;');
     // One way to show Requests: the address, the work bar and the tabs all open the popup; the page is no longer a view.
     expect(js).toContain("if (type === 'asks' || type === 'treqs') { if (!DR.type) homeOpen(null, false); reqPopShow(type, arg); return; }");
-    expect(js).toContain('  reqPopClose();\n  // From 1024 px a directive opens beside the list');
+    expect(js).toContain('  reqPopClose();\n  const request = ++viewRequest, asked = [type, arg];');
     expect(js).not.toContain('VIEWS.treqs = asks.treqs');
     expect(js).not.toContain('VIEWS.asks = asks.asks');
     // Tab stays inside the popup.
@@ -228,8 +244,17 @@ describe('the Ask bar', () => {
     expect(src).toContain("store?.set?.('ql-recent'");
     expect(src).toContain('.slice(0, RECENT_MAX)');
     expect(src).toContain("const top = recents.length && !s ? `<div class=\"overline sheet-group\">Recent</div>");
-    // Teams collapse to one row with an "N agents" control; only one team is open at a time.
+    // One row per team: the team picks its coordinator, "N agents ›" opens its agents in place; only one team is open at a time.
     expect(src).toContain('data-ql-expand=');
+    expect(src).toContain('<div class="ql-team-r">${teamBtn(t)}${more}</div>');
+    expect(src).toContain('data-ql-pick="${esc(t.id)}|${esc(lead(t))}"');
+    expect(src).toContain('${all.length} agents${ic(\'chev\')}</button>');
+    expect(src).toContain('<div class="ql-team-ms">${(s ? ms : all).map((a) => agentBtn(t, a)).join(\'\')}</div>');
+    expect(src).not.toContain('Coordinator · ${name(a)}');
+    // Short names in the rows; the full label in the title and aria label.
+    expect(src).toContain('title="${esc(name(a))}" aria-label="${esc(`${name(a)}, ${t.name}`)}"');
+    // The Assistant stays first, with "Across all teams" on the right.
+    expect(src).toContain('${ic(\'bot\')}<span>Assistant</span><small class="overline">Across all teams</small>');
     expect(src).toContain('let expanded = null;');
     expect(src).toContain("expanded = expanded === ex.dataset.qlExpand ? null : ex.dataset.qlExpand;");
     // Arrow keys move through the rows, Enter in the search box picks the first match.
@@ -240,13 +265,91 @@ describe('the Ask bar', () => {
     expect(src).not.toContain('sheet-list ql-pick');
     // Order: the team the popup is about, then teams with open requests, then the rest by name.
     expect(src).toContain("const L = okTeams().sort((a, b) => (b.id === curTeam) - (a.id === curTeam) || (withOpen.has(b.id)) - (withOpen.has(a.id)) || String(a.name).localeCompare(String(b.name)));");
-    // Search also matches role and project.
+    // Search still matches the full names, role and project, and opens the matching teams.
     expect(src).toContain('i.role, i.project');
+    expect(src).toContain('[t.name, t.project_name, name(a),');
+    expect(src).toContain("const open = all.length > 1 && (expanded === t.id || !!s);");
     expect(src).toContain("const { $, $$, api, post, toast, run, esc, ic, ago, trunc, mdDoc, row, none, openD, openSheet, closeSheet, teams, agentLabel, agentInfo");
+  });
+  it('shortens names by what the row already says: the team, the project, a prefix every agent shares; never to nothing', () => {
+    expect(rqShort('Harbor Works · Coordinator', ['Harbor Works'])).toBe('Coordinator');
+    expect(rqShort('Lantern · Harbor Works · Developer 1', ['Harbor Works', 'Lantern'])).toBe('Developer 1');
+    expect(rqShort('lantern · Curator', ['Lantern'])).toBe('Curator');
+    expect(rqShort('Harbor Works', ['Harbor Works'])).toBe('Harbor Works');
+    expect(rqShort('Ines', ['Harbor Works', null])).toBe('Ines');
+    // Only leading parts go: a team name in the middle stays.
+    expect(rqShort('Reviewer · Harbor Works', ['Harbor Works'])).toBe('Reviewer · Harbor Works');
+    expect(rqCommon(['Lantern · Coordinator', 'Lantern · Developer 1', 'lantern · Curator'])).toBe('Lantern');
+    expect(rqCommon(['Lantern · Coordinator', 'Ines'])).toBe(null);
+    expect(rqCommon(['Lantern · Coordinator', 'Quarry · Coordinator'])).toBe(null);
+    expect(rqCommon(['Lantern · Coordinator'])).toBe(null);
+  });
+  it('the To button names a team by itself and an agent as team · short name, with the full name in its title', async () => {
+    const ui = { ...stubUi(), agentLabel: (id: string) => ({ agt_lead: 'Lantern · Builders · Coordinator', agt_dev: 'Lantern · Builders · Developer 1', agt_doc: 'Lantern · Docs · Curator' } as Record<string, string>)[id] || id, agentInfo: () => ({ project: 'Lantern' }) };
+    const v = await createAsksView(ui).asks('');
+    const to = v.b.slice(v.b.indexOf('id="rqTo"'), v.b.indexOf('</button>', v.b.indexOf('id="rqTo"')));
+    expect(to).toContain('<span>Builders</span>');
+    expect(to).toContain('title="Builders, through its coordinator Lantern · Builders · Coordinator"');
+    const src = createAsksViewSrc();
+    expect(src).toContain("return !to.agent || to.agent === lead(t) ? t.name : `${t.name} · ${shortOf(t, to.agent)}`;");
+  });
+  it('styles the team rows: the name in body weight, a quiet "N agents ›" that turns when open, agents indented', () => {
+    expect(css).toContain('.ql-team-r{display:flex;align-items:center;gap:var(--s2);min-width:0}');
+    expect(css).toContain('.ql-team-pick>span{font:var(--t-body)}');
+    expect(css).toContain('.ql-team.open .ql-agents svg{transform:rotate(90deg)}');
+    expect(css).toContain('.ql-team-ms{display:grid;gap:2px;padding-inline-start:var(--s6)}');
+    expect(css).toContain('@media (pointer:coarse){.ql-agents{min-height:var(--h-touch)}}');
+    expect(css).not.toContain('.ql-team-h');
   });
 });
 
 function createAsksViewSrc() { return readFileSync(join(process.cwd(), 'public', 'asks.js'), 'utf8'); }
+
+describe('dismiss', () => {
+  const asksSrc = readFileSync(join(process.cwd(), 'public', 'asks.js'), 'utf8').replace(/\r\n/g, '\n');
+  it('puts a Dismiss button on each card for the operator, and none for a member', async () => {
+    const v = await createAsksView(stubUi([req({ id: 'rq_a' }), req({ id: 'rq_b', state: 'done', closed_at: now })])).asks('');
+    expect(v.b).toContain('data-ql-dismiss="rq_a" aria-label="Dismiss this request"');
+    expect(v.b).toContain('data-ql-dismiss="rq_b"');
+    const member = await createAsksView({ ...stubUi([req({ id: 'rq_a' })]), isAdmin: () => false }).asks('');
+    expect(member.b).not.toContain('data-ql-dismiss');
+  });
+  it('ends the list with a quiet Show dismissed link only when there are dismissed requests, and lists them with Restore', async () => {
+    const none = await createAsksView(stubUi([req()])).asks('');
+    expect(none.b).not.toContain('data-ql-dis aria-expanded');
+    const gone = req({ id: 'rq_gone', state: 'done', text: 'An old ask', dismissed_at: now - 5 * m });
+    const urls: string[] = [];
+    const ui = { ...stubUi([req()]), api: async (u: string) => { urls.push(u); return u.includes('dismissed=1') ? { requests: [gone], counts: null, dismissed: 1 } : { requests: [req()], counts: null, dismissed: 1 }; } };
+    const view = createAsksView(ui);
+    const shut = await view.asks('');
+    expect(shut.b).toContain('<button type="button" class="btn ghost sm" data-ql-dis aria-expanded="false">Show dismissed (1)</button>');
+    expect(shut.b).not.toContain('An old ask');
+    expect(urls).toEqual(['/asks?limit=200']);
+    view.state.showD = true;
+    const open = await view.asks('');
+    expect(urls.at(-1)).toBe('/asks?limit=200&dismissed=1');
+    expect(open.b).toContain('Hide dismissed');
+    expect(open.b).toContain('class="ql-row ql-dis-row" data-ql-d="rq_gone"');
+    expect(open.b).toContain('data-ql-restore="rq_gone"');
+    expect(open.b).toContain('Dismissed 5m ago');
+    // A dismissed request is not in the main list.
+    expect(open.b.slice(0, open.b.indexOf('id="rqDis"'))).not.toContain('An old ask');
+  });
+  it('asks first when the request is still open, then hides it at once with Undo; Undo reopens one the dismiss closed', () => {
+    expect(asksSrc).toContain("'Dismiss this request? It is still open, so dismissing it also closes it.'");
+    expect(asksSrc).toContain("if (q && q.state !== 'done' && !(ui.confirm || globalThis.confirm)(");
+    expect(asksSrc).toContain("st.L = st.L.filter((x) => x.id !== id); st.dn += 1; st.key = ''; redraw(f, team);");
+    expect(asksSrc).toContain("toast(r.closed ? 'Request closed and dismissed' : 'Request dismissed', false, { label: 'Undo', fn: () => restore(null, id, !!r.closed, f, team) });");
+    expect(asksSrc).toContain("await post(`/asks/${encodeURIComponent(id)}/restore`, reopen ? { reopen: true } : {});");
+  });
+  it('styles the button, the link and the dismissed cards, with a full touch target on touch screens', () => {
+    for (const k of ['.ql-x{', '.ql-dis{', '.ql-dis-list{', '.ql-dis-row{', '.ql-hd-d{']) expect(css).toContain(k);
+    expect(css).toContain('@media (pointer:coarse){.ql-x{width:44px;height:44px}');
+    // The Undo toast shows over the Requests popup, not under its scrim.
+    expect(css).toContain('body:has(.reqpop) .toast{z-index:81}');
+    expect(asksSrc).toContain("Date.now() - t < 60000 ? 'Dismissed just now'");
+  });
+});
 
 function stubUi(L: unknown[] = [], pzNoteH = (_t: unknown, _w: string, _who: string) => '') {
   const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));

@@ -10,13 +10,16 @@ import { join } from 'node:path';
 
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const blk = js.slice(js.indexOf('// ==== Transfer members ===='), js.indexOf('/* The team page: a Checkout card while one is open'));
-const pure = new Function('plural', `${blk.slice(blk.indexOf('const TF_APPS'), blk.indexOf('function tfFormHtml'))}; return { tfCheck, tfPcs, tfAppOf, tfSameDestination };`);
-const { tfCheck, tfPcs, tfAppOf, tfSameDestination } = pure((n: number, w: string) => `${n} ${n === 1 ? w : w + 's'}`) as {
+const pure = new Function('plural', `${blk.slice(blk.indexOf('const TF_APPS'), blk.indexOf('function tfFormHtml'))}; return { tfCheck, tfPcs, tfAppOf, tfSameDestination, tfSummary };`);
+const { tfCheck, tfPcs, tfAppOf, tfSameDestination, tfSummary } = pure((n: number, w: string) => `${n} ${n === 1 ? w : w + 's'}`) as {
   tfCheck: (o: unknown, ticked: string[], modes?: Record<string, string>, repo?: boolean, app?: string | null) => { ok: boolean; coord: string[] | null; mixed: string | null; src: string | null; whole: boolean; stays: string; repo: string | null; codex: string | null };
   tfPcs: (o: unknown, srcId?: string | null) => [string, string][];
   tfAppOf: (o: unknown, ticked: string[]) => string | null;
   tfSameDestination: (members: unknown[], pc: string | undefined, app: string, profile: string) => unknown[];
+  tfSummary: (o: unknown, ticked: string[], k: unknown, pc: unknown, app?: string | null, profile?: string) => (string | { b: string })[];
 };
+/** The summary as the dialog shows it, with the bold names marked **like this**. */
+const said = (parts: (string | { b: string })[]) => parts.map((x) => (typeof x === 'string' ? x : `**${x.b}**`)).join('');
 const A = { id: 'a', name: 'pc-a', online: true }, B = { id: 'b', name: 'pc-b', online: false };
 const o = { only_coordinator: 'lead', source: A, members: [{ agent_id: 'lead', label: 'Lead', role: 'coordinator', provider: 'claude_code', blocked: null, pc: A }, { agent_id: 'd1', label: 'Dev 1', role: 'worker', provider: 'codex', blocked: null, pc: A },
   { agent_id: 'd2', label: 'Dev 2', role: 'worker', provider: 'claude_code', blocked: 'With Lena until taken back', pc: A }] };
@@ -108,12 +111,15 @@ describe('console: Transfer members sheet', () => {
     expect(blk).toContain('data-tf-local=');
     expect(blk).toContain('mode: modeOf(id)');
     expect(blk).toContain('Leave a coordinator here, or move every member on this connector together.');
-    expect(blk).toContain("selField('tfPc', 'Destination connector'");
+    expect(blk).toContain('role="radiogroup" aria-label="Destination PC"');
+    expect(blk).toContain('<input type="radio" name="tfPc"');
     expect(blk).toContain("selField('tfApp', 'App', TF_APPS");
     expect(blk).toContain("[['', 'Default app account']");
     expect(blk).toContain('into the new folder');
-    expect(blk).toContain('New session keys will be issued.');
-    expect(blk).toContain("button.textContent = 'Confirm move'");
+    expect(blk).toContain("one ? 'It gets a new session key there.' : 'Each gets a new session key there.'");
+    // No separate review step: the summary says it all, and the button names the destination.
+    expect(blk).not.toContain('Confirm move');
+    expect(blk).toContain('button.textContent = destination ? `Move${picked.length > 1 ? ` ${picked.length}` : \'\'} to ${destination.name}` : \'Move\';');
     expect(blk).toContain('pair Conclave Connector as a new PC');
     expect(blk).toContain("openD('tco', t.id)");
     expect(blk).not.toMatch(/localStorage|sessionStorage|indexedDB/);
@@ -121,8 +127,52 @@ describe('console: Transfer members sheet', () => {
   it('uses the same transfer flow with just the selected member and offers a manual handoff there', () => {
     expect(blk).toContain('!memberId || m.agent_id === memberId');
     expect(blk).toContain("memberId ? ' checked hidden' : ''");
-    expect(blk).toContain('Copy handoff instructions');
+    expect(blk).toContain('Copy hand-off steps instead');
+    expect(blk).toContain('+ Add team members</button>');
+    expect(blk).toContain("if (group) group.onclick = () => tfSheet(t, null, null, from);");
     expect(js).toContain('tfSheet(t, null, member)');
+  });
+  it('says what the move does in one sentence: who goes where, what the team does meanwhile and where unmerged work ends up', () => {
+    const one = tfCheck(o, ['d1']);
+    expect(one).toMatchObject({ pauses: false, work: 'Work not yet merged on pc-a stays there.' });
+    expect(said(tfSummary(o, ['d1'], one, B, 'codex', ''))).toBe('**Dev 1** moves to **pc-b**. It is away until pc-b starts it; the rest of the team keeps working. Work not yet merged on pc-a stays there. It gets a new session key there.');
+    // Another app or account is said; the same one is not.
+    expect(said(tfSummary(o, ['d1'], one, B, 'claude_code', 'work'))).toContain('**Dev 1** moves to **pc-b** and runs in Claude Code with the work account. ');
+    // Every member moving pauses the team; it resumes when the new PC has started them (no promise of how long).
+    const all = { only_coordinator: 'lead', members: o.members.slice(0, 2) };
+    const whole = tfCheck(all, ['lead', 'd1'], { d1: 'soul_data' });
+    expect(whole).toMatchObject({ pauses: true, work: 'Work not yet merged on pc-a stays there. Dev 1’s unmerged branches, work in progress and memory come along; nothing is pushed.' });
+    expect(said(tfSummary(all, ['lead', 'd1'], whole, B, null, ''))).toBe('**2 members** move to **pc-b** and run in Claude Code with the default account. The team pauses, and resumes on its own once pc-b has started them. Work not yet merged on pc-a stays there. Dev 1’s unmerged branches, work in progress and memory come along; nothing is pushed. Each gets a new session key there.');
+    expect(said(tfSummary(o, ['d1'], one, undefined))).toBe('Pick a PC to see what the move does.');
+    expect(said(tfSummary(o, [], one, B))).toBe('Choose who moves.');
+    expect(blk).not.toMatch(/about a minute/);
+  });
+  it('is one column: from → to, PC cards without the current PC, who moves, two radio cards for unmerged work, app and account folded', () => {
+    expect(blk).toContain('Run this agent on another PC. Its tasks, messages and team history go with it; its conversation stays behind.');
+    for (const k of ["overline('From → to')", "overline('Pick a PC')", "overline('Who moves')", "overline('Work not merged yet')"]) expect(blk).toContain(k);
+    // The PC the members run on is never a card; PCs that need enrolling wait behind Show them, greyed and not pickable.
+    expect(blk).toContain('const ready = o.pcs.filter(p => p.enrolled !== false && p.id !== from), off = o.pcs.filter(p => p.enrolled === false && p.id !== from);');
+    expect(blk).toContain("not set up yet · <button type=\"button\" class=\"tf-link\" id=\"tfMoreB\"");
+    expect(blk).toContain('<div class="tf-opt off" aria-disabled="true">');
+    // Still possible: the same PC with another app or account, from the fold.
+    expect(blk).toContain('and change only the app or account');
+    expect(blk).toContain('<input type="radio" name="tfWork" value="leave" checked>');
+    expect(blk).toContain('Safe default. It stays there as it is, and nothing is copied.');
+    expect(blk).toContain('unmerged branches, work in progress and memory to ${destination?.name || \'the new PC\'}. Nothing is pushed.');
+    expect(blk).toContain('<details class="tf-adv" id="tfAdv"><summary id="tfAdvS">Different app or account</summary>');
+    expect(blk).toContain("`Different app or account (${tfAppLabel(appField.value)} · ${accountField.value || 'default account'})`");
+    expect(blk).toContain('<p class="tf-sum" id="tfSum" aria-live="polite"></p>');
+  });
+  it('styles the dialog: three PC cards a row, one on a phone, the destination and the summary accented by their border', () => {
+    const css = readFileSync(join(process.cwd(), 'public', 'style.css'), 'utf8').replace(/\r\n/g, '\n');
+    expect(css).toContain('.tf-pcs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s2)}');
+    expect(css).toContain('@media (max-width:767.98px){.tf-pcs{grid-template-columns:1fr}}');
+    expect(css).toContain('.tf-to.on{border-style:solid;border-color:var(--accent);background:var(--accent-soft)}');
+    // No left accent (docs/design-guidelines.md rule 8): the whole box takes the accent border.
+    expect(css).toContain('.tf-sum{margin:0;padding:var(--s3) var(--s4);border:1px solid var(--line-2);');
+    expect(css).toContain('.tf-sum.on{border-color:var(--accent)}');
+    expect(blk).toContain("$('#tfSum', sh).classList.toggle('on', !!destination && picked.length > 0 && !k.mixed);");
+    expect(css).not.toContain('.tf-layout');
   });
   it('Run members holds Transfer members and Open checkout when available', () => {
     expect(js).toContain("title: 'Transfer members'");

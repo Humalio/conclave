@@ -4,7 +4,7 @@
  * state follows from the links; a turn the request woke links its work without request_id when exactly one was open.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -12,6 +12,8 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { buildApp, type App } from '../src/app.js';
 import { intakeOpen } from './intake.js';
 import { testConfig, adminLogin } from './hub.js';
+import { scopeOf } from '../src/admin/scopes.js';
+import { ASSISTANT_TAGS } from '../src/admin/assistantTags.js';
 
 const sys = { kind: 'system' as const, id: null };
 type Res = { isError?: boolean; structuredContent?: any; content?: { text: string }[] };
@@ -123,6 +125,34 @@ describe('requests', () => {
     const list = ok(await Y.w.call('request_list'));
     expect(list.requests.map((x: { text: string }) => x.text)).toEqual(['Can you check the logs?']);
     expect((await get(list.requests[0].id)).state).toBe('seen');
+  });
+
+  it('says where the wake went once the PC answers: the open chat, its next message, or a new session (docs/connector.md, "Into the open chat")', async () => {
+    const X = await team();
+    bindAll([X.w.cred], '1.0.11');
+    const r = await ask(X.id, 'Is the nightly build green?', X.w.id);
+    const pc = (app.db.prepare('SELECT bound_machine_id m FROM credentials WHERE id=?').get(X.w.cred) as { m: string }).m;
+    const lastOrder = () => (app.db.prepare("SELECT id FROM pc_actions WHERE kind='deliver' AND agent_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(X.w.id) as { id: string }).id;
+    // The PC answers the order (the connector's result route, with a fetched order).
+    const answer = (state: 'done' | 'failed', result: unknown) => {
+      const id = lastOrder();
+      app.db.prepare("UPDATE pc_actions SET state='fetched', fetched_at=? WHERE id=?").run(Date.now(), id);
+      app.connector.reportOrder(pc, id, state, result);
+    };
+    expect(await get(r.id)).toMatchObject({ state: 'sent', via: null });
+    answer('failed', { code: 'chat_in_use', reason: 'Not delivered: the agent chat is in use.' });
+    expect(await get(r.id)).toMatchObject({ state: 'sent', via: 'next_message' });
+    await ask(X.id, 'And the weekly one?', X.w.id);
+    answer('done', { code: 'open_session' });
+    expect(await get(r.id)).toMatchObject({ state: 'sent', via: 'open_session' });
+    answer('done', { code: 'new_session' });
+    expect(await get(r.id)).toMatchObject({ state: 'sent', via: 'new_session' });
+    // An older connector says only done: where it went is not known, and nothing is made up.
+    answer('done', null);
+    expect(await get(r.id)).toMatchObject({ state: 'sent', via: null });
+    // Once the agent reads it, the row says Seen, and where the wake went no longer matters.
+    ok(await X.w.call('request_list'));
+    expect(await get(r.id)).toMatchObject({ state: 'seen', via: null });
   });
 
   it('a member with only the rights its team gives it can list and answer its requests', async () => {
@@ -315,5 +345,67 @@ describe('requests', () => {
     expect(app.requests.list({ teams: [X.id] }).requests.map((x) => x.id)).toEqual([a.id]);
     expect(app.requests.list({ teams: [] }).counts.all).toBe(0);
     expect(() => app.requests.get(b.id, [X.id])).toThrow(/request not found/);
+  });
+
+  it('dismiss takes a request out of the list and its counts, closing it first when open; restore brings it back; nothing is deleted', async () => {
+    const X = await team();
+    bindAll(X.all.map((m) => m.cred));
+    const open = await ask(X.id, 'Still working on it?'), done = await ask(X.id, 'Already answered');
+    await api('POST', `/asks/${done.id}/close`);
+    const before = (await api('GET', `/asks?team=${X.id}`)).body;
+    expect(before).toMatchObject({ dismissed: 0, counts: { all: 2 } });
+    const rows = () => app.db.prepare("SELECT (SELECT COUNT(*) FROM requests) r, (SELECT COUNT(*) FROM request_replies) p, (SELECT COUNT(*) FROM tasks WHERE request_id IS NOT NULL) t").get();
+    const kept = rows();
+
+    // A done request: dismissed as it is.
+    const d1 = (await api('POST', `/asks/${done.id}/dismiss`)).body.request;
+    expect(d1).toMatchObject({ id: done.id, state: 'done', closed: false });
+    expect(d1.dismissed_at).toBeGreaterThan(0);
+    // An open request: closed first, so it waits on nobody; closed says so, for the console's Undo.
+    const d2 = (await api('POST', `/asks/${open.id}/dismiss`)).body.request;
+    expect(d2).toMatchObject({ id: open.id, state: 'done', done_by: 'closed', closed: true });
+    // Dismissing twice changes nothing.
+    expect((await api('POST', `/asks/${open.id}/dismiss`)).body.request.closed).toBe(false);
+
+    const list = (await api('GET', `/asks?team=${X.id}`)).body;
+    expect(list.requests).toEqual([]);
+    expect(list.counts).toMatchObject({ all: 0, done: 0, done_today: 0 });
+    expect(list.dismissed).toBe(2);
+    expect((await api('GET', `/asks?team=${X.id}&dismissed=1`)).body.requests.map((x: { id: string }) => x.id).sort()).toEqual([open.id, done.id].sort());
+    // Nothing deleted: the request still opens with its items, and no row went.
+    expect((await get(done.id)).state).toBe('done');
+    expect(rows()).toEqual(kept);
+    // Audited: the close of the open one, then each dismiss.
+    const acts = (app.db.prepare("SELECT action, target_id, details FROM audit_events WHERE target_id IN (?, ?) AND action LIKE 'request.%' ORDER BY id").all(open.id, done.id) as { action: string; target_id: string; details: string }[]);
+    expect(acts.filter((a) => a.action !== 'request.create').map((a) => [a.action, a.target_id === open.id ? 'open' : 'done', JSON.parse(a.details ?? '{}').closed])).toEqual([
+      ['request.close', 'done', undefined], ['request.dismiss', 'done', false], ['request.close', 'open', undefined], ['request.dismiss', 'open', true]]);
+
+    // Undo after a dismiss that closed it: back in the list and asked again (the recipient is woken).
+    const woken = notices(X.c.id, 'request').length;
+    const u = (await api('POST', `/asks/${open.id}/restore`, { reopen: true })).body.request;
+    expect(u.dismissed_at).toBeNull();
+    expect(u.state).not.toBe('done');
+    expect(notices(X.c.id, 'request')).toHaveLength(woken + 1);
+    // Restore from Show dismissed: back as it is, still done.
+    expect((await api('POST', `/asks/${done.id}/restore`, {})).body.request).toMatchObject({ state: 'done', dismissed_at: null });
+    expect((await api('GET', `/asks?team=${X.id}`)).body).toMatchObject({ dismissed: 0, counts: { all: 2 } });
+    expect((app.db.prepare("SELECT COUNT(*) n FROM audit_events WHERE action='request.restore' AND target_id IN (?, ?)").get(open.id, done.id) as { n: number }).n).toBe(2);
+  });
+
+  it("dismiss and restore are the operator's alone: admin routes, never open to the Assistant, and no agent tool", async () => {
+    for (const p of ['/api/asks/:id/dismiss', '/api/asks/:id/restore']) {
+      expect(scopeOf('POST', p)).toBe('admin');
+      expect(ASSISTANT_TAGS[`POST ${p}`]).toBe('never');
+    }
+    const X = await team();
+    const r = await ask(X.id, 'Dismiss me');
+    // Signed out: refused, and the request is not touched.
+    const out = await fetch(`${base}/api/asks/${r.id}/dismiss`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    expect(out.status).toBe(401);
+    expect((await get(r.id)).state).not.toBe('done');
+    expect((await api('POST', '/asks/req_nothing/dismiss')).status).toBe(404);
+    // Agents answer requests with request_list and request_reply only: no tool dismisses or restores one.
+    const tools = readFileSync(join(process.cwd(), 'src', 'mcp', 'requestTools.ts'), 'utf8');
+    expect([...tools.matchAll(/reg\('(request_[a-z_]+)'/g)].map((m) => m[1])).toEqual(['request_list', 'request_reply']);
   });
 });

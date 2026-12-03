@@ -25,7 +25,7 @@
  *                                         (the whole machine, numbers only)
  *   conclave short-login <agent> <hold>   the SSH command for that agent's current short-lived login to the machine it holds
  *   conclave rollback [--dry-run]         go back to the previous verified build; --dry-run says what it would do and changes nothing
- *   conclave wake on|off <agent label | --all> [--yes] | status [--json]
+ *   conclave wake on|off <agent label | --all> [--yes] | open-chat on|off | status [--json]
  *                                         the wake's switches for a PC with no display; turning it on asks for a typed confirm or --yes
  *   conclave service install | remove | status
  *                                         the logon service, as the user (no admin rights)
@@ -76,7 +76,7 @@ import { readFileSync } from 'node:fs';
 
 const home = confDir();
 const claudeJson = process.env.CLAUDE_CONFIG_DIR ? join(process.env.CLAUDE_CONFIG_DIR, '.claude.json') : join(homedir(), '.claude.json');
-const usage = (m) => { process.stderr.write(`conclave: ${m}\nusage: conclave mcp <folder> | check [--folder f] [--probe] [--json] | repair [--folder f] [--grant-trust] [--accept-folder-changes] | register --folder f --hub-id id --ca-sha256 hex --agent label | usage [on|off] [--json] [--days n] | destinations [add folder|remove id] | restores | hardware [on|off] | checks [on|off] | wake on|off <label|--all> [--yes] | wake status [--json] | service install|remove|status|run | stop | start | install-service | uninstall-service | check --hardened | update [--check] | rollback [--dry-run] | settings [switch on|off | claude-path <file>|none] | setup [schema|request|continue|status|retry|withdraw] | pair --hub url [--check hex] | version | uninstall [--json] | disconnect --hub-id id --ca-sha256 hex [--json]\n`); process.exit(2); };
+const usage = (m) => { process.stderr.write(`conclave: ${m}\nusage: conclave mcp <folder> | check [--folder f] [--probe] [--json] | repair [--folder f] [--grant-trust] [--accept-folder-changes] | register --folder f --hub-id id --ca-sha256 hex --agent label | usage [on|off] [--json] [--days n] | destinations [add folder|remove id] | restores | hardware [on|off] | checks [on|off] | wake on|off <label|--all> [--yes] | wake open-chat on|off | wake status [--json] | service install|remove|status|run | stop | start | install-service | uninstall-service | check --hardened | update [--check] | rollback [--dry-run] | settings [switch on|off | claude-path <file>|none] | setup [schema|request|continue|status|retry|withdraw] | pair --hub url [--check hex] | version | uninstall [--json] | disconnect --hub-id id --ca-sha256 hex [--json]\n`); process.exit(2); };
 
 function flags(argv, valued, bool) {
   const out = { _: [] };

@@ -30,10 +30,11 @@ it('keeps the console filter controls and makes the whole card title the task li
   expect(b).not.toContain('>Open</button>');
 });
 
-it('counts every stage in the strip and lists only stages with tasks, Ready first', async () => {
+it('has no stage count tiles, and lists only stages with tasks, Ready first, each with its count', async () => {
   const { b } = await render({ request: [card('r1', 'request')], ready: [card('k1', 'ready')] });
-  const tiles = [...b.matchAll(/data-prep-tile="(\w+)"([^>]*)>.*?prep-tile-n">(\d+)</g)].map((m) => [m[1], m[3], m[2].includes('disabled')]);
-  expect(tiles).toEqual([['request', '1', false], ['design', '0', true], ['review', '0', true], ['ready', '1', false]]);
+  expect(b).not.toMatch(/prep-strip|prep-tile|data-prep-tile/);
+  expect(source).not.toMatch(/prep-strip|prep-tile/);
+  expect(b).toContain('<div class="prep-stage-head">Request · 1</div>');
   const sections = [...b.matchAll(/<section class="prep-stage" id="prep-(\w+)"/g)].map((m) => m[1]);
   expect(sections).toEqual(['ready', 'request']);
   expect(b).toContain('<div class="prep-stage-head">Ready to start · 1<button type="button" class="btn sm" data-prep-batch="team-1">Go on all…</button>');

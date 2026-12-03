@@ -14,7 +14,7 @@ import { LONG_POLL_MAX_S } from './stream.js';
 import { SUSPENDED_PC_LINE } from './identity.js';
 import type { TransferPacks } from '../checkout/packs.js';
 import { PACK_CHUNK_MAX, PACK_CHUNKS_MAX, PACK_MEMBER_MAX, PACK_ERRORS } from '../checkout/packs.js';
-import { Connector, CLIENTS, WAKE_PROBLEMS, DELIVER_REASONS, WAKE_STATES, ISOLATION, LEFTOVER_KIND_WORDS, KEY_STORES, DESTINATION_RE, PC_REPORTED, RESET_RESULT_CODES, VERSION_RE, MODULE_SWITCH_RE } from './connector.js';
+import { Connector, CLIENTS, WAKE_PROBLEMS, DELIVER_REASONS, DELIVER_VIA, WAKE_STATES, ISOLATION, LEFTOVER_KIND_WORDS, KEY_STORES, DESTINATION_RE, PC_REPORTED, RESET_RESULT_CODES, VERSION_RE, MODULE_SWITCH_RE } from './connector.js';
 
 const STATUS: Record<string, number> = { invalid_argument: 400, contains_key: 400, forbidden: 403, not_found: 404, conflict: 409, invalid_state: 409, too_large: 413, lockdown: 423 };
 const version = z.string().max(40).regex(VERSION_RE);
@@ -86,7 +86,7 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   // A delivery order's result: done means a turn started; failed carries the fixed code (and its sentence) for why none did.
   // team_paused: Stop team dropped the waiting work (docs/connector.md, "Reason orders"); it is not a delivery state of a task turn.
   // The reason is longer than a `line`: released connectors say why a wake was held in 257 characters, and a refused answer is lost.
-  const DeliverResult = z.object({ reason: z.string().max(1000).optional(), code: z.enum([...DELIVER_REASONS, ...connector.contrib.deliveryReasons, ...RESET_RESULT_CODES, 'team_paused']).optional() }).strict();
+  const DeliverResult = z.object({ reason: z.string().max(1000).optional(), code: z.enum([...DELIVER_REASONS, ...DELIVER_VIA, ...connector.contrib.deliveryReasons, ...RESET_RESULT_CODES, 'team_paused']).optional() }).strict();
   // A genuine app key (its secret matched) that has expired is told so, so the connector never pairs it again with a new PC code
   // (docs/onboarding.md, "Pairing"); anything else gets the one answer. Still 401, so every caller that counts a refusal keeps doing so.
   // A suspended PC or key is told so on the setup check instead, with 423 (`suspensionHolds` below).

@@ -121,7 +121,11 @@ describe('the way in', () => {
   });
   it('a detail screen keeps the icon; Requests keeps a way into the chat panel, and one click handler opens the panel from anywhere', () => {
     expect(js).toContain('${S.me?.role === \'admin\' ? `<button type="button" class="ibtn show-m" data-go="asks" aria-label="Requests">${ic(\'bot\')}</button>` : \'\'}');
-    expect(js).toContain("${asstOn() ? `<button type=\"button\" class=\"btn sm\" data-asst=\"\">${ic('bot')}Assistant chat</button>` : ''}");
+    expect(js).not.toContain('>Assistant chat</button>');
+    expect(js).toContain("asstOn: () => asstOn(), openAssistant: () => asstOpen('')");
+    const asksJs = read('asks.js');
+    expect(asksJs).toContain("ui.asstOn?.() ? `<button type=\"button\" class=\"sheet-item ql-pick-item\" data-ql-asst>");
+    expect(asksJs).toContain("if (e.target.closest('[data-ql-asst]')) { closeSheet(); ui.leave(); ui.openAssistant?.(); return; }");
     expect(js).toContain("const asb = t.closest('[data-asst]'); if (asb) { e.preventDefault(); run(() => asstOpen(asb.dataset.asst)); return; }");
     expect(consoleWith({ role: 'admin', modules: [{ id: 'assistant', on: false }] }).F.asstOn()).toBe(false);
     expect(consoleWith().F.asstOn()).toBe(true);
