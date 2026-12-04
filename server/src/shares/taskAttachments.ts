@@ -25,6 +25,10 @@ export type SetRole = 'brief' | 'submission';
 /** What a call attaches to: a set, or the assignee's working files ('draft'), a draft of the submission set. */
 export type AttachRole = SetRole | 'draft';
 const pendingSubmission = (target: string): boolean => target.endsWith('#submission-pending');
+/** A finished submission upload that was not submitted yet is taken by the next task_submit with the same paths for this long. */
+export const SUBMIT_REUSE_MS = 30 * 60_000;
+/** task_submit's wait for its upload: it ends after idleMs with nothing moving, and at maxMs in one call (docs/transfers.md). Tests shorten these. */
+export const SUBMIT_WAIT = { idleMs: 45_000, maxMs: 180_000 };
 const roleOfTarget = (target: string): AttachRole => (target.endsWith('#submission') || pendingSubmission(target) ? 'submission' : target.endsWith('#draft') ? 'draft' : 'brief');
 export const MB = 1024 * 1024;
 export const ATTACH_LIMITS = {
@@ -557,6 +561,18 @@ export class TaskAttachments {
       if (live && !(r.expires_at !== null && r.expires_at < now)) return { ...base, state: 'uploading' as const, files: names };
       return { ...base, state: 'failed' as const, files: names, reason: uploadReason(live ? 'idle' : r.status === 'expired' ? 'idle' : r.failure_reason) };
     });
+  }
+  /**
+   * A submission upload a new task_submit continues instead of starting another (docs/transfers.md, "A wait that ends does not
+   * end the upload"): the same task's pending submission, from the same agent on the same PC, with the same paths, still
+   * uploading, or finished within SUBMIT_REUSE_MS and not submitted yet (submitting moves it off the pending target).
+   */
+  pendingSubmissionUpload(taskId: string, w: Attacher, fromLocalPath: string, now = Date.now()): string | null {
+    const r = this.db.prepare(`SELECT id FROM data_channels WHERE opened_with='task_attach' AND target=? AND from_agent_id=? AND from_machine_id IS ? AND from_local_path=?
+      AND ((status IN ('offered','open') AND (expires_at IS NULL OR expires_at>=?)) OR (status='done' AND finished_at>=?))
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`)
+      .get(TaskAttachments.uploadTarget(taskId, 'submission', true), w.agentId, w.machineId ?? null, fromLocalPath, now, now - SUBMIT_REUSE_MS) as { id: string } | undefined;
+    return r?.id ?? null;
   }
   /** The call that starts a task upload: who, which task and set, the channel and how many paths (never the paths). */
   noteUpload(w: Attacher, taskId: string, role: AttachRole, channelId: string, paths: number): void {

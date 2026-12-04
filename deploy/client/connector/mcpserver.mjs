@@ -32,6 +32,7 @@ import { lineFor } from './hook.mjs';
 import { TOOL as COMMIT_TOOL, TOOL_NAME as COMMIT, commitFiles, commitAnswer } from './commit.mjs';
 import { clientFor } from './clients/index.mjs';
 import { retryable } from './faults.mjs';
+import { listenForNudges } from './openchat.mjs';
 
 export const VERSION = '1';
 const CALL_TIMEOUT_MS = 10 * 60_000; // poll calls wait up to 45 s; tool calls can take longer
@@ -120,7 +121,7 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
   /** Asks the connector's broker for this folder's turn token (a new one when `fresh`). `{ok: true}` or `{ok: false, reason}`. */
   const getToken = async (fresh, ms = {}) => {
     const asked = Date.now();
-    const r = await askBroker(home, { op: 'turn', folder, pid: process.pid, ...(fresh ? { fresh: true } : {}) });
+    const r = await askBroker(home, { op: 'turn', folder, pid: process.pid, program: process.execPath, script: process.argv[1] ?? null, ...(fresh ? { fresh: true } : {}) });
     ms.broker = Date.now() - asked;
     ms.keys = r.ms?.keys; ms.token = r.ms?.token;
     if (!r.ok) return { ok: false, reason: typeof r.reason === 'string' ? r.reason : 'connector_not_running', blocked: typeof r.blocked === 'string' ? r.blocked : null };
@@ -326,8 +327,11 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
     }
   }
 
+  // When the chat last called a tool: a line posted into the chat counts as a started turn only once it calls one (openchat.mjs).
+  let lastCallAt = 0;
   async function handle(msg) {
     const one = !Array.isArray(msg);
+    if (one && msg?.method === 'tools/call') lastCallAt = Date.now();
     if (one && msg?.method === 'initialize') {
       clientParams = msg.params && typeof msg.params === 'object' ? msg.params : null;
       codexClient = /codex/i.test(String(msg.params?.clientInfo?.name ?? ''));
@@ -356,7 +360,10 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
   });
   const ended = new Promise((res) => rl.on('close', res));
   connectNow();
+  // Into the open chat (openchat.mjs): while signed in, this relay can be asked to post one fixed line into its own session.
+  const stopListening = listenForNudges({ home, ready: () => mode === 'relay' && !closed, calledSince: (t) => lastCallAt > t, log: (w) => logLine(`${w} folder=${folder}`) });
   await ended;
+  stopListening();
   await Promise.allSettled([...pending]);
   if (connecting) await within(connecting, CLOSE_WAIT_MS);
   closed = true;

@@ -28,7 +28,7 @@ import { programFor } from './entries.mjs';
 import { runEnv as profileEnv, profileOf as profileOfBinding } from './profiles.mjs';
 import { killTree, startTimeOf, recordStarted, forgetStarted } from './processes.mjs';
 import { runningAgents, alive } from './run.mjs';
-import { recordDelivery } from './deliveries.mjs';
+import { recordDelivery, deliveryLine } from './deliveries.mjs';
 import { sweepSkills, changedSkills } from './skills.mjs';
 import { request } from './hubclient.mjs';
 import { sendResult } from './outbox.mjs';
@@ -109,7 +109,7 @@ export const wakeSettings = (home) => {
   const s = readJson(settingsFile(home), {}) ?? {};
   const agents = {};
   if (s.agents && typeof s.agents === 'object') for (const [k, v] of Object.entries(s.agents)) if (typeof v === 'boolean') agents[k] = v;
-  return { agents, agent_messages: s.agent_messages !== false, paused: s.paused === true, defaults: s.defaults ?? null, notice: liveNotice(s.notice, agents, home) };
+  return { agents, agent_messages: s.agent_messages !== false, open_chat: s.open_chat !== false, paused: s.paused === true, defaults: s.defaults ?? null, notice: liveNotice(s.notice, agents, home) };
 };
 const writeSettings = (home, s) => { const o = { ...s }; for (const k of ['notice', 'defaults']) if (o[k] == null) delete o[k]; atomicWrite(settingsFile(home), JSON.stringify(o, null, 2) + '\n'); };
 const bindingsOf = (home, who) => {
@@ -140,6 +140,8 @@ export function setAllWake(home, on) {
   writeSettings(home, s);
 }
 export function setAgentMessages(home, on) { const s = wakeSettings(home); s.agent_messages = !!on; writeSettings(home, s); }
+/** Into the open chat (openchat.mjs), for every agent on this PC: on by default; off always holds the item for the chat's next prompt. */
+export function setOpenChat(home, on) { const s = wakeSettings(home); s.open_chat = !!on; writeSettings(home, s); }
 export function dismissWakeNotice(home) { const s = wakeSettings(home); delete s.notice; writeSettings(home, s); }
 
 /**
@@ -769,7 +771,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     try { started = await startTurn(ctx, agentId, a, next); } finally { starting.delete(key); }
     if (!started) return;
     await report(ctx, agentId, started, 'running');
-    if (next.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, next.order, 'done', null);
+    if (next.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, next.order, 'done', { code: 'new_session' });
   }
 
   /** Items kept after `chat_in_use` are offered again once nothing runs for the agent; those older than RETRY_MAX_MS are dropped (the hub still shows why they were not delivered). */
@@ -785,6 +787,24 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     save(home, ctx.hubKey, d);
     log(`wake: ${a.label}: the chat is free again; ${live.length} refused item${live.length === 1 ? '' : 's'} are offered again`);
     await drain(ctx, agentId);
+  }
+
+  /**
+   * Into the open chat: the relay posts one fixed line and answers how it went. A started turn answers the order `done`
+   * (`open_session`); anything else holds the items for the chat's next prompt and answers `chat_in_use`, as without it.
+   */
+  async function openChat(ctx, order, reasons, agentId, label, work) {
+    const line = deliveryLine(work.items) ?? deliveryLine([{ notice: 'message' }]);
+    let outcome = 'failed';
+    try { outcome = await broker.nudge(ctx.hubKey, agentId, line); } catch { /* held below */ }
+    const out = { home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log };
+    log(`wake: ${label}: open chat ${outcome === 'turn_started' ? 'started a turn for the waiting work' : `did not start a turn (${outcome}); the work shows at its next message`}`);
+    if (outcome === 'turn_started') { await sendResult(out, order.id, 'done', { code: 'open_session' }); return; }
+    const d = load(home, ctx.hubKey), a = agentOf(d, agentId, label);
+    keepForRetry(a, { task: work.task, items: work.items });
+    save(home, ctx.hubKey, d);
+    recordDelivery(home, ctx.hubKey, order);
+    await sendResult(out, order.id, 'failed', { reason: reasons.chat_in_use, code: 'chat_in_use' });
   }
 
   /** Not delivered now: the item is kept for the local screen and the prompt hook (deliveries.mjs), and the order says why. */
@@ -836,6 +856,12 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
         return { state: 'open' };
       }
       if (!starting.has(key) && !ending.has(key) && runningAgents(home, ctx.hubKey).some((r) => r.agent_id === agentId)) {
+        // A chat is open for the agent: no second session. Its relay is asked to post the prompt hook's fixed line into it
+        // (openchat.mjs, docs/connector.md "Into the open chat"); the order is answered once the relay says how that went.
+        if (!reason && wakeSettings(home).open_chat && broker?.hasListener?.(ctx.hubKey, agentId)) {
+          openChat(ctx, order, reasons, agentId, label, { task, items: p.items });
+          return { state: 'reported' };
+        }
         keepForRetry(a, { task, items: p.items, reason });
         save(home, ctx.hubKey, d);
         return held(ctx.hubKey, order, 'chat_in_use', reasons.chat_in_use);

@@ -251,19 +251,44 @@ describe('built-in rules', () => {
 });
 
 describe('backups and maintenance', () => {
-  it('keeps the newest of the last 7 days and of the 4 weeks before them, and never touches other backups', () => {
+  it('keeps only the newest of its own backups, nothing by day or week, and never touches other backups', () => {
     mkdirSync(backups(), { recursive: true });
     const now = Date.UTC(2026, 10, 21, 12);
     const name = (daysAgo: number, h = 12) => `health-${new Date(now - daysAgo * DAY).toISOString().slice(0, 10).replace(/-/g, '')}-${String(h).padStart(2, '0')}0000.db`;
     for (let i = 0; i < 60; i++) writeFileSync(join(backups(), name(i)), 'x');
     writeFileSync(join(backups(), name(0, 9)), 'x'); // an earlier one today
     writeFileSync(join(backups(), 'pre-reset-2026.db'), 'x');
+    writeFileSync(join(backups(), 'before-3e9ab3a-20261203-1200.db'), 'x');
     health().rotate();
-    const left = readdirSync(backups()).filter((n) => n.startsWith('health-'));
-    expect(left).toHaveLength(11);
-    for (let i = 0; i < 7; i++) expect(left).toContain(name(i));
-    expect(left).not.toContain(name(0, 9));
+    expect(readdirSync(backups()).filter((n) => n.startsWith('health-'))).toEqual([name(0)]);
     expect(existsSync(join(backups(), 'pre-reset-2026.db'))).toBe(true);
+    expect(existsSync(join(backups(), 'before-3e9ab3a-20261203-1200.db'))).toBe(true);
+  });
+
+  it('two clean-ups leave one backup, the newest, and it is a sound copy of the database', async () => {
+    on('audit', 400);
+    const t1 = Date.now();
+    oldAudit('x.first', 700);
+    const r1 = await health().run('audit', sys, { now: t1 });
+    expect(r1.backup).toMatch(/^health-\d{8}-\d{6}\.db$/);
+    oldAudit('x.second', 700);
+    const r2 = await health().run('audit', sys, { now: t1 + 5000 });
+    expect(r2.backup).not.toBe(r1.backup);
+    expect(readdirSync(backups()).filter((n) => n.startsWith('health-'))).toEqual([r2.backup]);
+    expect(health().checkBackup(join(backups(), r2.backup!))).toBe(true);
+    expect(health().backups().own).toBe(1);
+  });
+
+  it('a new backup that fails leaves the previous one in place and removes nothing', async () => {
+    on('audit', 400);
+    const t1 = Date.now();
+    oldAudit('x.first', 700);
+    const r1 = await health().run('audit', sys, { now: t1 });
+    const kept = oldAudit('x.kept', 700);
+    (health() as any).checkBackup = () => false; // written, but it fails its check
+    await expect(health().run('audit', sys, { now: t1 + 5000 })).rejects.toThrow(/previous backup is kept/);
+    expect(readdirSync(backups()).filter((n) => n.startsWith('health-'))).toEqual([r1.backup]);
+    expect(app.db.prepare('SELECT 1 x FROM audit_events WHERE id=?').get(kept)).toBeTruthy();
   });
 
   it('Compact clears the hourly counts and cursors of calls, revisions and access, so upkeep rebuilds them from every row', async () => {

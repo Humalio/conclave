@@ -23,6 +23,8 @@ import { mdInline, mdRender, mdPlain } from '../public/md.js';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
+// @ts-expect-error plain browser module, no types
+import { rqCtxOf, rqModeWords } from '../public/asks.js';
 const read = (f: string) => readFileSync(join(process.cwd(), 'public', f), 'utf8').replace(/\r\n/g, '\n');
 const js = read('app.js'), html = read('index.html'), css = read('style.css');
 const cut = (from: string, to: string) => { const a = js.indexOf(from), b = js.indexOf(to, a); expect(a, from).toBeGreaterThan(-1); expect(b, to).toBeGreaterThan(a); return js.slice(a, b); };
@@ -61,7 +63,7 @@ function consoleWith(me: Record<string, unknown> = { id: 'me', role: 'admin', to
   const log = { toasts: [] as [string, boolean | undefined][], reread: 0, sheets: [] as { onClose: () => void }[] };
   const S: Record<string, any> = { me, teams: [], pcs: [] };
   const names: Record<string, unknown> = {
-    S, api, post, moduleAssistantKinds: new Map(), enabledModuleValue: () => undefined, mdInline, mdRender, mdPlain, MU: { on: false, me: null },
+    S, api, post, rqCtxOf, rqModeWords, moduleAssistantKinds: new Map(), enabledModuleValue: () => undefined, mdInline, mdRender, mdPlain, MU: { on: false, me: null },
     agLabel: (id: string) => (id === holder?.id ? holder.label : id === other?.id ? other.label : id),
     toast: (m: string, bad?: boolean) => log.toasts.push([m, bad]), nyAfter: async () => { log.reread++; },
     openSheet: (o: { onClose: () => void }) => { log.sheets.push(o); return { isConnected: false }; }, run: (f: () => unknown) => f(),
@@ -119,9 +121,14 @@ describe('the way in', () => {
     expect(nav({ role: 'admin', modules: [{ id: 'assistant', on: false, nav: [] }] })).toBe(false);
     expect(nav({ role: 'user', modules: [{ id: 'assistant', on: true, nav: [] }] })).toBe(true);
   });
-  it('a detail screen keeps the icon; Requests keeps a way into the chat panel, and one click handler opens the panel from anywhere', () => {
+  it('a detail screen keeps the icon; the Assistant is a choice in Requests (no "Assistant chat" item), and one click handler opens the panel from anywhere', () => {
     expect(js).toContain('${S.me?.role === \'admin\' ? `<button type="button" class="ibtn show-m" data-go="asks" aria-label="Requests">${ic(\'bot\')}</button>` : \'\'}');
-    expect(js).toContain("${asstOn() ? `<button type=\"button\" class=\"btn sm\" data-asst=\"\">${ic('bot')}Assistant chat</button>` : ''}");
+    expect(js).not.toContain('>Assistant chat</button>');
+    expect(js).not.toContain('openAssistant: ');
+    const asksJs = read('asks.js');
+    expect(asksJs).not.toContain('data-ql-asst>');
+    expect(asksJs).not.toContain('opens the Assistant chat');
+    expect(asksJs).toContain("if (e.target.closest('[data-ql-pick-asst]')) { closeSheet(); onPick({ asst: true }); return; }");
     expect(js).toContain("const asb = t.closest('[data-asst]'); if (asb) { e.preventDefault(); run(() => asstOpen(asb.dataset.asst)); return; }");
     expect(consoleWith({ role: 'admin', modules: [{ id: 'assistant', on: false }] }).F.asstOn()).toBe(false);
     expect(consoleWith().F.asstOn()).toBe(true);
@@ -283,6 +290,9 @@ describe('the chat, its changes and Undo', () => {
     const q = { voided: null, usable_until: now + 600_000, delivered_at: null, allow_changes: true, changes_made: 0 };
     expect(F.asstState(q, now)).toBe('Waiting for the agent to pick it up');
     expect(F.asstState({ ...q, usable_until: 1 }, now)).toBe('Expired before the agent picked it up');
+    // An answer proves the agent has it: never "Waiting" or "Expired before" above an answer.
+    expect(F.asstState({ ...q, allow_changes: false, replies: [{ text: 'Done.' }] }, now)).toBe('Picked up by the agent');
+    expect(F.asstState({ ...q, usable_until: 1, replies: [{ text: 'Done.' }] }, now)).toBe('Expired · 0 changes made');
     expect(F.asstState({ ...q, delivered_at: 1, changes_made: 2 }, now)).toBe('Changes allowed until 12:10 · 2 changes made');
     expect(F.asstState({ ...q, delivered_at: 1, usable_until: 1, changes_made: 1 })).toBe('Expired · 1 change made');
     expect(F.asstState({ ...q, delivered_at: 1, allow_changes: false })).toBe('Picked up by the agent');

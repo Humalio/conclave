@@ -1,20 +1,17 @@
-/* Requests (docs/design-guidelines.md, Requests): what the operator asks a team in plain words, and one line per request showing
-   what the team did for it. The hub's routes are /api/asks (GET list with counts, GET one, POST create, POST close and reopen;
+/* Requests (docs/design-guidelines.md, Requests): what the operator asks the Assistant, a team or one agent in plain words, one
+   line per request showing what the team did for it, and the Assistant's conversation as one row (ADR-028). The hub's routes are /api/asks (GET list with counts, GET one, POST create, POST close and reopen, POST dismiss and restore;
    /api/requests is the access requests in Settings). Answering a linked question is the decision screen's own answer
    (POST /api/decisions/:id/answer). The helpers above createAsksView are pure, so the tests run them without a console. */
+// Agents' text on a stop's one-line label is plain text through the console's one helper (docs/design-guidelines.md, List row).
+import { mdPlain } from './md.js';
 
 /* The filter chips, in order: key, label. Working groups the in-flight states (sent, seen, working). */
 export const RQ_FILTERS = [['', 'All'], ['needs', 'Needs you'], ['working', 'Working'], ['waiting', 'Waiting'], ['today', 'Done today']];
+/* The colour of each state's dot and badge (the CSS classes .ql-dot-s and .ql-n.has). */
+const RQ_TONE = { needs: 'warn', working: 'info', waiting: 'idle', today: 'ok' };
 const RQ_WORKING = ['sent', 'seen', 'working'];
 const TASK_DONE = ['done', 'approved', 'closed', 'cancelled', 'discarded'];
 const Q_OPEN = ['open', 'relayed', 'pending', 'asked', 'more_info', 'needs_info'];
-/* Agents' text as plain inline text for a stop's label: bold, code and italics lose their marks, a link keeps its text. Single
-   underscores are not italics here, so names such as task_one_two stay as typed. */
-export const rqPlain = (s) => String(s ?? '')
-  .replace(/`([^`\n]+)`/g, '$1').replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, '$1')
-  .replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/__([^_\n]+)__/g, '$1')
-  .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, '$1$2')
-  .replace(/^#{1,6}\s+/gm, '').replace(/\s+/g, ' ').trim();
 /* A label cut to n characters on a whole word, with an ellipsis (the line is one line). */
 export const rqCut = (s, n) => {
   if (s.length <= n) return s;
@@ -25,6 +22,9 @@ export const rqCut = (s, n) => {
 /* Why a request waits, in words; the hub's reason codes, else the code itself. */
 export const rqReason = (r) => ({ team_paused: 'team paused', claude_signed_out: 'Claude signed out', wake_held: 'wake held', agent_unknown: 'agent not found', wake_failed: 'wake failed' }[r]
   || (r ? String(r).replace(/_/g, ' ') : 'not delivered'));
+/* Where a sent request's wake went on the agent's PC (the hub's via): one plain line, or none before the PC answered. "Sent", never
+   "Delivered": the console cannot see the chat act on it until the agent reads it. */
+export const rqVia = (q) => (q.state !== 'sent' ? null : { open_session: 'Sent to your open session.', next_message: 'Shows at your next message in its open chat.', new_session: 'Started a new session.' }[q.via] || null);
 /* The state tag: [label, pill tone]. A request that needs the operator says what kind of answer: a decision when the coordinator relayed a question to them. */
 export function rqTag(q) {
   if (q.state === 'needs_you') return [(q.needs_you || []).some((n) => n.status === 'relayed') ? 'Your decision' : 'Your answer', 'warn'];
@@ -111,17 +111,91 @@ export const rqFanW = (n) => Math.min(96, Math.max(48, Math.round(24 + 0.6 * (n 
 export const rqGlyph = (state) => `<svg class="ql-g" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">${GLYPH[state] || GLYPH.done}</svg>`;
 const STATE_WORDS = { done: 'done', now: 'under way', needs: 'waits for you', ahead: 'ahead', end: 'done', pause: 'paused', warn: 'held' };
 
+/* An agent's short name where its team is already said ("Ask whom", the To button): leading " · " parts that repeat the team's
+   name, its project or a prefix every agent shares are dropped. Never empty: a label that is all prefix stays whole. */
+export function rqShort(label, ctx = []) {
+  const parts = String(label ?? '').split(' · '), skip = new Set(ctx.filter(Boolean).map((c) => String(c).trim().toLowerCase()));
+  let i = 0;
+  while (i < parts.length - 1 && skip.has(parts[i].trim().toLowerCase())) i++;
+  return parts.slice(i).join(' · ');
+}
+/* The first " · " part every label shares (a project prefix on every row), when there are two labels or more and each has one. */
+export function rqCommon(labels) {
+  const P = labels.map((l) => String(l ?? '').split(' · '));
+  if (P.length < 2 || P.some((p) => p.length < 2)) return null;
+  const first = P[0][0].trim();
+  return P.every((p) => p[0].trim().toLowerCase() === first.toLowerCase()) ? first : null;
+}
+/* Who answers a request to team t: its coordinator, the one agent picked, or, in a team with no coordinator, the agent it goes
+   to instead (its first member, as the hub needs one named). name gives an agent's short name. agent: who gets it (null when
+   nobody can); line: the muted words under the To picker; row: the hint on the team's row in "Ask whom"; noCoord: the team has
+   no coordinator. */
+export function rqWho(t, agent, name = (a) => a) {
+  const coord = t?.lead_id || null, first = (t?.agent_ids || [])[0] || null, a = agent || coord || first;
+  if (!t) return { agent: null, line: 'Choose who answers', row: '', noCoord: false };
+  if (!a) return { agent: null, line: 'Nobody can answer: this team has no agents yet.', row: 'no agents', noCoord: !coord };
+  const row = coord ? 'coordinator answers' : `no coordinator · ${name(first)} answers`;
+  if (a === coord) { const n = name(a); return { agent: a, line: /coordinator/i.test(n) ? 'The coordinator answers' : `The coordinator answers: ${n}`, row, noCoord: false }; }
+  if (!coord) return { agent: a, line: `This team has no coordinator, so ${name(a)} answers instead.`, row, noCoord: true };
+  return { agent: a, line: `${name(a)} answers, not the coordinator`, row, noCoord: false };
+}
+/* Who has a sent request, for its card: "To Acme · Coordinator", or the agent's short name when it went to one agent (the team's
+   name only where the list shows several teams). coordId: the team's coordinator, if the console knows the team. */
+export function rqSentTo(q, coordId, short, showTeam) {
+  const who = q.agent_id && q.agent_id === coordId ? 'Coordinator' : short(q.agent_label || q.agent_id || '');
+  return `To ${[showTeam ? q.team_name : '', who].filter(Boolean).join(' · ')}`;
+}
+/* The Assistant in Requests (ADR-028). Its mode travels in the message itself, so the Assistant reads the page as context and
+   every device shows which mode a message used: Global sends the words alone; This page puts one line in front of them. */
+const CTX_RE = /^Context: this page, (.+?) \(([a-z_]+) ([^)\s]+)\)\.\n\n/;
+export const rqCtxText = (text, ctx) => (ctx ? `Context: this page, ${ctx.label} (${ctx.kind} ${ctx.id}).\n\n${text}` : text);
+/* A message's mode and its own words: { mode: 'page', label, body } or { mode: 'global', body }. */
+export function rqCtxOf(text) {
+  const s = String(text ?? ''), m = s.match(CTX_RE);
+  return m ? { mode: 'page', label: m[1], kind: m[2], id: m[3], body: s.slice(m[0].length) } : { mode: 'global', label: '', body: s };
+}
+/* The words for a mode, as the chip and each answer name it. */
+export const rqModeWords = (c) => (c.mode === 'page' ? `This page: ${c.label}` : 'Global');
+/* The approved confirm for Clear (design note, Clear): the hub starts a new conversation and hides the old one. */
+export const RQ_CLEAR_CONFIRM = 'Clear this conversation? This starts a new conversation. The old one is hidden, not deleted. Requests to teams and agents stay.';
+/* The open Assistant conversation as one row of the list, beside the requests to teams and agents. Its chips (design note,
+   The list): Needs you while a card waits for the operator, Waiting until a reply comes, Done today once answered. Working is
+   never used for it. No row before its first message. */
+export function rqAsstRow(conv) {
+  if (!conv?.state) return null;
+  return { id: 'asst', kind: 'asst', state: conv.state === 'needs_you' ? 'needs_you' : conv.state === 'waiting' ? 'waiting' : 'done', text: conv.last_text || '',
+    created_at: conv.started_at || 0, updated_at: conv.last_at || 0, last_item_at: conv.last_at || 0, done_at: conv.done_at || null, closed_at: null, items: [], needs_you: [] };
+}
+/* The Assistant row's tag: the same words as its chip. */
+export const rqAsstTag = (q) => (q.state === 'needs_you' ? ['Needs you', 'warn'] : q.state === 'waiting' ? ['Waiting for a reply', 'idle'] : ['Answered', 'ok']);
+/* The Who filter: everyone, the Assistant, a team (its requests, whoever in it has them) or one agent. */
+export const rqWhoMatch = (q, who) => (!who ? true : who === 'asst' ? q.kind === 'asst'
+  : who.startsWith('team:') ? q.kind !== 'asst' && q.team_id === who.slice(5) : who.startsWith('agent:') ? q.kind !== 'asst' && q.agent_id === who.slice(6) : true);
+/* Counts per chip with the Assistant's row added; with a Who filter the list counts itself (the hub's counts cover everyone). */
+export function rqCountsAll(L, hub, extra = [], who = '', now = Date.now()) {
+  const all = [...L, ...extra].filter((q) => rqWhoMatch(q, who));
+  if (who) return rqCounts(all, null, now);
+  const c = rqCounts(L, hub, now);
+  for (const q of extra) for (const [k] of RQ_FILTERS) if (rqMatch(q, k, now)) c[k] = (c[k] || 0) + 1;
+  return c;
+}
 export function createAsksView(ui) {
   const { $, $$, api, post, toast, run, esc, ic, ago, trunc, mdDoc, row, none, openD, openSheet, closeSheet, teams, agentLabel, agentInfo = () => ({}), pzNoteH, pzToast, isAdmin, currentView, store } = ui;
   const POLL_MS = 5000;
-  const st = { L: [], counts: null, key: '', open: new Set(), to: null, timer: 0, hub: true };
+  // D: the dismissed requests, read only while Show dismissed is open (showD); dn: how many there are.
+  const st = { L: [], counts: null, key: '', open: new Set(), to: null, timer: 0, hub: true, D: [], dn: 0, showD: false };
+  // The Assistant (ADR-028), in the list of every team only: its role (null: no agent holds it, so it is not offered), the open
+  // conversation and its messages, the earlier chats (read only, read while Who is Assistant), the mode and Allow changes.
+  // who: the Who filter ('' everyone, 'asst', 'team:<id>', 'agent:<id>').
+  Object.assign(st, { A: { on: false, role: null, conv: null, reqs: [], earlier: [], mode: 'global', allow: false }, who: '' });
+  const asstAvail = () => !!(st.A.on && st.A.role);
 
   /* A stop as HTML: a button (it opens its object) with its glyph, then its label and one muted line. */
   const stopH = (s, q, seg) => {
     const open = s.kind === 'task' ? `task|${q.team_id}|${s.id}` : s.kind === 'question' ? `dec|${s.id}` : s.kind === 'report' ? `tstatus|${q.team_id}` : `row|${q.id}`;
-    const words = `${rqPlain(s.label)}${s.sub ? ', ' + s.sub : ''}, ${STATE_WORDS[s.state] || ''}`;
-    return `<li class="ql-stop ql-${s.state} ql-k-${s.kind}${seg ? ' ql-out-' + seg : ''}"><button type="button" class="ql-dot" data-ql-open="${esc(open)}" aria-label="${esc(words)}" title="${esc(rqPlain(s.label))}">${rqGlyph(s.state)}</button>`
-      + `<span class="ql-lbl"><span class="ql-l1">${esc(rqCut(rqPlain(s.label), 80))}</span>${s.sub ? `<span class="ql-l2">${esc(s.sub)}</span>` : ''}</span></li>`;
+    const words = `${mdPlain(s.label)}${s.sub ? ', ' + s.sub : ''}, ${STATE_WORDS[s.state] || ''}`;
+    return `<li class="ql-stop ql-${s.state} ql-k-${s.kind}${seg ? ' ql-out-' + seg : ''}"><button type="button" class="ql-dot" data-ql-open="${esc(open)}" aria-label="${esc(words)}" title="${esc(mdPlain(s.label))}">${rqGlyph(s.state)}</button>`
+      + `<span class="ql-lbl"><span class="ql-l1">${esc(rqCut(mdPlain(s.label), 80))}</span>${s.sub ? `<span class="ql-l2">${esc(s.sub)}</span>` : ''}</span></li>`;
   };
   /* The fork: one branch per task, fanned out from the trunk and back into the outcome (SVG curves); "+N more" unfolds the row. */
   const forkH = (f, q, mode) => {
@@ -170,28 +244,77 @@ export function createAsksView(ui) {
       : q.agent_id ? `<button type="button" class="btn sm" data-ses="${esc(q.agent_id)}">${ic('user')}Open ${esc(q.agent_label || 'agent')}</button>` : '';
     return `<div class="ql-why" data-pz-line="${esc(q.team_id)}">${ic(q.reason === 'team_paused' ? 'pause' : 'warn')}<span>${esc(`Waiting: ${rqReason(q.reason)}.`)} ${esc(q.reason === 'team_paused' ? 'Nobody is woken for this until you resume the team.' : `${q.agent_label || 'The agent'} was not woken; open it to wake it again.`)}</span>${fix}</div>`;
   };
+  const viaH = (q) => { const t = rqVia(q); return t ? `<p class="ql-via">${esc(t)}</p>` : ''; };
   const kindWord = { task: 'Task', question: 'Question', decision: 'Question', report: 'Report', reply: 'Reply' };
   const moreH = (q) => `<div class="ql-more"${st.open.has(q.id) ? '' : ' hidden'}>${(q.items || []).length ? (q.items || []).map((it) => {
     const s = rqStop(it, q), open = s.kind === 'task' || s.kind === 'question' || s.kind === 'report';
     // A reply's full text, as Markdown, the way task summaries render (the title above is its plain one-line cut).
     const body = it.type === 'reply' && it.text ? `<article class="md ql-md">${mdDoc(it.text)}</article>` : '';
-    return row({ one: !s.sub, title: rqCut(rqPlain(s.label), 80), meta: [kindWord[it.type] || 'Item', s.sub, it.created_at ? ago(it.created_at) + ' ago' : ''].filter(Boolean).join(' · '), chev: open,
+    return row({ one: !s.sub, title: rqCut(mdPlain(s.label), 80), meta: [kindWord[it.type] || 'Item', s.sub, it.created_at ? ago(it.created_at) + ' ago' : ''].filter(Boolean).join(' · '), chev: open,
       attrs: open ? { 'data-ql-open': s.kind === 'task' ? `task|${q.team_id}|${s.id}` : s.kind === 'question' ? `dec|${s.id}` : `tstatus|${q.team_id}` } : {} }) + body;
   }).join('') : `<p class="meta ql-none">Nothing linked yet.</p>`}
     ${isAdmin() ? `<div class="ql-acts">${q.state === 'done' ? `<button type="button" class="btn sm" data-ql-reopen="${esc(q.id)}">${ic('rot')}Reopen</button>` : `<button type="button" class="btn sm" data-ql-close="${esc(q.id)}">${ic('check')}Close</button>`}</div>` : ''}</div>`;
+  // Dismiss (×) takes a request out of the list; it is never deleted (POST /asks/:id/dismiss), and Show dismissed brings it back.
+  const xH = (q) => (isAdmin() ? `<button type="button" class="ibtn ql-x" data-ql-dismiss="${esc(q.id)}" aria-label="Dismiss this request" title="Dismiss">${ic('x')}</button>` : '');
+  // Who has it: "To Acme · Coordinator" when the list shows every team, "To Coordinator" in one team's popup; the full label in its title.
+  const sentH = (q, showTeam) => {
+    const t = teams().find((x) => x.id === q.team_id), full = q.agent_label || agentLabel(q.agent_id) || q.agent_id || '';
+    const words = rqSentTo(q, t?.lead_id, (l) => rqShort(l, [q.team_name, t?.project_name]), showTeam);
+    return `<span class="meta ql-sent" title="${esc(`Sent to ${full}${q.team_name ? ', ' + q.team_name : ''}`)}">${esc(words)}</span>`;
+  };
   const rowH = (q, showTeam) => {
     const [tag, tone] = rqTag(q), exp = st.open.has(q.id);
     return `<article class="ql-row ql-s-${esc(q.state)}" data-ql="${esc(q.id)}">
       <div class="ql-hd" role="button" tabindex="0" aria-expanded="${exp}" data-ql-toggle="${esc(q.id)}"><p class="ql-text">${esc(q.text)}</p>
-        <span class="ql-meta">${showTeam ? `<span class="meta ql-team">${esc(q.team_name || '')}</span>` : ''}<span class="pill ${tone}">${esc(tag)}</span><span class="meta" title="${esc(new Date(rqMoved(q)).toLocaleString())}">${esc(ago(rqMoved(q)))}</span></span></div>
-      ${lineH(q)}${answerH(q)}${waitH(q)}${moreH(q)}</article>`;
+        <span class="ql-meta">${sentH(q, showTeam)}<span class="pill ${tone}">${esc(tag)}</span><span class="meta" title="${esc(new Date(rqMoved(q)).toLocaleString())}">${esc(ago(rqMoved(q)))}</span>${xH(q)}</span></div>
+      ${lineH(q)}${answerH(q)}${waitH(q)}${viaH(q)}${moreH(q)}</article>`;
   };
-  const chipsH = (f, c) => `<div class="ql-chips" role="group" aria-label="Show">${RQ_FILTERS.map(([k, l]) => `<button type="button" class="ql-chip${k === f ? ' on' : ''}" aria-pressed="${k === f}" data-ql-f="${k}">${esc(l)}<span class="ql-n">${c[k] ?? 0}</span></button>`).join('')}</div>`;
+  /* A dismissed request: its words, team and when it was dismissed, with Restore. Nothing else, so the section stays quiet. */
+  const disAgo = (t) => (t && Date.now() - t < 60000 ? 'Dismissed just now' : `Dismissed ${esc(ago(t))} ago`);
+  const disRowH = (q, showTeam) => `<article class="ql-row ql-dis-row" data-ql-d="${esc(q.id)}"><div class="ql-hd ql-hd-d"><p class="ql-text">${esc(q.text)}</p>
+      <span class="ql-meta">${showTeam ? `<span class="meta ql-team">${esc(q.team_name || '')}</span>` : ''}<span class="meta">${disAgo(q.dismissed_at || rqMoved(q))}</span>${isAdmin() ? `<button type="button" class="btn sm" data-ql-restore="${esc(q.id)}">${ic('rot')}Restore</button>` : ''}</span></div></article>`;
+  /* The quiet link at the end of the list, and the dismissed requests under it while it is open. */
+  const disH = (team) => (!st.hub || (!st.dn && !st.showD) ? '' : `<div class="ql-dis"><button type="button" class="btn ghost sm" data-ql-dis aria-expanded="${st.showD}">${st.showD ? 'Hide dismissed' : `Show dismissed (${st.dn})`}</button>${st.showD ? (st.D.length ? `<div class="ql-list ql-dis-list">${rqSort(st.D).map((q) => disRowH(q, !team)).join('')}</div>` : '<p class="meta ql-none">No dismissed requests.</p>') : ''}</div>`);
+  /* One segmented bar: each state has a colour dot, and its count is a small badge that takes the state's colour when it has items. */
+  const chipsH = (f, c) => `<div class="ql-chips" role="group" aria-label="Show">${RQ_FILTERS.map(([k, l]) => {
+    const tone = RQ_TONE[k] || '', n = c[k] ?? 0;
+    return `<button type="button" class="ql-chip${k === f ? ' on' : ''}" aria-pressed="${k === f}" data-ql-f="${k}">${tone ? `<span class="ql-dot-s ${tone}" aria-hidden="true"></span>` : ''}${esc(l)}<span class="ql-n${n && tone ? ' has ' + tone : ''}">${n}</span></button>`;
+  }).join('')}</div>`;
+  /* The Assistant's open conversation as one row: its last message, the mode it used and its chip; unfolded (or while the
+     Assistant is the To choice) it shows the conversation inline, each message and answer naming its mode. app.js draws the
+     messages (asstReqHtml), so Undo and the cards work as in the Assistant's own panel. */
+  const convH = (ro = false, L = st.A.reqs) => [...L].sort((a, b) => (a.sent_at || 0) - (b.sent_at || 0)).map((r) => ui.asstReqHtml?.(r, rqCtxOf(r.text), ro) || '').join('');
+  const asstRowH = (q) => {
+    const [tag, tone] = rqAsstTag(q), exp = st.open.has('asst') || !!st.to?.asst, c = rqCtxOf(q.text);
+    return `<article class="ql-row ql-asst ql-s-${esc(q.state)}" data-ql="asst">
+      <div class="ql-hd" role="button" tabindex="0" aria-expanded="${exp}" data-ql-toggle="asst"><p class="ql-text">${esc(c.body)}</p>
+        <span class="ql-meta"><span class="meta ql-sent">${esc(`Assistant · ${rqModeWords(c)}`)}</span><span class="pill ${tone}">${esc(tag)}</span><span class="meta" title="${esc(new Date(rqMoved(q)).toLocaleString())}">${esc(ago(rqMoved(q)))}</span></span></div>
+      <div class="ql-more ql-conv"${exp ? '' : ' hidden'}>${convH() || '<p class="meta ql-none">No messages in this conversation yet.</p>'}</div></article>`;
+  };
+  /* Earlier chats (the operator's own, from before the open conversation): read only, under the list while Who is Assistant. */
+  const earlierH = () => (st.who !== 'asst' || !st.A.earlier.length ? '' : `<section class="ql-earlier" aria-label="Earlier chats"><div class="overline sheet-group">Earlier chats · read only</div>${convH(true, st.A.earlier)}</section>`);
+  const extraRows = (team) => (!team && st.A.on ? [rqAsstRow(st.A.conv)].filter(Boolean) : []);
+  const countsNow = (team) => rqCountsAll(st.L, st.counts, extraRows(team), st.who);
   const listH = (L, f, team) => {
-    const shown = rqSort(L.filter((q) => rqMatch(q, f)));
+    // While the Assistant is the To choice its conversation comes first, unfolded, as the chat it is.
+    const shown = rqSort([...L, ...extraRows(team)].filter((q) => rqMatch(q, f) && rqWhoMatch(q, st.who))).sort((a, b) => (st.to?.asst ? (b.kind === 'asst') - (a.kind === 'asst') : 0));
     if (!st.hub) return none('warn', 'Requests need a newer hub: this hub has no requests yet.');
-    if (!shown.length) return none('chat', f ? 'No requests here' : team ? 'No requests to this team yet. Ask it something above.' : 'No requests yet. Ask a team something above.');
-    return shown.map((q) => rowH(q, !team)).join('');
+    if (!shown.length) return none('chat', f || st.who ? 'No requests here' : team ? 'No requests to this team yet. Ask it something above.' : 'No requests yet. Ask a team something above.') + earlierH();
+    return shown.map((q) => (q.kind === 'asst' ? asstRowH(q) : rowH(q, !team))).join('') + earlierH();
+  };
+  /* Who: everyone, the Assistant, a team, or one agent (grouped under its team), from the teams and the requests there are. */
+  const whoFH = (team) => {
+    const T = new Map(), A = new Map();
+    for (const t of team ? teams().filter((x) => x.id === team) : okTeams()) T.set(t.id, t.name);
+    for (const q of st.L) {
+      if (!team) T.set(q.team_id, T.get(q.team_id) || q.team_name || q.team_id);
+      if (!A.has(q.team_id)) A.set(q.team_id, new Map());
+      A.get(q.team_id).set(q.agent_id, q.agent_label || agentLabel(q.agent_id) || q.agent_id);
+    }
+    const opt = (v, l) => `<option value="${esc(v)}"${st.who === v ? ' selected' : ''}>${esc(l)}</option>`;
+    const teamsO = team ? '' : `<optgroup label="Teams">${[...T].sort((a, b) => String(a[1]).localeCompare(String(b[1]))).map(([id, n]) => opt('team:' + id, n)).join('')}</optgroup>`;
+    const agentsO = [...A].map(([tid, m]) => `<optgroup label="${esc(`Agents · ${T.get(tid) || tid}`)}">${[...m].map(([id, l]) => opt('agent:' + id, rqShort(l, [T.get(tid)]))).join('')}</optgroup>`).join('');
+    return `<label class="ql-whof"><span class="meta">Who</span><select class="inp" id="rqWhoF">${opt('', 'Everyone')}${!team && st.A.on ? opt('asst', 'Assistant') : ''}${teamsO}${agentsO}</select></label>`;
   };
 
   /* The recipient: a team and one of its agents, the coordinator by default (the team page's Ask picks that team). */
@@ -199,18 +322,51 @@ export function createAsksView(ui) {
   const okTeams = () => teams().filter((t) => ['running', 'paused'].includes(t.status)).sort((a, b) => (a.status === 'paused') - (b.status === 'paused'));
   function pickTo(team) {
     const L = okTeams(), saved = (() => { try { return JSON.parse(store?.get?.('ql-to') || 'null'); } catch { return null; } })();
+    // The last choice, the Assistant included while it still holds a role; a team's own Requests always start at that team.
+    if (!team && saved?.asst && asstAvail()) return { asst: true };
     const t = (team && L.find((x) => x.id === team)) || (saved && L.find((x) => x.id === saved.team)) || L[0] || null;
     if (!t) return null;
     const agent = !team && saved?.team === t.id && (t.agent_ids || []).includes(saved.agent) ? saved.agent : lead(t);
     return { team: t.id, agent };
   }
-  const toWords = (to) => { const t = teams().find((x) => x.id === to?.team); if (!t) return 'Choose a team'; return `${t.name} · ${to.agent && to.agent === lead(t) ? 'Coordinator' : agentLabel(to.agent) || 'Coordinator'}`; };
-  const pzH = (to) => { const t = teams().find((x) => x.id === to?.team); return t ? pzNoteH(t, 'ask', to.agent === lead(t) ? 'Its coordinator' : agentLabel(to.agent) || 'The agent') : ''; };
+  // Short names (rqShort): what the team and project already say is left out; the full label goes in titles and aria labels.
+  const shortOf = (t, a) => rqShort(agentLabel(a) || a, [t?.name, t?.project_name, agentInfo?.(a)?.project, rqCommon(okTeams().flatMap((x) => x.agent_ids || []).map((x) => agentLabel(x) || x))]);
+  // The To button: "Brand Desk" for a team (its coordinator), "Brand Desk · Developer 1" for one agent; toFull says who in full.
+  const toWords = (to) => { const t = teams().find((x) => x.id === to?.team); if (!t) return 'Choose a team'; return !to.agent || to.agent === lead(t) ? t.name : `${t.name} · ${shortOf(t, to.agent)}`; };
+  const toFull = (to) => { const t = teams().find((x) => x.id === to?.team); if (!t) return 'Choose a team'; const a = to.agent || lead(t);
+    if (!a) return `${t.name}, which has no agents yet`;
+    return a === t.lead_id ? `${t.name}, through its coordinator ${agentLabel(a) || a}` : !t.lead_id ? `${t.name}, which has no coordinator: ${agentLabel(a) || a} gets it` : `${agentLabel(a) || a}, ${t.name}`; };
+  const pzH = (to) => { const t = teams().find((x) => x.id === to?.team); return t ? pzNoteH(t, 'ask', to.agent && to.agent === t.lead_id ? 'Its coordinator' : agentLabel(to.agent) || 'The agent') : ''; };
+  // Who answers, under the To picker (rqWho): the coordinator, one agent, or where it goes when the team has no coordinator.
+  const whoOf = (to) => { const t = teams().find((x) => x.id === to?.team); return rqWho(t, to?.agent, (a) => shortOf(t, a)); };
+  const whoH = (to) => { const w = whoOf(to); return `<span class="ql-who${w.noCoord || !w.agent ? ' warn' : ''}" id="rqWho" aria-live="polite">${esc(w.line)}</span>`; };
+  // Ask's title says where the request goes; Ask stays off while nobody can take it.
+  const goTitle = (to) => { const w = whoOf(to); return !w.agent ? w.line : `Send it to ${toFull(to)}`; };
+  /* To the Assistant: the mode chips (Global, This page with the page it gives as context), who answers, Allow changes for
+     this one message, the Assistant's menu (Clear conversation only) and Send. Only the administrator who gave the role sends. */
+  const pageCtx = () => ui.pageCtx?.() || null;
+  const modeNow = () => (st.A.mode === 'page' && pageCtx() ? 'page' : 'global');
+  const asstWhy = () => (!st.A.role ? 'No agent holds the Assistant role now.' : st.A.role.yours === false ? `Only ${st.A.role.granted_by_name || 'the administrator who gave the role'}, who gave the role, can message the Assistant.` : '');
+  const modesH = () => {
+    const ctx = pageCtx(), m = modeNow();
+    return `<div class="ql-modes" role="group" aria-label="Mode"><button type="button" class="ql-mode" data-ql-mode="global" aria-pressed="${m === 'global'}" title="The whole hub, every project">Global</button>`
+      + `<button type="button" class="ql-mode" data-ql-mode="page" aria-pressed="${m === 'page'}"${ctx ? ` title="${esc(`${ctx.label} goes with the message as context`)}"` : ' disabled title="This screen has no project, team or agent to give as context"'}><span>${esc(ctx ? `This page: ${ctx.label}` : 'This page')}</span></button></div>`;
+  };
+  const footH = (to, team) => (to?.asst
+    ? `<button type="button" class="ql-to" id="rqTo" aria-haspopup="dialog" aria-label="To the Assistant. Change" title="The Assistant">${ic('bot')}<small class="ql-to-k">To</small><span>Assistant</span>${ic('down')}</button>
+      <button type="button" class="ibtn ql-amenu" id="rqAMenu" aria-haspopup="menu" aria-label="Assistant menu" title="Assistant menu">${ic('more')}</button>
+      ${modesH()}<span class="ql-who${asstWhy() ? ' warn' : ''}" id="rqWho" aria-live="polite">${esc(asstWhy() || `The Assistant answers · ${rqModeWords({ mode: modeNow(), label: pageCtx()?.label })}`)}</span>
+      <label class="ql-allow"><input type="checkbox" id="rqAllow"${st.A.allow ? ' checked' : ''}><span>Allow changes</span></label>
+      <button type="submit" class="btn pri" id="rqGo" title="${esc(asstWhy() || 'Send it to the Assistant')}" disabled>${ic('up')}Send</button>`
+    : `<button type="button" class="ql-to" id="rqTo" aria-haspopup="dialog" aria-label="${esc('To ' + toFull(to) + '. Change')}" title="${esc(toFull(to))}"${team ? ' data-team-fixed' : ''}>${ic('team')}<small class="ql-to-k">To</small><span>${esc(toWords(to))}</span>${ic('down')}</button>
+      ${whoH(to)}
+      <button type="submit" class="btn pri" id="rqGo" title="${esc(goTitle(to))}" disabled>${ic('up')}Ask</button>`);
+  const canSend = (to) => (to?.asst ? !asstWhy() : !!to?.agent);
+  /* One compose box: the text on top, and along its foot the To picker, who answers, and Ask. */
   const askH = (to, team) => `<form class="pcard ql-ask" id="rqAsk" autocomplete="off">
-      <div class="ql-ask-row"><button type="button" class="ql-to" id="rqTo" aria-haspopup="dialog" aria-label="${esc('To ' + toWords(to) + '. Change')}"${team ? ' data-team-fixed' : ''}>${ic('team')}<span>${esc(toWords(to))}</span>${ic('down')}</button>
-      <textarea class="inp ql-text-in" id="rqText" rows="1" maxlength="4000" placeholder="Ask in plain words, e.g. “Can we run the demo on the plant PC?”" aria-label="What to ask"></textarea>
-      <button type="submit" class="btn pri" id="rqGo" disabled>${ic('up')}Ask</button></div>
-      <div id="rqPz">${pzH(to)}</div></form>`;
+      <div class="ql-comp"><textarea class="inp ql-text-in" id="rqText" rows="1" maxlength="4000" placeholder="Ask in plain words, e.g. “Can we run the demo on the plant PC?”" aria-label="What to ask"></textarea>
+      <div class="ql-comp-ft" id="rqFt">${footH(to, team)}</div></div>
+      <div id="rqPz">${to?.asst ? '' : pzH(to)}</div></form>`;
   /* The "Ask whom" picker: search first (focused), the last five picks on top, each team one row that opens its agents. */
   const RECENT_MAX = 5;
   const recentPicks = () => { try { return JSON.parse(store?.get?.('ql-recent') || '[]'); } catch { return []; } };
@@ -222,31 +378,48 @@ export function createAsksView(ui) {
     const withOpen = new Set(st.L.filter((q) => q.state !== 'done').map((q) => q.team_id));
     const L = okTeams().sort((a, b) => (b.id === curTeam) - (a.id === curTeam) || (withOpen.has(b.id)) - (withOpen.has(a.id)) || String(a.name).localeCompare(String(b.name)));
     const name = (a) => (agentLabel(a) || a);
-    const who = (t, a) => (a === lead(t) ? `Coordinator · ${name(a)}` : name(a));
-    // Search matches the agent's name, its role and project, and the team's name and project.
-    const text = (t, a) => { const i = agentInfo(a) || {}; return [t.name, t.project_name, name(a), who(t, a), i.role, i.project].filter(Boolean).join(' ').toLowerCase(); };
-    const pickBtn = (t, a, showTeam = false) => `<button type="button" class="sheet-item ql-pick-item" data-ql-pick="${esc(t.id)}|${esc(a)}"${st.to?.team === t.id && st.to?.agent === a ? ' aria-current="true"' : ''}>${ic(a === lead(t) ? 'team' : 'user')}<span>${esc(who(t, a))}</span>${showTeam ? `<small class="overline">${esc(t.name)}</small>` : ''}</button>`;
     const members = (t) => [lead(t), ...(t.agent_ids || []).filter((a) => a !== lead(t))].filter(Boolean);
+    // Short names drop what the row's context already says (rqShort); the full label stays in the title and aria label.
+    const common = rqCommon(L.flatMap(members).map(name));
+    const short = (t, a) => rqShort(name(a), [t.name, t.project_name, (agentInfo(a) || {}).project, common]);
+    // Search still matches the full names: the agent's label, its role and project, and the team's name and project.
+    const text = (t, a) => { const i = agentInfo(a) || {}; return [t.name, t.project_name, name(a), a === lead(t) ? 'coordinator' : '', i.role, i.project].filter(Boolean).join(' ').toLowerCase(); };
+    const cur = (t, a) => (st.to?.team === t.id && st.to?.agent === a ? ' aria-current="true"' : '');
+    // A team row picks the team, which goes to its coordinator; an agent row, indented under its open team, picks that agent.
+    // Each team row says who answers (rqWho): "coordinator answers", or, with no coordinator, the agent it goes to instead.
+    const teamBtn = (t) => { const w = rqWho(t, null, (a) => short(t, a)).row, to = t.lead_id ? `its coordinator, ${name(lead(t))}` : `${name(lead(t))}: the team has no coordinator`;
+      return `<button type="button" class="sheet-item ql-pick-item ql-team-pick" data-ql-pick="${esc(t.id)}|${esc(lead(t))}" title="${esc(`${t.name}: goes to ${to}`)}" aria-label="${esc(`${t.name}, ${w}`)}"${cur(t, lead(t))}>${ic('team')}<span>${esc(t.name)}</span><small class="ql-who-r${t.lead_id ? '' : ' warn'}">${esc(w)}${t.status === 'paused' ? ' · paused' : ''}</small></button>`; };
+    const agentBtn = (t, a) => { const s = short(t, a), coord = a === t.lead_id && !/coordinator/i.test(s);
+      return `<button type="button" class="sheet-item ql-pick-item ql-pick-ag" data-ql-pick="${esc(t.id)}|${esc(a)}" title="${esc(name(a))}" aria-label="${esc(`${name(a)}, ${t.name}`)}"${cur(t, a)}>${ic('user')}<span>${esc(s)}</span>${coord ? '<small>Coordinator</small>' : ''}</button>`; };
+    // A recent pick reads like the To button: "Brand Desk" for a team, "Brand Desk · Developer 1" for one agent.
+    const recentBtn = (t, a) => (a === lead(t) ? teamBtn(t) : `<button type="button" class="sheet-item ql-pick-item" data-ql-pick="${esc(t.id)}|${esc(a)}" title="${esc(`${name(a)}, ${t.name}`)}" aria-label="${esc(`${name(a)}, ${t.name}`)}"${cur(t, a)}>${ic('user')}<span>${esc(`${t.name} · ${short(t, a)}`)}</span></button>`);
     let expanded = null;
     const draw = (q) => {
       const s = q.trim().toLowerCase();
       const hit = (t, a) => !s || text(t, a).includes(s);
       const recents = recentPicks().map((r) => ({ r, t: L.find((x) => x.id === r.team) })).filter(({ r, t }) => t && members(t).includes(r.agent) && hit(t, r.agent));
       const teams = L.filter((t) => members(t).some((a) => hit(t, a)));
-      const top = recents.length && !s ? `<div class="overline sheet-group">Recent</div>${recents.map(({ r, t }) => pickBtn(t, r.agent, true)).join('')}` : '';
+      // Under the Assistant's heading the teams get theirs too, so they never read as part of the Assistant.
+      const teamsHead = teams.length && (recents.length && !s || asstHead) ? '<div class="overline sheet-group">Teams</div>' : '';
+      const top = (recents.length && !s ? `<div class="overline sheet-group">Recent</div>${recents.map(({ r, t }) => recentBtn(t, r.agent)).join('')}` : '') + teamsHead;
       const rows = teams.map((t) => {
-        // Collapsed: the coordinator row and an "N agents" toggle. Expanded, or while searching: every matching agent of the team.
+        // One row per team, with "N agents ›" to open it in place. A search opens the teams it matches, showing the matching agents.
         const all = members(t), ms = all.filter((a) => hit(t, a));
-        const open = (expanded === t.id || !!s) && ms.some((a) => a !== lead(t));
-        const others = open ? ms.filter((a) => a !== lead(t)).map((a) => pickBtn(t, a)).join('') : '';
-        const more = all.length > 1 ? `<button type="button" class="btn sm" data-ql-expand="${esc(t.id)}" aria-expanded="${open ? 'true' : 'false'}">${all.length - 1} agents</button>` : '';
-        return `<div class="ql-team" role="group" aria-label="${esc(t.name)}"><div class="ql-team-h"><span class="overline">${esc(t.name)}${t.status === 'paused' ? ' · paused' : ''}</span>${more}</div>${ms.includes(lead(t)) ? pickBtn(t, lead(t)) : ''}${others}</div>`;
+        const open = all.length > 1 && (expanded === t.id || !!s);
+        const more = all.length > 1 ? `<button type="button" class="ql-agents" data-ql-expand="${esc(t.id)}" aria-expanded="${open ? 'true' : 'false'}" aria-label="${esc(`${open ? 'Hide' : 'Show'} the ${all.length} agents of ${t.name}`)}">${all.length} agents${ic('chev')}</button>` : '';
+        return `<div class="ql-team${open ? ' open' : ''}" role="group" aria-label="${esc(t.name)}"><div class="ql-team-r">${teamBtn(t)}${more}</div>${open ? `<div class="ql-team-ms">${(s ? ms : all).map((a) => agentBtn(t, a)).join('')}</div>` : ''}</div>`;
       }).join('');
       const list = s && !recents.length && !teams.length ? none('search', 'No agent matches') : (top + rows || none('team', 'No running team to ask'));
       const box = sh?.querySelector('[data-ql-list]');
       if (box) box.innerHTML = list;
     };
-    const html = `<div class="ql-pick"><input type="search" class="inp" id="qlPickQ" placeholder="Search an agent or team" aria-label="Search an agent or team" autocomplete="off"><div data-ql-list></div></div>`;
+    // The Assistant comes first, above the search, whatever the search finds; only while an agent holds its role. Without one
+    // the picker says so in one line, with the way to give the role.
+    const asstHead = !!ui.asstOn?.() && asstAvail();
+    const asstRow = !ui.asstOn?.() ? '' : asstAvail()
+      ? `<div class="overline sheet-group">Assistant</div><button type="button" class="sheet-item ql-pick-item" data-ql-pick-asst${st.to?.asst ? ' aria-current="true"' : ''}>${ic('bot')}<span>Assistant</span><small class="ql-who-r">the Assistant answers, across all teams</small></button>`
+      : `<p class="ql-asst-off">${ic('bot')}<span>No agent holds the Assistant role now, so it is not offered.</span><button type="button" class="btn ghost sm" data-ql-asst-role>Give the role</button></p>`;
+    const html = `<div class="ql-pick"><input type="search" class="inp" id="qlPickQ" placeholder="Search an agent or team" aria-label="Search an agent or team" autocomplete="off">${asstRow}<div data-ql-list></div></div>`;
     const sh = openSheet({ title: 'Ask whom', anchor, html });
     draw('');
     sh?.querySelector('#qlPickQ')?.focus();
@@ -264,6 +437,8 @@ export function createAsksView(ui) {
     sh?.addEventListener('click', (e) => {
       const ex = e.target.closest('[data-ql-expand]');
       if (ex) { expanded = expanded === ex.dataset.qlExpand ? null : ex.dataset.qlExpand; draw(sh.querySelector('#qlPickQ')?.value || ''); return; }
+      if (e.target.closest('[data-ql-pick-asst]')) { closeSheet(); onPick({ asst: true }); return; }
+      if (e.target.closest('[data-ql-asst-role]')) { closeSheet(); ui.leave(); ui.openAssistantRole?.(); return; }
       const b = e.target.closest('[data-ql-pick]'); if (!b) return;
       const [team, agent] = b.dataset.qlPick.split('|'); rememberPick(team, agent); closeSheet(); onPick({ team, agent });
     });
@@ -272,11 +447,25 @@ export function createAsksView(ui) {
 
   async function load(team) {
     try {
-      const r = await api(`/asks?limit=200${team ? '&team=' + encodeURIComponent(team) : ''}`);
-      st.hub = true; st.L = r.requests || []; st.counts = r.counts || null;
+      const tq = team ? '&team=' + encodeURIComponent(team) : '';
+      const r = await api(`/asks?limit=200${tq}`);
+      st.hub = true; st.L = r.requests || []; st.counts = r.counts || null; st.dn = r.dismissed || 0;
+      st.D = st.showD ? ((await api(`/asks?limit=200&dismissed=1${tq}`)).requests || []) : [];
     } catch (e) {
-      if (e.status === 404) { st.hub = false; st.L = []; st.counts = null; } else throw e;
+      if (e.status === 404) { st.hub = false; st.L = []; st.counts = null; st.D = []; st.dn = 0; } else throw e;
     }
+    await loadAsst();
+  }
+  /* The Assistant's role, its open conversation and that conversation's messages; the earlier chats only while Who is
+     Assistant. An administrator's only: the console asks only when the Assistant module is on for this one. */
+  async function loadAsst() {
+    st.A.on = !!ui.asstOn?.();
+    if (!st.A.on) return;
+    try {
+      const [s, c, cur] = await Promise.all([api('/assistant'), api('/assistant/conversation'), api('/assistant/requests?scope=current')]);
+      st.A.role = s.role || null; st.A.conv = c.conversation || null; st.A.reqs = cur.requests || [];
+      st.A.earlier = st.who === 'asst' ? ((await api('/assistant/requests?scope=earlier')).requests || []) : [];
+    } catch { st.A.role = null; st.A.conv = null; st.A.reqs = []; st.A.earlier = []; }
   }
   const parse = (arg, scoped) => { const p = String(arg || '').split('|'); return scoped ? { team: p[0], f: p[1] || '' } : { team: '', f: p[0] || '' }; };
 
@@ -285,56 +474,90 @@ export function createAsksView(ui) {
     const { team, f } = parse(arg, scoped);
     await load(team);
     const t = team ? teams().find((x) => x.id === team) : null;
-    if (!st.to || (team && st.to.team !== team)) st.to = pickTo(team);
-    const c = rqCounts(st.L, st.counts);
+    // Where the popup opened decides the first choice: the Assistant icon (and the shortcut) the Assistant, a board's Ask its
+    // team, anything else the last choice (pickTo).
+    const from = ui.openedFrom?.();
+    if (from === 'asst' && asstAvail() && !team) st.to = { asst: true };
+    // Chat with coordinator: that team's coordinator, even if one of its agents was the last choice.
+    else if (from === 'coord' && team) st.to = pickTo(team);
+    else if (!st.to || (st.to.asst && (team || !asstAvail())) || (team && st.to.team !== team)) st.to = pickTo(team);
+    const c = countsNow(team);
     const typ = scoped ? 'treqs' : 'asks', argOf = (k) => (scoped ? `${team}${k ? '|' + k : ''}` : k);
     return {
       t: `${ic('chat')}Requests <span class="n">${c[''] ?? 0}</span>`,
       here: { label: 'Requests', meta: t ? t.name : '', team: team || undefined },
       dbar: { title: 'Requests' },
-      b: `<div class="ql">${isAdmin() ? askH(st.to, team) : ''}${chipsH(f, c)}<div class="ql-list" id="rqList">${listH(st.L, f, team)}</div></div>`,
+      b: `<div class="ql">${isAdmin() ? askH(st.to, team) : ''}<div class="ql-filt">${chipsH(f, c)}${isAdmin() ? whoFH(team) : ''}</div><div class="ql-list" id="rqList">${listH(st.L, f, team)}</div><div id="rqDis">${disH(team)}</div></div>`,
       after() { bind(typ, arg, f, team, argOf); },
     };
   }
   const redraw = (f, team) => {
     const list = $('#rqList'); if (!list) return;
     list.innerHTML = listH(st.L, f, team);
-    const chips = $('.ql-chips'); if (chips) chips.outerHTML = chipsH(f, rqCounts(st.L, st.counts));
+    const dis = $('#rqDis'); if (dis) dis.innerHTML = disH(team);
+    const chips = $('.ql-chips'); if (chips) chips.outerHTML = chipsH(f, countsNow(team));
   };
   /* Busy: an answer or a request is being typed, or a sheet is open; the poll then waits for the next round. */
-  const busy = () => [...$$('.ql-free, #rqText')].some((x) => x.value.trim() && (document.activeElement === x || x.closest('.ql-ans'))) || !!document.querySelector('.sheet[open], .sheet.on');
+  const busy = () => !!document.activeElement?.matches?.('#rqWhoF') || [...$$('.ql-free, #rqText')].some((x) => x.value.trim() && (document.activeElement === x || x.closest('.ql-ans'))) || !!document.querySelector('.sheet[open], .sheet.on');
+  const keyNow = () => JSON.stringify(st.L) + JSON.stringify(st.counts) + st.dn + JSON.stringify(st.D) + JSON.stringify(st.A.role) + JSON.stringify(st.A.conv) + JSON.stringify(st.A.reqs) + st.A.earlier.length;
   function poll(typ, arg, f, team) {
     clearInterval(st.timer);
-    st.key = JSON.stringify(st.L) + JSON.stringify(st.counts);
+    st.key = keyNow();
     st.timer = setInterval(async () => {
       const [ct, ca] = currentView();
       if (ct !== typ || ca !== arg || !$('#rqList')) { clearInterval(st.timer); return; }
       if (document.hidden || busy()) return;
       try { await load(team); } catch { return; }
-      const k = JSON.stringify(st.L) + JSON.stringify(st.counts);
+      const k = keyNow();
       if (k !== st.key) { st.key = k; redraw(f, team); }
     }, POLL_MS);
   }
   function bind(typ, arg, f, team, argOf) {
     const root = $('.ql'); if (!root) return;
-    const form = $('#rqAsk'), txt = $('#rqText'), goB = $('#rqGo');
+    const form = $('#rqAsk'), txt = $('#rqText'), go = () => $('#rqGo');
     if (form) {
-      const grow = () => { txt.style.height = 'auto'; txt.style.height = Math.min(txt.scrollHeight, 200) + 'px'; goB.disabled = !txt.value.trim() || !st.to; };
-      txt.addEventListener('input', grow);
-      txt.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!goB.disabled) form.requestSubmit(); } });
-      $('#rqTo').onclick = (e) => pickerSheet(e.currentTarget, (to) => {
+      const grow = () => { txt.style.height = 'auto'; txt.style.height = Math.min(txt.scrollHeight, 200) + 'px'; const b = go(); if (b) b.disabled = !txt.value.trim() || !canSend(st.to); };
+      // The foot is drawn again for each choice (a team, one agent, the Assistant) and each mode; its controls work by delegation.
+      const drawFoot = () => { $('#rqFt').innerHTML = footH(st.to, team); $('#rqPz').innerHTML = st.to?.asst ? '' : pzH(st.to); grow(); };
+      const picked = (to) => {
         st.to = to; try { store?.set?.('ql-to', JSON.stringify(to)); } catch { /* per-browser convenience only */ }
-        $('#rqTo span').textContent = toWords(to); $('#rqTo').setAttribute('aria-label', 'To ' + toWords(to) + '. Change'); $('#rqPz').innerHTML = pzH(to); grow(); txt.focus();
+        // The Assistant's conversation shows in the list of every team: from one team's Requests, picking it goes there.
+        if (to.asst && team) { ui.refilter('asks', ''); return; }
+        drawFoot(); if (to.asst) redraw(f, team); txt.focus();
+      };
+      txt.addEventListener('input', grow);
+      txt.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!go().disabled) form.requestSubmit(); } });
+      form.addEventListener('click', (e) => {
+        const to = e.target.closest('#rqTo');
+        if (to) { pickerSheet(to, picked); return; }
+        const md = e.target.closest('[data-ql-mode]');
+        if (md && !md.disabled) { st.A.mode = md.dataset.qlMode; drawFoot(); txt.focus(); return; }
+        const mn = e.target.closest('#rqAMenu');
+        if (mn) asstMenu(mn, f, team);
       });
-      form.onsubmit = (e) => { e.preventDefault(); const text = txt.value.trim(); if (!text || !st.to) return;
+      form.addEventListener('change', (e) => { if (e.target.id === 'rqAllow') st.A.allow = e.target.checked; });
+      form.onsubmit = (e) => { e.preventDefault(); const text = txt.value.trim(); if (!text || !canSend(st.to)) return;
         run(async () => {
-          goB.disabled = true;
-          try { await post('/asks', { team_id: st.to.team, agent_id: st.to.agent, text }); } catch (x) { goB.disabled = false; throw x; }
-          txt.value = ''; grow();
-          toast(pzToast('Request sent', teams().find((x) => x.id === st.to.team)));
+          go().disabled = true;
+          if (st.to.asst) {
+            // This page puts the page's name in front of the words (rqCtxText), so the Assistant reads it and every device shows the mode.
+            const ctx = modeNow() === 'page' ? pageCtx() : null;
+            try { await post('/assistant/requests', { text: rqCtxText(text, ctx), allow_changes: !!st.A.allow, ...(st.A.conv?.id ? { conversation_id: st.A.conv.id } : {}) }); }
+            catch (x) { go().disabled = false; if (x.status === 409) { await loadAsst(); st.key = ''; redraw(f, team); } throw x; }
+            // Allow changes is a choice for each message: it starts off again.
+            st.A.allow = false; txt.value = ''; drawFoot();
+            toast('Sent to the Assistant');
+          } else {
+            try { await post('/asks', { team_id: st.to.team, agent_id: st.to.agent, text }); } catch (x) { go().disabled = false; throw x; }
+            txt.value = ''; grow();
+            toast(pzToast('Request sent', teams().find((x) => x.id === st.to.team)));
+          }
           await load(team); st.key = ''; redraw(f, team);
         }); };
-      if (ui.takeFocus?.()) txt.focus();
+      // Words to begin with (Chat with coordinator), the cursor after them.
+      const draft = ui.takeDraft?.();
+      if (draft && !txt.value) { txt.value = draft; grow(); }
+      if (ui.takeFocus?.()) { txt.focus(); if (draft) txt.setSelectionRange?.(txt.value.length, txt.value.length); }
     }
     root.addEventListener('click', (e) => {
       const ch = e.target.closest('[data-ql-f]');
@@ -360,13 +583,55 @@ export function createAsksView(ui) {
         run(async () => { cl.disabled = true; try { await post(`/asks/${encodeURIComponent(id)}/${what}`, {}); } catch (x) { cl.disabled = false; throw x; } toast(what === 'close' ? 'Request closed' : 'Request reopened'); await load(team); st.key = ''; redraw(f, team); });
         return;
       }
+      const dx = e.target.closest('[data-ql-dismiss]');
+      if (dx) { dismiss(dx, f, team); return; }
+      const rs = e.target.closest('[data-ql-restore]');
+      if (rs) { restore(rs, rs.dataset.qlRestore, false, f, team); return; }
+      if (e.target.closest('[data-ql-dis]')) { run(async () => { st.showD = !st.showD; await load(team); st.key = ''; redraw(f, team); }); return; }
       const hd = e.target.closest('[data-ql-toggle]');
       if (hd && !e.target.closest('a,button,input,textarea')) toggle(hd.dataset.qlToggle);
     });
     root.addEventListener('keydown', (e) => { const hd = e.target.closest?.('[data-ql-toggle]'); if (hd && e.target === hd && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(hd.dataset.qlToggle); } });
     root.addEventListener('input', (e) => { if (e.target.matches('.ql-free')) e.target.nextElementSibling.disabled = !e.target.value.trim(); });
+    // Who: the list shows one person's or team's requests; the Assistant's earlier chats are read the first time it is chosen.
+    root.addEventListener('change', (e) => { if (e.target.id !== 'rqWhoF') return; st.who = e.target.value;
+      run(async () => { if (st.who === 'asst') await loadAsst(); st.key = ''; redraw(f, team); }); });
     root.addEventListener('submit', (e) => { const fm = e.target.closest('.ql-ans'); if (!fm) return; e.preventDefault(); const v = $('.ql-free', fm)?.value.trim(); if (v) answer(fm, { text: v }, f, team); });
     poll(typ, arg, f, team);
+  }
+  /* The Assistant's menu (ADR-028, Clear): one item, Clear conversation, after the approved confirm. The hub starts a new
+     conversation for every device and hides the old one; nothing is deleted, and requests to teams and agents stay. */
+  function asstMenu(anchor, f, team) {
+    const sh = openSheet({ title: 'Assistant', anchor, html: `<div class="sheet-list" role="menu"><button type="button" class="sheet-item bad" role="menuitem" data-ql-clear>${ic('rot')}<span>Clear conversation</span></button></div>` });
+    sh?.addEventListener('click', (e) => {
+      if (!e.target.closest('[data-ql-clear]')) return;
+      closeSheet();
+      if (!(ui.confirm || globalThis.confirm)(RQ_CLEAR_CONFIRM)) return;
+      run(async () => { await post('/assistant/conversation/clear', {}); toast('A new conversation started'); await load(team); st.key = ''; redraw(f, team); });
+    });
+    return sh;
+  }
+  /* Dismiss: out of the list at once, with Undo. A request still open is also closed, so the confirm says so, and Undo reopens it. */
+  function dismiss(b, f, team) {
+    const id = b.dataset.qlDismiss, q = st.L.find((x) => x.id === id);
+    if (q && q.state !== 'done' && !(ui.confirm || globalThis.confirm)('Dismiss this request? It is still open, so dismissing it also closes it.')) return;
+    run(async () => {
+      b.disabled = true;
+      let r;
+      try { r = (await post(`/asks/${encodeURIComponent(id)}/dismiss`, {})).request; } catch (x) { b.disabled = false; throw x; }
+      st.L = st.L.filter((x) => x.id !== id); st.dn += 1; st.key = ''; redraw(f, team);
+      toast(r.closed ? 'Request closed and dismissed' : 'Request dismissed', false, { label: 'Undo', fn: () => restore(null, id, !!r.closed, f, team) });
+      await load(team); st.key = ''; redraw(f, team);
+    });
+  }
+  /* Restore (from Show dismissed) brings it back as it is; Undo after a dismiss that closed it also reopens it. */
+  function restore(b, id, reopen, f, team) {
+    run(async () => {
+      if (b) b.disabled = true;
+      try { await post(`/asks/${encodeURIComponent(id)}/restore`, reopen ? { reopen: true } : {}); } catch (x) { if (b) b.disabled = false; throw x; }
+      toast(reopen ? 'Request back and reopened' : 'Request back in the list');
+      await load(team); st.key = ''; redraw(f, team);
+    });
   }
   function toggle(id, show) {
     const row0 = document.querySelector(`.ql-row[data-ql="${CSS.escape(id)}"]`); if (!row0) return;

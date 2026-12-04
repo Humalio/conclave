@@ -171,7 +171,7 @@ describe('Usage and messages', () => {
     expect(view('ses')).toContain("card('pulse', 'Usage · 30 days', cnUseH(use, 'pc')");
     expect(view('team')).toContain("S.me?.role === 'admin' ? api(tp + '/usage')");
     // The team page has no 30-day card: its week line opens the same figures in a dialog.
-    expect(view('team')).toContain('}, tmUseSec(WC?.teams[id], tUse) + switchTeam);'); // under the Teams popup's rows
+    expect(view('team')).toContain('use: tmSwUse(WC?.teams[id], tUse)'); // the Teams popup's footer line
     expect(view('team')).not.toContain("sec('Usage · 30 days'");
     expect(view('team')).toContain("tmUseSheet(tUse, t.members.map((m) => m.agent_id))");
     expect(fn('tmUseSheet')).toContain("openSheet({ title: 'Usage · 30 days', html: `<div class=\"kvc\" id=\"tmUse\">${cnUseH(u, 'agent', members)}</div><p class=\"hint\">${TM_USE_INFO}</p>` });");

@@ -113,7 +113,8 @@ describe('console: Blueprint list analysis screen', () => {
     expect(js).toContain('a: moreBtn(),');
     expect(js).not.toContain('Ask for a report');
     expect(js).not.toContain('prjAskSheet');
-    expect(js).toContain("menu: [wide ? { label: 'Export'");
+    // Export comes first on a wide screen; on a phone the Backlog's Chat with coordinator goes before it.
+    expect(js).toContain("menu: [!wide && chatTeam ? { label: 'Chat with coordinator', icon: 'chat', fn: chatFn } : null, wide ? { label: 'Export'");
     expect(js).not.toContain('id="bpAsk"');
   });
 
@@ -269,7 +270,7 @@ describe('console: the count table above the list, at full width', () => {
     expect(L.bpLaXTog({ ...lst, cross: null }, F, '', goF)).toContain('data-bpv="x=area*status|f=|st=" data-bp-fk="xshow" aria-expanded="false"');
     expect(L.bpLaXTog({ ...lst, facets: lst.facets.slice(0, 1) }, F, '', goF)).toBe('');
     // The toggle ends the toolbar (Refine with coordinator moved to the header, beside ⋯).
-    expect(js).toContain("Views</button>' : ''}${xtog}</div>${bpStRow(lst, f, stx)}` : '';");
+    expect(js).toContain("Views</button>' : ''}${xtog}</div>` : '';");
   });
 
   it('heads the drawn table with one line: "18 of 112" (its live region and focus target) · Rows by Columns and the swap', () => {

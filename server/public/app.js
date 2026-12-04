@@ -1,7 +1,7 @@
 /* Conclave dashboard — vanilla ES module, no build. */
 import { mdInline, mdRender, mdPlain, mdSlug, isMarkdown, MD_UNAVAILABLE } from './md.js';
 import { createRequestsView } from './requests.js';
-import { createAsksView } from './asks.js';
+import { createAsksView, rqCtxOf, rqModeWords } from './asks.js';
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const RM = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const ic = (n, c = '') => `<svg class="i ${c}"><use href="#i-${n}"/></svg>`;
@@ -157,12 +157,12 @@ const txt = (v) => (v && typeof v === 'object' && 'html' in v ? v.html : esc(v))
 const safeHref = (h) => (/^\s*(javascript|data|vbscript):/i.test(String(h)) ? '#' : String(h));
 /* List row: 56 px (title + meta) or 44 px (one: true). href renders a link, attrs ({ 'data-go': 'keys' }) a button, neither a plain row.
    metaId sets the meta line in the identifier font; metaEl gives the meta element an id so it can be updated in place. */
-function row({ lead = '', dot = false, title = '', meta = '', metaId = false, metaEl = '', trail = '', chev = false, href = '', attrs = {}, cls = '', one = false, group = false, expanded, as = '', extra = '' } = {}) {
+function row({ lead = '', dot = false, title = '', meta = '', metaId = false, metaEl = '', trail = '', chev = false, href = '', attrs = {}, cls = '', one = false, group = false, expanded, as = '', extra = '', sub = '' } = {}) {
   const at = Object.entries(attrs).filter(([k]) => /^[a-z][a-z0-9-]*$/i.test(k)).map(([k, v]) => ` ${k}="${esc(v)}"`).join('');
   const tag = as || (href ? 'a' : at || group ? 'button' : 'div');
   const head = `<${tag} class="lrow${one ? ' one' : ''}${group ? ' group' : ''}${cls ? ' ' + esc(cls) : ''}"${href ? ` href="${esc(safeHref(href))}"` : ''}${tag === 'button' ? ' type="button"' : ''}${extra ? ' ' + extra : ''}${group ? ` aria-expanded="${expanded ? 'true' : 'false'}"` : ''}${at}>`;
   const tr = `${trail}${chev || group ? ic('chev', 'chev') : ''}`;
-  return `${head}${lead ? `<span class="lrow-lead${dot ? ' dot-lead' : ''}">${lead}</span>` : ''}<span class="lrow-main"><span class="lrow-title">${txt(title)}</span>${!one && meta !== '' ? `<span class="lrow-meta${metaId ? ' id' : ''}"${metaEl ? ` id="${esc(metaEl)}"` : ''}>${txt(meta)}</span>` : ''}</span>${tr ? `<span class="lrow-trail">${tr}</span>` : ''}</${tag}>`;
+  return `${head}${lead ? `<span class="lrow-lead${dot ? ' dot-lead' : ''}">${lead}</span>` : ''}<span class="lrow-main"><span class="lrow-title">${txt(title)}</span>${!one && meta !== '' ? `<span class="lrow-meta${metaId ? ' id' : ''}"${metaEl ? ` id="${esc(metaEl)}"` : ''}>${txt(meta)}</span>` : ''}${sub ? `<span class="lrow-sub">${sub}</span>` : ''}</span>${tr ? `<span class="lrow-trail">${tr}</span>` : ''}</${tag}>`;
 }
 /* Key-value row (44 px): label left, value right. The value is trusted markup (a pill, esc()'d text). */
 const kv = (label, valueHtml, { id = false } = {}) => `<div class="kv"><span class="kv-k">${txt(label)}</span><span class="kv-v${id ? ' id' : ''}">${valueHtml}</span></div>`;
@@ -940,13 +940,14 @@ async function refresh(force = true) {
     const nyR = await nyP; if (!old) { S.nyErr = !nyR; S.ny = nyR || S.ny || null; }
     S.ob = obq ? obq.requests : S.ob || [];
     renderAll(); if (DEMO.info && DEMO.shown !== demoHasStory()) demoDraw(); $('#liveDot').classList.add('pulse'); $('#liveDot').classList.remove('bad');
-    // Not while a sheet is open: the redraw would close it under the operator's hands.
+    // Not while a sheet or the Requests popup (the Assistant icon's) is open: the redraw would close it under the operator's hands.
     // The Topology tab redraws its graph in place (renderAll), never the screen: a rebuild would drop the focus and the pinned agent.
-    if (!viewLoading && !SHEET && REFRESH_VIEWS.has(DR.type) && DR.type !== 'topology' && !viewInUse()) {
+    // The Team page redraws only its live tabs (TP_LIVE); its Members tab redraws the list alone (MEM_DRAW).
+    if (!viewLoading && !SHEET && !RQ_POP && REFRESH_VIEWS.has(DR.type) && (DR.type !== 'tpage' || TP_LIVE.includes(tpTabNow())) && DR.type !== 'topology' && !viewInUse()) {
       // openD says what had the focus as it replaced the screen (the operator may move on while it reads); that is focused again.
       const f = await openD(DR.type, DR.arg, true); if (f) $(f)?.focus({ preventScroll: true });
     }
-    else if (DR.type === 'members' && MEM_DRAW && !viewLoading) await MEM_DRAW();
+    else if (tpTabNow() === 'members' && MEM_DRAW && !viewLoading) await MEM_DRAW();
   } catch (e) { if (e.status !== 401) { $('#liveDot').classList.remove('pulse'); $('#liveDot').classList.add('bad'); } } finally { busy = false; if (S.me) nextTick(); }
 }
 /* Topology's 4 s tick: only what the graph draws, then the graph alone (its feed and ranking included); the 10 s refresh still reads the shell. */
@@ -963,7 +964,7 @@ async function refreshTopo() {
 /* Back on Home or Topology after another screen: its own data was not read there, so read it now when the copy is over 10 s old. */
 const drawnStale = (screen) => S.me && Date.now() - readAt[screen] > 10000;
 /* The views the background refresh redraws in place while they are open. */
-const REFRESH_VIEWS = new Set(['team', 'sessions', 'pcs', 'pc', 'tasks', 'backlog', 'prep', 'feedback', 'decisions', 'dec', 'directives', 'tdirs', 'tchats', 'tses', 'blueprint', 'bp', 'ob']);
+const REFRESH_VIEWS = new Set(['team', 'tpage', 'sessions', 'pcs', 'pc', 'tasks', 'backlog', 'prep', 'feedback', 'decisions', 'dec', 'directives', 'tdirs', 'tchats', 'tses', 'blueprint', 'bp', 'ob']);
 /* Folder decisions answered so far. A refresh whose read was out while one was answered keeps the PC and Needs you lists it has: the read is older. */
 let fdDone = 0;
 /* The operator's own choices (pinned teams, the Teams grouping and keyword) and the known keywords change only when the operator changes them, so they load at sign-in
@@ -1374,15 +1375,15 @@ function tfCheck(o, ticked, modes = {}, repo = true, app = null) {
   const T = o.members.filter((m) => ticked.includes(m.agent_id)), D = T.filter((m) => modes[m.agent_id] === 'soul_data'), S = T.length - D.length;
   const and = (L) => L.length > 2 ? plural(L.length, 'member') : L.join(' and ');
   // A member whose PC is unknown is never said to be on the team's PC: its work stays wherever it runs now.
-  const stays = [S ? (src.name ? `Work not yet merged on ${src.name} stays there.` : 'Work not yet merged stays on the PC it runs on now, which the hub doesn’t know.') : '', D.length ? `${and(D.map((m) => m.label))}${D.length > 1 ? ' bring their' : '’s'} unmerged branches, work in progress and memory${D.length > 1 ? '' : ' come along'}; nothing is pushed.` : '',
-    pauses ? 'The team pauses until they resume.' : ''].filter(Boolean).join(' ');
+  const work = [S ? (src.name ? `Work not yet merged on ${src.name} stays there.` : 'Work not yet merged stays on the PC it runs on now, which the hub doesn’t know.') : '', D.length ? `${and(D.map((m) => m.label))}${D.length > 1 ? ' bring their' : '’s'} unmerged branches, work in progress and memory${D.length > 1 ? '' : ' come along'}; nothing is pushed.` : ''].filter(Boolean).join(' ');
+  const stays = [work, pauses ? 'The team pauses until they resume.' : ''].filter(Boolean).join(' ');
   // A Claude Code member's git work is in the team's clone, so Soul and data needs Clone repo ticked (the hub refuses repo_needed).
   const R = repo ? [] : D.filter((m) => (m.provider || 'claude_code') === 'claude_code');
   const needRepo = R.length ? `${and(R.map((m) => m.label))} ${R.length > 1 ? 'work' : 'works'} in the team’s clone, so Soul and data needs Clone repo ticked. Tick it, or move ${R.length > 1 ? 'them' : 'it'} Soul only.` : null;
   // A Codex member works only in its own folder, so a Claude Code member's work from the team's clone can't move there (data_to_codex).
   const X = app === 'codex' ? D.filter((m) => (m.provider || 'claude_code') === 'claude_code') : [];
   const toCodex = X.length ? `${and(X.map((m) => m.label))} ${X.length > 1 ? 'work' : 'works'} in the team’s clone in Claude Code, so Soul and data can’t move ${X.length > 1 ? 'them' : 'it'} to Codex. Pick Claude Code, or move ${X.length > 1 ? 'them' : 'it'} Soul only.` : null;
-  return { ok: ticked.length > 0 && !coord && !src.mixed && !needRepo && !toCodex && ticked.every((id) => all.some((m) => m.agent_id === id)), coord, mixed: src.mixed || null, src: src.id || null, whole, stays, repo: needRepo, codex: toCodex };
+  return { ok: ticked.length > 0 && !coord && !src.mixed && !needRepo && !toCodex && ticked.every((id) => all.some((m) => m.agent_id === id)), coord, mixed: src.mixed || null, src: src.id || null, whole, pauses, work, stays, repo: needRepo, codex: toCodex };
 }
 /* The app the ticked members use now, when they all use the same one: the App field's default. */
 const tfAppOf = (o, ticked) => { const P = [...new Set(o.members.filter((m) => ticked.includes(m.agent_id)).map((m) => m.provider))]; return P.length === 1 ? P[0] : null; };
@@ -1394,42 +1395,66 @@ const tfAppLabel = (app) => TF_APPS.find(([value]) => value === app)?.[1] || app
 const tfSameDestination = (selected, pc, app, profile) => pc ? selected.filter((m) =>
   m.pc?.id === pc && (m.provider || 'claude_code') === app && (m.profile || '') === profile) : [];
 const tfSourceOptions = (members) => [...new Map(members.map(m => [m.pc?.id || '', m.pc?.name || 'Unknown PC'])).entries()];
+/* The sentence under the Move dialog's choices: who moves where (and to which app and account, when that changes), what the
+   team does meanwhile (only the movers are away, unless the move pauses the team: docs/checkout.md "Only the moving members
+   pause") and where unmerged work ends up. `k` is tfCheck's answer. Segments are text, or {b} for a name shown bold. Pure, so
+   the console test runs it. */
+function tfSummary(o, ticked, k, pc, app = null, profile = '') {
+  const T = o.members.filter((m) => ticked.includes(m.agent_id)), one = T.length === 1;
+  if (!T.length) return ['Choose who moves.'];
+  if (!pc) return ['Pick a PC to see what the move does.'];
+  const apps = [...new Set(T.map((m) => m.provider || 'claude_code'))], accts = [...new Set(T.map((m) => m.profile || ''))];
+  const to = app || apps[0], changes = apps.length > 1 || apps[0] !== to || accts.length > 1 || accts[0] !== (profile || '');
+  return [one ? { b: T[0].label } : { b: plural(T.length, 'member') }, ` ${one ? 'moves' : 'move'} to `, { b: pc.name },
+    changes ? ` and ${one ? 'runs' : 'run'} in ${tfAppLabel(to)} with ${profile ? `the ${profile} account` : 'the default account'}. ` : '. ',
+    k.pauses ? `The team pauses, and resumes on its own once ${pc.name} has started ${one ? 'it' : 'them'}. `
+      : `${one ? 'It is' : 'They are'} away until ${pc.name} starts ${one ? 'it' : 'them'}; the rest of the team keeps working. `,
+    k.work ? `${k.work} ` : '', one ? 'It gets a new session key there.' : 'Each gets a new session key there.'];
+}
+/* The Move dialog, one column (docs/dashboard-ux.md "Transfer members"): from → to, the PCs to pick, who moves, what happens
+   to unmerged work, the app and account folded, and the summary sentence. With memberId it moves that one member (a member
+   row's Move); without, the team's members, ticked from one PC at a time. tfSheet draws the parts that follow the choices. */
 function tfFormHtml(o, memberId, from) {
-  const shown = o.members.filter(m => !memberId || m.agent_id === memberId), sources = tfSourceOptions(shown);
+  const shown = o.members.filter(m => !memberId || m.agent_id === memberId), sources = tfSourceOptions(shown), one = shown[0];
   const rows = shown.map(m => `<div class="tf-m" data-tf-source="${esc(m.pc?.id || '')}">
     <label class="co-chk"><input type="checkbox" data-tf-m="${esc(m.agent_id)}"${memberId ? ' checked hidden' : ''}${m.blocked ? ' disabled' : ''}>
-      <span><b>${esc(m.label)}</b><span class="meta">${esc(cap(m.role))} · ${esc(tfAppLabel(m.provider))} · ${esc(m.profile || 'Default or unreported app account')}${memberId && m.pc?.name ? ' · ' + esc(m.pc.name) : ''}</span></span>
+      <span><b>${esc(m.label)}</b><span class="meta">${esc(cap(m.role))} · ${esc(tfAppLabel(m.provider))} · ${esc(m.profile || 'Default or unreported app account')}</span></span>
     </label>
     ${m.blocked ? `<p class="hint">${esc(m.blocked)}</p>` : `<label class="tf-local"><input type="checkbox" data-tf-local="${esc(m.agent_id)}"${m.data ? ' disabled' : ''}>Include local work
       ${m.data ? info(m.data) : ''}</label>`}
   </div>`).join('');
-  const pcs = tfPcs(o, from || null);
+  const who = memberId
+    ? `<div class="tf-who"><span class="tf-chip">${esc(one?.label || '')}</span><button type="button" class="tf-chip tf-add" id="tfGroup">+ Add team members</button></div>${one?.blocked ? `<p class="hint">${esc(one.blocked)}</p>` : ''}<div hidden>${rows}</div>`
+    : `${sources.length > 1 ? selField('tfSource', 'Move from', sources, from) : ''}
+      <div class="tf-tools"><button type="button" class="btn sm" id="tfSelectAll">Select all eligible</button><button type="button" class="btn ghost sm" id="tfClear">Clear</button><span class="meta" id="tfCount" aria-live="polite"></span></div>
+      <div class="tf-members">${rows}</div>`;
   return `<div class="sheet-form tf" id="tfForm">
-    <div class="tf-layout">
-      <section class="tf-panel" aria-label="${memberId ? 'Current setup' : 'Members to move'}">
-        <h3>${memberId ? 'Current setup' : 'Members to move'}</h3>
-        ${memberId ? rows : `${sources.length > 1 ? selField('tfSource', 'Move from', sources, from) : `<p class="meta">${esc(sources[0]?.[1] || 'No members')}</p>`}
-          <div class="tf-tools"><button type="button" class="btn sm" id="tfSelectAll">Select all eligible</button><button type="button" class="btn ghost sm" id="tfClear">Clear</button><span class="meta" id="tfCount" aria-live="polite"></span></div>
-          <div class="tf-members">${rows}</div>
-          <div class="tf-tools"><button type="button" class="btn sm" id="tfInclude">Include local work for selected</button></div>`}
-        ${memberId ? '<button type="button" class="btn sm" id="tfGroup" hidden>Choose members to move together</button><button type="button" class="btn ghost sm" id="tfHandoff">Copy handoff instructions</button>' : ''}
-      </section>
-      <section class="tf-panel" aria-label="Destination"><h3>Destination</h3>
-        ${selField('tfPc', 'Destination connector', [['', 'Choose a destination'], ...pcs], '')}
-        <div class="dlg-row">${selField('tfApp', 'App', TF_APPS, 'claude_code')}${selField('tfAcct', 'App account', tfAccounts(), '')}</div>
-        <details class="tf-account-help"><summary>Using a different account?</summary>
-          <p>For a different Windows account on the same computer, sign in to that account and pair Conclave Connector as a new PC with a distinct name. Approve a restore folder there, then choose that connector above.</p>
-          <p>For another Claude or Codex login under the same Windows account, open Conclave Connector → Settings → Account profiles. Bind the new profile to the team or agent on that connector, or pick a profile already listed above.</p>
-          <div class="tf-tools"><button type="button" class="btn sm" id="tfAddPc">Add a PC</button><button type="button" class="btn sm" id="tfReloadPc">Refresh destinations</button></div>
-        </details>
-        ${o.repo ? `<label class="co-chk"><input type="checkbox" id="tfRepo" checked><span>Clone the team repository into the new folder <span class="meta">${esc(o.repo.branch)}</span></span></label>` : ''}
-      </section>
-    </div>
+    <p class="tf-sub">${memberId ? 'Run this agent on another PC. Its tasks, messages and team history go with it; its conversation stays behind.' : 'Run members on another PC. Their tasks, messages and team history go with them; their conversations stay behind.'}</p>
+    <section class="tf-sec" aria-label="From and to">${overline('From → to')}<div class="tf-route"><div class="tf-pc" id="tfFrom"></div><span class="tf-arrow" aria-hidden="true">→</span><div class="tf-pc tf-to" id="tfTo"></div></div></section>
+    <section class="tf-sec" aria-label="Pick a PC">${overline('Pick a PC')}<div class="tf-pcs" id="tfPcs" role="radiogroup" aria-label="Destination PC"></div>
+      <p class="meta tf-more" id="tfMore" hidden></p>
+      <div class="tf-off" id="tfOff" hidden><div class="tf-pcs" id="tfOffPcs"></div><p class="hint">These PCs need enrolling again before an agent can run there: open Conclave Connector on the PC and enrol it, then choose Refresh destinations under Different app or account.</p></div>
+    </section>
+    <section class="tf-sec" aria-label="Who moves">${overline('Who moves')}${who}</section>
+    <section class="tf-sec" aria-label="Work not merged yet">${overline('Work not merged yet')}<div class="tf-work" role="radiogroup" aria-label="Work not merged yet">
+      <label class="tf-r"><input type="radio" name="tfWork" value="leave" checked><span><b id="tfLeaveT">Leave it where it is</b><small>Safe default. It stays there as it is, and nothing is copied.</small></span></label>
+      <label class="tf-r"><input type="radio" name="tfWork" value="bring"><span><b>Bring it along</b><small id="tfBringT"></small></span></label>
+    </div><p class="hint" id="tfWorkWhy" hidden></p>
+      ${o.repo ? `<label class="co-chk"><input type="checkbox" id="tfRepo" checked><span>Clone the team repository into the new folder <span class="meta">${esc(o.repo.branch)}</span></span></label>` : ''}
+    </section>
+    <details class="tf-adv" id="tfAdv"><summary id="tfAdvS">Different app or account</summary><div class="tf-adv-in">
+      <div class="dlg-row">${selField('tfApp', 'App', TF_APPS, 'claude_code')}${selField('tfAcct', 'App account', tfAccounts(), '')}</div>
+      <button type="button" class="tf-link" id="tfSame" hidden></button>
+      <details class="tf-account-help"><summary>Using a different account?</summary>
+        <p>For a different Windows account on the same computer, sign in to that account and pair Conclave Connector as a new PC with a distinct name. Approve a restore folder there, then choose that connector above.</p>
+        <p>For another Claude or Codex login under the same Windows account, open Conclave Connector → Settings → Account profiles. Bind the new profile to the team or agent on that connector, or pick a profile already listed above.</p>
+        <div class="tf-tools"><button type="button" class="btn sm" id="tfAddPc">Add a PC</button><button type="button" class="btn sm" id="tfReloadPc">Refresh destinations</button></div>
+      </details>
+    </div></details>
     <p class="hint err" id="tfMixed" role="status" hidden></p>
-    <p class="hint" id="tfStays" hidden></p>
-    <div class="tf-review dlg-step" id="tfConfirm" role="status" hidden></div>
+    <p class="tf-sum" id="tfSum" aria-live="polite"></p>
     <span class="err" id="tfErr" role="alert"></span>
-    <div class="sheet-acts"><button type="button" class="btn lg" data-sheet-close>Cancel</button><button type="button" class="btn pri lg" id="tfGo" disabled>Review move</button></div></div>`;
+    <div class="sheet-acts tf-acts">${memberId ? '<button type="button" class="tf-link" id="tfHandoff">Copy hand-off steps instead</button>' : ''}<button type="button" class="btn lg" data-sheet-close>Cancel</button><button type="button" class="btn pri lg" id="tfGo" disabled>Move</button></div></div>`;
 }
 async function tfSheet(t, _anchor, member, fromPc) {
   let submitting = false;
@@ -1452,119 +1477,132 @@ async function tfSheet(t, _anchor, member, fromPc) {
   const choices = () => boxes.filter(box => !box.disabled && box.closest('.tf-m').dataset.tfSource === from);
   const ticked = () => choices().filter(box => box.checked).map(box => box.dataset.tfM);
   const modeOf = (id) => local.get(id)?.checked ? 'soul_data' : 'soul';
-  const pcField = $('#tfPc', sh), appField = $('#tfApp', sh), accountField = $('#tfAcct', sh);
-  const pc = () => o.pcs.find(p => p.id === pcField.value);
+  const appField = $('#tfApp', sh), accountField = $('#tfAcct', sh), adv = $('#tfAdv', sh);
+  const bringRadio = $('input[name="tfWork"][value="bring"]', sh), leaveRadio = $('input[name="tfWork"][value="leave"]', sh);
+  const bring = () => bringRadio.checked;
+  // The destination: a PC card picked, or the members' own PC with another app or account (Keep it on …, under the fold).
+  let pcId = '', showOff = false;
+  const pc = () => o.pcs.find(p => p.id === pcId);
+  const srcPc = () => o.pcs.find(p => p.id === from && p.enrolled !== false);
+  const srcName = () => sources.find(([id]) => id === from)?.[1] || 'Unknown PC';
   const optionHtml = (items) => items.map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('');
   const fillAccounts = (value = '') => {
     accountField.innerHTML = optionHtml(tfAccounts(pc()));
     accountField.value = tfAccounts(pc()).some(([name]) => name === value) ? value : '';
   };
-  const fillPcs = () => {
-    const value = pcField.value;
-    pcField.innerHTML = optionHtml([['', 'Choose a destination'], ...tfPcs(o, from || null)]);
-    pcField.value = o.pcs.some(p => p.id === value) ? value : '';
-    fillAccounts(accountField.value);
+  const pcCard = (p, off) => off
+    ? `<div class="tf-opt off" aria-disabled="true"><i class="dot idle"></i><span class="tf-opt-n">${esc(p.name)}</span><small>not set up</small></div>`
+    : `<label class="tf-opt"><input type="radio" name="tfPc" value="${esc(p.id)}"${p.id === pcId ? ' checked' : ''}><i class="dot ${p.online === false ? 'idle' : 'ok'}"></i><span class="tf-opt-n">${esc(p.name)}</span><small>${p.online === false ? 'offline' : 'online'}</small></label>`;
+  // Ready PCs are offered as cards (never the PC the members run on); PCs that need enrolling again wait behind Show them.
+  const drawPcs = () => {
+    if (pcId && !o.pcs.some(p => p.id === pcId && p.enrolled !== false)) pcId = '';
+    const ready = o.pcs.filter(p => p.enrolled !== false && p.id !== from), off = o.pcs.filter(p => p.enrolled === false && p.id !== from);
+    $('#tfPcs', sh).innerHTML = ready.map(p => pcCard(p)).join('') || '<p class="meta">No other PC is ready yet. Add one under Different app or account.</p>';
+    $('#tfOffPcs', sh).innerHTML = off.map(p => pcCard(p, true)).join('');
+    const more = $('#tfMore', sh);
+    more.hidden = !off.length;
+    more.innerHTML = off.length ? `${esc(plural(off.length, ready.length ? 'more PC' : 'PC'))} ${off.length === 1 ? 'is' : 'are'} not set up yet · <button type="button" class="tf-link" id="tfMoreB" aria-expanded="${showOff}">${showOff ? 'Hide them' : 'Show them'}</button>` : '';
+    $('#tfOff', sh).hidden = !showOff || !off.length;
+    const b = $('#tfMoreB', sh); if (b) b.onclick = () => { showOff = !showOff; drawPcs(); $('#tfMoreB', sh)?.focus(); };
+    const same = $('#tfSame', sh), s = srcPc();
+    same.hidden = !s;
+    if (s) same.textContent = `Keep ${member ? 'it' : 'them'} on ${s.name} and change only the app or account`;
   };
-  let appByHand = false, confirming = false;
-  const button = $('#tfGo', sh), confirm = $('#tfConfirm', sh), help = $('.tf-account-help', sh);
+  $('#tfPcs', sh).onchange = (e) => { if (e.target.name === 'tfPc') { pcId = e.target.value; fillAccounts(accountField.value); sync(); } };
+  $('#tfSame', sh).onclick = () => { pcId = from; for (const r of $$('input[name="tfPc"]', sh)) r.checked = false; fillAccounts(accountField.value); sync(); };
+  let appByHand = false;
+  const button = $('#tfGo', sh), help = $('.tf-account-help', sh);
   const showError = (reason) => { const status = $('#tfMixed', sh); status.hidden = !reason; status.textContent = reason || ''; };
   const sync = () => {
     const picked = ticked(), selected = o.members.filter(m => picked.includes(m.agent_id)), automaticApp = tfAppOf(o, picked);
     if (!appByHand && automaticApp && [...appField.options].some(option => option.value === automaticApp)) appField.value = automaticApp;
+    // Work not merged yet: Bring it along is offered while a ticked member's data can be sent; each member's flag says why not.
+    const avail = picked.map(id => local.get(id)).filter(flag => flag && !flag.disabled);
+    bringRadio.disabled = !avail.length;
+    if (!avail.length && bring()) { leaveRadio.checked = true; for (const flag of local.values()) flag.checked = false; }
+    const why = $('#tfWorkWhy', sh), reason = !avail.length ? selected.find(m => m.data)?.data || '' : '';
+    why.textContent = reason; why.hidden = !reason;
     const modes = Object.fromEntries(picked.map(id => [id, modeOf(id)]));
     const k = tfCheck(o, picked, modes, $('#tfRepo', sh)?.checked ?? true, appField.value);
     const destination = pc(), matching = tfSameDestination(selected, destination?.id, appField.value, accountField.value);
     for (const box of boxes) {
       const row = box.closest('.tf-m'), flag = local.get(box.dataset.tfM);
       row.hidden = !member && row.dataset.tfSource !== from;
-      if (flag) flag.closest('label').hidden = !member && !box.checked;
+      // In the team sheet each ticked member's own box shows while Bring it along is chosen, to leave one member's work behind.
+      if (flag) flag.closest('label').hidden = !!member || !box.checked || !bring();
     }
-    const count = $('#tfCount', sh), selectAll = $('#tfSelectAll', sh), clear = $('#tfClear', sh), include = $('#tfInclude', sh);
+    const count = $('#tfCount', sh), selectAll = $('#tfSelectAll', sh), clear = $('#tfClear', sh);
     if (count) count.textContent = `${picked.length} of ${choices().length} eligible selected`;
     if (selectAll) selectAll.disabled = !choices().length || picked.length === choices().length;
     if (clear) clear.disabled = !picked.length;
-    const availableLocal = picked.map(id => local.get(id)).filter(flag => flag && !flag.disabled);
-    if (include) {
-      const all = availableLocal.length && availableLocal.every(flag => flag.checked);
-      include.disabled = !availableLocal.length;
-      include.textContent = all ? 'Leave local work for selected' : 'Include local work for eligible selected';
-    }
-    if (group) group.hidden = !k.coord;
+    // From → to: the PC they run on now and its app; the PC picked, accented once there is one.
+    const fromApp = tfAppOf(o, picked);
+    $('#tfFrom', sh).innerHTML = `<b>${esc(srcName())}</b><span>Now${fromApp ? ` · ${esc(tfAppLabel(fromApp))}` : picked.length ? ' · Different apps' : ''}</span>`;
+    const to = $('#tfTo', sh);
+    to.classList.toggle('on', !!destination);
+    to.innerHTML = destination ? `<b>${esc(destination.name)}</b><span>${destination.online === false ? 'Offline' : 'Online'} · ${esc(tfAppLabel(appField.value))}${accountField.value ? ` · ${esc(accountField.value)}` : ''}</span>` : '<b>Not chosen yet</b><span>Pick a PC below</span>';
+    $('#tfLeaveT', sh).textContent = from ? `Leave it on ${srcName()}` : 'Leave it where it runs now';
+    $('#tfBringT', sh).textContent = `Copies ${member ? `${current.label}’s` : 'each ticked member’s'} unmerged branches, work in progress and memory to ${destination?.name || 'the new PC'}. Nothing is pushed.`;
+    $('#tfAdvS', sh).textContent = `Different app or account (${tfAppLabel(appField.value)} · ${accountField.value || 'default account'})`;
     if (matching.length && !destination?.profiles?.length) help.open = true;
+    if (matching.length || k.codex) adv.open = true;
     showError(k.mixed || k.repo || k.codex || (k.coord ? 'Leave a coordinator here, or move every member on this connector together.'
       : destination?.enrolled === false ? 'Re-enrol this destination connector before moving.'
       : matching.length ? `${plural(matching.length, 'selected member')} already ${matching.length === 1 ? 'uses' : 'use'} this connector and app account. Choose a different destination or account.` : ''));
-    const stays = $('#tfStays', sh);
-    stays.textContent = picked.length && !k.mixed ? k.stays : '';
-    stays.hidden = !stays.textContent;
-    confirming = false;
-    confirm.hidden = true;
-    button.textContent = picked.length === 1 ? 'Review move' : `Review move${picked.length ? ' · ' + picked.length : ''}`;
+    $('#tfSum', sh).classList.toggle('on', !!destination && picked.length > 0 && !k.mixed);
+    $('#tfSum', sh).innerHTML = tfSummary(o, k.mixed ? [] : picked, k, destination, appField.value, accountField.value).map(s => typeof s === 'string' ? esc(s) : `<b>${esc(s.b)}</b>`).join('');
+    button.textContent = destination ? `Move${picked.length > 1 ? ` ${picked.length}` : ''} to ${destination.name}` : 'Move';
     button.disabled = submitting || !k.ok || !destination || destination.enrolled === false || !!matching.length;
     err('');
   };
   const go = () => run(async () => {
     if (submitting) return;
-    if (!confirming) {
-      const picked = ticked(), localCount = picked.filter(id => modeOf(id) === 'soul_data').length;
-      confirm.textContent = `${plural(picked.length, 'member')} to ${pc().name} · ${tfAppLabel(appField.value)} · ${accountField.selectedOptions[0].textContent}. ${plural(localCount, 'member')} bringing local work. New session keys will be issued.`;
-      confirm.hidden = false;
-      confirming = true;
-      button.textContent = 'Confirm move';
-      confirm.scrollIntoView({block:'nearest'});
-      return;
-    }
     const destination = pc();
     const b = { machine_id: destination.id, members: ticked().map(id => ({
       agent_id: id, mode: modeOf(id), provider: appField.value, profile: accountField.value || null
     })), ...(o.repo && $('#tfRepo', sh)?.checked ? { repo: { url: o.repo.url, branch: o.repo.branch } } : {}) };
     submitting = true;
-    const layout = $('.tf-layout', sh);
-    layout.inert = true;
+    const parts = $$('.tf-sec, .tf-adv', sh);
+    for (const p of parts) p.inert = true;
     button.disabled = true;
     button.textContent = 'Starting move…';
     try { await post(`/teams/${encodeURIComponent(t.id)}/transfer`, b); }
     catch (e) {
       submitting = false;
-      if (sh.isConnected) { layout.inert = false; sync(); err(e?.message || 'Could not start the move. Try again.'); }
+      if (sh.isConnected) { for (const p of parts) p.inert = false; sync(); err(e?.message || 'Could not start the move. Try again.'); }
       return;
     }
     submitting = false;
     toast(`Moving ${plural(b.members.length, 'member')} to ${destination.name}`);
     if (sh.isConnected) { closeSheet(); await refresh(); openD('tco', t.id); }
   });
-  const switchSelection = (checked) => { for (const box of choices()) box.checked = checked; sync(); };
-  const selectAll = $('#tfSelectAll', sh), clear = $('#tfClear', sh), include = $('#tfInclude', sh), sourceField = $('#tfSource', sh);
+  const switchSelection = (checked) => { for (const box of choices()) { box.checked = checked; const flag = local.get(box.dataset.tfM); if (flag && !flag.disabled) flag.checked = checked && bring(); } sync(); };
+  const selectAll = $('#tfSelectAll', sh), clear = $('#tfClear', sh), sourceField = $('#tfSource', sh);
   if (selectAll) selectAll.onclick = () => switchSelection(true);
   if (clear) clear.onclick = () => switchSelection(false);
-  if (include) include.onclick = () => {
-    const targets = ticked().map(id => local.get(id)).filter(flag => flag && !flag.disabled);
-    const enable = targets.some(flag => !flag.checked);
-    for (const flag of targets) flag.checked = enable;
-    sync();
-  };
   if (sourceField) sourceField.onchange = () => {
     for (const box of boxes) box.checked = false;
-    from = sourceField.value;
-    fillPcs(); sync();
+    from = sourceField.value; pcId = '';
+    drawPcs(); fillAccounts(accountField.value); sync();
   };
-  boxes.forEach(box => box.onchange = sync);
+  // Bring it along sets every ticked member's flag that can be sent; a member ticked later follows the choice.
+  for (const r of [bringRadio, leaveRadio]) r.onchange = () => { for (const id of ticked()) { const flag = local.get(id); if (flag && !flag.disabled) flag.checked = bring(); } sync(); };
+  boxes.forEach(box => box.onchange = () => { const flag = local.get(box.dataset.tfM); if (flag && !flag.disabled) flag.checked = box.checked && bring(); sync(); });
   local.forEach(flag => flag.onchange = sync);
   const repo = $('#tfRepo', sh); if (repo) repo.onchange = sync;
   appField.onchange = () => { appByHand = true; accountField.value = ''; sync(); };
   accountField.onchange = sync;
-  pcField.onchange = () => { fillAccounts(); sync(); };
   button.onclick = go;
   $('#tfAddPc', sh).onclick = () => obAddPc();
   $('#tfReloadPc', sh).onclick = () => run(async () => {
     const latest = await api(`/teams/${encodeURIComponent(t.id)}/transfer`);
     if (!sh.isConnected) return;
     o.pcs = latest.pcs;
-    fillPcs(); sync();
+    drawPcs(); fillAccounts(accountField.value); sync();
     toast('Destinations refreshed');
   });
-  sync();
-  (member ? pcField : selectAll || sourceField || pcField).focus({preventScroll:true});
+  drawPcs(); fillAccounts(); sync();
+  ($('input[name="tfPc"]', sh) || selectAll || sourceField || appField).focus({preventScroll:true});
 }
 /* The team page's line for agents left over from earlier moves (§2.1): "N old agents with no PC: Remove", once, above its members. */
 async function tfStaleFill(t) {
@@ -2164,8 +2202,6 @@ async function openD(type, arg, replace, reset = false, origin) {
   // A fresh load of the address has no page yet, so Home sits under the popup. Any other screen closes it.
   if (type === 'asks' || type === 'treqs') { if (!DR.type) homeOpen(null, false); reqPopShow(type, arg); return; }
   reqPopClose();
-  // From 1024 px a directive opens beside the list (Work → Directives), keeping the list's filters when it is already open.
-  if (type === 'directive' && dirWide() && RID.test(dirAgSplit(arg)[0])) { const [i, k] = dirAgSplit(arg), g = dirAgArgs(k), f = (DR.type === 'directives' && dirArgs(DR.arg)) || dirArgs(''); type = 'directives'; arg = dirArgStr({ ...f, d: i, aq: g.q, at: g.at.join(','), as: g.as }); }
   const request = ++viewRequest, asked = [type, arg];
   viewLoading = true;
   // A screen the operator opened that takes a moment shows a thin bar under the app bar; background redraws (replace) stay quiet.
@@ -3688,7 +3724,7 @@ function tmgBindPlan(teamId) {
    Mark all as reviewed and agents' reports in Directives, Projects with the Blueprint limits, older revisions of a Blueprint
    item, renaming and moving an agent, a team's past recruit requests and start-overs, and permission templates.
    The screens register below (ADM_VIEWS, ADM_ROUTES, ADM_NAV); the other screens call the adm* helpers. */
-const ADM = { rep: null, repOpen: false, hist: null };
+const ADM = { hist: null };
 const admNum = (n) => Number(n).toLocaleString('en');
 
 /* Keys: the onboarding capability of an app key (docs/onboarding.md). Off asks once more; on is one click. */
@@ -3704,9 +3740,7 @@ function admOnbBind(k, act) {
   };
 }
 
-/* Directives: Mark all as reviewed (asks with the count), and the reports agents filed, shown only while there are any. */
-const admRevAllBtn = () => (S.dirU ? `<button type="button" class="btn sm" id="admRevAll">${ic('check')}Mark all as reviewed</button>` : '');
-const admRevAllMenu = () => (S.dirU ? [{ label: 'Mark all as reviewed', icon: 'check', fn: () => admRevAll(null) }] : []);
+/* Directives: Mark all as reviewed, asking with the count (the review sheet and the phone menu of Work → Directives). */
 function admRevAll(anchor) {
   run(async () => {
     const n = (await api('/directives/unreviewed-count')).count;
@@ -3715,44 +3749,6 @@ function admRevAll(anchor) {
       onGo: async () => { const r = await post('/directives/review-all', {}); toast(`Marked ${plural(r.reviewed, 'directive')} as reviewed`); await refresh(); reopen(); } });
   });
 }
-const ADM_REP_ST = { open: ['Waiting', 'warn'], adopted: ['Adopted', 'ok'], known: ['Already a rule', 'ok'], retired: ['Retired', 'idle'] };
-function admRepHtml() {
-  // Shown only while a report waits; the decided ones fold under it (each opens the directive it became).
-  const L = ADM.rep || [], open = L.filter((r) => r.status === 'open'), done = L.filter((r) => r.status !== 'open');
-  if (!open.length) return '';
-  const rowOf = (r) => {
-    const dec = r.status !== 'open' && r.directive_id, st = ADM_REP_ST[r.status] || [cap(r.status), 'idle'];
-    return row({ title: r.title, meta: [r.agent_label, r.team_label, r.source, `${ago(r.decided_at || r.created_at)} ago`].filter(Boolean).join(' · '),
-      trail: r.status === 'open' ? `<button type="button" class="btn sm" data-admrep-ret="${esc(r.id)}">Retire</button><button type="button" class="btn sm" data-admrep-ad="${esc(r.id)}">${ic('check')}Adopt</button>` : pill(st[0], st[1]),
-      chev: !!dec, attrs: dec ? { 'data-dir': r.directive_id, title: `Open the directive made from ${r.title}` } : {} });
-  };
-  return `<div class="pcard adm-rep">${kd('Suggestions from agents', `<span class="meta">${open.length ? `${open.length} waiting · ` : ''}${done.length} decided</span>`)}${open.map(rowOf).join('')}`
-    + (done.length ? row({ one: true, group: true, expanded: ADM.repOpen, title: ADM.repOpen ? 'Hide decided reports' : `Show ${plural(done.length, 'decided report')}`, attrs: { 'data-admrep-more': '1' } }) + (ADM.repOpen ? done.map(rowOf).join('') : '') : '') + '</div>';
-}
-function admRepBind() {
-  const box = $('#admRep'); if (!box) return;
-  const draw = () => { box.innerHTML = admRepHtml(); tipIcons(box); };
-  box.onclick = (e) => {
-    const b = e.target.closest('button'); if (!b) return;
-    if (b.matches('[data-admrep-more]')) { ADM.repOpen = !ADM.repOpen; draw(); $('[data-admrep-more]', box)?.focus(); return; }
-    const r = (ADM.rep || []).find((x) => x.id === (b.dataset.admrepAd || b.dataset.admrepRet)); if (!r) return;
-    const rp = '/directive-reports/' + encodeURIComponent(r.id);
-    if (b.dataset.admrepRet) fbSheet({ title: 'Retire this rule?', anchor: b, label: 'Retire', tone: 'bad', fields: fbArea('admRepN', `Why (optional, ${r.agent_label} sees it)`, 500, 2),
-      onGo: async (sh) => { await post(rp + '/retire', { note: fbVal(sh, 'admRepN') || null }); toast(`Retired; ${r.agent_label} is told to stop`); ADM.rep = null; reopen(); } });
-    else fbSheet({ title: 'Adopt as a directive', label: 'Adopt', fields: `<label class="fld"><span class="vlabel">Title</span><input class="inp" id="admRepT" maxlength="120" value="${esc(r.title)}"></label>`
-      + `<label class="fld"><span class="vlabel">Text</span><textarea class="inp" id="admRepB" rows="4" maxlength="20000">${esc(r.text || r.summary || '')}</textarea></label><p class="hint">${r.team_label ? `It becomes a directive for ${esc(r.team_label)}${r.category ? `, filed under ${esc(DIR_CAT_LABEL[r.category] || r.category)}` : ''}. The same suggestion from other members of that team closes with it.` : `It applies to ${esc(r.agent_label)} first; widen it after.`}</p>`,
-    onGo: async (sh) => {
-      const t = fbVal(sh, 'admRepT'), body = fbVal(sh, 'admRepB');
-      if (!t) return ['Give it a title.', 'admRepT'];
-      if (!body) return 'Add the rule\'s text: the agent did not send it.';
-      const x = await post(rp + '/adopt', { title: t, body }); toast(x.merged ? `Adopted; ${r.agent_label} and ${plural(x.merged, 'other member')} are told` : `Adopted; ${r.agent_label} is told`); ADM.rep = null; await refresh(); openD('directive', x.directive.id);
-    } });
-  };
-  // Drawn from the last answer at once (no jump on the background redraw), then brought up to date.
-  draw();
-  api('/directive-reports?status=all').then((x) => { if (!box.isConnected || JSON.stringify(x.reports) === JSON.stringify(ADM.rep)) return; ADM.rep = x.reports; draw(); }).catch(() => {});
-}
-
 /* Projects (Work → Teams → Projects): every project, a standalone one, its name, kind and status; the Blueprint limits. */
 const ADM_PST = { active: ['Active', 'ok'], paused: ['Paused', 'warn'], closed: ['Closed', 'idle'] };
 const ADM_KIND = [['implementation', 'Implementation'], ['research', 'Research']];
@@ -4039,13 +4035,6 @@ async function admAgentSheet(a, done) {
 /* A team's past recruit requests and the start-overs of its project (#thist/<team>|<status>). */
 const ADM_RQ_ST = { pending: ['Waiting', 'warn'], approved: ['Approved', 'ok'], denied: ['Denied', 'idle'] };
 const ADM_RP_ST = { open: ['Open', 'info'], applied: ['Applied', 'ok'], cancelled: ['Cancelled', 'idle'] };
-const admTeamHistRow = (t, id, rps = null) => {
-  const R = t.recruits || [], w = R.filter((q) => q.status === 'pending').length;
-  // Shown only with something in it: a recruit request, or a start-over that is this team's or the project's (the list at #thist).
-  const starts = (rps?.replans || []).filter((r) => !r.team_id || r.team_id === id);
-  if (!R.length && !starts.length) return '';
-  return row({ lead: ic('rot'), title: 'Recruits and start-overs', meta: raw([R.length ? esc(plural(R.length, 'recruit request')) : 'No recruit requests', w ? `<span class="warn-t">${w} waiting</span>` : ''].filter(Boolean).join(' · ')), chev: true, attrs: { 'data-go': 'thist', 'data-arg': id, title: 'Open past recruit requests and start-overs' } });
-};
 /* What a start-over changed against the snapshot it saved: added, changed, removed and links (as on the Proposals screen). */
 function admDiff(d) {
   const L200 = (L, f) => L.slice(0, 200).map(f).join('') + (L.length > 200 ? `<li class="faint">and ${L.length - 200} more</li>` : '');
@@ -4290,6 +4279,8 @@ const ROUTE_OK = {
   // The status slot is a word, an older m:/h: research filter, or What we know's state (wnStr: q, st, g, s and m).
   blueprint: (a) => /^prj_[A-Za-z0-9_-]+(\|(ov|res|[1-6]|needs|prop|dropped|mtg|cov|q|des)?(\|([a-z]+[_-][A-Za-z0-9_-]+|project)?(\|([a-z_]{0,20}|[mh]:[A-Z][A-Za-z0-9.\/-]{0,59}|[A-Za-z0-9%=&._*+,-]{0,600})(\|[A-Za-z0-9%=&._*+,:-]{0,600})?)?)?)?$/.test(a), project: (a) => RID.test(a), objective: (a) => RID.test(a),
   knowledge: (a) => !a || KG_TABS.some(([key]) => key === a) || /^health\/[A-Za-z0-9_-]{1,100}$/.test(a),
+  // #tpage/<team>|<tab>|<sub>: the Team page; sub is a tab's own filter (Directives' tab, Decisions' and History's status).
+  tpage: (a) => { const [i, t = '', s = '', ...x] = a.split('|'); return RID.test(i) && !x.length && (!t || TP_TABS.some(([k]) => k === t)) && (TP_SUB[t] || ['']).includes(s); },
   bp: (a) => /^prj_[A-Za-z0-9_-]+\|[A-Z][A-Za-z0-9.\/-]{0,59}$/.test(a), decisions: (a) => { const [i, f = ''] = a.split('|'); return RID.test(i) && ['', 'open', 'answered', 'all'].includes(f); },
   diff: (a) => { const [f, from = '', to] = a.split('|'); return RID.test(f) && (from === 'absent' || RID.test(from)) && (!to || RID.test(to)); },
 };
@@ -4351,11 +4342,13 @@ const ROUTES = {
   ob: navUnder(homeUp, 'Onboarding request'), tbuild: navUnder(homeUp, 'New team'), projects: navUnder(homeUp, 'Projects'),
   team: { parent: homeUp, label: (a) => S.teams.find((t) => t.id === a)?.name || 'Team' },
   members: navUnder(teamUp, 'Members'), tsettings: navUnder(teamUp, 'Settings'), rules: navUnder(homeUp, 'Changes applied by rules'), tstatus: navUnder(teamUp, 'Coordinator reports'), tdirs: navUnder(teamUp, 'Directives'),
-  tchats: navUnder(teamUp, 'Chats'), tses: navUnder((a) => ['members', navArg0(a)], 'Sessions'), tco: navUnder(teamUp, 'Checkout'), thist: navUnder(teamUp, 'Recruits and start-overs'),
+  // The Team page (#tpage/<team>|<tab>) hangs under its team; the screens opened from its tabs return to that tab.
+  tpage: navUnder(teamUp, 'Team'),
+  tchats: navUnder(teamUp, 'Chats'), tses: navUnder((a) => ['tpage', navArg0(a) + '|members'], 'Sessions'), tco: navUnder(teamUp, 'Checkout'), thist: navUnder(teamUp, 'Recruits and start-overs'),
   tasks: navUnder(teamUp, 'Tasks'), task: navUnder(teamUp, 'Task'), treqs: navUnder(teamUp, 'Requests'), decisions: navUnder(teamUp, 'Decisions'),
-  dec: { parent: (a) => { const t = navSeen('dec', a).team; return t ? ['decisions', t] : homeUp(); }, label: () => 'Question' },
-  // #tdir/<team>|<id>|<tab>: Back returns to the tab it was opened from (no tab: This team).
-  tdir: { parent: (a) => { const [t, , k] = String(a).split('&')[0].split('|'); return ['tdirs', k && k !== 'team' ? t + '|' + k : t]; }, label: () => 'Directive' },
+  dec: { parent: (a) => { const t = navSeen('dec', a).team; return t ? ['tpage', t + '|decs'] : homeUp(); }, label: () => 'Question' },
+  // #tdir/<team>|<id>|<tab>: Back returns to the Directives tab it was opened from (no tab: This team).
+  tdir: { parent: (a) => { const [t, , k] = String(a).split('&')[0].split('|'); return ['tpage', t + '|dirs' + (k && k !== 'team' ? '|' + k : '')]; }, label: () => 'Directive' },
   // #blueprint/<pid>|<section>|<team>|<status> hangs straight under its team (bpTeam). openD names a team in a link that has none;
   // <pid>|ov|<team> is never a screen of its own (bpNoOv opens the team page).
   blueprint: {
@@ -4562,7 +4555,7 @@ async function hubBack() {
     S.me = me; csrf = me.csrf;
     busy = false; await refresh();
     HUB.stale = false;
-    if (!SHEET) restoreRoute();
+    if (!SHEET && !RQ_POP) restoreRoute();
   } catch { /* 401 shows the sign-in; anything else: the next tick tries again */ } finally { HUB.busy = false; }
 }
 async function hubWatch() {
@@ -4619,12 +4612,12 @@ function tabTitle() {
 /* The area a screen belongs to; the rail, the bottom nav and the bar titles all follow it (detail screens included). */
 const AREA = {
   security: ['security', 'keys', 'key', 'new', 'app', 'pcs', 'pc', 'req', 'shares', 'share', 'grant', 'reset', 'lock', 'relays', 'db', 'mods'],
-  agents: ['home', 'needs', 'monitoring', 'work', 'agents', 'topology', 'usage', 'sessions', 'chats', 'team', 'task', 'tstatus', 'blueprint', 'bp', 'tasks', 'members', 'tsettings', 'tbuild', 'room', 'ses', 'feedback', 'fbr', 'dec', 'decisions', 'directives', 'directive', 'ob', 'tdirs', 'tdir', 'tchats', 'tses', 'backlog', 'prep', 'rules', 'asks', 'treqs'],
+  agents: ['home', 'needs', 'monitoring', 'work', 'agents', 'topology', 'usage', 'sessions', 'chats', 'team', 'task', 'tstatus', 'blueprint', 'bp', 'tasks', 'tpage', 'members', 'tsettings', 'tbuild', 'room', 'ses', 'feedback', 'fbr', 'dec', 'decisions', 'directives', 'directive', 'ob', 'tdirs', 'tdir', 'tchats', 'tses', 'backlog', 'prep', 'rules', 'asks', 'treqs'],
   vault: ['vault', 'diff', 'knowledge', 'vreaders'],
   log: ['log'],
 };
 /* A team and everything opened from its popups: shown without the Work tab bar (docs/dashboard-ux.md, Team screen). */
-const TEAM_SCREENS = new Set(['team', 'task', 'tstatus', 'blueprint', 'bp', 'tasks', 'members', 'tsettings', 'dec', 'decisions', 'tdirs', 'tdir', 'tchats', 'tses', 'treqs']);
+const TEAM_SCREENS = new Set(['team', 'task', 'tstatus', 'blueprint', 'bp', 'tasks', 'tpage', 'members', 'tsettings', 'dec', 'decisions', 'tdirs', 'tdir', 'tchats', 'tses', 'treqs']);
 for (const [t, ar, team] of ADM_NAV) { AREA[ar].push(t); if (team) TEAM_SCREENS.add(t); }
 const SETTINGS_TABS = new Map(Object.entries({
   keys: 'keys', key: 'keys', pcs: 'pcs', pc: 'pcs', req: 'req', shares: 'shares', share: 'shares',
@@ -4663,7 +4656,7 @@ const AREA_TITLE = { agents: 'Work', vault: 'Vault', security: 'Settings', log: 
 function navOn(t, arg, ctx = false) {
   const securityTab = settingsTabOf(t);
   // Home is Work's first tab: the overview (no screen open) and #home both light it, and so do the team screens, which hang under Home.
-  const agentTab = moduleScreens.get(t)?.tab ?? { home: 'home', monitoring: 'home', sessions: 'sessions', ses: 'sessions', topology: 'topology', usage: 'usage', team: 'home', tasks: 'home', members: 'home', tsettings: 'home', rules: 'home', tbuild: 'home', feedback: 'feedback', fbr: 'feedback', dec: 'home', decisions: 'home', directives: 'directives', directive: 'directives', ob: 'home', prep: 'prep', backlog: 'prep', work: 'home', needs: 'home', treqs: 'home' }[t || 'home'];
+  const agentTab = moduleScreens.get(t)?.tab ?? { home: 'home', monitoring: 'home', sessions: 'sessions', ses: 'sessions', topology: 'topology', usage: 'usage', team: 'home', tasks: 'home', tpage: 'home', members: 'home', tsettings: 'home', rules: 'home', tbuild: 'home', feedback: 'feedback', fbr: 'feedback', dec: 'home', decisions: 'home', directives: 'directives', directive: 'directives', ob: 'home', prep: 'prep', backlog: 'prep', work: 'home', needs: 'home', treqs: 'home' }[t || 'home'];
   const area = t ? areaOf(t) : 'agents';
   const highlight = (button, active) => {
     button.classList.toggle('on', active);
@@ -5161,7 +5154,7 @@ const VIEWS = {
   async shortcuts() {
     // Grouped by what they do: the screens in the order of the rail (Work, Security, Vault, Audit), then the keys that work anywhere.
     const G = [['Go to', [['G', 'Work (Home)'], ['M', 'Teams on Home'], ['S', 'Agents'], ['C', 'Chats'], ['K', 'Keys'], ['P', 'PCs'], ['R', 'Requests'], ['H', 'File transfers'], ['O', 'Lockdown'], ['V', 'Vault'], ['L', 'Audit']]],
-      ['On any screen', [['Esc', 'Back'], ['T', 'Theme'], ['?', 'Shortcuts']]],
+      ['On any screen', [['Esc', 'Back'], ['T', 'Theme'], ['?', 'Shortcuts'], ['Ctrl / ⌘ + /', 'Ask the Assistant (Requests)']]],
       ['In Directives and Feedback', [['J', 'Next directive or report'], ['K', 'Previous directive or report']]]];
     // Touch devices have no keyboard: they get a one-line note instead of the list (CSS, @media (hover: none)).
     return { t: `${ic('kbd')}Shortcuts`, dbar: { title: 'Shortcuts' },
@@ -5842,7 +5835,7 @@ function topoBase(G, avail) {
   const outer = bestPack(blocks, pgap, TW, TH, floor), cw = outer.w + 2 * pad, ch = outer.h + 2 * pad;
   // Shrink (positions only) to the width, and to the window height down to a floor that keeps nodes apart; never grow.
   let s = Math.min(1, W / cw); if (ch * s > avail) s = Math.min(s, Math.max(avail / ch, floor));
-  const fit = DR.type === 'members', H = Math.round(Math.max(ch * s, M.plain ? 0 : fit ? (narrow ? 280 : 320) : Math.min(avail, narrow ? 380 : 440))), ox = (W - cw * s) / 2, oy = (H - ch * s) / 2;
+  const fit = DR.type === 'tpage' && String(DR.arg).split('|')[1] === 'members', H = Math.round(Math.max(ch * s, M.plain ? 0 : fit ? (narrow ? 280 : 320) : Math.min(avail, narrow ? 380 : 440))), ox = (W - cw * s) / 2, oy = (H - ch * s) / 2;
   const base = new Map(), caps = [], pbox = new Map(), at = (x, y) => ({ x: ox + (pad + x) * s, y: oy + (pad + y) * s });
   blocks.forEach((b, i) => {
     const bo = outer.at[i];
@@ -6905,7 +6898,7 @@ VIEWS.ses = async (arg) => {
         a: moreBtn(),
         b: `<div class="pcard ag-ov">${TK_OV}
           ${row({ lead: ic('pulse'), title: 'Now', meta: nowMeta, trail: d.live ? pill('Live', 'ok') : pill('Idle', 'idle'), chev: true, attrs: go('activity') })}
-          ${row({ lead: ic('pulse'), title: 'Context', meta: cxMeta, trail: cx?.shared ? cxBar(cx, { quiet: true }) : '', chev: true, attrs: go('activity') })}
+          ${row({ lead: ic('pulse'), title: 'Context', meta: cx?.shared ? '' : cxMeta, sub: cx?.shared ? cxBar(cx, { quiet: true }) : '', chev: true, attrs: go('activity') })}
           ${row({ lead: ic('pulse'), title: 'Usage · 30 days', meta: useMeta2, chev: true, attrs: go('activity') })}
           ${myNeeds.map(needRow).join('')}
           ${row({ lead: ic('note'), title: 'Attention', meta: attMeta, trail: n ? pill(String(n), 'warn') : '', chev: true, attrs: go('messages') })}</div>`,
@@ -7298,14 +7291,6 @@ function cnUseH(u, per, members = []) {
   return `${kv('Input tokens', cnNum(u.total.input_tokens))}${kv('Output tokens', cnNum(u.total.output_tokens))}${team ? kv('Cached tokens', cnNum(u.total.cache_read_tokens + u.total.cache_write_tokens)) : ''}${kv('Turns', u.total.turns === null ? CN_UNK : cnNum(u.total.turns))}${kv('Cost', cnCost(u.total.cost_usd))}
     ${L.length ? overline(team ? 'By agent' : 'By PC', L.length) : ''}${L.map((x) => row({ one: !team, lead: ic(team ? 'user' : 'pc'), title: name(x),
       meta: `${cnNum(x.input_tokens)} in · ${cnNum(x.output_tokens)} out${x.turns === null ? '' : ` · ${plural(x.turns, 'turn')}`}`, trail: cost(x) })).join('')}${quiet ? `<p class="hint">${plural(quiet, 'agent')} ${quiet === 1 ? "hasn't" : "haven't"} reported usage</p>` : ''}`;
-}
-/* The team page's week line (admin only): once the 30 days are read it is a button that opens them. With nothing this week
-   it still leads to them. */
-function tmUseSec(c, u) {
-  const line = wcHtml(c);
-  if (!line && !u?.reported) return '';
-  const label = line || (c ? 'No tokens this week' : 'Last 30 days');
-  return sec('Usage this week', u ? row({ one: true, lead: ic('pulse'), title: raw(label), trail: '<span>Details</span>', chev: true, attrs: { 'data-tmuse': 'open' } }) : `<p class="meta">${line}</p>`, c ? info(wcInfo()) : '');
 }
 const TM_USE_INFO = "Tokens, turns and cost at API list prices of the team's current members, from every PC that reported them, whatever team the work was for. Admins only.";
 function tmUseSheet(u, members) {
@@ -9174,16 +9159,19 @@ function bpStTo(f, S) {
 const bpStKey = (pid, tab) => `bp-st:${pid}:${tab}`;
 const bpStKept = (pid, tab) => { try { const v = JSON.parse(localStorage.getItem(bpStKey(pid, tab)) || '[]'); return Array.isArray(v) ? v.filter((s) => /^[a-z_]{1,30}$/.test(s)).slice(0, 16) : []; } catch { return []; } };
 const bpStKeep = (pid, tab, S) => { try { if (S.length) localStorage.setItem(bpStKey(pid, tab), JSON.stringify(S)); else localStorage.removeItem(bpStKey(pid, tab)); } catch { /* remembering is a convenience */ } };
-/* One chip per status in view with the hub's count (status_counts: the other filters stay, the selection does not, so the Open
-   view offers Passing too), then All, which clears them. A click shows only that status; Ctrl or Cmd-click adds it to (or takes
-   it from) the ones shown. */
-function bpStRow(lst, f, st) {
+/* The Status select (docs/design-guidelines.md, Blueprint): one button after Show, named All, the one status picked, or "n picked".
+   Its sheet lists each status in view with the hub's count (status_counts: the other filters stay, the picks do not). Several can be
+   ticked; the route carries them as f status:<s> (bpStTo), so saved views and links keep them. */
+function bpStatus(lst, f, st) {
   const vs = lst.status_counts || [];
   if (!vs.length) return '';
-  // All has no count: items without a status (modules, terms) are in no chip, so a sum would not be the list All shows.
-  const S = bpStSet(f, st);
-  const b = (v, l, n, on) => `<button type="button" class="bp-chip${on ? ' on' : ''}" data-bp-stc="${esc(v)}" data-bp-fk="stc:${esc(v)}" aria-pressed="${on}">${esc(l)}${n == null ? '' : ` <span class="bp-stn">${n}</span>`}</button>`;
-  return `<div class="bp-strow" role="group" aria-label="Status" title="Each chip lists every item in that status, open or closed. Ctrl-click or Cmd-click to show more than one status.">${b('', 'All', null, !S.length)}${vs.map((x) => b(x.value, bpLabel(x.value), x.count, S.includes(x.value))).join('')}</div>`;
+  const S = bpStSet(f, st), label = !S.length ? 'All' : S.length === 1 ? bpLabel(S[0]) : `${S.length} picked`;
+  return `<button type="button" class="btn sm bp-fbtn" id="bpStatus" aria-haspopup="dialog" aria-label="${esc(`Status: ${label}`)}" data-bp-st-vals="${esc(JSON.stringify(vs))}">Status: ${esc(label)}</button>`;
+}
+/* The sheet's rows: All first (no value, ticked when nothing is picked), then one checkbox per status with its count. */
+function bpStatusRows(vs, S) {
+  const row = (v, l, n, on) => `<label class="bp-stc"><input type="checkbox" data-bp-stv="${esc(v)}"${on ? ' checked' : ''}><span>${esc(l)}</span>${n == null ? '' : ` <span class="bp-stn">${n}</span>`}</label>`;
+  return `<div class="bp-stsel">${row('', 'All', null, !S.length)}${vs.map((x) => row(x.value, bpLabel(x.value), x.count, S.includes(x.value))).join('')}</div>`;
 }
 const bpLaIs = (f, st, d, v) => (d === 'status' ? st === v : d === 'kind' ? f.kind === v : f.f.filter((x) => x.startsWith(d + ':')).length === 1 && f.f.includes(`${d}:${v}`));
 const bpLaFacet = (lst, d) => (lst.facets || []).find((x) => x.id === d);
@@ -9354,6 +9342,14 @@ const bpSecN = (byKind, n) => Object.entries(byKind || {}).filter(([k]) => BP_SE
 /* A team's view (docs/blueprint.md §9): a screen scoped to a team also lists the project-level items. bpShared is the query's
    part that asks the hub for them; the hub marks each project_level, and bpOwn is the word its row shows after the key. */
 const bpPart = (team) => !!team && team !== 'project';
+/* The team whose coordinator the Backlog's Chat with coordinator reaches: the team the screen is for, else the project's only team.
+   Only a running or paused team with a coordinator; none, and the button is not shown. */
+const BL_CHAT_TEXT = 'About the backlog: ';
+function bpChatTeam(pid, team) {
+  const L = (S.teams || []).filter((t) => (bpPart(team) ? t.id === team : t.project_id === pid));
+  const t = L.length === 1 ? L[0] : null;
+  return t && t.lead_id && ['running', 'paused'].includes(t.status) ? t : null;
+}
 const bpShared = (team) => (bpPart(team) ? { shared: '1' } : {});
 const bpOwn = (it) => (it?.project_level ? 'Project' : '');
 /* Health from the newest report: pill and "SR-014 · 2 d ago", greyed when older than 14 days. */
@@ -9516,7 +9512,7 @@ function prjPopH(t, id, s, { whole = null, ov = null } = {}) {
   // Foundation has no count: it opens the project's information. Dropped shows only when something is dropped.
   const qn = s.questions;
   // The popup repeats nothing the Delivery card shows: with the card, Requirements (its button, with the same count), Acceptance,
-  // the next milestone and Milestones (its Next milestone tile), and Designs (its Backlog button) are not rows here. Without the
+  // the next milestone and Milestones (its Next milestone tile), and the Backlog (its Backlog button) are not rows here. Without the
   // card they stay rows, so every section stays one click away.
   // After those, by use: a research project's workspace (it has no row above), Milestones and Questions; then the parts opened now and then.
   // A research team's Papers card has the workspace's button (What we know), so the row shows only without the card.
@@ -9525,7 +9521,7 @@ function prjPopH(t, id, s, { whole = null, ov = null } = {}) {
   // Questions (§9): the row says what blocks work when something does, else how many questions are open.
   // The row shows only while a question is open or blocks work; with none open there is no row, and no "None open".
   if (qn?.open || qn?.blocking) rest.push(bpLine('Questions', bpArg(pid, 'q', id), qn.open ? `${qn.open} open` : plural(qn.blocking, 'blocking item')));
-  rest.push(bpLine('Foundation', to('1'), ''), ...(delivery || teamHasPapers(s) ? [] : [bpLine('Designs', to('des'), '')]), bpLine('Appendix', to('6'), sn(6))); // Meeting notes are under the team page's Meetings button
+  rest.push(bpLine('Foundation', to('1'), ''), ...(delivery || teamHasPapers(s) ? [] : [bpLine('Backlog', to('des'), '')]), bpLine('Appendix', to('6'), sn(6))); // Meeting notes are under the team page's Meetings button
   if (s.dropped) rest.push(bpLine('Dropped', bpArg(pid, 'dropped', id), String(s.dropped)));
   // Project settings is the last row, for admins (its one way in from the team page). It carries this team's setup
   // (docs/onboarding.md#setup-progress): the setup is a section of Project settings, so the team page shows no Setup card.
@@ -9539,15 +9535,37 @@ function prjPopH(t, id, s, { whole = null, ov = null } = {}) {
   return next + list([blocked, ...main, ...rest])
     + (eco.length ? fold('Ecosystem', '', eco.join('')) : '');
 }
-/* The team page's Other teams menu: there only while another team, not stopped, works on the project. contributing counts the
-   teams that are not stopped, this one among them unless it stopped. */
-const prjHasOthers = (t, s) => !!s && (s.contributing ?? 0) > (t.status === 'stopped' ? 0 : 1);
-/* Its rows, from the project's summary without a team: each opens that team through the page's own [data-team] handler. */
-function prjOthersH(id, whole) {
-  const L = (whole?.parts || []).filter((p) => p.team.id !== id && p.team.status !== 'stopped');
-  if (!L.length) return none('team', whole ? 'No other team works on this project now' : 'The other teams could not be read');
-  return L.map((p) => row({ lead: ic('team'), title: p.team.name, meta: p.health ? `${bpLabel(p.health.health)} · ${planDate(p.health.at)}` : 'No report yet', chev: true, attrs: { 'data-team': p.team.id } })).join('');
+/* The Teams popup, a team switcher (docs/design-guidelines.md, Team page popups). You are in: the current team as a card, its
+   initials, name and status, then its kind, members and work in progress, its members' initials, and Open team page. Other
+   teams in <project>: the project's other teams the operator sees, running first, stopped last; a row switches the console to
+   that team (the page's own [data-team] handler) and shows Switch on hover. The footer: this week's tokens with Details, and
+   New team for the operator. x is a team view or a team list entry; kind its way of working's kind, or null. */
+/* The other teams' kinds, kept from the last time the popup read them, so it draws at once and fills them in after. */
+const TM_SW_KIND = new Map();
+const TM_SW_ORDER = { running: 0, paused: 1, draft: 2, done: 3, stopped: 4 };
+const tmSwN = (x) => (Array.isArray(x.members) ? x.members.length : x.members || 0);
+const tmSwMeta = (x, kind) => [kind ? dynKindL(kind) : '', plural(tmSwN(x), 'member'),
+  x.status === 'paused' ? (x.paused_until ? `paused until ${planDate(x.paused_until)}` : 'paused') : x.status === 'stopped' ? ''
+    : x.status === 'draft' ? 'not started' : `${x.counts?.in_progress || 0} doing, ${x.counts?.in_review || 0} in review`].filter(Boolean).join(' · ');
+// The chip is the status word alone (the meta line says until when); stopped is grey, as everything ended.
+const TM_SW_TONE = { running: 'ok', paused: 'warn', draft: 'info' };
+const tmSwChip = (x) => pill(cap(x.status), TM_SW_TONE[x.status] || 'idle');
+function tmSwitchH(t, { others = null, kinds = {}, project = '', use = '', canNew = false } = {}) {
+  const avs = `<span class="t-avs">${t.members.slice(0, 4).map((m) => `<span class="av">${esc(initials(m.label || m.agent_id || '?'))}</span>`).join('')}${t.members.length > 4 ? `<span class="av more">+${t.members.length - 4}</span>` : ''}</span>`;
+  const cur = `<div class="tsw-cur"><span class="tsw-ic" aria-hidden="true">${esc(initials(t.name))}</span><div class="tsw-b"><div class="tsw-nm"><b class="ellip">${esc(t.name)}</b>${tmSwChip(t)}</div>`
+    + `<p class="meta">${esc(tmSwMeta(t, t.dynamic?.kind))}</p>${avs}</div><button type="button" class="btn sm pri" data-tm-row data-tpage="${esc(t.id)}">Open team page${ic('chev')}</button></div>`;
+  const L = (others || []).slice().sort((a, b) => (TM_SW_ORDER[a.status] ?? 5) - (TM_SW_ORDER[b.status] ?? 5) || String(a.name).localeCompare(String(b.name)));
+  const list = !t.project_id ? '' : overline(project ? `Other teams in ${project}` : 'Other teams in this project', L.length || '')
+    + (others === null ? `<p class="meta">The other teams could not be read</p>` : L.length ? `<div class="pcard tsw-list">${L.map((x) => row({ lead: `<span class="tsw-ic sm" aria-hidden="true">${esc(initials(x.name))}</span>`,
+      title: raw(`<span class="ellip">${esc(x.name)}</span>${tmSwChip(x)}`), meta: tmSwMeta(x, kinds[x.id]), trail: '<span class="tsw-sw">Switch</span>', chev: true, cls: 'tsw-row',
+      attrs: { 'data-team': x.id, title: `Switch to ${x.name}` } })).join('')}</div>` : `<p class="meta">No other team in this project</p>`);
+  const foot = use || canNew ? `<div class="tsw-foot">${use}<span class="sp"></span>${canNew ? `<button type="button" class="btn sm ghost" data-tm-row data-tm-new>${ic('plus')}New team</button>` : ''}</div>` : '';
+  return overline('You are in') + cur + list + foot;
 }
+/* The footer's week line: this week's tokens (wcHtml) and, for the operator once the 30 days are read, Details, which opens them;
+   its ⓘ says how tokens and euros are counted. */
+const tmSwUse = (c, u) => { const line = wcHtml(c); if (!line && !u?.reported) return '';
+  return (u ? `<button type="button" class="tsw-use" data-tm-row data-tmuse="open">${line || (c ? 'No tokens this week' : 'Last 30 days')} · Details${ic('chev')}</button>` : `<span class="tsw-use">${line}</span>`) + (c ? info(wcInfo()) : ''); };
 /* Refine with coordinator (docs/dashboard-ux.md): what should change, which requirements (frozen as keys now), the checks. A team
    given, or the only one there is, is the coordinator asked; else the sheet asks, with pick chosen. shown and shownQ are the
    screen's own selection: its label, and the query for the chosen team. */
@@ -9595,19 +9613,6 @@ const prjSettings = (pid, o = {}) => run(async () => { const r = await api('/pro
 /* The Project popup's Project settings row (team id -> project id and the team's setup), for the click that opens it. */
 const PRJ_SET_OF = new Map();
 const prjSetOpen = (b) => { const o = PRJ_SET_OF.get(b.dataset.prjSet); if (o) prjSettings(o.pid, { setup: o.setup, setupProject: o.project }); };
-/* Briefing requests across teams. Refine requires a coordinator who can receive it. */
-function prjBriefingActs(id, s, anchor) {
-  if (S.me?.role !== 'admin' || !s) return [];
-  const proj = s.project, done = () => openD('team', id, true);
-  const led = S.teams.filter((t) => t.project_id === proj.id && t.lead_id);
-  const canRefine = (t) => ['running', 'paused'].includes(t.status) && led.some((x) => x.id === t.id);
-  return [led.some(canRefine) ?{ label: 'Refine requirements', detail: 'Work with a project coordinator', icon: 'graph', fn: () => run(async () => {
-      const whole = await api(bpP(proj.id) + '/summary');
-      const parts = (whole.parts || []).filter((p) => canRefine(p.team));
-      if (!parts.length) { toast('No project team has a coordinator.', true); return; }
-      prjRefineSheet({ pid: proj.id, parts, pick: id, shown: parts.length === 1 ? `${parts[0].team.name}'s part` : "The chosen team's part", anchor: anchor(), done });
-    }) } : null];
-}
 function prjPopActs(s) {
   if (S.me?.role !== 'admin' || !s) return [];
   const pid = s.project.id;
@@ -9637,7 +9642,7 @@ function teamPop(anchor, title, body, acts = [], onRow = () => {}, footer = '') 
       if (m.confirm && !a.classList.contains('armed')) { a.classList.add('armed'); (a.querySelector('.lrow-title') || a.querySelector('span')).textContent = m.confirm; return; }
       closeSheet(); m.fn(anchor); return;
     }
-    const r = e.target.closest('.lrow:not([data-gtoggle]),[data-bpv]');
+    const r = e.target.closest('.lrow:not([data-gtoggle]),[data-bpv],[data-tm-row]');
     if (r) { closeSheet(); onRow(r); }
   });
   return sh;
@@ -9819,19 +9824,6 @@ function bpSummary(pid, L, kind, dl, rl, team, go) {
   const whyOf = new Map(); for (const it of [...dl.items, ...rl.items]) if (!whyOf.has(it.key)) whyOf.set(it.key, it.why || []);
   const tone = (w) => (w.tone === 'bad' ? `<span class="bad-t">${esc(w.text)}</span>` : w.tone ? `<span class="warn-t">${esc(w.text)}</span>` : esc(w.text));
   const sel = (s) => esc(go('2', undefined, '', bpFiltStr({ sel: s })));
-  // The counts: what waits and what is at risk open their lists; the measures are plain figures (a 0 of 0 is left out).
-  const reqs = [...by('fr'), ...by('nfr')], hyp = by('hypothesis');
-  const decided = hyp.filter((h) => ['confirmed', 'refuted', 'inconclusive'].includes(h.status)).length;
-  const cells = [['Waiting on a decision', dl.total, '', 'decide'], ['At risk', rl.total, '', 'risk']];
-  if (research) { if (hyp.length) cells.push(['Confirmed', hyp.filter((h) => h.status === 'confirmed').length, `of ${hyp.length}`, ''], ['Hypotheses decided', decided, `of ${hyp.length}`, '']); }
-  else {
-    if (reqs.length) cells.push(['Verified', reqs.filter((x) => x.status === 'verified').length, `of ${reqs.length}`, '']);
-    if (hyp.length) cells.push(['Hypotheses decided', decided, `of ${hyp.length}`, '']);
-  }
-  const strip = `<div class="bp-c bp-sk">${cells.map(([l, n, d, s]) => {
-    const inner = `<span class="stat-l">${esc(l)}</span><span class="stat-v${s && n ? ' warn' : ''}">${n}${d ? `<small>${esc(d)}</small>` : ''}</span>`;
-    return s && n ? `<button type="button" class="bp-sk-c" data-bpv="${sel(s)}" aria-label="${esc(`${l}: ${n}. Open the list`)}">${inner}</button>` : `<div class="bp-sk-c">${inner}</div>`;
-  }).join('')}</div>`;
   // One row of a list: title first, then the key, what it waits on or why it is at risk (fixed wording), and for a question who was asked.
   const lrow = (it) => {
     const asked = bpF(it, 'asked_to'), parts = [bpOwn(it), it.kind === 'question' ? (asked ? `Asked of ${esc(asked)}` : 'Question') : ''].filter(Boolean);
@@ -9884,7 +9876,7 @@ function bpSummary(pid, L, kind, dl, rl, team, go) {
   if (!research) for (const l of by('line')) areas.push(lineArea(l));
   const top = by('question').filter((q) => !q.parent), topOpen = top.filter((q) => q.status !== 'answered');
   if (top.length) areas.push(area('top', 'Questions for the whole project', null, topOpen, `<span class="bp-ar"><span class="meta">${topOpen.length} open</span></span>`, top.filter((q) => q.status === 'answered'), 'answered'));
-  return strip + list('Waiting on a decision', dl, 'decide') + list('At risk', rl, 'risk')
+  return list('Waiting on a decision', dl, 'decide') + list('At risk', rl, 'risk')
     + (areas.length ? `<p class="bp-grp bp-by">${research ? 'By research line' : 'By area'}</p>${areas.join('')}` : '');
 }
 
@@ -10377,7 +10369,7 @@ async function bpDesigns(pid, team, status, go) {
   const chips = BP_DES_ST.map(([k, l, f]) => `<button type="button" class="${k === st ? 'on' : ''}" aria-pressed="${k === st}" data-bpv="${esc(go('des', undefined, k))}">${esc(l)} <span class="faint">${L.filter(f).length}</span></button>`).join('');
   const f = BP_DES_ST.find(([k]) => k === st)[2], R = L.filter(f);
   const rows = R.map((x) => `<button type="button" class="lrow" data-design-item="${esc(pid + '|' + x.key)}" title="${esc(x.title + ' · ' + x.key)}"><span class="lrow-main"><span class="lrow-title">${mdText(x.title)}</span><span class="lrow-meta">${bpK(x.key)}${x.project_level ? ' · Project' : ''} · ${esc(x.status)}${x.archived ? ' · archived' : ''} · ${esc(x.review ? 'review: ' + x.review : 'not reviewed')}${x.mockups ? ' · ' + plural(x.mockups, 'mockup') : ''}</span></span>${ic('chev', 'chev')}</button>`).join('');
-  return `<div class="seg bp-seg" role="group" aria-label="Designs">${chips}</div><div class="bp-c">${rows || none('check', 'No designs here', true)}</div>`;
+  return `<div class="seg bp-seg" role="group" aria-label="Backlog">${chips}</div><div class="bp-c">${rows || none('check', 'Nothing in the backlog', true)}</div>`;
 }
 const BP_SCREENS = ['res', '1', '2', '3', '4', '5', '6', 'needs', 'prop', 'dropped', 'mtg', 'cov', 'q', 'des'];
 /* A cited note's day (YYYY-MM-DD, docs/blueprint.md §2.7) as the plan's short date; noon, so no time zone moves the day. */
@@ -10521,8 +10513,9 @@ VIEWS.blueprint = async (arg) => {
     const xtog = la && pg ? bpLaXTog(pg, f, stx, goF) : '', xOn = la && pg ? bpLaXOn(pg, f) : false;
     const tools = lst.counts.all || filtered ? `<div class="bp-tb">${chipSearch({ attrs: 'data-bp-q', label: 'Search this section', value: f.q, chips, clear: `data-bpv="${esc(clearTo)}" data-bp-fk="q"`, more: 'data-bp-fmore', inAttrs: 'data-bp-fk="q"' })}`
       + `<div class="seg bp-seg" role="group" aria-label="Show">${segs.map(([s, l, n]) => `<button type="button" class="${!sumOk && s === (f.sel || 'all') ? 'on' : ''}" aria-pressed="${!sumOk && s === (f.sel || 'all')}" data-bpv="${esc(goF({ ...f, sel: s, at: '' }))}">${esc(l)} <span class="faint">${n}</span></button>`).join('')}</div>`
+      + bpStatus(lst, f, stx)
       + (gapL ? `<button type="button" class="btn sm bp-fbtn${gapOn ? ' warn' : ''}" id="bpGaps" aria-haspopup="menu"${gapOn ? ` aria-label="Gaps, ${esc(gapOn.label)} set"` : ''}>Gaps${gapOn ? ` · ${esc(gapOn.label)}` : ''}</button>` : '')
-      + `<button type="button" class="btn sm bp-fbtn" id="bpFilt" aria-haspopup="dialog"${nSet ? ' aria-label="Filters, ' + nSet + ' set"' : ''}>Filters${nSet ? ` · ${nSet}` : ''}</button>${BP_VIEW.save && BP_LA_TABS.includes(tab) ? '<button type="button" class="btn sm bp-fbtn" id="bpViews" aria-haspopup="dialog">Views</button>' : ''}${xtog}</div>${bpStRow(lst, f, stx)}` : '';
+      + `<button type="button" class="btn sm bp-fbtn" id="bpFilt" aria-haspopup="dialog"${nSet ? ' aria-label="Filters, ' + nSet + ' set"' : ''}>Filters${nSet ? ` · ${nSet}` : ''}</button>${BP_VIEW.save && BP_LA_TABS.includes(tab) ? '<button type="button" class="btn sm bp-fbtn" id="bpViews" aria-haspopup="dialog">Views</button>' : ''}${xtog}</div>` : '';
     if (filtered) {
       // The count table is always above the list at full width (.bp-la, its box for bpXFit); the pager stays under the list.
       // Without the table, the list's overline carries "N of M" (an empty list keeps that line above its empty state).
@@ -10552,10 +10545,12 @@ VIEWS.blueprint = async (arg) => {
   }
   // Every section is its own screen, under "Blueprint · <project>" (ROUTES.blueprint); Back goes to the team page, whose Project
   // popup is the index.
-  const secLabel = tab === 'res' ? 'What we know' : tab === 'prop' ? (every && !one ? 'Proposals across teams' : 'Proposals') : tab === 'needs' ? 'Needs you' : tab === 'dropped' ? 'Dropped' : tab === 'mtg' ? 'Meeting notes' : tab === 'cov' ? 'Coverage' : tab === 'q' ? (filt0 === 'blocking' ? 'Blocking work' : 'Questions') : tab === 'des' ? 'Designs' : bpSent(bpTabName(tab, kind));
+  const secLabel = tab === 'res' ? 'What we know' : tab === 'prop' ? (every && !one ? 'Proposals across teams' : 'Proposals') : tab === 'needs' ? 'Needs you' : tab === 'dropped' ? 'Dropped' : tab === 'mtg' ? 'Meeting notes' : tab === 'cov' ? 'Coverage' : tab === 'q' ? (filt0 === 'blocking' ? 'Blocking work' : 'Questions') : tab === 'des' ? 'Backlog' : bpSent(bpTabName(tab, kind));
   navName(pid, proj.name);
   // The app bar keeps only ⋯: Export and Start over at desktop and tablet widths.
   const wide = !matchMedia('(max-width: 767.98px)').matches;
+  // Chat with coordinator (the Backlog): the team's Requests with its coordinator as To and the words begun; hidden without one.
+  const chatTeam = tab === 'des' ? bpChatTeam(pid, team) : null, chatFn = () => askTeamAbout(chatTeam.id, BL_CHAT_TEXT);
   let startOverFn, refineFn;
   const exportMd = () => prjExport(pid), done = () => openD('blueprint', arg, true);
   const context = { project: proj, summary: sum };
@@ -10570,10 +10565,11 @@ VIEWS.blueprint = async (arg) => {
     t: `${ic('graph')}<span class="ellip">${esc(secLabel)}</span>${blLink('p=' + pid, blN?.ready_total, 'tmeta')}`,
     // A project no team works on has nobody to report: Ask is left out of ⋯ there. Refine with coordinator is the accent button
     // just before ⋯ on desktop; on a phone it is in the ⋯ menu (docs/blueprint.md).
-    a: (tab === '2' && (sum.parts || []).length ? '<button type="button" class="btn sm pri only-d" id="bpRefine" aria-haspopup="dialog">Refine with coordinator</button>' : '') + moreBtn(),
+    a: (tab === '2' && (sum.parts || []).length ? '<button type="button" class="btn sm pri only-d" id="bpRefine" aria-haspopup="dialog">Refine with coordinator</button>' : '')
+      + (chatTeam ? '<button type="button" class="btn sm pri only-d" id="bpChat" aria-haspopup="dialog">Chat with coordinator</button>' : '') + moreBtn(),
     here: { label: secLabel },
     dbar: { title: secLabel,
-      menu: [wide ? { label: 'Export', icon: 'dl', fn: exportMd } : null, wide ? { label: 'Start over', icon: 'rot', bad: true, fn: () => startOverFn($('[data-dbar-more]')) } : null,
+      menu: [!wide && chatTeam ? { label: 'Chat with coordinator', icon: 'chat', fn: chatFn } : null, wide ? { label: 'Export', icon: 'dl', fn: exportMd } : null, wide ? { label: 'Start over', icon: 'rot', bad: true, fn: () => startOverFn($('[data-dbar-more]')) } : null,
       !wide && tab === '2' && (sum.parts || []).length ? { label: 'Refine with coordinator', icon: 'graph', fn: () => refineFn($('[data-dbar-more]')) } : null,
       ...projectItems.map((item) => ({...item,fn:()=>item.fn($('[data-dbar-more]'))}))] },
     b: `<div class="bp-main">${capacity.length?`<section class="bp-c">${overline('Blueprint capacity', null, '<button type="button" class="btn sm" data-bp-capacity>Blueprint limits</button>')}
@@ -10601,13 +10597,25 @@ VIEWS.blueprint = async (arg) => {
         // Paging keeps the route (Back returns to this page) and moves focus to the first row of the new page.
         $$('[data-bp-page]', $('#dB')).forEach((b) => (b.onclick = async () => { await openD('blueprint', b.dataset.bpPage, true); $('#dB .bp-flist .lrow')?.focus(); }));
         const nav = (to, focus) => openD('blueprint', to, true).then(() => focus && $(focus, $('#dB'))?.focus());
-        // The status chips: a click shows only that status, Ctrl or Cmd-click adds it or takes it away, All clears them. Focus stays on the chip.
+        // The Status select: its sheet ticks several statuses, All clears them. The route carries the picks (bpStTo), and the last choice is kept.
         const stS = bpStSet(f, stx);
-        $$('[data-bp-stc]', $('#dB')).forEach((b) => (b.onclick = (e) => {
-          const v = b.dataset.bpStc, S = !v ? [] : e.ctrlKey || e.metaKey ? (stS.includes(v) ? stS.filter((x) => x !== v) : [...stS, v]) : [v];
-          bpStKeep(pid, tab, S);
-          nav(goF(...bpStTo(f, S)), `[data-bp-stc="${CSS.escape(v)}"]`);
-        }));
+        const sb = $('#bpStatus', $('#dB'));
+        if (sb) sb.onclick = () => {
+          const vs = JSON.parse(sb.dataset.bpStVals || '[]');
+          const sh = fbSheet({ title: 'Status', anchor: sb, label: 'Show', fields: bpStatusRows(vs, stS), onGo: () => {
+            const S = [...sh.querySelectorAll('input[data-bp-stv]:checked')].map((i) => i.dataset.bpStv).filter(Boolean);
+            bpStKeep(pid, tab, S);
+            return nav(goF(...bpStTo(f, S)), '#bpStatus');
+          } });
+          // All and the statuses exclude each other: a status unticks All, All unticks the rest, and nothing ticked means All.
+          sh.addEventListener('change', (e) => {
+            const boxes = [...sh.querySelectorAll('input[data-bp-stv]')], all = boxes.find((b) => b.dataset.bpStv === '');
+            if (!all) return;
+            if (e.target === all) { if (all.checked) boxes.forEach((b) => { if (b !== all) b.checked = false; }); }
+            else if (e.target.checked) all.checked = false;
+            if (!boxes.some((b) => b.checked)) all.checked = true;
+          });
+        };
         if (la) {
           const gb = $('#bpGaps');
           // One gap at a time: picking the active one again, or No gap, clears it.
@@ -10663,6 +10671,7 @@ VIEWS.blueprint = async (arg) => {
       // The project-level rows of a team's view are not the team's to refine: shownQ asks without the shared flag.
       refineFn = (anchor) => prjRefineSheet({ pid, parts: sum.parts || [], team, shown: bpPart(team) ? "The team's own among those shown" : `The ones shown${bpRfShown != null ? ` (${bpRfShown})` : ''}`, shownQ: () => bpFilters?.fq || { section: '2', team }, anchor, done });
       const rfb = $('#bpRefine'); if (rfb) rfb.onclick = () => refineFn(rfb);
+      const chb = $('#bpChat'); if (chb) chb.onclick = chatFn;
       // Review of a refine proposal: ticks follow what the hub says each change needs; Apply sends the ticked ones.
       $$('[data-rf]', $('#dB')).forEach((box) => {
         const id = box.dataset.rf, needs = bpRfNeeds.get(id), btn = $('[data-bp-rfapply]', box);
@@ -11479,54 +11488,64 @@ async function preparationBoard(arg) {
   };
   const goButton = (card) => '<button type="button" class="btn sm pri" data-prep-go="'+esc(card.id)+'" aria-label="Go: '+esc(card.title)+'">Go</button>';
   const age = (card) => ago(card.preparation?.since ?? card.created_at) + ' ago';
-  const NEXT = {request:'Design',design:'Review',review:'Ready'};
-  /* A card (docs/design-guidelines.md, Preparation): the title on two lines at most, then the project as a square tag and who · when ·
-     origin, with "next: <stage>" before Ready. A Ready card shows one Go; Order, Park and Discard are in its ⋯ menu. */
-  const details = (card) => {
-    const p = card.preparation, reviewer = card.reviewer && agLabel(card.reviewer);
-    const who = p.stage === 'ready' ? 'You' : p.stage === 'review' ? (reviewer || 'Reviewer') : 'Coordinator';
-    const older = (p.stage === 'design' || p.stage === 'review') && Date.now()-p.since>7*864e5;
-    const project = (S.teams || []).find((team)=>team.id===card.team_id)?.project_name;
-    const hints = [who,age(card),p.size ? 'Estimate '+p.size : '',older ? 'Stalled' : '',card.found_from ? (card.found_from==='hub'?'Raised by the hub':'Found by the team') : '',
-      !parked && NEXT[p.stage] ? 'next: '+NEXT[p.stage] : ''].filter(Boolean).join(' · ');
-    const ref = esc(card.team_id+'|'+card.id);
-    const more = '<button type="button" class="btn sm ic" data-prep-more="'+esc(card.id)+'" aria-label="More actions for '+esc(card.title)+'" aria-haspopup="menu">'+ic('more')+'</button>';
-    return '<div class="prep-card" data-prep-card="'+esc(card.id)+'" '+(!parked && p.stage==='ready'?'draggable="true"':'')+'>'+
+  const projectOf = (card) => (S.teams || []).find((team)=>team.id===card.team_id)?.project_name || '';
+  const moreBtn = (card) => '<button type="button" class="btn sm ic" data-prep-more="'+esc(card.id)+'" aria-label="More actions for '+esc(card.title)+'" aria-haspopup="menu">'+ic('more')+'</button>';
+  const batchBtn = (id) => '<button type="button" class="btn sm" data-prep-batch="'+esc(id)+'">Go on all…</button>';
+    /* One compact row (docs/design-guidelines.md, Preparation): the title on one line, a meta line only where it says something new (the
+     project tag, the stage, the estimate, Stalled, the origin), the age, then the row's actions: Go on a Ready card, a status chip on a
+     request in progress, and ⋯ for the rest. Relayed rows hold Back to backlog in ⋯. */
+  const prepRow = (card, o = {}) => {
+    const p = card.preparation || {}, ref = esc(card.team_id+'|'+card.id);
+    const ready = !parked && !o.relayed && p.stage === 'ready';
+    const older = (p.stage === 'design' || p.stage === 'review') && Date.now()-p.since > 7*864e5;
+    const meta = [o.project && projectOf(card) ? '<span class="tag">'+esc(projectOf(card))+'</span>' : '',
+      p.size ? '<span>Estimate '+esc(p.size)+'</span>' : '', older ? '<span class="warn-t">Stalled</span>' : '',
+      card.found_from ? '<span>'+(card.found_from==='hub'?'Raised by the hub':'Found by the team')+'</span>' : '', o.extra || ''].filter(Boolean);
+    const act = parked ? '<button type="button" class="btn sm" data-bl="restore|'+ref+'">Return to active</button>' : ready ? goButton(card) : (o.chip || '');
+    return '<div class="prep-card" data-prep-card="'+esc(card.id)+'"'+(ready?' draggable="true"':'')+(o.relayed?' data-prep-relayed="1"':'')+'>'+
       '<div class="prep-main"><button type="button" class="prep-title" data-task="'+ref+'">'+esc(card.title)+'</button>'+
-      '<p class="prep-meta">'+(project ? '<span class="tag">'+esc(project)+'</span>' : '')+'<span>'+esc(hints)+'</span></p>'+
-      (p.review_ref?'<p class="meta">Review: '+esc(p.review_ref)+'</p>':'')+(p.drop_reason?'<p class="meta">Coordinator suggests dropping this: '+esc(p.drop_reason)+'</p>':'')+'</div>'+
-      '<div class="prep-acts">'+(parked ? '<button type="button" class="btn sm" data-bl="restore|'+ref+'">Return to active</button>' : p.stage==='ready' ? goButton(card) : '')+more+'</div></div>';
+      (meta.length ? '<p class="prep-meta">'+meta.join('')+'</p>' : '')+
+      (p.review_ref?'<p class="meta">Review: '+esc(p.review_ref)+'</p>':'')+(p.drop_reason?'<p class="meta">Coordinator suggests dropping this: '+esc(mdPlain(p.drop_reason))+'</p>':'')+'</div>'+
+      '<span class="age">'+esc(age(card))+'</span>'+
+      '<div class="prep-acts">'+act+moreBtn(card)+'</div></div>';
   };
+  // A request in progress: Waiting when the hub holds its task, else Working.
+  const chipOf = (card) => card.status === 'blocked' ? '<span class="prep-chip wait">Waiting</span>' : '<span class="prep-chip work">Working</span>';
+  const relayedBy = (card) => { const rq = card.operator_request || {};
+    return '<span>'+esc(`Relayed by ${rq.by_label || 'a coordinator'} from ${rq.source || 'a request'} · ${ago(rq.at || card.created_at)} ago`)+'</span>'; };
   const pagination = (kind,page) => {
     if (!filters.get(kind+'Page') && !page.next_cursor) return '';
     return '<div class="prep-acts">'+(filters.get(kind+'Page') ? '<button type="button" class="btn sm" data-prep-page="'+kind+'">First page</button>' : '')+
       (page.next_cursor ? '<button type="button" class="btn sm" data-prep-page="'+kind+'" data-cursor="'+esc(page.next_cursor)+'">Next page</button>' : '')+'</div>';
   };
-  /* Only stages with tasks are listed (a later page of an emptied stage keeps its section for First page), Ready first. */
+  // Only stages with tasks are listed (a later page of an emptied stage keeps its section for First page).
   const listed = (kind) => !!(pages[kind]?.total || pages[kind]?.tasks?.length || filters.get(kind+'Page'));
-  const section = (kind,title) => {
-    const page = pages[kind];
-    const batch = (id) => '<button type="button" class="btn sm" data-prep-batch="'+esc(id)+'">Go on all…</button>';
-    const grouped = kind === 'ready' && teams.size > 1;
-    const action = kind === 'ready' && teams.size === 1 ? batch(teams.keys().next().value) : '';
-    const content = grouped ? [...teams].map(([id,list])=>
-      '<div class="prep-team"><div class="prep-stage-head">'+overline(list[0].team_name)+batch(id)+'</div>'+list.map(details).join('')+'</div>').join('') : page.tasks.map(details).join('');
-    return '<section class="prep-stage" id="prep-'+kind+'"><div class="prep-stage-head">'+overline(kind==='ready'?'Ready to start':title,page.total)+action+'</div>'
-      +content+pagination(kind,page)+'</section>';
+  /* Waiting for a design is grouped by project. The group with the most recent item opens; the others start folded. An open group shows
+     five rows, then "Show N more". */
+  const groupsH = (list) => {
+    const by = new Map();
+    for (const card of list) { const name = projectOf(card) || 'No project'; if (!by.has(name)) by.set(name, []); by.get(name).push(card); }
+    const moved = (card) => Math.max(card.preparation?.since || 0, card.created_at || 0);
+    const groups = [...by].map(([name, L]) => ({ name, L: [...L].sort((a, b) => moved(b) - moved(a)), last: Math.max(...L.map(moved)) })).sort((a, b) => b.last - a.last);
+    return groups.map((g, i) => {
+      const open = i === 0;
+      return '<div class="prep-grp'+(open?' open':'')+'"><button type="button" class="prep-grp-h" aria-expanded="'+open+'" data-prep-grp-toggle>'+
+        '<span class="prep-tw" aria-hidden="true">'+(open?'▾':'▸')+'</span><span class="prep-grp-n">'+esc(g.name)+'</span><span class="prep-n">'+g.L.length+'</span></button>'+
+        '<div class="prep-grp-b"'+(open?'':' hidden')+'>'+g.L.map((card, j)=>'<div'+(j>=5?' class="prep-more" hidden':'')+'>'+prepRow(card,{})+'</div>').join('')+
+        (g.L.length > 5 ? '<button type="button" class="prep-showmore" data-prep-showmore>Show '+(g.L.length-5)+' more</button>' : '')+'</div></div>';
+    }).join('');
   };
-  /* The stage strip: Request, Design, Review and Ready in flow order with their counts. An empty stage is dimmed and inert. */
-  const strip = () => '<nav class="prep-strip" aria-label="Preparation stages">'+[['request','Request'],['design','Design'],['review','Review'],['ready','Ready']].map(([kind,title])=>{
-    const n = pages[kind]?.total || 0;
-    return '<button type="button" class="prep-tile'+(n?' on':'')+'" data-prep-tile="'+kind+'"'+(listed(kind)?'':' disabled')+' aria-label="'+title+': '+n+'">'
-      +'<span class="prep-tile-l">'+title+'</span><span class="prep-tile-n">'+n+'</span></button>';
-  }).join('')+'</nav>';
+  // A section (docs/design-guidelines.md, Preparation): a card with a coloured dot, its title, a count and one muted line on why it is there.
+  const sectionH = (id, tone, title, count, why, body, extra = '') => '<section class="pcard prep-sec" id="prep-'+id+'"><div class="prep-sec-head">'+
+    '<span class="prep-dot '+tone+'" aria-hidden="true"></span><h2 class="prep-sec-t">'+esc(title)+'</h2><span class="prep-n">'+count+'</span><span class="prep-why">'+esc(why)+'</span>'+extra+'</div>'+body+'</section>';
   let migratedHidden = false; try { migratedHidden = localStorage.getItem('prep-migrated-hidden') === '1'; } catch {}
   const q = filters.get('q') || '';
   const modes = '<div class="seg" aria-label="Team tasks"><button type="button" data-prep-view="preparation" class="'+(!delivery?'on':'')+'">Preparation</button><button type="button" data-prep-view="delivery" class="'+(delivery?'on':'')+'">Delivery</button></div>';
   const pick = '<div class="prep-toolbar">'+modes+'<form data-prep-search><input type="search" class="inp" aria-label="Search tasks" placeholder="Search tasks" name="q" value="'+esc(q)+'"><button class="btn sm" type="submit">Search</button></form>'+
     '<select class="sel" aria-label="Project" data-prep-project><option value="">All projects</option>'+data.projects.map((p)=>'<option value="'+esc(p.id)+'"'+(filters.get('p')===p.id?' selected':'')+'>'+esc(p.name)+'</option>').join('')+'</select>'+
     '<button type="button" class="btn sm" data-prep-parked>'+ (parked ? 'Active' : 'Parked · '+data.postponed_total)+'</button></div>';
-  let records = pick;
+  const total = PREPARATION_STAGES.reduce((n,[kind])=>n+(pages[kind]?.total||0), 0) + (data.relayed?.length || 0);
+  let records = '<p class="meta prep-sub">Work that waits on you before a team starts it · '+total+' '+(total===1?'item':'items')+'</p>'+pick;
   if (delivery) {
     records += '<section class="pcard">'+overline('Delivery',deliveryPage.total,'<button type="button" class="btn sm" data-prep-found>'+ (foundOnly?'All work':'Found by the team · '+deliveryPage.found_total)+'</button>')+
       deliveryPage.tasks.map((task)=>row({title:task.title,meta:[task.found_from==='hub'?'Raised by the hub':task.found_from?'Found by the team':'', task.found_ref,cap(String(task.status).replaceAll('_',' '))].filter(Boolean).join(' · '),
@@ -11535,13 +11554,33 @@ async function preparationBoard(arg) {
     if (!parked && data.migrated?.n && (data.migrated.found || !migratedHidden)) records += '<p class="meta prep-note">'+ic('info')+'<span>'+data.migrated.n+' earlier tasks moved to Ready and wait for your Go.</span>'+
       (data.migrated.found ? '<label class="chk"><input type="checkbox" data-prep-migrate>Open all '+data.migrated.found+' found tasks now</label> <button type="button" data-prep-migrate-go class="btn sm" disabled>Apply</button>' : '')+
       (data.migrated.found ? '' : '<button type="button" class="lnk" data-prep-migrated-hide>Hide</button>')+'</p>';
-    const stages = PREPARATION_STAGES.filter(([kind])=>listed(kind));
-    records += parked ? '<section class="pcard">'+overline('Parked',data.total)+data.tasks.map(details).join('')+pagination('parked',data)+'</section>' :
-      strip()+(stages.length ? stages.map(([kind,title])=>section(kind,title)).join('') : none('check','No tasks in Preparation.'));
-    if (data.relayed?.length) records += '<section class="pcard">'+overline('Opened on your relayed request',data.relayed.length)+data.relayed.map((card)=>relayedRow(card,card.team_name)).join('')+'</section>';
+    const stages = PREPARATION_STAGES.filter(([kind])=>listed(kind)).map(([kind])=>kind);
+    const hasRelayed = !!data.relayed?.length;
+    if (parked) records += '<section class="pcard">'+overline('Parked',data.total)+data.tasks.map((card)=>prepRow(card,{project:true})).join('')+pagination('parked',data)+'</section>';
+    else if (!stages.length && !hasRelayed) records += none('check','No tasks in Preparation.');
+    else {
+      // Three sections: Ready for your Go, Your requests in progress, Waiting for a design (grouped by project).
+      if (stages.includes('ready')) {
+        const grouped = teams.size > 1;
+        const body = grouped ? [...teams].map(([id,list])=>'<div class="prep-team"><div class="prep-stage-head">'+overline(list[0].team_name)+batchBtn(id)+'</div>'+list.map((card)=>prepRow(card,{project:true})).join('')+'</div>').join('')
+          : pages.ready.tasks.map((card)=>prepRow(card,{project:true})).join('');
+        records += sectionH('ready', 'prep-dot-acc', 'Ready for your Go', pages.ready.total, 'Designed and reviewed. One click starts it.',
+          body + pagination('ready', pages.ready), !grouped && teams.size === 1 ? batchBtn(teams.keys().next().value) : '');
+      }
+      if (hasRelayed) records += sectionH('requests', 'prep-dot-info', 'Your requests in progress', data.relayed.length, 'You asked for these. A team is on them.',
+        data.relayed.map((card)=>prepRow(card,{project:true, relayed:true, chip:chipOf(card), extra:(card.team_name && card.team_name !== projectOf(card) ? '<span>'+esc(card.team_name)+'</span>' : '')+relayedBy(card)})).join(''));
+      // Design and Review each get their own section between Requests and Waiting, in the same style.
+      for (const [kind, title, why] of [['design','In design','The coordinator is designing these. Nothing needed from you yet.'],['review','In review','A reviewer is checking these. Nothing needed from you yet.']]) {
+        if (!stages.includes(kind)) continue;
+        records += sectionH(kind, 'prep-dot-warn', title, pages[kind].total, why,
+          pages[kind].tasks.map((card)=>prepRow(card,{project:true})).join('') + pagination(kind, pages[kind]));
+      }
+      if (stages.includes('request')) records += sectionH('waiting', 'prep-dot-idle', 'Waiting for a design', pages.request.total, 'The coordinator designs these next. Nothing needed from you yet.',
+        groupsH(pages.request.tasks) + pagination('request', pages.request));
+    }
   }
   return {t:'Preparation',b:records,after() {
-    const cards = new Map((parked ? data.tasks : Object.values(pages).flatMap((page)=>page.tasks)).map((card)=>[card.id,card]));
+    const cards = new Map([...(parked ? data.tasks : Object.values(pages).flatMap((page)=>page.tasks)), ...(data.relayed || [])].map((card)=>[card.id,card]));
     const go = (items) => run(async () => { await bindGo(items,false); navigate({}); });
     $$('[data-prep-view]').forEach((b)=>b.onclick=()=>navigate({view:b.dataset.prepView==='delivery'?'delivery':null,found:null}));
     $('[data-prep-parked]').onclick=()=>navigate({view:null,l:parked?null:'postponed'});
@@ -11560,11 +11599,14 @@ async function preparationBoard(arg) {
     $$('[data-prep-more]').forEach((b)=>b.onclick=(e)=>{
       const card=cards.get(b.dataset.prepMore), anchor=e.currentTarget; if(!card) return;
       const ref=card.team_id+'|'+card.id, ready=!parked && card.preparation?.stage==='ready';
+      // A relayed request holds Back to backlog and Discard; Park and Order do not apply to it.
+      if (b.closest('[data-prep-relayed]')) return openMenu([{label:'Back to backlog',icon:'down',fn:()=>backlogAct(anchor,'demote|'+ref)},{label:'Discard',icon:'trash',bad:true,fn:()=>backlogAct(anchor,'discard|'+ref)}],anchor);
       openMenu([ready && {label:'Order…',icon:'up',fn:()=>setTimeout(()=>orderMenu(card.id,anchor))},
         !parked && {label:'Park',icon:'pause',fn:()=>backlogAct(anchor,'postpone|'+ref)},
         {label:'Discard',icon:'trash',bad:true,fn:()=>backlogAct(anchor,'discard|'+ref)}],anchor);
     });
-    $$('[data-prep-tile]').forEach((b)=>b.onclick=()=>document.getElementById('prep-'+b.dataset.prepTile)?.scrollIntoView({behavior:'smooth',block:'start'}));
+    $$('[data-prep-grp-toggle]').forEach((b)=>b.onclick=()=>{const g=b.closest('.prep-grp'), open=!g.classList.contains('open'); g.classList.toggle('open',open); b.setAttribute('aria-expanded',String(open)); g.querySelector('.prep-grp-b').hidden=!open; g.querySelector('.prep-tw').textContent=open?'▾':'▸';});
+    $$('[data-prep-showmore]').forEach((b)=>b.onclick=()=>{b.closest('.prep-grp-b').querySelectorAll('.prep-more').forEach((x)=>x.hidden=false); b.remove();});
     const hide=$('[data-prep-migrated-hide]'); if(hide) hide.onclick=()=>{ try { localStorage.setItem('prep-migrated-hidden','1'); } catch {} hide.closest('.prep-note')?.remove(); };
     $$('[data-prep-card][draggable]').forEach((b)=>{
       b.ondragstart=(e)=>e.dataTransfer.setData('text/plain',b.dataset.prepCard);
@@ -11884,9 +11926,9 @@ function dirScopeFields(cur = { kind: 'hub', ref: null }, { only = null, skip = 
     } };
 }
 /* New or edited directive, in a sheet: title, text, scope, and for an edit a change note. */
-async function dirSheet({ title = 'New directive', d = null, anchor, onDone }) {
+async function dirSheet({ title = 'New directive', d = null, anchor, onDone, scope = null }) {
   await dirLoadProjects();
-  const sc = dirScopeFields(d ? { kind: d.scope_kind, ref: d.scope_ref } : undefined, { preview: (s) => (s.kind === 'hub' || s.ref ? { ...(d ? { id: d.id } : {}), scope: s } : null) });
+  const sc = dirScopeFields(d ? { kind: d.scope_kind, ref: d.scope_ref } : scope || undefined, { preview: (s) => (s.kind === 'hub' || s.ref ? { ...(d ? { id: d.id } : {}), scope: s } : null) });
   const sh = fbSheet({ title, anchor, label: d ? 'Save new version' : 'Create', fields: `<label class="fld"><span class="vlabel">Title</span><input class="inp" id="dsT" data-req maxlength="120" value="${esc(d?.title || '')}" autocomplete="off"></label>
       <label class="fld"><span class="vlabel">Text (what agents must do)</span><textarea class="inp" id="dsB" data-req rows="6" maxlength="20000">${esc(d?.body || '')}</textarea></label>${sc.html}
       ${dirCatField(d ? d.category || (!d.reviewed_at && d.proposed_category) || '' : '', d && !d.category && !d.reviewed_at && d.proposed_category ? 'Category (the agent proposed it)' : 'Category')}
@@ -11938,6 +11980,70 @@ async function dirKeepOffSheet(d, kept, anchor, onDone) {
       toast(`Kept off ${r.exemption.label}; ${plural(r.lost, 'agent')} told to stop`); onDone?.(); } });
   const get = sc.bind(sh);
 }
+/* Overrides… (docs/directives.md, Clash hints): link this rule to a less specific one it replaces where both apply. A hint
+   only, so the sheet says that agents still get both, and offers the exemption sheet for the other rule, the tool that
+   actually changes what agents follow. The hub refuses a pair that shares no agent; the refusal shows in the sheet. */
+async function dirOverridesSheet(d, links, anchor, onDone) {
+  const all = (await api('/directives')).directives || [], have = new Set(links.map((l) => l.overrides_id));
+  const can = all.filter((o) => o.id !== d.id && o.status === 'active' && DIR_RANK[o.scope_kind] > DIR_RANK[d.scope_kind] && !have.has(o.id))
+    .sort((p, q) => DIR_RANK[p.scope_kind] - DIR_RANK[q.scope_kind] || p.title.localeCompare(q.title));
+  if (!can.length) { toast(`No less specific rule to override: "${d.title}" is for ${d.scope_label}.`); return; }
+  const sh = fbSheet({ title: `What does "${d.title}" override?`, anchor, label: 'Set link',
+    fields: `<label class="fld"><span class="vlabel">The rule it replaces where both apply</span><select class="sel fill" id="dovO" data-req><option value="">Choose a rule</option>${can.map((o) => `<option value="${esc(o.id)}">${esc(o.title)} · ${esc(cap(o.scope_label))}</option>`).join('')}</select></label>
+      <p class="meta dir-ov-note">Agents still get both; the more specific one wins where they disagree. To keep the other off these agents, <button type="button" class="lnk" id="dovEx" disabled>add an exemption</button>.</p>
+      ${fbArea('dovN', 'Note (optional, agents never see it)', 500, 2)}`,
+    onGo: async (s) => { const o = $('#dovO', s).value; if (!o) return ['Choose the rule it overrides.', 'dovO'];
+      try { await post(`/directives/${encodeURIComponent(d.id)}/overrides`, { overrides_id: o, note: fbVal(s, 'dovN') || null }); }
+      catch (e) { return [e?.message || 'The hub refused it.', 'dovO']; }
+      toast(`"${d.title}" now overrides "${can.find((x) => x.id === o)?.title}"; agents are not told`); onDone?.(); } });
+  const sel = $('#dovO', sh), ex = $('#dovEx', sh);
+  sel.onchange = () => { ex.disabled = !sel.value; };
+  ex.onclick = () => run(async () => { const o = await api('/directives/' + encodeURIComponent(sel.value)); dirKeepOffSheet(o.directive, o.exemptions || [], ex, onDone); });
+}
+/* A rule's clash hints on its page: what it overrides and what overrides it where both apply, each opening the other
+   rule; links whose hint is hidden now (no longer more specific, or no agent gets both) stay listed with Remove link. */
+function dirClashSection(x, adm) {
+  const links = x.override_links || [];
+  // Each row is a div with its buttons on the right (no button inside a link): Open goes to the other rule.
+  const acts = (id, rm) => `<a class="btn sm tdir-act" href="#directive/${esc(id)}">Open</a>${rm && adm ? `<button type="button" class="btn sm tdir-act" data-dov-rm="${esc(id)}">Remove link</button>` : ''}`;
+  const how = (c) => (c.how === 'link' ? ['Overrides link', links.find((l) => l.overrides_id === c.id)?.note].filter(Boolean).join(' · ') : 'Same title');
+  const R = [...(x.overrides || []).map((c) => row({ as: 'div', title: `Overrides "${c.title}"`, meta: `${cap(c.scope_label)} · ${how(c)}`, trail: acts(c.id, c.how === 'link'), cls: 'dir-clash-row win' })),
+    ...(x.overridden_by || []).map((c) => row({ as: 'div', title: `Overridden here by "${c.title}"`, meta: `${cap(c.scope_label)} · ${how(c)}`, trail: acts(c.id, false), cls: 'dir-clash-row' })),
+    ...links.filter((l) => !l.shown).map((l) => row({ as: 'div', title: `Overrides "${l.title}"`, meta: 'Not shown now: this rule is no longer more specific, or no agent gets both', trail: acts(l.overrides_id, true), cls: 'dir-clash-row off' }))];
+  return R.length ? sec(`Clashes · ${R.length}`, R.join('')) : '';
+}
+/* See as one agent (docs/directives.md): the rules one agent follows, from the hub's own list for it (the one behind
+   directives_list and directives_read), in its order, as rows for dirRuleRow: precedence, scope, read state and clash
+   hints. The rules kept off it follow, faded and unnumbered, each naming the exemption's target. */
+async function dirAgentPane(agentId) {
+  const v = await api('/agents/' + encodeURIComponent(agentId) + '/directives'), a = AG(agentId), name = a?.label || 'This agent';
+  const L = v.directives || [], K = v.exempted || [], unread = L.filter((d) => d.read !== 'current').length;
+  // The reach column reads d.read (Read, Out of date, Not read); an inherited rule's switch keeps it off this agent, the
+  // agent's own rule's switch retires it, and a kept-off rule's switch applies it again (dirSwitch).
+  const rows = L.map((d) => ({ id: d.id, title: d.title, precedence: d.precedence, scope_kind: d.scope_kind, scope_ref: d.scope_ref, scope_label: d.scope_label, category: d.category || null, tags: d.tags || [],
+    meta: [d.scope_kind === 'agent' ? 'Only this agent' : `From ${d.scope_label}`, d.read === 'outdated' && d.acked_version ? `read v${d.acked_version} of v${d.version}` : ''].filter(Boolean).join(' · '),
+    read: d.read, inherited: d.scope_kind === 'agent' ? '' : d.scope_label, kept: null, on: true, own: d.scope_kind === 'agent', created_at: d.created_at || 0,
+    overrides: d.overrides || [], overridden_by: d.overridden_by || [] }));
+  // Kept off it: faded and unnumbered after the rules it follows, each naming the exemption's target.
+  const kept = K.map((k) => ({ id: k.id, title: k.title, precedence: null, scope_kind: k.scope_kind, scope_ref: k.scope_ref, scope_label: k.scope_label, category: k.category || null, tags: [],
+    meta: `Kept off ${k.exemption.label}`, read: 'unread', inherited: k.scope_label, kept: { id: k.exemption.id, label: k.exemption.label, own: k.exemption.kind === 'agent' && k.exemption.ref === agentId },
+    on: false, own: false, created_at: 0, overrides: [], overridden_by: [] }));
+  return { head: name, sub: L.length ? `The ${plural(L.length, 'rule')} ${name} follows, numbered in the order it applies them${unread ? `; ${unread} not read at the current version` : ''}${K.length ? `; ${plural(K.length, 'rule')} kept off it` : ''}.` : `No rule is in force for ${name}.`,
+    rows: [...rows, ...kept] };
+}
+/* The agent picker for See as one agent: every agent that isn't archived, by team, with a search box. onPick gets the id. */
+function dirAgentPick(anchor, onPick) {
+  const live = (S.agents || []).filter((a) => a.status !== 'archived' && a.status !== 'revoked').sort((x, y) => String(x.label).localeCompare(String(y.label)));
+  const teams = (S.teams || []).filter((t) => t.status !== 'done' && t.status !== 'stopped'), seen = new Set();
+  const btn = (a) => `<button type="button" class="sheet-item" data-dag-pick="${esc(a.id)}" data-q="${esc(String(a.label).toLowerCase())}">${esc(a.label)}</button>`;
+  const groups = teams.map((t) => { const m = live.filter((a) => (t.agent_ids || []).includes(a.id)); m.forEach((a) => seen.add(a.id)); return m.length ? `<div class="dag-grp">${overline(t.name)}${m.map(btn).join('')}</div>` : ''; }).join('')
+    + (live.some((a) => !seen.has(a.id)) ? `<div class="dag-grp">${overline('No team')}${live.filter((a) => !seen.has(a.id)).map(btn).join('')}</div>` : '');
+  const sh = openSheet({ title: 'See as one agent', anchor, cls: 'form compact', html: `<div class="sheet-form"><input class="inp" type="search" id="dagQ" placeholder="Search" aria-label="Search agents" autocomplete="off"><div class="dag-list">${groups || none('user', 'No agents yet')}</div></div>` });
+  const q = $('#dagQ', sh);
+  q.oninput = () => { const t = q.value.trim().toLowerCase(); $$('[data-dag-pick]', sh).forEach((b) => (b.hidden = !!t && !b.dataset.q.includes(t))); $$('.dag-grp', sh).forEach((g) => (g.hidden = !$$('[data-dag-pick]', g).some((b) => !b.hidden))); };
+  $$('[data-dag-pick]', sh).forEach((b) => (b.onclick = () => { closeSheet(); onPick(b.dataset.dagPick); }));
+  q.focus();
+}
 /* Merge: the same rule registered by several agents becomes one directive with the scope you choose. The default scope
    reaches every reporter: their common team, else their one common project (through their teams), else all agents. */
 async function dirMergeSheet(group, anchor, onDone) {
@@ -11953,14 +12059,13 @@ async function dirMergeSheet(group, anchor, onDone) {
       run(async () => { const x = await post('/directives/merge', { ids: group.map((d) => d.id), title: t, body: b, scope }); toast('Merged; agents are told'); onDone?.(x.directive); }); } });
   const get = sc.bind(sh);
 }
-/* ---------- Work → Directives list (docs/dashboard-ux.md#directives) ----------
-   Filters live in the route: #directives, #directives/retired, or #directives/<query> with
-   s=retired · q=search · sc=scope kind · rd=read state · g=grouping · d=selected directive.
-   From 1024 px the list and the selected directive sit side by side; narrower, a row opens the directive's own screen. */
-const DIR_KINDS = ['hub', 'project', 'team', 'role', 'agent'];
-const DIR_KIND_LABEL = { hub: 'All agents', project: 'Project', team: 'Team', role: 'Role', agent: 'Agent' };
-const DIR_READS = [['', 'Any read state'], ['behind', 'Not read by everyone'], ['old', 'Read an old version'], ['all', 'Read by everyone'], ['new', 'Not reviewed']];
-const DIR_GROUPS = [['', 'Grouped by scope'], ['cat', 'Grouped by category'], ['none', 'Not grouped']];
+/* ---------- Work → Directives (docs/directives.md#the-directives-screen) ----------
+   One screen: the suggestions inbox (reviewed one by one in a sheet), the scope tree on the left (Where rules apply: the whole
+   hub, each project and its teams; a scope picker on a phone) and, for the chosen scope, the rules in effect there, grouped by
+   category in the order agents apply them. The route keeps it: #directives/<query> with sc=hub|project:<id>|team:<id>|agent:<id>
+   · v=own (Only this team or project) · c=<category>|none · q=<search> · s=retired. The keys the old list wrote (rd, g, d, aq,
+   at, as, and sc as a bare kind) are still accepted and ignored, so old links open the screen; t=<tag> (a rule page's tag
+   link) becomes the search. */
 /* The hub's fixed category list (docs/directives.md#categories-and-tags); "none" filters directives without one. */
 const DIR_CATS = [['access', 'Access & security'], ['communication', 'Communication'], ['tokens', 'Token economy'], ['reporting', 'Reporting'], ['sources', 'Sources & quality'], ['process', 'Process & workflow'], ['tooling', 'Tooling']];
 const DIR_CAT_LABEL = Object.fromEntries(DIR_CATS);
@@ -11968,252 +12073,454 @@ const dirCatOpts = (cur) => [['', 'No category'], ...DIR_CATS].map(([v, l]) => `
 const dirCatField = (cur, label = 'Category') => `<label class="fld"><span class="vlabel">${esc(label)}</span><select class="sel fill" id="dsC">${dirCatOpts(cur)}</select></label>`;
 /* Tags typed as a comma-separated list; the hub lowercases them and turns spaces into dashes. */
 const dirTagList = (v) => String(v || '').split(',').map((t) => t.trim()).filter(Boolean);
-const dirWide = () => matchMedia('(min-width: 1024px)').matches;
-/* Route arg → filters, or null when the arg is not one this view writes (ROUTE_OK refuses it). */
+/* A directive's first line with text, as plain text (mdPlain; docs/design-guidelines.md, List row): a fence or a lone mark is skipped. */
+const dirFirstLine = (b) => String(b || '').split('\n').map(mdPlain).find(Boolean) || '';
+/* "7/9 read": muted when everyone read the current version, a warn pill when some lag (the team page's "not read" is warn too). */
+const dirReadPill = (d) => !d.agents ? '<span class="faint">No agents</span>'
+  : d.current >= d.agents ? `<span class="dl-n">${d.current}/${d.agents} read</span>` : pill(`${d.current}/${d.agents} read`, 'warn');
+const dirTarget = (d) => d.scope_kind === 'hub' ? 'All agents' : d.scope_kind === 'role' ? cap(d.scope_label) : String(d.scope_label).replace(/^(project|team|agent) /, '');
+/* Run one request per directive, eight at a time. */
+async function dirEach(ids, fn) { for (let i = 0; i < ids.length; i += 8) await Promise.all(ids.slice(i, i + 8).map(fn)); }
+const DIR_OLD_KEYS = ['rd', 'g', 't', 'd', 'aq', 'at', 'as'];
+/* Route arg → { st, sc, v, c, q }, or null when the arg is not one this screen writes or once wrote (ROUTE_OK refuses it). */
 function dirArgs(a = '') {
   a = String(a ?? '');
-  // aq, at and as are the open directive's agent-list filters (dirAgArgs), kept beside the list's own keys.
-  const f = { st: 'active', q: '', sc: '', rd: '', g: '', c: '', t: '', d: '', aq: '', at: '', as: '' };
+  const f = { st: 'active', sc: 'hub', v: '', c: '', q: '' };
   if (a === '') return f;
   if (a === 'retired') return { ...f, st: 'retired' };
   if (!a.includes('=')) return null;
   const p = new URLSearchParams(a);
-  if ([...p.keys()].some((k) => !['s', 'q', 'sc', 'rd', 'g', 'c', 't', 'd', 'aq', 'at', 'as'].includes(k))) return null;
-  const x = { st: p.get('s') === 'retired' ? 'retired' : 'active', q: (p.get('q') || '').slice(0, 100), sc: p.get('sc') || '', rd: p.get('rd') || '', g: p.get('g') || '', c: p.get('c') || '', t: p.get('t') || '', d: p.get('d') || '',
-    aq: (p.get('aq') || '').slice(0, 100), at: p.get('at') || '', as: p.get('as') || '' };
-  if ((x.aq || x.at || x.as) && (!x.d || !dirAgOk(dirAgStr({ q: x.aq, at: x.at.split(','), as: x.as })))) return null;
-  if (x.sc && !DIR_KINDS.includes(x.sc)) return null;
+  if ([...p.keys()].some((k) => !['s', 'sc', 'v', 'c', 'q', ...DIR_OLD_KEYS].includes(k))) return null;
+  const sc = p.get('sc') || '', m = /^(project|team|agent):(.+)$/.exec(sc);
+  if (m && !RID.test(m[2])) return null;
+  if (sc && !m && !['hub', 'project', 'team', 'role', 'agent'].includes(sc)) return null;
+  const x = { st: p.get('s') === 'retired' ? 'retired' : 'active', sc: m ? sc : 'hub', v: p.get('v') || '', c: p.get('c') || '', q: (p.get('q') || p.get('t') || '').slice(0, 100) };
+  if (x.v && x.v !== 'own') return null;
   if (x.c && x.c !== 'none' && !DIR_CAT_LABEL[x.c]) return null;
-  if (x.t && !/^[a-z0-9._-]{1,32}$/.test(x.t)) return null;
-  if (!DIR_READS.some(([k]) => k === x.rd) || !DIR_GROUPS.some(([k]) => k === x.g) || (x.d && !RID.test(x.d))) return null;
   return x;
 }
 function dirArgStr(f) {
   const p = new URLSearchParams();
   if (f.st === 'retired') p.set('s', 'retired');
-  for (const k of ['q', 'sc', 'rd', 'g', 'c', 't', 'd', ...(f.d ? ['aq', 'at', 'as'] : [])]) if (f[k]) p.set(k, f[k]);
+  if (f.sc && f.sc !== 'hub') p.set('sc', f.sc);
+  for (const k of ['v', 'c', 'q']) if (f[k]) p.set(k, f[k]);
   const s = p.toString();
   return s === 's=retired' ? 'retired' : s;
 }
-/* State that is not in the route and must survive the background redraw: ticked rows and folded groups. */
-const DIR_UI = { data: null, checked: new Set(), folded: new Set(), req: 0, twins: new Map() };
-/* The same rule set separately for several scopes (same title and text) is one row: the first in the list's order stands for
-   the others, with every scope named and the reads added up. Each stays its own directive (its pane names the others). */
-const dirTwinKey = (d) => String(d.title || '').trim().toLowerCase() + '\n' + String(d.body || '').trim();
-const dirFold = (L) => {
-  const by = new Map();
-  for (const d of L) { const k = dirTwinKey(d), g = by.get(k); if (g) g.push(d); else by.set(k, [d]); }
-  return [...by.values()].map((g) => (g.length === 1 ? g[0] : { ...g[0], twins: g.slice(1), current: g.reduce((n, d) => n + d.current, 0), agents: g.reduce((n, d) => n + d.agents, 0) }));
-};
-const dirFirstLine = (b) => String(b || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
-const dirMatch = (d, f) => {
-  if (f.q) { const hay = [d.title, d.body, d.reach_label || d.scope_label, ...(d.tags || [])].join(' ').toLowerCase(); if (!f.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) return false; }
-  if (f.sc && d.scope_kind !== f.sc) return false;
-  if (f.rd === 'behind' && !(d.current < d.agents)) return false;
-  if (f.rd === 'old' && !d.outdated) return false;
-  if (f.rd === 'all' && !(d.agents && d.current >= d.agents)) return false;
-  if (f.rd === 'new' && d.reviewed_at) return false;
-  if (f.c && (f.c === 'none' ? !!d.category : d.category !== f.c)) return false;
-  if (f.t && !(d.tags || []).includes(f.t)) return false;
-  return true;
-};
-const dirCatKey = (d) => d.category || 'none';
-/* Category shown on a row: the operator's, or what the agent proposed while the rule waits for review. */
-const dirCatText = (d) => d.category ? DIR_CAT_LABEL[d.category] : d.status === 'active' && !d.reviewed_at && d.proposed_category ? `Proposed: ${DIR_CAT_LABEL[d.proposed_category]}` : '';
-/* The active filters as chips in the search box, in this order: category, scope, read state, tag (a default is never a chip). */
-const dirChips = (f) => [
-  f.c && { label: f.c === 'none' ? 'No category' : DIR_CAT_LABEL[f.c], name: `Remove the category filter ${f.c === 'none' ? 'No category' : DIR_CAT_LABEL[f.c]}`, attrs: 'data-dl-rm="c"' },
-  f.sc && { label: `Scope: ${DIR_KIND_LABEL[f.sc]}`, name: `Remove the scope filter ${DIR_KIND_LABEL[f.sc]}`, attrs: 'data-dl-rm="sc"' },
-  f.rd && { label: DIR_READS.find(([k]) => k === f.rd)[1], name: `Remove the read state filter ${DIR_READS.find(([k]) => k === f.rd)[1]}`, attrs: 'data-dl-rm="rd"' },
-  f.t && { label: '#' + f.t, name: `Remove the tag filter ${f.t}`, attrs: 'data-dl-rm="t"' },
-].filter(Boolean);
-/* "7/9 read": muted when everyone read the current version, a warn pill when some lag (the team page's "not read" is warn too). */
-const dirReadPill = (d) => !d.agents ? '<span class="faint">No agents</span>'
-  : d.current >= d.agents ? `<span class="dl-n">${d.current}/${d.agents} read</span>` : pill(`${d.current}/${d.agents} read`, 'warn');
-const dirTarget = (d) => d.scope_kind === 'hub' ? 'All agents' : d.scope_kind === 'role' ? cap(d.scope_label) : String(d.scope_label).replace(/^(project|team|agent) /, '');
-/* What the exemptions add to the scope (the hub's except_label): "Except team ECHO Research", or '' when nothing is kept off. */
-const dirExcept = (d) => (d.exempt_count && d.except_label) || '';
-function dirRow(d, f) {
-  const live = d.status === 'active', sel = d.id === f.d || !!d.twins?.some((x) => x.id === f.d);
-  const box = live ? `<label class="dl-hit"><input type="checkbox" class="dl-chk" data-dchk="${esc(d.id)}" aria-label="Select ${esc(d.title)}"${DIR_UI.checked.has(d.id) ? ' checked' : ''}></label>` : '';
-  const all = d.twins ? [d, ...d.twins] : null, targets = all && all.map(dirTarget);
-  const where = all ? `${all.length} scopes` : f.g === '' ? dirTarget(d) : DIR_KIND_LABEL[d.scope_kind] || cap(d.scope_kind);
-  // Grouped by category, the group header already names it (a proposal still shows).
-  const cat = f.g === 'cat' && d.category ? '' : dirCatText(d);
-  // Phones have no room for the scope chip: it moves to the start of the meta line (design guidelines §4).
-  // Kept off somewhere: the meta line starts with the reach (reach_label): its except part after the scope chip on desktop, in full on phones.
-  const reach = all ? `Same rule for ${targets.join(', ')}` : d.reach_label || cap(d.scope_label), ex = all ? reach : dirExcept(d);
-  const scope = `<span class="tag txt dl-scope only-d" title="${esc(reach)}">${esc(where)}</span>`;
-  const lead = ex ? `<span class="only-d">${esc(ex)} · </span><span class="only-m">${esc(reach)} · </span>` : `<span class="only-m">${esc(where)} · </span>`;
-  return row({ as: 'div', cls: 'dl-row' + (sel ? ' on' : ''), lead: box, chev: true,
-    title: raw(`${live && !d.reviewed_at ? pill('New', 'info') : ''}<span class="dl-t">${esc(d.title)}</span>`), meta: raw(`${lead}${cat ? `<span class="dl-cat">${esc(cat)}</span> · ` : ''}${esc(dirFirstLine(d.body))}`),
-    trail: scope + (live ? dirReadPill(d) : ''),
-    attrs: { 'data-dsel': d.id }, extra: `tabindex="0" role="button" aria-label="${esc(d.title)}"${sel ? ' aria-current="true"' : ''}` });
+/* [kind, id] of a scope key: ['hub', null], ['project', id], ['team', id] or ['agent', id]. */
+const dirScParts = (sc) => { const i = String(sc).indexOf(':'); return i < 0 ? ['hub', null] : [sc.slice(0, i), sc.slice(i + 1)]; };
+/* What the screen holds between redraws: the hub's list (inbox, tree counts, projects), the retired list, the chosen scope's
+   rows (dirScope), and the select mode with its ticked rows. */
+const DIR_V = { list: null, retired: null, main: null, sel: false, checked: new Set(), decided: null, open: new Map() }; // open: the tree's projects opened (true) or folded (false) by hand on this visit, by scope ("project:<id>")
+const dirLiveTeams = () => S.teams.filter((t) => t.status !== 'done' && t.status !== 'stopped');
+const dirRoleTeam = (d) => String(d.scope_ref || '').split('|')[0];
+const dirTeamProject = (tid) => S.teams.find((t) => t.id === tid)?.project_id || null;
+/* Is directive d set at this scope or inside it? The whole hub counts its hub-wide rules (what every agent follows); a project
+   its own, its teams' and roles' and its agents'; a team its own, its roles' and its members'. */
+function dirInside(d, kind, id) {
+  if (kind === 'hub') return d.scope_kind === 'hub';
+  if (kind === 'agent') return d.scope_kind === 'agent' && d.scope_ref === id;
+  if (kind === 'team') return (d.scope_kind === 'team' && d.scope_ref === id) || (d.scope_kind === 'role' && dirRoleTeam(d) === id)
+    || (d.scope_kind === 'agent' && !!S.teams.find((t) => t.id === id)?.agent_ids?.includes(d.scope_ref));
+  if (kind === 'project') return (d.scope_kind === 'project' && d.scope_ref === id) || (d.scope_kind === 'team' && dirTeamProject(d.scope_ref) === id)
+    || (d.scope_kind === 'role' && dirTeamProject(dirRoleTeam(d)) === id) || (d.scope_kind === 'agent' && !!dirProj(id)?.agent_ids.includes(d.scope_ref));
+  return false;
 }
-/* The groups of a list: [fold key, header, rows], by scope or by category (No category last); empty groups left out. */
-const dirGroups = (f, L) => (f.g === 'cat'
-  ? [...DIR_CATS, ['none', 'No category']].map(([k, l]) => ['c:' + k, l, L.filter((d) => dirCatKey(d) === k)])
-  : DIR_KINDS.map((k) => [k, DIR_KIND_LABEL[k], L.filter((d) => d.scope_kind === k)])).filter(([, , g]) => g.length);
-/* Matching directives in display order: by group (unless ungrouped), not reviewed first, then the hub's order; the same rule
-   for several scopes once (dirFold). Filtered to Not read by everyone, the rules most agents have not read come first. */
-const dirOrdered = (f) => { const L = dirFold(DIR_UI.data.directives.filter((d) => dirMatch(d, f)).sort((a, b) => !!a.reviewed_at - !!b.reviewed_at));
-  if (f.rd === 'behind') L.sort((a, b) => (b.agents - b.current) - (a.agents - a.current));
-  return f.g === 'none' ? L : dirGroups(f, L).flatMap(([, , g]) => g); };
-/* The list pane: the overline (Select all shown, the count, Group by), folding groups, and the bulk bar while rows are ticked. */
-function dirListHtml(f) {
-  const D = DIR_UI.data, all = D.directives, live = f.st === 'active';
-  const L = dirOrdered(f), folded = dirFold(all), rules = folded.length;
-  DIR_UI.twins = new Map(folded.filter((d) => d.twins).flatMap((d) => { const g = [d, ...d.twins]; return g.map((x) => [x.id, g.filter((y) => y.id !== x.id)]); }));
-  // Only rows the filters show stay ticked, so a bulk action never reaches a hidden one.
-  const shown = new Set(L.flatMap((d) => [d.id, ...(d.twins || []).map((x) => x.id)])); for (const id of DIR_UI.checked) if (!shown.has(id)) DIR_UI.checked.delete(id);
-  const unrev = L.filter((d) => live && !d.reviewed_at).length, behind = L.filter((d) => live && d.current < d.agents).length;
-  const ticked = L.filter((d) => DIR_UI.checked.has(d.id)).length;
-  // Select all shown ticks only the rows shown and sits outside the live count.
-  const sum = all.length ? listOverline([
-    live && L.length ? { html: `<input type="checkbox" class="dl-chk" id="dlAll" aria-label="Select all shown" title="Select all shown"${ticked && ticked === L.length ? ' checked' : ''}>` } : '',
-    { html: `<span class="lov-n" id="dlShown" tabindex="-1" aria-live="polite"><b>${L.length}</b> of ${rules}${unrev ? ` · <span class="info-t">${unrev} not reviewed</span>` : ''}${behind && f.rd !== 'behind' ? ` · <button type="button" class="lnk warn-t" data-drd="behind" title="Show only these, the ones most agents have not read first">${behind} not read by everyone</button>` : ''}</span>` },
-    L.length ? { name: 'Group by', attrs: 'id="dlG"', options: DIR_GROUPS, value: f.g } : '',
-  ]) : '';
-  let body;
-  const narrowed = ['q', 'sc', 'rd', 'c', 't'].some((k) => f[k]);
-  if (!L.length) body = none('sl', all.length ? 'No directive matches these filters' : f.st === 'retired' ? 'No retired directives' : 'No directives yet', false, all.length && narrowed ? emptyAct('Clear search and filters', 'data-dclr') : '');
-  else if (f.g === 'none') body = L.map((d) => dirRow(d, f)).join('');
-  else body = dirGroups(f, L).map(([k, label, g]) => {
-    const open = !DIR_UI.folded.has(k);
-    return `<div class="dl-grp"><button type="button" class="dl-gh" data-dgrp="${k}" aria-expanded="${open}">${ic('chev', 'chev')}<span>${esc(label)}</span><span aria-hidden="true">·</span><span>${g.length}</span></button>${open ? g.map((d) => dirRow(d, f)).join('') : ''}</div>`;
-  }).join('');
-  const n = DIR_UI.checked.size, canRev = [...DIR_UI.checked].some((id) => all.find((d) => d.id === id && !d.reviewed_at));
-  const bulk = n ? `<div class="dl-bulk" role="region" aria-label="Selected directives"><span class="dl-bn">${n} selected</span>
-    <button type="button" class="btn sm" id="dlRev"${canRev ? '' : ' disabled'}>${ic('check')}Mark reviewed</button><button type="button" class="btn sm" id="dlCat">${ic('tag')}Set category</button><button type="button" class="btn sm" id="dlRet">${ic('ban')}Retire</button><button type="button" class="btn sm ic ghost" id="dlClr" aria-label="Clear selection">${ic('x')}</button></div>` : '';
-  return sum + `<div class="dl-rows">${body}</div>` + bulk;
+/* Suggestions waiting at a scope: the reports filed by a team's members (a project counts its teams'; the hub the ones from no
+   team) and the rules agents registered there that wait for review. */
+function dirWaiting(kind, id) {
+  const D = DIR_V.list; if (!D) return 0;
+  const rep = D.reports.filter((r) => kind === 'hub' ? !r.team_id : kind === 'team' ? r.team_id === id : kind === 'project' ? dirTeamProject(r.team_id) === id : false).length;
+  return rep + D.unreviewed.filter((u) => dirInside(u, kind, id)).length;
 }
-/* The toolbar, one row (two on a phone): the search box with the active filters as chips, In force / Retired, then Filters
-   (Category, Scope, Read state). The ✕ clears the text and every filter and keeps In force / Retired and the grouping. */
-const DIR_MORE = 'data-cs-filt="dlMore"';
-function dirToolbar(f) {
-  const ch = dirChips(f);
-  return `<div class="ltb">${chipSearch({ attrs: 'id="dlQ"', label: 'Search directives', value: f.q, chips: ch, clear: 'data-dl-clr', more: DIR_MORE })}`
-    + subTabs('data-dirs', [['', 'In force'], ['retired', 'Retired']], f.st === 'retired' ? 'retired' : '') + filterBtn('dlMore', ch.length) + '</div>';
+/* The tree's nodes in order: the whole hub, then each open project and under it its live teams, each with its count of rules
+   in force and its waiting suggestions. An agent chosen through "See as one agent" is added at the end (the phone picker). */
+function dirNodes(f) {
+  const act = DIR_V.list.directives, cnt = (k, id) => act.filter((d) => dirInside(d, k, id)).length, teams = dirLiveTeams();
+  const N = [{ sc: 'hub', label: 'Whole hub', lvl: 0, n: cnt('hub'), w: dirWaiting('hub') }];
+  for (const p of DIR_PROJ.filter((x) => x.status !== 'closed')) {
+    const T = teams.filter((x) => x.project_id === p.id).sort((a, b) => a.name.localeCompare(b.name));
+    N.push({ sc: 'project:' + p.id, label: p.name, lvl: 1, n: cnt('project', p.id), w: dirWaiting('project', p.id), kids: T.length });
+    for (const t of T) N.push({ sc: 'team:' + t.id, label: t.name, lvl: 2, n: cnt('team', t.id), w: dirWaiting('team', t.id), up: 'project:' + p.id });
+  }
+  const [k, id] = dirScParts(f.sc);
+  if (k === 'agent') N.push({ sc: f.sc, label: AG(id)?.label || id, lvl: 0, n: cnt('agent', id), w: 0 });
+  return N;
 }
-/* One directive in the side pane: the same parts as its own screen, with the title as the pane heading. */
-const dirPaneHtml = (r) => `<div class="dl-dh"><h3>${r.t}</h3><div class="dact">${r.a || ''}</div></div>${r.b}`;
-async function dirShowPane(id, keepScroll = 0) {
-  const pane = $('#dlDet'); if (!pane) return;
-  const req = ++DIR_UI.req;
-  if (!id) { pane.innerHTML = none('sl', 'Select a directive'); DBAR_MENU = []; return; }
-  let r; try { r = await dirDetail(id, dirAgArgs(DR.type === 'directives' ? DR.arg : '')); } catch (e) { if (req === DIR_UI.req && pane.isConnected) pane.innerHTML = none('sl', e.status === 404 ? 'This directive no longer exists' : 'Could not load it'); return; }
-  if (req !== DIR_UI.req || !pane.isConnected) return;
-  const tw = DIR_UI.twins.get(id) || [];
-  const twin = tw.length ? `<p class="hint dl-twins">The same rule is also set for ${tw.map((x) => `<button type="button" class="lnk" data-dtw="${esc(x.id)}">${esc(dirTarget(x))}</button>`).join(', ')}, each as its own directive: edit or retire each one, or keep the widest and retire the others.</p>` : '';
-  pane.innerHTML = dirPaneHtml({ ...r, b: twin + r.b }); pane.scrollTop = keepScroll;
-  $$('[data-dtw]', pane).forEach((b) => { b.onclick = () => dirSelect(b.dataset.dtw); });
-  DBAR_MENU = (r.dbar.menu || []).filter(Boolean);
-  r.after(); tipIcons(pane);
+const dirNodeName = (x) => `${x.label}: ${plural(x.n, 'rule')} in force${x.w ? `, ${plural(x.w, 'suggestion')} waiting` : ''}`;
+/* Is this project unfolded? As its caret last left it on this visit (DIR_V.open); else open only on the selected scope's path (its team is chosen). */
+const dirOpen = (sc, f, N) => (DIR_V.open.has(sc) ? DIR_V.open.get(sc) : N.some((x) => x.up === sc && x.sc === f.sc));
+/* Where rules apply (docs/directives.md): the whole hub always open, each project folded behind its caret until opened. The caret
+   only folds or opens; the name selects the scope. */
+function dirTreeHtml(f) {
+  const N = dirNodes(f).filter((x) => !x.sc.startsWith('agent:'));
+  const node = (x) => `<button type="button" class="dir-node l${x.lvl}${x.sc === f.sc ? ' on' : ''}" data-dsc="${esc(x.sc)}"${x.up ? ` data-dup="${esc(x.up)}"` : ''} aria-label="${esc(dirNodeName(x))}"${x.sc === f.sc ? ' aria-current="true"' : ''}>`
+    + `<span class="dir-node-l">${esc(x.label)}</span>${x.w ? `<span class="dir-node-w" aria-hidden="true">${x.w}</span>` : ''}<span class="dir-node-c" aria-hidden="true">${x.n}</span></button>`;
+  const row = (x) => {
+    if (x.up && !dirOpen(x.up, f, N)) return '';
+    if (!x.kids) return node(x);
+    const on = dirOpen(x.sc, f, N);
+    return `<div class="dir-nrow"><button type="button" class="dir-tw" data-dtw="${esc(x.sc)}" aria-expanded="${on}" aria-label="${on ? 'Fold' : 'Open'} ${esc(x.label)}">${ic('chev', on ? 'open' : '')}</button>${node(x)}</div>`;
+  };
+  return `<nav class="card dir-tree" id="dlTree" aria-label="Where rules apply"><div class="dir-tl">Where rules apply</div>${N.map(row).join('')}${dirAgentBox(f)}</nav>`;
 }
-/* Change filters in place: redraw the list pane only, keep the page scroll, and replace the route (no history entry per keystroke). */
+/* The tree's quiet "See as one agent" box: the button that opens the agent picker, or, while an agent is chosen, its name
+   (current, like a node) with Change. */
+function dirAgentBox(f) {
+  const [k, id] = dirScParts(f.sc);
+  return k === 'agent'
+    ? `<div class="dir-agent on" id="dlAgent"><span>Seeing as <b>${esc(AG(id)?.label || 'an agent')}</b></span><button type="button" class="lnk" data-dagent aria-haspopup="dialog">Change</button></div>`
+    : `<div class="dir-agent" id="dlAgent"><button type="button" class="lnk" data-dagent aria-haspopup="dialog">${ic('user')}See as one agent</button></div>`;
+}
+/* On a phone the tree is one picker over the rules. */
+const dirPickHtml = (f) => `<label class="fld dir-pick"><span class="vlabel">Where rules apply</span><select class="sel fill" id="dlPick">${dirNodes(f).map((x) =>
+  `<option value="${esc(x.sc)}"${x.sc === f.sc ? ' selected' : ''}>${'   '.repeat(x.lvl)}${esc(x.label)} · ${x.n}${x.w ? ` · ${x.w} waiting` : ''}</option>`).join('')}<option value="agent:">See as one agent…</option></select></label>`;
+
+/* ----- the rules of a scope ----- */
+const DIR_RANK = { agent: 0, role: 1, team: 2, project: 3, hub: 4 };
+const DIR_BADGE = { hub: ['Hub', 'hub'], project: ['Project', 'prj'], team: ['Team', 'team'], role: ['Role', 'role'], agent: ['Agent', 'agt'] };
+/* A directive from a list or a team or project view → the row dirRuleRow draws. inherited: where it comes from ('' for the scope's
+   own); kept: the exemption that keeps it off this scope (exempt_here), and then on is false. */
+function dirShape(d, { inherited = '', retired = false } = {}) {
+  const kept = d.exempt_here || null, role = d.scope_kind === 'role' ? String(d.scope_ref || '').split('|')[1] : '';
+  const meta = kept ? `Kept off here${kept.own ? '' : ` (by ${kept.label})`}` : retired ? `Retired ${ago(d.updated_at)} ago · ${cap(d.scope_label)}`
+    : inherited ? `Inherited from ${inherited}`
+    : [d.scope_kind === 'role' ? `${cap(role)}s only` : d.scope_kind === 'agent' ? `Only ${dirTarget(d)}` : '',
+      d.copy_of ? `Copy of "${d.copy_of.title}"` : '', d.reported_by && !d.reviewed_at ? `Registered by ${d.reported_by_label || 'an agent'}, not reviewed` : '',
+      d.version > 1 ? `Version ${d.version}, ${ago(d.updated_at)} ago` : dirFirstLine(d.body)].filter(Boolean).join(' · ');
+  return { id: d.id, title: d.title, body: d.body, tags: d.tags || [], meta, scope_kind: d.scope_kind, scope_ref: d.scope_ref, scope_label: d.scope_label, category: d.category || null,
+    agents: d.agents || 0, current: d.current || 0, outdated: d.outdated || 0, inherited: kept ? '' : inherited, kept, on: !kept && !retired, own: !inherited, retired,
+    reviewed_at: d.reviewed_at, reported_by: d.reported_by, created_at: d.created_at || 0, overrides: d.overrides || [], overridden_by: d.overridden_by || [] };
+}
+/* In the order agents apply them: the narrowest scope first (agent, role, team, project, hub), then the oldest. */
+const dirByPrecedence = (a, b) => (DIR_RANK[a.scope_kind] ?? 5) - (DIR_RANK[b.scope_kind] ?? 5) || a.created_at - b.created_at;
+const dirAgentsLine = (n, who) => n === 1 ? `What ${who}'s one agent follows` : `What ${who}'s ${n} agents follow`;
+/* The chosen scope: its heading, its line, the rows and the label of "Only this …" (none for the whole hub). */
+async function dirScope(f) {
+  const [k, id] = dirScParts(f.sc), D = DIR_V.list;
+  if (f.st === 'retired') {
+    const node = k === 'hub' ? null : dirNodes(f).find((x) => x.sc === f.sc);
+    const rows = DIR_V.retired.directives.filter((d) => k === 'hub' || dirInside(d, k, id)).map((d) => dirShape(d, { retired: true }));
+    return { head: node ? `Retired · ${node.label}` : 'Retired directives', sub: node ? `Rules once set for ${node.label} or inside it, no longer in force.` : 'Every rule no longer in force, newest first.', rows, seg: '', retired: true };
+  }
+  // "See as one agent" (docs/directives.md): one agent's rules, from dirAgentPane.
+  if (k === 'agent' && typeof dirAgentPane === 'function') return { ...(await dirAgentPane(id)), seg: '', agent: true };
+  if (k === 'team' && S.teams.some((t) => t.id === id)) {
+    const t = S.teams.find((x) => x.id === id), v = await api('/teams/' + encodeURIComponent(id) + '/directives'), p = dirProj(t.project_id);
+    const rows = v.directives.map((d) => dirShape(d, { inherited: d.group === 'hub' ? 'the whole hub' : d.group === 'project' ? dirTarget(d) : '' })).sort(dirByPrecedence);
+    const own = rows.filter((d) => d.on && d.own).length, inh = rows.filter((d) => d.on && !d.own).length, off = rows.filter((d) => d.kept).length;
+    return { head: p ? `${p.name} · ${t.name}` : t.name, sub: `${dirAgentsLine((t.agent_ids || []).length, 'the team')}: ${own} of its own, ${inh} inherited from the project and the hub${off ? `; ${off} kept off here` : ''}.`, rows, seg: 'Only this team', scope: { kind: 'team', ref: id } };
+  }
+  if (k === 'project' && dirProj(id)) {
+    const v = await api('/projects/' + encodeURIComponent(id) + '/directives');
+    const rows = v.directives.map((d) => dirShape(d, { inherited: d.group === 'hub' ? 'the whole hub' : '' })).sort(dirByPrecedence);
+    const own = rows.filter((d) => d.on && d.own).length, inh = rows.filter((d) => d.on && !d.own).length, off = rows.filter((d) => d.kept).length;
+    return { head: v.project.name, sub: `${dirAgentsLine(v.agents, 'the project')}: ${own} of its own and its teams', ${inh} inherited from the hub${off ? `; ${off} kept off here` : ''}.`, rows, seg: 'Only this project', scope: { kind: 'project', ref: id } };
+  }
+  f.sc = 'hub';
+  const rows = D.directives.filter((d) => d.scope_kind === 'hub').map((d) => dirShape(d)).sort(dirByPrecedence);
+  return { head: 'Whole hub', sub: `What every agent follows: ${plural(rows.length, 'rule')} set for the whole hub. Choose a project or a team to see what is in effect there.`, rows, seg: '' };
+}
+/* One rule row (shared with See as one agent): precedence, title and meta, scope badge, reach with its bar, and the switch.
+   d: { id, title, meta, scope_kind, scope_label, category, agents, current, outdated, inherited, on, own, kept } and, from that
+   task, d.overrides / d.overridden_by = { id, title, scope_label }; ctx.n (or d.precedence) is the number shown. */
+function dirRuleRow(d, ctx = {}) {
+  const { meta = '' } = d, n = ctx.n ?? d.precedence ?? '', [bl, bc] = DIR_BADGE[d.scope_kind] || [cap(d.scope_kind || ''), 'agt'];
+  const behind = d.agents && d.current < d.agents, pct = d.agents ? Math.round((100 * d.current) / d.agents) : 0;
+  // One agent's view (d.read) says whether that agent read the current version; every other view counts its agents.
+  const reach = d.retired ? `<span class="dir-reach">${esc(dirTarget(d))}</span>`
+    : d.read ? `<span class="dir-reach">${d.kept ? 'Kept off' : DIR_READ[d.read][0]}</span>`
+    : `<span class="dir-reach">${d.agents ? `${d.current} of ${d.agents} read${d.outdated ? ` · ${d.outdated} out of date` : ''}` : 'No agents here'}${d.agents ? `<span class="dir-bar" aria-hidden="true"><i class="${behind ? 'w' : ''}" style="width:${pct}%"></i></span>` : ''}</span>`;
+  // Clash hints (docs/directives.md, Clash hints): one line per rule it overrides (accent) or that overrides it, each opening that rule.
+  const clash = [...(d.overrides || []).map((o) => ['win', 'Overrides', o, ` from ${o.scope_label === 'all agents' ? 'the hub' : o.scope_label}`]), ...(d.overridden_by || []).map((o) => ['', 'Overridden here by', o, ''])]
+    .map(([c, w, o, from]) => `<p class="dir-clash${c ? ' ' + c : ''}">${ic('warn')}<span>${w} <button type="button" class="lnk" data-dsel="${esc(o.id)}">"${esc(o.title)}"</button>${esc(from)}</span></p>`).join('');
+  const where = ctx.where || 'here';
+  const swName = d.kept ? `Kept off ${where}: apply ${d.title} again` : d.inherited ? `In force ${where}: keep ${d.title} off ${where}` : `In force: retire ${d.title}`;
+  const sw = d.retired || ctx.noSwitch ? '<span></span>' : ctx.select ? '<span></span>'
+    : `<button type="button" class="switch" role="switch" aria-checked="${d.on ? 'true' : 'false'}" data-dsw="${esc(d.id)}" aria-label="${esc(swName)}" title="${esc(swName)}"${d.inherited && !d.kept && !ctx.canKeepOff ? ' disabled' : ''}></button>`;
+  const lead = ctx.select && d.own && !d.retired ? `<input type="checkbox" class="dl-chk" data-dchk="${esc(d.id)}" aria-label="Select ${esc(d.title)}"${DIR_V.checked.has(d.id) ? ' checked' : ''}>` : `<span class="dir-n">${n}</span>`;
+  return `<div class="dir-r${d.inherited ? ' inh' : ''}${d.kept ? ' off' : ''}" data-dopen="${esc(d.id)}">${lead}`
+    + `<div class="dir-rm"><button type="button" class="dir-rt" data-dopen="${esc(d.id)}">${esc(d.title)}</button><p class="dir-rmeta">${esc(meta)}</p>${clash}</div>`
+    + `<span class="dir-rx"><span class="dir-b ${bc}" title="${esc(cap(d.scope_label || ''))}">${bl}</span>${reach}</span>${sw}</div>`;
+}
+/* Rows matching the search, in "Only this …" or not. */
+const dirShown = (f, M) => { const q = f.q.toLowerCase().split(/\s+/).filter(Boolean);
+  return M.rows.filter((r) => (f.v !== 'own' || !M.seg || r.own) && (!q.length || q.every((w) => [r.title, r.body, r.meta, ...(r.tags || [])].join(' ').toLowerCase().includes(w)))); };
+/* The main card: heading and line, In effect here / Only this …, the category chips, the rows grouped by category (No category
+   last), numbered in the order agents apply them; the bulk bar in select mode. */
+function dirMainHtml(f, M) {
+  const base = dirShown(f, M), catOf = (d) => d.category || 'none';
+  const chips = [['', 'All', base.length], ...[...DIR_CATS, ['none', 'No category']].map(([k, l]) => [k, l, base.filter((d) => catOf(d) === k).length])]
+    .filter(([k, , n]) => !k || n || f.c === k);
+  const L = base.filter((d) => !f.c || catOf(d) === f.c);
+  const groups = [...DIR_CATS, ['none', 'No category']].map(([k, l]) => [l, L.filter((d) => catOf(d) === k)]).filter(([, g]) => g.length);
+  const where = M.seg ? (M.seg === 'Only this team' ? 'this team' : 'this project') : 'here', canKeepOff = !!M.scope || !!M.agent;
+  let n = 0;
+  const body = groups.map(([l, g]) => `<div class="dir-grp" role="heading" aria-level="3">${esc(l)}<span>${plural(g.length, 'rule')}</span></div>`
+    + g.map((d) => dirRuleRow(d, { n: M.agent ? d.precedence ?? '' : d.on ? ++n : '', where, canKeepOff, select: DIR_V.sel })).join('')).join('');
+  const own = M.rows.filter((d) => d.own && !d.retired).length;
+  const head = `<div class="dir-mh"><div class="dir-mh-t"><h2>${esc(M.head)}</h2><p class="meta">${esc(M.sub)}</p></div>`
+    + (M.seg ? subTabs('data-dv', [['', 'In effect here'], ['own', M.seg]], f.v) : '')
+    + (!M.retired && !M.agent && own ? `<button type="button" class="btn sm ghost" id="dlSel" aria-pressed="${DIR_V.sel}">${DIR_V.sel ? 'Done' : 'Select'}</button>` : '') + '</div>';
+  const cats = base.length ? `<div class="dir-cats" role="group" aria-label="Category">${chips.map(([k, l, c]) => `<button type="button" class="dir-cat${f.c === k ? ' on' : ''}" data-dc="${k}" aria-pressed="${f.c === k}">${esc(l)}<i>${c}</i></button>`).join('')}</div>` : '';
+  const empty = M.rows.length ? none('sl', 'No rule matches', false, emptyAct('Clear search and category', 'data-dclr'))
+    : none('sl', M.retired ? 'No retired directives here' : 'No rules in effect here yet', false, M.retired ? '' : emptyAct('New directive', 'data-dnew'));
+  const k = DIR_V.checked.size, canRev = [...DIR_V.checked].some((id) => M.rows.find((d) => d.id === id && d.reported_by && !d.reviewed_at));
+  const bulk = DIR_V.sel && k ? `<div class="dl-bulk" role="region" aria-label="Selected directives"><span class="dl-bn">${k} selected</span>
+    <button type="button" class="btn sm" id="dlRev"${canRev ? '' : ' disabled'}>${ic('check')}Mark reviewed</button><button type="button" class="btn sm" id="dlCat">${ic('tag')}Set category</button><button type="button" class="btn sm" id="dlRetire">${ic('ban')}Retire</button><button type="button" class="btn sm ic ghost" id="dlClr" aria-label="Clear selection">${ic('x')}</button></div>` : '';
+  return head + cats + `<div class="dir-rows" aria-live="polite">${L.length ? body : empty}</div>` + bulk;
+}
+/* Redraw the main card in place (search, category, In effect here / Only this …, select mode) and replace the route. */
 function dirSet(patch) {
   const f = { ...(dirArgs(DR.arg) || dirArgs('')), ...patch };
   DR.arg = dirArgStr(f); setRoute('directives', DR.arg, false);
-  const box = $('#dlList'); if (box) { box.innerHTML = dirListHtml(f); dirBindList(f); }
-  const ch = dirChips(f); csrchSet($('#dlQ'), ch, DIR_MORE); setFilterCount('dlMore', ch.length);
+  const box = $('#dlMain'); if (box && DIR_V.main) { box.innerHTML = dirMainHtml(f, DIR_V.main); dirBindMain(f); }
   return f;
 }
-/* Select a row: side by side, show it in the pane; narrower, open its screen (Back returns to the list as it was). */
-function dirSelect(id, { focus = false } = {}) {
-  if (!dirWide()) { openD('directive', id); return; }
-  dirSet({ d: id, aq: '', at: '', as: '' });
-  const rowEl = $(`.dl-row[data-dsel="${CSS.escape(id)}"]`);
-  if (rowEl) { rowEl.scrollIntoView({ block: 'nearest' }); if (focus) rowEl.focus({ preventScroll: true }); }
-  dirShowPane(id);
+/* The switch on a row. Inherited and in force: keep it off this scope (an exemption, after the hub's preview of who it leaves).
+   Kept off: apply it again (the exemption goes; one that is not this scope's own covers more, and the sheet says so). The
+   scope's own rule: retire it, after a confirm. */
+function dirSwitch(btn, d, f) {
+  const [k, id] = dirScParts(f.sc), M = DIR_V.main, here = k === 'hub' ? 'the whole hub' : M.head;
+  if (d.kept) {
+    const ex = d.kept;
+    fbSheet({ title: `Apply "${d.title}" here again?`, anchor: btn, label: 'Apply again',
+      fields: `<p>${ex.own ? `It is kept off ${esc(here)}.` : `It is kept off ${esc(ex.label)}, which takes in ${esc(here)}: applying it again removes that exemption, for all of ${esc(ex.label)}.`} Agents it reaches again get one notice.</p>`,
+      onGo: async () => { await api(`/directives/${encodeURIComponent(d.id)}/exemptions/${encodeURIComponent(ex.id)}`, 'DELETE'); toast('Applied again; agents are told'); reopen(); } });
+    return;
+  }
+  if (d.inherited) {
+    const exempt = { target_kind: k, target_ref: id };
+    const sh = fbSheet({ title: `Keep "${d.title}" off ${here}?`, anchor: btn, label: 'Keep off',
+      fields: `<p class="meta" id="dkPv" aria-live="polite">Checking who it leaves…</p><p class="meta">The rule stays in force everywhere else; no new version. Agents it leaves get one notice to stop.</p>${fbArea('dkN', 'Note (optional, agents never see it)', 500, 2)}`,
+      onGo: async (s) => { let r; try { r = await post(`/directives/${encodeURIComponent(d.id)}/exemptions`, { ...exempt, note: fbVal(s, 'dkN') || null }); } catch (e) { return e?.message || 'The hub refused it.'; }
+        toast(`Kept off ${r.exemption.label}; ${plural(r.lost, 'agent')} told to stop`); reopen(); } });
+    post('/directives/preview', { id: d.id, exempt }).then((x) => { const p = $('#dkPv', sh); if (p) p.textContent = dirPreviewText(x); })
+      .catch((e) => { const p = $('#dkPv', sh); if (p) p.textContent = e?.message || 'The hub could not say who it leaves.'; });
+    return;
+  }
+  fbSheet({ title: `Retire "${d.title}"?`, anchor: btn, label: 'Retire', tone: 'bad',
+    fields: `<p>Agents it reaches are told to stop following it. It stays under Retired.</p>${fbArea('dsN', 'Why (optional, agents see it)', 500, 2)}`,
+    onGo: async (s) => { await post(`/directives/${encodeURIComponent(d.id)}/retire`, { note: fbVal(s, 'dsN') || null }); toast('Retired; agents are told'); reopen(); } });
 }
-/* j / k: the next or previous visible row. */
-function dirStep(dir) {
-  const rows = $$('.dl-row'); if (!rows.length) return;
-  const f = dirArgs(DR.arg) || dirArgs(''), cur = rows.findIndex((r) => r === document.activeElement || (!rows.includes(document.activeElement) && r.dataset.dsel === f.d));
-  const next = rows[cur < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, cur + dir))];
-  if (dirWide()) dirSelect(next.dataset.dsel, { focus: true });
-  else { next.focus(); next.scrollIntoView({ block: 'nearest' }); }
-}
-/* Run one request per directive, eight at a time. */
-async function dirEach(ids, fn) { for (let i = 0; i < ids.length; i += 8) await Promise.all(ids.slice(i, i + 8).map(fn)); }
-function dirBindList(f) {
-  const box = $('#dlList'); if (!box) return;
-  // Ticking rows and folding groups are not edits: keep them from pausing the background redraw (viewInUse).
-  box.onchange = (e) => { e.stopPropagation(); if (e.target.id === 'dlG') { dirSet({ g: e.target.value }); $('#dlG')?.focus(); } };
+function dirBindMain(f) {
+  const box = $('#dlMain'), M = DIR_V.main; if (!box || !M) return;
+  // Ticking rows is not an edit: keep it from pausing the background redraw (viewInUse).
+  box.onchange = (e) => { e.stopPropagation(); const c = e.target.closest('[data-dchk]'); if (c) { DIR_V.checked[c.checked ? 'add' : 'delete'](c.dataset.dchk); dirSet({}); $(`[data-dchk="${CSS.escape(c.dataset.dchk)}"]`)?.focus(); } };
   box.onclick = (e) => {
     const t = e.target;
-    if (t.closest('.dl-hit') && !t.matches('input')) return; // the label passes the click on to its box
-    const chk = t.closest('[data-dchk]'); if (chk) { for (const id of [chk.dataset.dchk, ...(DIR_UI.twins.get(chk.dataset.dchk) || []).map((x) => x.id)]) DIR_UI.checked[chk.checked ? 'add' : 'delete'](id); dirSet({}); return; }
-    if (t.closest('[data-drd]')) { dirSet({ rd: t.closest('[data-drd]').dataset.drd }); $('#dlShown')?.focus(); return; }
-    if (t.id === 'dlAll') { const L = DIR_UI.data.directives.filter((d) => dirMatch(d, f)); L.forEach((d) => DIR_UI.checked[t.checked ? 'add' : 'delete'](d.id)); dirSet({}); return; }
-    if (t.closest('[data-dclr]')) { dirClear(); return; }
-    const g = t.closest('[data-dgrp]'); if (g) { const k = g.dataset.dgrp; DIR_UI.folded[DIR_UI.folded.has(k) ? 'delete' : 'add'](k); dirSet({}); $(`[data-dgrp="${k}"]`)?.focus(); return; }
-    const r = t.closest('[data-dsel]'); if (r) { e.preventDefault(); dirSelect(r.dataset.dsel); }
+    if (t.closest('[data-dchk]')) return;
+    const v = t.closest('[data-dv]'); if (v) { dirSet({ v: v.dataset.dv }); $(`[data-dv="${v.dataset.dv}"]`)?.focus(); return; }
+    const c = t.closest('[data-dc]'); if (c) { dirSet({ c: c.dataset.dc }); $(`[data-dc="${c.dataset.dc}"]`)?.focus(); return; }
+    if (t.closest('[data-dclr]')) { const q = $('#dlQ'); if (q) q.value = ''; dirSet({ q: '', c: '' }); return; }
+    if (t.closest('[data-dnew]')) { dirNew(t.closest('[data-dnew]')); return; }
+    if (t.closest('#dlSel')) { DIR_V.sel = !DIR_V.sel; DIR_V.checked.clear(); dirSet({}); $('#dlSel')?.focus(); return; }
+    const sw = t.closest('[data-dsw]'); if (sw) { const d = M.rows.find((x) => x.id === sw.dataset.dsw); if (d) dirSwitch(sw, d, f); return; }
+    const sel = t.closest('[data-dsel]'); if (sel) { openD('directive', sel.dataset.dsel); return; }
+    if (t.closest('.dl-bulk')) return;
+    const r = t.closest('[data-dopen]'); if (r) { if (DIR_V.sel && !r.matches('button')) { const c2 = $('[data-dchk]', r); if (c2) { c2.checked = !c2.checked; c2.dispatchEvent(new Event('change', { bubbles: true })); } return; } openD('directive', r.dataset.dopen); }
   };
-  const clr = $('#dlClr'); if (clr) clr.onclick = () => { DIR_UI.checked.clear(); dirSet({}); };
-  const rev = $('#dlRev');
-  if (rev) rev.onclick = () => run(async () => {
-    const ids = [...DIR_UI.checked].filter((id) => DIR_UI.data.directives.some((d) => d.id === id && !d.reviewed_at));
-    await dirEach(ids, (id) => post('/directives/' + encodeURIComponent(id) + '/review', {}));
-    toast(`${plural(ids.length, 'directive', 'directives')} marked as reviewed`); DIR_UI.checked.clear(); await refresh(); reopen();
-  });
+  const done = async (msg) => { toast(msg); DIR_V.checked.clear(); DIR_V.sel = false; await refresh(); reopen(); };
+  const ids = () => [...DIR_V.checked];
+  const clr = $('#dlClr', box); if (clr) clr.onclick = () => { DIR_V.checked.clear(); dirSet({}); };
+  const rev = $('#dlRev', box); if (rev) rev.onclick = () => run(async () => { const L = ids().filter((id) => M.rows.some((d) => d.id === id && d.reported_by && !d.reviewed_at));
+    await dirEach(L, (id) => post('/directives/' + encodeURIComponent(id) + '/review', {})); await done(`${plural(L.length, 'directive')} marked as reviewed`); });
   // Set category: filing only, so no new version and no notice to agents; it replaces what agents proposed.
-  const cat = $('#dlCat');
-  if (cat) cat.onclick = (e) => { const ids = [...DIR_UI.checked], cur = [...new Set(ids.map((id) => DIR_UI.data.directives.find((d) => d.id === id)?.category || ''))];
-    fbSheet({ title: `Set category of ${plural(ids.length, 'directive', 'directives')}`, anchor: e.currentTarget, label: 'Set category', fields: `${dirCatField(cur.length === 1 ? cur[0] : '')}<p class="meta">Agents are not notified; versions stay the same.</p>`,
-      onGo: (s) => { const category = $('#dsC', s).value || null; run(async () => { const r = await post('/directives/categorize', { ids, category }); toast(`${category ? DIR_CAT_LABEL[category] : 'No category'}: ${plural(r.changed, 'directive', 'directives')} changed`); DIR_UI.checked.clear(); await refresh(); reopen(); }); } }); };
-  const ret = $('#dlRet');
-  if (ret) ret.onclick = (e) => { const ids = [...DIR_UI.checked];
-    fbSheet({ title: `Retire ${plural(ids.length, 'directive', 'directives')}`, anchor: e.currentTarget, label: 'Retire', tone: 'bad', fields: `<p class="meta">Agents they reach are told to stop following them.</p>${fbArea('dsN', 'Why (optional, agents see it)', 500, 2)}`,
-      onGo: (s) => { const note = fbVal(s, 'dsN') || null; run(async () => { await dirEach(ids, (id) => post('/directives/' + encodeURIComponent(id) + '/retire', { note })); toast(`${plural(ids.length, 'directive', 'directives')} retired; agents are told`); DIR_UI.checked.clear(); await refresh(); reopen(); }); } }); };
+  const cat = $('#dlCat', box); if (cat) cat.onclick = (e) => { const L = ids(), cur = [...new Set(L.map((id) => M.rows.find((d) => d.id === id)?.category || ''))];
+    fbSheet({ title: `Set category of ${plural(L.length, 'directive')}`, anchor: e.currentTarget, label: 'Set category', fields: `${dirCatField(cur.length === 1 ? cur[0] : '')}<p class="meta">Agents are not notified; versions stay the same.</p>`,
+      onGo: (s) => { const category = $('#dsC', s).value || null; run(async () => { const r = await post('/directives/categorize', { ids: L, category }); await done(`${category ? DIR_CAT_LABEL[category] : 'No category'}: ${plural(r.changed, 'directive')} changed`); }); } }); };
+  const ret = $('#dlRetire', box); if (ret) ret.onclick = (e) => { const L = ids();
+    fbSheet({ title: `Retire ${plural(L.length, 'directive')}`, anchor: e.currentTarget, label: 'Retire', tone: 'bad', fields: `<p class="meta">Agents they reach are told to stop following them.</p>${fbArea('dsN', 'Why (optional, agents see it)', 500, 2)}`,
+      onGo: (s) => { const note = fbVal(s, 'dsN') || null; run(async () => { await dirEach(L, (id) => post('/directives/' + encodeURIComponent(id) + '/retire', { note })); await done(`${plural(L.length, 'directive')} retired; agents are told`); }); } }); };
 }
-/* Back to the default: no text and no filter; In force / Retired and the grouping stay. The focus goes back to the box. */
-function dirClear() {
-  const inp = $('#dlQ .csrch-in'); if (inp) { inp.value = ''; inp.dataset.q = ''; }
-  dirSet({ q: '', sc: '', rd: '', c: '', t: '' }); inp?.focus();
+/* + New directive: the chosen team or project is the default scope. */
+const dirNew = (anchor) => dirSheet({ anchor, scope: DIR_V.main?.scope || null, onDone: (d) => openD('directive', d.id) });
+
+/* ----- the suggestions inbox ----- */
+const dirNorm = (t) => String(t || '').toLowerCase().replace(/\.md$/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+/* Everything waiting for the operator, revisions first, then oldest first: the reports agents filed (kind report) and the rules
+   they registered that wait for review (kind rule). rev: the rule in force with the same title that it would revise. */
+function dirSuggestions() {
+  const D = DIR_V.list; if (!D) return [];
+  const kept = D.directives.filter((d) => d.reviewed_at || !d.reported_by);
+  const was = (title, not) => kept.find((d) => d.id !== not && dirNorm(d.title) === dirNorm(title)) || null;
+  return [...D.reports.map((r) => ({ kind: 'report', id: r.id, r, title: r.title, text: r.text || r.summary || '', from: r.agent_label, at: r.created_at, rev: was(r.title) })),
+    ...D.unreviewed.map((u) => ({ kind: 'rule', id: u.id, u, title: u.title, text: u.body, from: u.reported_by_label || 'An agent', at: u.created_at, rev: was(u.title, u.id) }))]
+    .sort((a, b) => !!b.rev - !!a.rev || a.at - b.at);
 }
-/* Filters: Category (each with its count under the other filters), Scope and Read state (in force only). */
-function dirFilterSheet(btn) {
-  const f = dirArgs(DR.arg) || dirArgs('');
-  const base = DIR_UI.data.directives.filter((d) => dirMatch(d, { ...f, c: '' }));
-  const cats = [['', `Any category · ${base.length}`], ...[...DIR_CATS, ['none', 'No category']].map(([k, l]) => [k, `${l} · ${base.filter((d) => dirCatKey(d) === k).length}`])];
-  const sh = openSheet({ title: 'Filter directives', anchor: btn, html: `<div class="sheet-form">
-    ${selField('dlCm', 'Category', cats, f.c)}
-    ${selField('dlScm', 'Scope', [['', 'Any scope'], ...DIR_KINDS.map((k) => [k, DIR_KIND_LABEL[k]])], f.sc)}
-    ${f.st === 'active' ? selField('dlRdm', 'Read state', DIR_READS, f.rd) : ''}
-    <div class="sheet-acts"><button type="button" class="btn lg" id="dlClear">Clear filters</button><button type="button" class="btn pri lg" data-sheet-close>Done</button></div></div>` });
-  [['#dlCm', 'c'], ['#dlScm', 'sc'], ['#dlRdm', 'rd']].forEach(([s, k]) => { const el = $(s, sh); if (el) el.onchange = () => dirSet({ [k]: el.value }); });
-  $('#dlClear', sh).onclick = () => { dirSet({ sc: '', rd: '', c: '', t: '' }); closeSheet(); };
+function dirInboxHtml() {
+  const L = dirSuggestions(); if (!L.length) return '';
+  const rev = L.filter((s) => s.rev).length, nw = L.length - rev, from = [...new Set(L.map((s) => s.from))];
+  const who = from.length > 3 ? `${from.slice(0, 3).join(', ')} and ${from.length - 3} more` : from.join(', ');
+  const line = [rev ? `${rev} ${rev === 1 ? 'revises' : 'revise'} a rule you already have` : '', nw ? `${nw} ${nw === 1 ? 'is' : 'are'} new` : '', `from ${who}`].filter(Boolean).join(' · ');
+  return `<div class="dir-inbox" role="region" aria-label="Suggestions from agents"><span class="dir-inbox-n">${L.length}</span><div class="dir-inbox-t"><b>Suggestions from agents</b><span class="meta">${esc(line)}</span></div>`
+    + `<button type="button" class="btn pri" id="dirRev">Review one by one</button></div>`;
+}
+/* A line diff of the rule in force against the suggestion: removed lines struck, added lines marked. */
+function dirDiff(a, b) {
+  const A = String(a || '').split('\n'), B = String(b || '').split('\n'), m = A.length, n = B.length;
+  const T = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--) T[i][j] = A[i] === B[j] ? T[i + 1][j + 1] + 1 : Math.max(T[i + 1][j], T[i][j + 1]);
+  const out = []; let i = 0, j = 0;
+  while (i < m || j < n) {
+    if (i < m && j < n && A[i] === B[j]) { out.push(['', A[i]]); i++; j++; }
+    else if (j < n && (i >= m || T[i][j + 1] >= T[i + 1][j])) out.push(['add', B[j++]]);
+    else out.push(['del', A[i++]]);
+  }
+  return `<div class="dir-diff" aria-label="Changes against the rule in force">${out.map(([k, l]) => `<div class="${k}"><span class="dir-vh">${k === 'add' ? 'Added: ' : k === 'del' ? 'Removed: ' : ''}</span>${esc(l) || '&nbsp;'}</div>`).join('')}</div>`;
+}
+/* One suggestion: what it says, who sent it and why, its scope and reach, the diff for a revision; then its actions. mode: ''
+   (view), 'edit' (Edit and adopt) or 'decline'. */
+function dirSgHtml(s, i, n, mode) {
+  const r = s.r, u = s.u, d = s.rev, live = u && DIR_V.list.directives.find((x) => x.id === u.id);
+  const kind = d ? pill('Revises a rule', 'warn') : s.kind === 'rule' ? pill('Registered, in force', 'info') : pill('New', 'info');
+  const who = s.kind === 'report' ? [`From ${r.agent_label}`, r.team_label, r.source, `${ago(r.created_at)} ago`] : [`Registered by ${s.from}`, `${ago(u.created_at)} ago`];
+  const why = s.kind === 'report' && r.summary && r.text && r.summary.trim() !== r.text.trim() ? `<p class="dir-sg-why"><b>Why:</b> ${esc(r.summary)}</p>` : '';
+  const team = r?.team_id && S.teams.find((t) => t.id === r.team_id);
+  const scope = d ? `Revises <b>${esc(d.title)}</b> · ${esc(cap(d.reach_label || d.scope_label))} · ${d.current} of ${d.agents} read`
+    : s.kind === 'report' ? (r.team_label ? `For ${esc(r.team_label)}${team ? ` · reaches ${plural((team.agent_ids || []).length, 'agent')}` : ''}` : `For ${esc(r.agent_label)} only; widen it after`)
+    : `${esc(cap(live?.reach_label || u.scope_label))}${live ? ` · ${live.current} of ${live.agents} read` : ''}`;
+  const sibs = s.kind === 'rule' ? DIR_V.list.unreviewed.filter((x) => x.key === u.key) : [];
+  const nav = `<div class="dir-sg-top"><span class="meta">${i + 1} of ${n}</span>${kind}<span class="sp"></span>`
+    + `<button type="button" class="btn sm ghost ic" data-rv="prev" aria-label="Previous suggestion"${i ? '' : ' disabled'}>${ic('back')}</button><button type="button" class="btn sm ghost" data-rv="next"${i < n - 1 ? '' : ' disabled'}>Skip</button></div>`;
+  const text = d ? `<p class="vlabel">Against the rule in force</p>${dirDiff(d.body, s.text)}` : s.text ? `<div class="dir-sg-text">${esc(s.text)}</div>` : '<p class="meta">The agent sent no text: use Edit and adopt to write it.</p>';
+  const top = `${nav}<h3 class="dir-sg-h">${esc(s.title)}</h3><p class="meta">${esc(who.filter(Boolean).join(' · '))}</p>${why}<p class="meta dir-sg-sc">${scope}</p>`;
+  if (mode === 'edit') {
+    const cur = d ? d.category : s.kind === 'rule' ? u.category || u.proposed_category : r.category;
+    return top + `<label class="fld"><span class="vlabel">Title</span><input class="inp" id="dsT" maxlength="120" value="${esc(d ? d.title : s.title)}" autocomplete="off"></label>`
+      + `<label class="fld"><span class="vlabel">Text (what agents must do)</span><textarea class="inp" id="dsB" rows="6" maxlength="20000">${esc(s.text)}</textarea></label>`
+      + (d ? '' : '<div id="dirSgScope"></div>') + dirCatField(cur || '')
+      + `<span class="err" id="dirSgErr" role="alert"></span><div class="sheet-acts"><button type="button" class="btn lg" data-rv="view">Back</button><button type="button" class="btn pri lg" data-rv="save">${d ? 'Save as new version' : 'Adopt'}</button></div>`;
+  }
+  if (mode === 'decline') return top + text + fbArea('dirSgN', `Why (optional, ${s.from} sees it)`, 500, 2)
+    + `<div class="sheet-acts"><button type="button" class="btn lg" data-rv="view">Back</button><button type="button" class="btn bad lg" data-rv="decline-go">Decline</button></div>`;
+  return top + text + `<div class="sheet-acts dir-sg-acts"><button type="button" class="btn lg" data-rv="decline">Decline</button>`
+    + (d ? `<button type="button" class="btn lg" data-rv="known" title="Keep the rule in force as it is">Already a rule</button>` : '')
+    + (sibs.length > 1 ? `<button type="button" class="btn lg" data-rv="merge">Merge ${sibs.length}</button>` : '')
+    + `<button type="button" class="btn lg" data-rv="edit">Edit and adopt</button><button type="button" class="btn pri lg" data-rv="adopt"${s.text ? '' : ' disabled'}>${d ? 'Adopt the change' : 'Adopt'}</button></div>`;
+}
+/* Decided reports, newest first; each opens the directive it became. */
+const DIR_DECIDED = { adopted: ['Adopted', 'ok'], known: ['Already a rule', 'ok'], retired: ['Declined', 'idle'] };
+const dirDecidedHtml = (open) => {
+  if (!open) return `<button type="button" class="lnk dir-sg-more" data-rv="decided">Show decided</button>`;
+  const L = (DIR_V.decided || []).filter((r) => r.status !== 'open');
+  return `<div class="dir-sg-done">${kd('Decided', `<button type="button" class="lnk" data-rv="decided">Hide</button>`)}${DIR_V.decided === null ? '<p class="meta">Loading…</p>' : L.length ? L.map((r) => { const st = DIR_DECIDED[r.status] || [cap(r.status), 'idle'];
+    return row({ title: r.title, meta: [r.agent_label, r.team_label, `${ago(r.decided_at || r.created_at)} ago`].filter(Boolean).join(' · '), trail: pill(st[0], st[1]), chev: !!r.directive_id, attrs: r.directive_id ? { 'data-rv-open': r.directive_id } : {} }); }).join('') : '<p class="meta">Nothing decided yet.</p>'}</div>`;
+};
+/* Review one by one: a sheet that shows one suggestion at a time and moves to the next after each decision. Closing it
+   redraws the screen. */
+function dirReview(anchor) {
+  const st = { i: 0, mode: '', decided: false };
+  const sh = openSheet({ title: 'Suggestions from agents', anchor, cls: 'wide dir-rv', html: '<div class="sheet-form" id="dirRvBody"></div>', onClose: () => setTimeout(() => { if (!SHEET) reopen(); }) });
+  let getScope = null;
+  const reload = async () => { DIR_V.list = await api('/directives?status=active'); if (st.decided) DIR_V.decided = (await api('/directive-reports?status=all')).reports; };
+  const draw = () => {
+    const box = $('#dirRvBody', sh); if (!box) return;
+    const L = dirSuggestions(); st.i = Math.max(0, Math.min(st.i, L.length - 1));
+    const s = L[st.i];
+    const revAll = DIR_V.list.unreviewed.length > 1 ? `<button type="button" class="lnk" data-rv="revall">Mark all ${DIR_V.list.unreviewed.length} registered rules as reviewed</button>` : '';
+    box.innerHTML = (s ? dirSgHtml(s, st.i, L.length, st.mode) : `<div class="empty ok">${ic('check')}<span>Nothing left to review</span></div>`)
+      + `<div class="dir-sg-foot">${dirDecidedHtml(st.decided)}${revAll}</div>`;
+    getScope = null;
+    if (s && st.mode === 'edit' && !s.rev) {
+      const cur = s.kind === 'rule' ? { kind: s.u.scope_kind, ref: s.u.scope_ref } : s.r.team_id ? { kind: 'team', ref: s.r.team_id } : { kind: 'agent', ref: s.r.agent_id };
+      const sc = dirScopeFields(cur, { preview: (x) => (x.kind === 'hub' || x.ref ? { ...(s.kind === 'rule' ? { id: s.u.id } : {}), scope: x } : null) });
+      $('#dirSgScope', box).innerHTML = sc.html; getScope = sc.bind(box);
+    }
+    tipIcons(box);
+  };
+  const step = (fn, msg) => run(async () => { await fn(); toast(msg); st.mode = ''; await reload(); draw(); $('#dirRvBody [data-rv="adopt"], #dirRvBody [data-rv="edit"]', sh)?.focus(); });
+  sh.addEventListener('click', (e) => {
+    const o = e.target.closest('[data-rv-open]'); if (o) { closeSheet(); openD('directive', o.dataset.rvOpen); return; }
+    const b = e.target.closest('[data-rv]'); if (!b || b.disabled) return;
+    const L = dirSuggestions(), s = L[st.i], a = b.dataset.rv;
+    if (a === 'prev' || a === 'next') { st.i += a === 'next' ? 1 : -1; st.mode = ''; draw(); return; }
+    if (a === 'view' || a === 'edit' || a === 'decline') { st.mode = a === 'view' ? '' : a; draw(); $(a === 'edit' ? '#dsT' : a === 'decline' ? '#dirSgN' : '[data-rv="adopt"]', sh)?.focus(); return; }
+    if (a === 'decided') { st.decided = !st.decided; if (st.decided && !DIR_V.decided) { DIR_V.decided = null; api('/directive-reports?status=all').then((x) => { DIR_V.decided = x.reports; draw(); }).catch(() => {}); } draw(); return; }
+    if (a === 'revall') { admRevAll(b); return; }
+    if (!s) return;
+    const enc = encodeURIComponent, d = s.rev, rp = s.kind === 'report' ? '/directive-reports/' + enc(s.r.id) : '';
+    if (a === 'merge') { const group = DIR_V.list.unreviewed.filter((x) => x.key === s.u.key); dirMergeSheet(group, b, () => reopen()); return; }
+    if (a === 'decline-go') { const note = fbVal(sh, 'dirSgN') || null;
+      step(() => s.kind === 'report' ? post(rp + '/retire', { note }) : post('/directives/' + enc(s.u.id) + '/retire', { note }), `Declined; ${s.from} is told to stop`); return; }
+    if (a === 'known') { step(() => s.kind === 'report' ? post(rp + '/adopt', { directive_id: d.id }) : post('/directives/' + enc(s.u.id) + '/retire', { note: `Already a rule: "${d.title}"` }), `Kept "${d.title}" as it is; ${s.from} is told`); return; }
+    if (a === 'adopt' || a === 'save') {
+      let edit = null;
+      if (a === 'save') {
+        const title = fbVal(sh, 'dsT'), body = fbVal(sh, 'dsB'), err = $('#dirSgErr', sh);
+        if (!title || !body) { err.textContent = 'Give a title and the text.'; return; }
+        const scope = getScope ? getScope() : null;
+        if (scope && scope.kind !== 'hub' && !scope.ref) { err.textContent = 'Choose what it applies to.'; return; }
+        edit = { title, body, scope, category: $('#dsC', sh).value || null };
+      }
+      step(async () => {
+        if (d) {
+          const title = edit?.title ?? d.title, body = edit?.body ?? s.text;
+          if (title !== d.title || body.trim() !== String(d.body).trim() || edit) await api('/directives/' + enc(d.id), 'PATCH', { title, body, note: `Suggested by ${s.from}`, ...(edit ? { category: edit.category } : {}) });
+          if (s.kind === 'report') await post(rp + '/adopt', { directive_id: d.id });
+          else await post('/directives/' + enc(s.u.id) + '/retire', { note: `Folded into "${d.title}"` });
+        } else if (s.kind === 'report') await post(rp + '/adopt', edit ? { title: edit.title, body: edit.body, scope: edit.scope, category: edit.category } : { title: s.title, body: s.text });
+        else {
+          if (edit) await api('/directives/' + enc(s.u.id), 'PATCH', { title: edit.title, body: edit.body, scope: edit.scope, category: edit.category, note: null });
+          await post('/directives/' + enc(s.u.id) + '/review', edit ? { category: edit.category } : {});
+        }
+      }, d ? `"${d.title}" updated; agents are told` : s.kind === 'report' ? `Adopted; ${s.from} is told` : 'Kept; it stays in force');
+    }
+  });
+  draw();
+  $('[data-rv="adopt"], [data-rv="edit"]', sh)?.focus();
 }
 
-/* Work → Directives: what agents must follow, at which scope, and who has read the current version. Rules agents
-   registered themselves are in force at once and carry a New pill until you review them (filter: Not reviewed). */
+/* Work → Directives: the inbox, the tree and what is in effect at the chosen scope. */
 VIEWS.directives = async (arg = '') => {
   const f = dirArgs(arg) || dirArgs('');
-  const detScroll = DR.type === 'directives' ? $('#dlDet')?.scrollTop || 0 : 0;
-  DIR_UI.data = await api('/directives?status=' + f.st);
-  if (DR.type !== 'directives') { DIR_UI.checked.clear(); DIR_UI.folded.clear(); }
-  // Side by side, the first row is selected when none is.
-  if (dirWide() && !f.d) { const first = dirOrdered(f)[0]; if (first) f.d = first.id; }
-  const fa = dirArgStr(f);
+  const [D, R] = await Promise.all([api('/directives?status=active'), f.st === 'retired' ? api('/directives?status=retired') : null]);
+  DIR_V.list = D; DIR_PROJ = D.projects || DIR_PROJ; if (R) DIR_V.retired = R;
+  if (DR.type !== 'directives') { DIR_V.sel = false; DIR_V.checked.clear(); DIR_V.decided = null; DIR_V.open.clear(); }
+  let M;
+  try { M = await dirScope(f); } catch (e) { if (e.status !== 404 && e.status !== 400) throw e; f.sc = 'hub'; M = await dirScope(f); }
+  DIR_V.main = M;
+  const fa = dirArgStr(f), retired = f.st === 'retired';
   return {
-    t: `${ic('sl')}Directives <span class="n">${DIR_UI.data.directives.length}</span>`,
-    a: admRevAllBtn() + `<button class="btn sm pri" id="dirNew">${ic('plus')}New directive</button>`,
-    pmenu: admRevAllMenu(),
-    b: dirToolbar(f) + (f.st === 'active' ? '<div id="admRep"></div>' : '') + `<div class="dl"><div class="dl-list pcard" id="dlList">${dirListHtml(f)}</div><div class="dl-det" id="dlDet" aria-live="polite"></div></div>`,
+    t: `${ic('sl')}Directives`,
+    a: `<label class="dir-q">${ic('search')}<input type="search" class="inp" id="dlQ" placeholder="Search rules" aria-label="Search rules" value="${esc(f.q)}" autocomplete="off"></label>`
+      + `<button type="button" class="btn sm${retired ? ' on' : ''}" id="dlRetired" aria-pressed="${retired}">${ic('ban')}Retired</button><button type="button" class="btn sm pri" id="dirNew">${ic('plus')}New directive</button>`,
+    pmenu: [{ label: retired ? 'In force' : 'Retired', icon: 'ban', fn: () => openD('directives', dirArgStr({ ...f, st: retired ? 'active' : 'retired' })) },
+      ...(D.unreviewed.length ? [{ label: 'Mark all as reviewed', icon: 'check', fn: () => admRevAll(null) }] : [])],
+    b: `<p class="dir-lede">The rules agents follow, where they apply and who has read them.</p>${retired ? '' : dirInboxHtml()}`
+      + `<div class="dir-grid">${dirTreeHtml(f)}<div class="dir-mainw">${dirPickHtml(f)}<section class="card dir-main" id="dlMain" aria-label="${esc(M.head)}">${dirMainHtml(f, M)}</section></div></div>`,
     after() {
       if (fa !== arg) { DR.arg = fa; setRoute('directives', fa, false); }
-      $('#dirNew').onclick = (e) => dirSheet({ anchor: e.currentTarget, onDone: (d) => openD('directive', d.id) });
-      const ra = $('#admRevAll'); if (ra) ra.onclick = (e) => admRevAll(e.currentTarget); admRepBind();
-      dirBindList(f);
-      // The search runs as you type; Enter and Escape (csrchKey) run it at once. A chip's ✕ removes that filter, the box's ✕ all of them.
-      const form = $('#dlQ'), q = form && $('.csrch-in', form);
-      if (q) { const go = (v) => { q.dataset.q = v; dirSet({ q: v }); }; onSearch(q, go);
-        form.onsubmit = (e) => { e.preventDefault(); go(q.value.trim().toLowerCase()); };
-        form.onclick = (e) => { const rm = e.target.closest('[data-dl-rm]'); if (rm) { dirSet({ [rm.dataset.dlRm]: '' }); q.focus(); } else if (e.target.closest('[data-dl-clr]')) dirClear(); };
-        csrchFit(form); }
-      const m = $('#dlMore'); if (m) m.onclick = (e) => dirFilterSheet(e.currentTarget);
-      if (dirWide()) dirShowPane(f.d, detScroll);
+      const go = (patch) => openD('directives', dirArgStr({ ...(dirArgs(DR.arg) || f), ...patch }));
+      $('#dirNew').onclick = (e) => dirNew(e.currentTarget);
+      $('#dlRetired').onclick = () => go({ st: retired ? 'active' : 'retired', c: '' });
+      $('#dirRev')?.addEventListener('click', (e) => dirReview(e.currentTarget));
+      // See as one agent (docs/directives.md): the tree's box, or the phone picker's last entry, opens the agent picker.
+      const asAgent = (anchor) => dirAgentPick(anchor, (id) => go({ sc: 'agent:' + id, c: '' }));
+      // The tree: a caret folds or opens its project in place (dirFold), a name selects the scope; Right opens, Left folds.
+      const bindTree = () => {
+        const tree = $('#dlTree');
+        tree.onclick = (e) => { const a = e.target.closest('[data-dagent]'); if (a) { asAgent(a); return; } const t = e.target.closest('[data-dtw]'); if (t) { dirFold(t.dataset.dtw, t.getAttribute('aria-expanded') !== 'true', '[data-dtw]'); return; } const n = e.target.closest('[data-dsc]'); if (n) go({ sc: n.dataset.dsc, c: '' }); };
+        tree.onkeydown = (e) => {
+          if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+          const b = e.target.closest('[data-dtw],[data-dsc]'); if (!b) return;
+          const sc = b.dataset.dtw || b.dataset.dsc, up = b.dataset.dup;
+          if (tree.querySelector(`[data-dtw="${CSS.escape(sc)}"]`)) { e.preventDefault(); dirFold(sc, e.key === 'ArrowRight', b.dataset.dtw ? '[data-dtw]' : '[data-dsc]'); }
+          else if (up && e.key === 'ArrowLeft') { e.preventDefault(); dirFold(up, false, '[data-dsc]'); }
+        };
+      };
+      // Redraw the tree alone, keeping focus on the same project's caret or name.
+      const dirFold = (sc, open, focusOn) => {
+        DIR_V.open.set(sc, open);
+        const cur = dirArgs(DR.arg) || f;
+        $('#dlTree').outerHTML = dirTreeHtml(cur);
+        bindTree();
+        $(`#dlTree ${focusOn === '[data-dtw]' ? `[data-dtw="${CSS.escape(sc)}"]` : `[data-dsc="${CSS.escape(sc)}"]`}`)?.focus();
+      };
+      bindTree();
+      const pick = $('#dlPick'); if (pick) pick.onchange = (e) => { e.stopPropagation(); if (pick.value === 'agent:') { pick.value = f.sc; asAgent(pick); return; } go({ sc: pick.value, c: '' }); };
+      const q = $('#dlQ'); if (q) { onSearch(q, (v) => dirSet({ q: v })); q.onkeydown = (e) => { if (e.key === 'Escape' && q.value) { e.preventDefault(); q.value = ''; dirSet({ q: '' }); } }; }
+      dirBindMain(f);
     },
   };
 };
@@ -12272,8 +12579,7 @@ function dirAgSection(d, C, f) {
 /* The route with the agent-list filters: #directives keeps them beside its own keys; #directive and #tdir after the first &. */
 function dirAgRoute(f) {
   const s = dirAgStr(f);
-  if (DR.type === 'directives') { const g = dirArgs(DR.arg) || dirArgs(''); DR.arg = dirArgStr({ ...g, aq: f.q, at: f.at.join(','), as: f.as }); }
-  else if (DR.type === 'directive' || DR.type === 'tdir') DR.arg = dirAgSplit(DR.arg)[0] + (s ? '&' + s : '');
+  if (DR.type === 'directive' || DR.type === 'tdir') DR.arg = dirAgSplit(DR.arg)[0] + (s ? '&' + s : '');
   else return;
   setRoute(DR.type, DR.arg, false);
 }
@@ -12324,8 +12630,8 @@ function dirMetaLine(d, { active, pending }) {
 }
 /* One directive: a one-line header, its text, what it is kept off, who it reaches and whether each agent confirmed the
    current version, and its history. A rule an agent registered shows who and where from, with Keep as is; the same rule
-   from others offers Merge. arg: the id, then the agent-list keys after & (dirAgSplit); agf: those filters when the
-   Directives list shows it in its pane. */
+   from others offers Merge. arg: the id, then the agent-list keys after & (dirAgSplit); agf: those filters, when a caller
+   holds them apart. */
 async function dirDetail(arg, agf = null) {
   const [id, ak] = dirAgSplit(arg), af = agf || dirAgArgs(ak);
   const dp = '/directives/' + encodeURIComponent(id), x = await api(dp), d = x.directive, active = d.status === 'active';
@@ -12339,6 +12645,8 @@ async function dirDetail(arg, agf = null) {
   // While the rule waits for review, the review card's Edit or widen is the way to change its reach: no Keep off yet.
   const adm = S.me?.role === 'admin', EX = x.exemptions || [], canKeep = active && !pending && adm && d.scope_kind !== 'agent';
   const keepOff = (anchor) => dirKeepOffSheet(d, EX, anchor, async () => { await refresh(); reopen(); });
+  // Overrides… (admins, on a rule in force that some less specific rule could be replaced by): a clash hint, nothing more.
+  const canOv = active && !pending && adm && d.scope_kind !== 'hub', overrides = (anchor) => dirOverridesSheet(d, x.override_links || [], anchor, async () => { await refresh(); reopen(); });
   const again = (e) => run(async () => { const r = await api(`${dp}/exemptions/${encodeURIComponent(e.id)}`, 'DELETE'); toast(`Applied again to ${e.label}; ${plural(r.gained, 'agent')} told`); await refresh(); reopen(); });
   // The author leads, so it survives truncation on phones and matches the rows without a note.
   const exBy = (who, note) => [who ? `by ${who}` : '', note].filter(Boolean).join(' · ');
@@ -12362,11 +12670,11 @@ async function dirDetail(arg, agf = null) {
     a: (canKeep ? `<button class="btn sm" id="dirKeepOff" aria-haspopup="dialog">${ic('off')}Keep off…</button>` : '') + (active ? `<button class="btn sm" id="dirEdit">${ic('edit')}Edit</button>` : '') + moreBtn(),
     here: { label: d.title, meta: `${d.reach_label || cap(d.scope_label)} · v${d.version}${active ? ` · ${read} of ${C.length} read` : ' · retired'}` },
     dbar: { title: d.title,
-      menu: [pending ? { label: 'Keep as is', icon: 'check', fn: keep } : null, active ? { label: 'Edit', icon: 'edit', fn: () => dirSheet({ title: 'Edit directive', d, onDone: async () => { await refresh(); reopen(); } }) } : null, canKeep ? { label: 'Keep off…', icon: 'off', fn: () => keepOff() } : null, active ? { label: 'Retire', icon: 'ban', bad: true, fn: retire } : null] },
+      menu: [pending ? { label: 'Keep as is', icon: 'check', fn: keep } : null, active ? { label: 'Edit', icon: 'edit', fn: () => dirSheet({ title: 'Edit directive', d, onDone: async () => { await refresh(); reopen(); } }) } : null, canKeep ? { label: 'Keep off…', icon: 'off', fn: () => keepOff() } : null, canOv ? { label: 'Overrides…', icon: 'link', fn: () => overrides() } : null, active ? { label: 'Retire', icon: 'ban', bad: true, fn: retire } : null] },
     // The one-line header replaces the key–value card: reach, category, version and date, tags. Then the text, what it
     // is kept off, the agent list (none for a retired rule) and History.
     b: dirMetaLine(d, { active, pending }) + review + `<section class="sec dir-text" aria-label="Text">${prose(d.body)}</section>`
-      + kept
+      + kept + (active ? dirClashSection(x, adm) : '')
       + (active ? (C.length ? dirAgSection(d, C, af) : `<section class="sec dir-sec" id="dirAg" tabindex="-1" aria-label="Agents">${none('user', 'It reaches no agent right now')}</section>`) : '')
       + `<section class="sec dir-sec" id="dirHist" tabindex="-1" aria-label="History">${hist}</section>`
       + (pending ? `<div class="actionbar only-m"><button class="btn" id="dirEditM">${ic('edit')}Edit</button><button class="btn pri" id="dirKeepM">${ic('check')}Keep as is</button></div>` : active ? `<div class="actionbar only-m"><button class="btn pri" id="dirEditM">${ic('edit')}Edit</button></div>` : ''),
@@ -12376,6 +12684,7 @@ async function dirDetail(arg, agf = null) {
       for (const sel of ['#dirKeep', '#dirKeepM']) { const b = $(sel); if (b) b.onclick = keep; }
       const m = $('#dirMerge'); if (m) m.onclick = () => dirMergeSheet(group.map((g) => ({ ...g, body: g.body ?? d.body })), m, (nd) => openD('directive', nd.id, true));
       const ko = $('#dirKeepOff'); if (ko) ko.onclick = () => keepOff(ko);
+      $$('[data-dov-rm]').forEach((b) => (b.onclick = (ev) => { ev.preventDefault(); ev.stopPropagation(); run(async () => { await api(`${dp}/overrides/${encodeURIComponent(b.dataset.dovRm)}`, 'DELETE'); toast('Link removed; agents are not told'); await refresh(); reopen(); }); }));
       $$('[data-dir-again]').forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); const e = EX.find((y) => y.id === b.dataset.dirAgain); if (e) again(e); }));
       // The reach and the version in the meta line move to the agent list and to History, and take focus there.
       $$('[data-dgo]').forEach((b) => (b.onclick = () => { const t = $('#' + b.dataset.dgo); if (t) { t.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); t.focus({ preventScroll: true }); } }));
@@ -12526,14 +12835,14 @@ function taskRow(k, main, t, id, nm) {
       : (k.blocked_reason ? tkBlock(k.blocked_reason) : '') + (k.status === 'blocked' ? unblockBar(id, k) : ''));
 }
 /* A member on standby (docs/team-dynamics.md) is greyed out and marked; while it still writes its handout it is only marked.
-   The mark stands where the context bar was: a member that is not woken has none to watch, and a phone keeps the name. */
+   The mark stands where the context bar was: a member that is not woken has none to watch, and a phone keeps the name.
+   A member row trails with Run location and ⋯ (Message is the first item there; no chat button of its own). */
 const memberStandby = (m) => (!m.standby ? '' : m.standby_stopping ? pill('Going on standby', 'warn') : `<span class="pill idle mem-sb-pill">${ic('pause')}Standby</span>`);
 const memberRow = (m, nm) => row({ cls: m.standby && !m.standby_stopping ? 'mem-sb' : '', lead: `<span class="av lg">${esc(initials(m.label || m.agent_id || '?'))}${m.standby && !m.standby_stopping ? '' : `<i class="st ${m.stalled || m.standby ? 'warn' : 'on'}"></i>`}</span>`,
   title: raw(`<button type="button" class="mem-name" data-ses="${esc(m.agent_id)}">${esc(m.label || m.agent_id)}</button>`),
   meta: `${cap(m.role)}${m.recruited_by ? ` · recruited by ${nm(m.recruited_by)}` : ''} · ${m.standby_stopping ? 'writing its handout, at most 10 minutes' : m.standby ? `on standby · active ${ago(m.last_activity_at)} ago` : `active ${ago(m.last_activity_at)} ago`}${m.pending_items ? ` · ${m.pending_items} pending` : ''}`,
   trail: `${memberStandby(m)}${m.stalled && !m.standby ? pill('Stalled', 'warn') : ''}
-    ${canTell() ? `<button type="button" class="btn sm" data-member-run="${esc(m.agent_id)}" aria-label="Run location for ${esc(m.label || m.agent_id)}" title="Run location" aria-haspopup="dialog">${ic('pc')}<span class="only-d">Run location</span></button>` : ''}
-    ${canTell() ? `<button type="button" class="btn ic sm" data-tell="${esc(m.agent_id)}" aria-label="Message ${esc(m.label || m.agent_id)}" title="Message" aria-haspopup="dialog">${ic('chat')}</button>` : ''}${tmgMemMore(m)}` });
+    ${canTell() ? `<button type="button" class="btn sm" data-member-run="${esc(m.agent_id)}" aria-label="Run location for ${esc(m.label || m.agent_id)}" title="Run location" aria-haspopup="dialog">${ic('pc')}<span class="only-d">Run location</span></button>` : ''}${tmgMemMore(m)}` });
 /* The team's attention: Needs you first (the operator's decisions here), then For awareness (problems, then plan items). */
 /* A proposed folder where it is decided (docs/design-guidelines.md, Folder to decide): the path in full, a line under it, Approve and Reject. One click
    each, sent by the global click handler (fdDecide). The PC is named in data-fd-pc, never data-pc, which opens it. */
@@ -12667,7 +12976,7 @@ function teamStartSheet(t, tp, st, anchor, done) {
  */
 const DYN_ROLES = ['coordinator', 'worker', 'reviewer', 'stakeholder'];
 const DYN_ROLE = { coordinator: 'Coordinator', worker: 'Workers', reviewer: 'Reviewers', stakeholder: 'Stakeholders' };
-const DYN_FIELD = { max_review_rounds: 'Review rounds', coordinator_reviews: 'Coordinator may review', close_on_approve: 'Close on approval', coordinator_decides_blueprint: 'Coordinator decides Blueprint changes', coordinator_proposes: 'Coordinator proposes', model: 'Models' };
+const DYN_FIELD = { new_task_review: 'New tasks start with review', max_review_rounds: 'Review rounds', coordinator_reviews: 'Coordinator may review', close_on_approve: 'Close on approval', coordinator_decides_blueprint: 'Coordinator decides Blueprint changes', coordinator_proposes: 'Coordinator proposes', model: 'Models' };
 const DYN_ACTION = { 'task.create': 'create tasks', 'task.assign': 'assign tasks', 'task.claim': 'claim tasks', 'task.complete': 'close tasks', 'task.block': 'block tasks', 'task.review': 'review tasks',
   'team.report': 'post the team status report', 'team.complete': 'complete the team', 'team.ask': 'ask you questions', 'team.recruit': 'ask to recruit members' };
 const DYN_POLICY = { required: 'Required', per_task: 'Per task', none: 'None' };
@@ -12687,12 +12996,15 @@ function dynNote(t) {
 const dynPickName = (cat, pick) => (pick.dynamic_id ? cat.saved.find((s) => s.id === pick.dynamic_id)?.name || 'Saved way of working'
   : `${cat.kinds.find((k) => k.id === pick.kind)?.label || pick.kind}, ${cat.paces.find((p) => p.id === pick.pace)?.label || pick.pace}`);
 const dynSame = (a, b) => (a?.dynamic_id || b?.dynamic_id ? a?.dynamic_id === b?.dynamic_id : a?.kind === b?.kind && a?.pace === b?.pace);
-/* The sheet's choosers: kind of work (the built-in ones, then the project's copies), copy and edit, pace, the project's default. */
-function dynPickHtml(cat, pick) {
+/* The sheet's choosers: kind of work (the built-in ones, then the project's copies), copy and edit, pace, the project's default.
+   members: how many the team has. Solo, and a copy of it, is for a team of one: with another number its card is greyed
+   (docs/team-dynamics.md#solo). */
+function dynPickHtml(cat, pick, members = null) {
   const saved = pick.dynamic_id ? cat.saved.find((s) => s.id === pick.dynamic_id) : null;
-  const card = (name, what, on, attrs, tag = '') => `<button type="button" class="us-co${on ? ' on' : ''}" role="radio" aria-checked="${on}" tabindex="${on ? 0 : -1}" ${attrs}><span class="us-co-h"><b>${esc(name)}</b>${tag}${on ? ic('check') : ''}</span><span class="meta">${esc(what)}</span></button>`;
-  const cards = cat.kinds.map((k) => card(k.label, k.purpose, !saved && pick.kind === k.id, `data-dyn-kind="${esc(k.id)}" data-dk="kind:${esc(k.id)}"`)).join('')
-    + cat.saved.map((s) => card(s.name, `Copied from ${dynPickName(cat, { kind: s.kind, pace: s.pace })}`, saved?.id === s.id, `data-dyn-saved="${esc(s.id)}" data-dk="saved:${esc(s.id)}"`, pill('Yours', 'info'))).join('');
+  const solo = (kind) => kind === 'solo' && members !== null && members !== 1;
+  const card = (name, what, on, attrs, tag = '', off = false) => `<button type="button" class="us-co${on ? ' on' : ''}" role="radio" aria-checked="${on}" tabindex="${on ? 0 : -1}"${off ? ' disabled' : ''} ${attrs}><span class="us-co-h"><b>${esc(name)}</b>${tag}${on ? ic('check') : ''}</span><span class="meta">${esc(what)}</span></button>`;
+  const cards = cat.kinds.map((k) => card(k.label, solo(k.id) ? 'For a team of one' : k.purpose, !saved && pick.kind === k.id, `data-dyn-kind="${esc(k.id)}" data-dk="kind:${esc(k.id)}"`, '', solo(k.id))).join('')
+    + cat.saved.map((s) => card(s.name, solo(s.kind) ? 'For a team of one' : `Copied from ${dynPickName(cat, { kind: s.kind, pace: s.pace })}`, saved?.id === s.id, `data-dyn-saved="${esc(s.id)}" data-dk="saved:${esc(s.id)}"`, pill('Yours', 'info'), solo(s.kind))).join('');
   const pace = saved
     ? `<p class="hint">“${esc(saved.name)}” keeps the pace it was copied with: ${esc(cat.paces.find((p) => p.id === saved.pace)?.label || saved.pace)}.</p>`
     : `<div class="fld"><span class="vlabel">Pace</span><div class="seg dyn-pace" role="group" aria-label="Pace">${cat.paces.map((p) => `<button type="button" class="${pick.pace === p.id ? 'on' : ''}" aria-pressed="${pick.pace === p.id}" data-dyn-pace="${esc(p.id)}" data-dk="pace:${esc(p.id)}">${esc(p.label)}</button>`).join('')}</div><p class="hint">${esc(cat.paces.find((p) => p.id === pick.pace)?.summary || '')}</p></div>`;
@@ -12749,7 +13061,7 @@ function dynPreviewHtml(p, { t, def, applied, tasks }) {
   const seg = (v, label) => `<button type="button" class="${(tasks || 'hold') === v ? 'on' : ''}" aria-pressed="${(tasks || 'hold') === v}" data-dyn-tasks="${v}" data-dk="tasks:${v}">${label}</button>`;
   const open = p.tasks.length ? dynSec('Open tasks of members on standby', `<div class="doors">${p.tasks.map((k) => row({ title: k.title, meta: `${nm(k.agent_id)} · ${k.as === 'reviewer' ? (k.to ? `review passes to ${nm(k.to)}` : 'review waiting') : k.status.replace(/_/g, ' ')}` })).join('')}</div>`
     + (canReturn ? `<div class="seg dyn-tasks" role="group" aria-label="Open tasks">${seg('hold', 'Hold them')}${seg('return', 'Return them')}</div><p class="hint">Held: still assigned. Returned: open to others.</p>` : '')) : '';
-  const settings = [...p.settings.map((s) => dynChg(DYN_FIELD[s.field] || s.field, dynValue(s.from), dynValue(s.to))),
+  const settings = [...p.settings.map((s) => dynChg(DYN_FIELD[s.field] || s.field, dynValue(s.from), dynValue(s.to), s.field === 'new_task_review' && !s.to ? 'New tasks start without review. You can switch review on for a single task.' : '')),
     ...(p.review_policy.from !== p.review_policy.to ? [dynChg('Review', DYN_POLICY[p.review_policy.from] || p.review_policy.from, DYN_POLICY[p.review_policy.to] || p.review_policy.to)] : []),
     ...(dynNewWords(def, applied) ? [dynChg('Wording and rhythm', null, 'Changes')] : [])];
   const words = (list) => list.map((a) => DYN_ACTION[a] || a.replace(/[._]/g, ' ')).join(', ');
@@ -12798,7 +13110,7 @@ async function dynSheet(t, tp, done, start) {
     const keep = active || (inUse() ? t.members.filter((m) => !m.standby).map((m) => m.agent_id) : null);
     return { ...(pick.dynamic_id ? { dynamic_id: pick.dynamic_id } : { kind: pick.kind, pace: pick.pace }), ...(keep ? { active: keep } : {}), ...(tasks ? { tasks } : {}) };
   };
-  const drawPick = (focus) => { $('#dynPick', sh).innerHTML = dynPickHtml(cat, pick); refocus(focus); };
+  const drawPick = (focus) => { $('#dynPick', sh).innerHTML = dynPickHtml(cat, pick, t.members.length); refocus(focus); };
   const button = () => {
     // "Hold them" is what happens anyway, so only "Return them" changes anything by itself.
     const same = inUse(), changed = shown && (dynChanges(shown, def, cur.applied?.def) || (tasks === 'return' && dynCanReturn(shown)));
@@ -13130,15 +13442,33 @@ const teamDirMeta = (d) => {
   return [d.count ? plural(d.count, 'directive') : 'None for this team', nr ? `<span class="warn-t">${nr} not read</span>` : '', d.open_reports ? `${d.open_reports} not reviewed` : '',
     d.hub ? `${d.hub} hub-wide${hx ? ` (${hx} exempt)` : ''}` : hx ? `${hx} hub-wide kept off` : ''].filter(Boolean).join(' · ');
 };
-/* The team's own pages, as rows of its Members screen: Way of working (an admin, a team with a project that is not stopped),
-   Directives and Chats. Each opens what it opened from the Teams menu, which keeps Members as the way into them. tdir and
-   chats are null when they could not be read; their row is left out then. */
-function teamLinkRows(t, id, tdir, chats) {
-  const canSwitch = S.me?.role === 'admin' && !!t.project_id && ['draft', 'running', 'paused'].includes(t.status);
-  const lastChat = chats?.[0] && (chats[0].last_message?.created_at || 0);
-  return (canSwitch && t.dynamic ? row({ lead: ic('swap'), title: 'Way of working', meta: `${t.dynamic.label} · ${dynNote(t)}`, chev: true, attrs: { 'data-tdyn': id, title: 'Change the way of working' } }) : '')
-    + (tdir ? row({ lead: ic('sl'), title: 'Directives', meta: raw(teamDirMeta(tdir)), chev: true, attrs: { 'data-tdirs': id, title: 'Open the directives that apply to this team' } }) : '')
-    + (chats ? row({ lead: ic('chat'), title: 'Chats', meta: chats.length ? [t.room_id ? 'Team room' : '', plural(chats.filter((c) => c.kind === 'direct').length, 'direct chat'), lastChat ? `last ${ago(lastChat)} ago` : ''].filter(Boolean).join(' · ') : 'No chats yet', chev: true, attrs: { 'data-tchats': id, title: 'Open the team room and the members\' direct chats' } }) : '');
+/* Who may change the way of working: the operator, in a project, while the team has not ended. */
+const teamCanSwitch = (t) => S.me?.role === 'admin' && !!t.project_id && ['draft', 'running', 'paused'].includes(t.status);
+/* A kind of work or a pace by its name: "development" reads Development, "max_quality" Max quality. */
+const dynKindL = (k) => cap(String(k || '').replace(/_/g, ' '));
+/* Way of working, the first row of the Team page's How it works: it opens the sheet that changes it (dynSheet). */
+const teamWayRow = (t, id) => (teamCanSwitch(t) && t.dynamic ? row({ lead: ic('swap'), title: 'Way of working', meta: `${t.dynamic.label} · ${dynNote(t)}`, chev: true, attrs: { 'data-tdyn': id, title: 'Change the way of working' } }) : '');
+/* Run members: check in on current PCs, transfer members, or open the checkout (docs/checkout.md, docs/connector.md "Reason
+   orders"). The Team page offers it as a header button, on a phone in its ⋯ menu; it was the Teams popup's row. */
+async function teamRunsState(t, tp) {
+  // Start team's state per member (admin only): which PCs ran their check-in turn.
+  const tTurns = S.me?.role === 'admin' && ['running', 'paused'].includes(t.status) ? await api(tp + '/start-turns').catch(() => null) : null;
+  const tStart = startState(tTurns, t), checkoutOpen = !!CO.team[t.id] || coHeld(t);
+  const canTransfer = S.me?.role === 'admin' && ['running', 'paused'].includes(t.status) && !checkoutOpen;
+  return { tStart, checkoutOpen, canTransfer, any: !!(tStart || canTransfer || checkoutOpen) };
+}
+const TEAM_RUNS_WHY = (R) => (R.checkoutOpen ? 'Checkout in progress' : 'Check in on current PCs or move members');
+function teamRunsPop(t, tp, R, anchor, done) {
+  const { tStart, canTransfer, checkoutOpen } = R;
+  teamPop(anchor, 'Run members',
+    (tStart ? row({ lead: ic('play'), title: 'Check in on current PCs', meta: raw(`Run one turn per member · ${startMeta(tStart)}`), chev: true, attrs: { 'data-run-case': 'checkin' } }) : '')
+      + (canTransfer ? row({ lead: ic('swap'), title: 'Transfer members', meta: 'Choose a destination connector, app and account', chev: true, attrs: { 'data-run-case': 'transfer' } }) : '')
+      + (checkoutOpen ? row({ lead: ic('pc'), title: 'Open checkout', meta: 'See progress or cancel checkout', chev: true, attrs: { 'data-run-case': 'checkout' } }) : ''),
+    [], (r) => {
+      if (r.dataset.runCase === 'checkin') teamStartSheet(t, tp, tStart, anchor, done);
+      else if (r.dataset.runCase === 'transfer') tfSheet(t, anchor);
+      else if (r.dataset.runCase === 'checkout') openD('tco', t.id);
+    });
 }
 VIEWS.team = async (id) => {
   // The project's summary starts with the team when the list already knows the project; otherwise it follows.
@@ -13148,17 +13478,12 @@ VIEWS.team = async (id) => {
   const [t, bps0, initialNeeds, tUse] = await Promise.all([api(tp).then((r) => withDecisions({ ...r.team, setup: r.setup || null })), pid0 ? summary(pid0) : null,
     pid0 ? readNeeds(pid0) : null, S.me?.role === 'admin' ? api(tp + '/usage').catch(() => null) : null]), nm = teamNm(t);
   const nyT = pid0 === t.project_id && pid0 ? initialNeeds : await readNeeds(t.project_id);
-  // Start team's state per member (admin only): which PCs ran their check-in turn.
-  const tTurns = S.me?.role === 'admin' && ['running', 'paused'].includes(t.status) ? await api(tp + '/start-turns').catch(() => null) : null;
-  const tStart = startState(tTurns, t);
   const bps = pid0 && pid0 === t.project_id ? bps0 : t.project_id ? await summary(t.project_id) : null;
   // An open start over puts Cancel and Submit replan in ⋯, where Start project over… is otherwise.
   const rps = S.me?.role === 'admin' && bps ? await api(bpP(bps.project.id) + '/replans').catch(() => null) : null;
 
-  const sess = teamSessions(t), liveN = sess.filter((x) => x.live).length;
   const stalled = t.members.filter((m) => m.stalled).length, pendingRec = (t.recruits || []).filter((q) => q.status === 'pending');
   const nMem = t.members.length;
-  const stopTeam = () => run(async () => { await post(`${tp}/stop`); await refresh(); openD('team', id, true); });
   const act = (cls, ico, lbl, p, sm) => `<button class="btn${sm ? ' sm' : ''} ${cls}" data-ta="${p}">${ic(ico)}${lbl}</button>`;
   // The same actions as prim() for the phone app bar's ⋯ (phone: desktop shows them in the header).
   const teamPhoneActs = () => {
@@ -13167,14 +13492,10 @@ VIEWS.team = async (id) => {
       t.status === 'running' ? { label: 'Pause', icon: 'pause', phone: true, fn: () => teamPauseSheet(t, tp, again) } : null,
       t.status === 'paused' && !coHeld(t) ? { label: 'Resume', icon: 'play', phone: true, fn: ta('resume') } : null];
   };
-  const startSheet = (anchor) => teamStartSheet(t, tp, tStart, anchor, async () => { await refresh(); openD('team', id, true); });
   // Switching the way of working is the operator's, in a project, while the team has not ended.
   const canSwitch = S.me?.role === 'admin' && !!t.project_id && ['draft', 'running', 'paused'].includes(t.status);
   const waySheet = () => dynSheet(t, tp, async () => { await refresh(); openD('team', id, true); });
   const prim = (sm) => `${t.status === 'draft' ? act('ok', 'play', 'Start', 'start', sm) : ''}${t.status === 'running' ? act('', 'pause', 'Pause', 'pause', sm) : ''}${t.status === 'paused' && !coHeld(t) ? act('ok', 'play', 'Resume', 'resume', sm) : ''}`;
-  // Hourly limits, when set, read as part of the settings line: "tasks 2/10 · messages 14/60".
-  const limitList = Object.entries(t.limits || {}).map(([k, v]) => { const u = t.usage?.[k] ?? t.usage?.[k.replace('_per_hour', '')] ?? 0; return { k: k.replace(/_per_hour|_bytes/g, '').replace(/_/g, ' '), u, v }; });
-  const settings = [`Messaging ${t.grant_messaging ? 'on' : 'off'}`, limitList.length ? 'Limits ' + limitList.map((x) => `${x.k} ${x.u}/${x.v}`).join(' · ') : '', t.close_on_approve ? 'Closes on approval' : '', t.coordinator_reviews ? 'Coordinator reviews' : '', t.checkpoints?.length ? 'Approval before done' : '', t.project_id ? (t.task_intake === 'open' ? 'New tasks open at once' : 'New tasks to backlog') : ''].filter(Boolean);
   const G = [...taskGroups(t, id), ...tkExtra(t)], total = t.progress.total, bl = G.find((g) => g.key === 'backlog').L.length, dc = G.find((g) => g.key === 'discarded').L.length;
   // Ask is the board's one way to give the team work (docs/design-guidelines.md, Requests): it opens the Requests popup with the team chosen.
   const askBtn = S.me?.role === 'admin' && ['running', 'paused'].includes(t.status)
@@ -13182,21 +13503,8 @@ VIEWS.team = async (id) => {
   const tasksIdx = total ? `${progressBar(t)}<p class="meta tm-counts">${t.progress.done} of ${total} tasks done</p><div class="doors tm-idx">${['backlog', 'doing', 'review', 'blocked', 'open', 'done', 'discarded'].map((k) => G.find((g) => g.key === k)).filter((g) => g.L.length)
     .map((g) => row({ one: true, lead: `<span class="dot ${g.tone}"></span>`, dot: true, title: g.label, trail: `<span>${g.L.length}</span>`, chev: true, attrs: { 'data-tasks': `${id}|${g.key}` } })).join('')}</div>`
     : bl || dc ? `<div class="doors tm-idx">${G.filter((g) => ['backlog', 'discarded'].includes(g.key) && g.L.length).map((g) => row({ one: true, lead: `<span class="dot ${g.tone}"></span>`, dot: true, title: g.label, trail: `<span>${g.L.length}</span>`, chev: true, attrs: { 'data-tasks': `${id}|${g.key}` } })).join('')}</div>` : none('note', 'No tasks yet');
-  const avs = `<span class="t-avs">${t.members.slice(0, 4).map((m) => `<span class="av">${esc(initials(m.label || m.agent_id || '?'))}</span>`).join('')}${nMem > 4 ? `<span class="av more">+${nMem - 4}</span>` : ''}</span>`;
-  const checkoutOpen = !!CO.team[t.id] || coHeld(t);
-  const canTransfer = S.me?.role === 'admin' && ['running', 'paused'].includes(t.status) && !checkoutOpen;
-  // The Team popup's rows: each opens a screen inside the team, whose Back returns here. Way of working, Directives and Chats
-  // are on the Members screen (teamLinkRows), which the Members row opens.
-  const teamRows = () => row({ lead: ic('team'), title: 'Members', meta: raw(`${plural(nMem, 'member')}${liveN ? ` · ${liveN} live` : ''}${t.dynamic?.standby ? ` · ${t.dynamic.standby} on standby` : ''}${stalled ? ` · <span class="warn-t">${stalled} stalled</span>` : ''}`), trail: avs, chev: true, attrs: { 'data-members': id, title: 'Open the members and their connections graph' } })
-    + admTeamHistRow(t, id, rps)
-    + (tStart || canTransfer || checkoutOpen ? row({ lead: ic('pc'), title: 'Run members', meta: checkoutOpen ? 'Checkout in progress' : 'Check in on current PCs or move members', chev: true, attrs: { 'data-team-runs': id } }) : '')
-    + row({ lead: ic('limit'), title: 'Settings', meta: settings.join(' · '), chev: true, attrs: { 'data-tsettings': id, title: 'Open how the team works' } });
   const again = async () => { await refresh(); openD('team', id, true); };
   const hasCoord = t.members.some((m) => m.role === 'coordinator');
-  const teamActs = () => S.me?.role === 'admin' ? [
-    ['draft', 'running', 'paused'].includes(t.status) ? { label: `Stop ${t.name}…`, detail: 'End the team and remove members’ team access', icon: 'stop', bad: true, confirm: 'Tap again to stop the team', fn: stopTeam } : null,
-    t.status === 'paused' && ['admin', 'coordinator'].includes(t.paused_reason) ? { label: 'Change the pause', icon: 'clock', fn: () => teamPauseSheet(t, tp, again) } : null,
-  ] : [];
   // The desktop board's ⋯, beside Ask: each item only for who may use it, and no button when there is none.
   const boardMenu = (btn) => [
     canSwitch && t.dynamic ? { label: 'Way of working', icon: 'swap', val: t.members.some((m) => m.standby_stopping) ? 'Switching' : '', fn: waySheet } : null,
@@ -13217,23 +13525,23 @@ VIEWS.team = async (id) => {
     }
     teamPop(anchor, bps ? bps.project.name : 'Project', prjPopH(t, id, bps, { whole, ov }), [], popRow);
   });
-  const openRuns = (anchor) => teamPop(anchor, 'Run members',
-    (tStart ? row({ lead: ic('play'), title: 'Check in on current PCs', meta: raw(`Run one turn per member · ${startMeta(tStart)}`), chev: true, attrs: { 'data-run-case': 'checkin' } }) : '')
-      + (canTransfer ? row({ lead: ic('swap'), title: 'Transfer members', meta: 'Choose a destination connector, app and account', chev: true, attrs: { 'data-run-case': 'transfer' } }) : '')
-      + (checkoutOpen ? row({ lead: ic('pc'), title: 'Open checkout', meta: 'See progress or cancel checkout', chev: true, attrs: { 'data-run-case': 'checkout' } }) : ''),
-    [], (r) => {
-      if (r.dataset.runCase === 'checkin') startSheet(anchor);
-      else if (r.dataset.runCase === 'transfer') tfSheet(t, anchor);
-      else if (r.dataset.runCase === 'checkout') openD('tco', id);
-    });
-  const openOthers = (anchor) => run(async () => teamPop(anchor, 'Switch team', prjOthersH(id, await api(bpP(bps.project.id) + '/summary').catch(() => null))));
+  // The Teams popup, a switcher: the team's card opens the Team page (#tpage, everything about the team, Stop team in its ⋯);
+  // a row of another team switches to it through the page's [data-team] handler. It opens at once with the kinds known from
+  // last time; each team's kind is read after and written into its row's meta line.
   const openTeam = (anchor) => {
-    const switchTeam = prjHasOthers(t, bps) ? row({ lead: ic('team'), title: 'Switch team', meta: 'Other teams in this project', chev: true, attrs: { 'data-team-others': '' } }) : '';
-    teamPop(anchor, 'Teams', overline(t.name) + teamRows(), teamActs(), (r) => {
-      if (r.matches('[data-team-others]')) openOthers(anchor);
-      else if (r.matches('[data-team-runs]')) openRuns(anchor);
+    const others = t.project_id ? S.teams.filter((x) => x.project_id === t.project_id && x.id !== id) : [];
+    const kinds = Object.fromEntries(others.map((x) => [x.id, TM_SW_KIND.get(x.id) || null]));
+    const adm = S.me?.role === 'admin';
+    teamPop(anchor, 'Teams', tmSwitchH(t, { others, kinds, project: bps?.project.name || t.project_name || '', use: tmSwUse(WC?.teams[id], tUse), canNew: adm }), [], (r) => {
+      if (r.matches('[data-tpage]')) openD('tpage', id);
+      else if (r.matches('[data-tm-new]')) go('tbuild', bps && prjTakesTeam(bps.project) ? bps.project.id : undefined);
       else popRow(r);
-    }, tmUseSec(WC?.teams[id], tUse) + switchTeam);
+    });
+    for (const x of others) api('/teams/' + encodeURIComponent(x.id) + '/dynamic').then((r) => {
+      TM_SW_KIND.set(x.id, r.dynamic?.kind || null);
+      const m = document.querySelector(`.tsw-row[data-team="${CSS.escape(x.id)}"] .lrow-meta`);
+      if (m) m.textContent = tmSwMeta(x, r.dynamic?.kind || null);
+    }).catch(() => {});
   };
   // An icon is what the button keeps where the one-row header has no room for its words (fitHeader, .tightest).
   /* The Project button carries the popup's blocking count (its amber Blocking work row, the same summary), none at 0. */
@@ -13254,7 +13562,6 @@ VIEWS.team = async (id) => {
     const section = (heading, actions) => actions.length ? [{ heading }, ...actions] : [];
     const requests = [
       S.me?.role === 'admin' && hasCoord && ['running', 'paused'].includes(t.status) ? { label: 'Ask this team for a report', detail: 'Request an update from its coordinator', icon: 'note', fn: (a) => teamAskSheet(t, tp, a, again) } : null,
-      ...prjBriefingActs(id, bps, () => anchor),
     ].filter(Boolean);
     const notes = pid && !modFeatureOff('blueprint', 'meetingNotes') ? [{ label: 'Meeting notes', detail: 'Notes from the project’s meetings', icon: 'note', fn: () => openD('blueprint', bpArg(pid, 'mtg', id)) }] : [];
     teamPop(anchor, 'Meetings', '', [
@@ -13369,31 +13676,24 @@ VIEWS.tasks = async (arg) => {
 let MEM_DRAW = null;
 VIEWS.members = async (teamId) => {
   const tp = '/teams/' + encodeURIComponent(teamId);
-  const [t, tdir, cv] = await Promise.all([api(tp).then((r) => r.team), api(tp + '/directives').catch(() => null), api('/conversations').catch(() => null)]);
-  if (DR.type !== 'members' || DR.arg !== teamId) { egoReset(); TG_S.focus = { kind: 'team', id: teamId }; }
-  if (cv) S.convs = cv.conversations;
-  // The team's own pages lead the screen: Way of working, Directives and Chats (no longer in the Teams menu).
-  const links = teamLinkRows(t, teamId, tdir, cv ? teamChats(t, cv.conversations) : null);
-  // Decisions moved here from the team popup: the same list and count (withDecisions), opened the same way.
-  await withDecisions(t);
-  const decLink = row({ lead: ic('dec'), title: 'Decisions', meta: raw(decDoor(t)), chev: true, attrs: { 'data-decs': teamId, title: 'Open the questions the team asked you' } });
+  const t = (await api(tp)).team;
+  // The Team page's Members tab: a fresh focus for the graph only when the tab is newly opened, not on a redraw.
+  if (!tpOn(teamId, 'members')) { egoReset(); TG_S.focus = { kind: 'team', id: teamId }; }
   const list = (T) => T.members.length ? T.members.map((m) => memberRow(m, teamNm(T))).join('') : none('team', 'No members');
   return {
     t: `${ic('team')}<span class="ellip">${esc(t.name)} · Members</span>`,
     here: { label: 'Members', meta: plural(t.members.length, 'member') },
+    // Add member here; the Team page's ⋯ has Recruit, the same sheet, on every tab.
     a: `<button type="button" class="btn sm" data-tses="${esc(teamId)}">${ic('user')}Sessions</button>` + tmgAddBtn(t),
-    dbar: { title: 'Members', menu: [{ label: 'Sessions', icon: 'user', phone: true, fn: () => openD('tses', teamId) }, tmgCanAdd(t) ? { label: 'Add member', icon: 'plus', fn: () => tmgAddMember(t, null) } : null] },
-    b: `<section class="sec"><h4>Team</h4>${links}${decLink}</section>`
-      + `<section class="sec"><h4>Members · ${t.members.length}</h4><div id="memL">${list(t)}</div></section>`
+    dbar: { title: 'Members', menu: [{ label: 'Sessions', icon: 'user', phone: true, fn: () => openD('tses', teamId) }] },
+    b: `<section class="sec"><h4>Members · ${t.members.length}</h4><div id="memL">${list(t)}</div></section>`
       + `<section class="sec tm-graph"><div class="bh"><h4>Connections${info('Agents of the team and what they connect to: team hubs, messages, group chats and links. Rest on an agent or focus it with Tab to see its connections; click to pin. Outside agents show faded.')}</h4><span class="tg-lg only-d">${TG_LEGEND}</span><button class="btn sm ml-auto" data-go="topology" data-arg="${esc('team:' + teamId)}" title="Open this graph in Work → Topology, with the time window and layers">${ic('graph')}<span class="only-d">Open in Topology</span><span class="only-m">Topology</span></button></div>`
       + `<div class="tg-wrap"><div class="pcard tg-card"><div id="agentGraph" class="agent-graph"></div></div><aside id="topoFeed" class="tg-feed only-d" aria-label="Recent activity of the team"></aside></div><div class="pcard only-m" id="tgRank"></div></section>`,
     after() {
       const bind = (T = t) => tmgBindMembers(T, () => MEM_DRAW?.());
       bind();
-      MEM_DRAW = async () => { const { team: T } = await api(tp); const L = $('#memL'); if (!L || DR.type !== 'members' || DR.arg !== teamId) return; htmlIf(L, list(T)); bind(T); };
+      MEM_DRAW = async () => { const { team: T } = await api(tp); const L = $('#memL'); if (!L || !tpOn(teamId, 'members')) return; htmlIf(L, list(T)); bind(T); };
       egoPanelBind($('#topoFeed')); egoPanelBind($('#tgRank'));
-      // Way of working opens its sheet here, as it did from the Teams menu; Directives and Chats go through the page's own handlers.
-      $('[data-tdyn]')?.addEventListener('click', () => dynSheet(t, tp, async () => { await refresh(); openD('members', teamId, true); }));
       renderAgentGraph();
     },
   };
@@ -13529,7 +13829,7 @@ VIEWS.tsettings = async (teamId) => {
     t: `${ic('team')}<span class="ellip">${esc(t.name)} · Settings</span>`,
     here: { label: 'Settings' },
     dbar: { title: 'Settings' },
-    b: `<div class="ts">${tmgSettingsHtml(t, mg)}<section class="ts-sec" aria-label="How it works"><h4 class="overline">How it works</h4>${teamWorkflow(t, mg)}</section>${teamModulesHtml(tmods)}</div>`
+    b: `<div class="ts">${teamWayRow(t, teamId) ? `<section class="ts-sec" aria-label="Way of working"><h4 class="overline">Way of working</h4><div class="pcard">${teamWayRow(t, teamId)}</div></section>` : ''}${tmgSettingsHtml(t, mg)}<section class="ts-sec" aria-label="How it works"><h4 class="overline">How it works</h4>${teamWorkflow(t, mg)}</section>${teamModulesHtml(tmods)}</div>`
       + `<div class="actionbar">${info('Members get a notice; playbooks still at the default switch to the new mode\'s text.')}<button type="button" class="btn pri" id="twSave">${ic('check')}Save workflow</button></div>`,
     after() {
       tmgSettingsBind(t, mg);
@@ -13570,6 +13870,99 @@ VIEWS.tsettings = async (teamId) => {
         if (rule && mg?.rule && rule !== mg.rule.state) await api('/projects/' + encodeURIComponent(t.project_id) + '/rules', 'PUT', { team_id: t.id, rule: 'release_notes', state: rule });
         toast('Workflow saved; members were told'); openD('tsettings', teamId, true);
       });
+    },
+  };
+};
+/* The Team page (#tpage/<team>|<tab>|<sub>, docs/design-guidelines.md "Team page"): everything about one team on one screen,
+   opened from the Teams popup's Team row. The header has Run members, Start, Pause or Resume, and ⋯ with Stop team…, Change
+   the pause and Recruit, each only for who may use it; on a phone they fold into ⋯. The tabs are Overview, Members, How it
+   works, Directives, Decisions, Chats and History (the operator's), the tab in the address. A tab draws what its old screen
+   drew (VIEWS.members, tsettings, tdirs, decisions, tchats, thist), and those screens' addresses open their tab (BP_REDIRECT). */
+const TP_TABS = [['ov', 'Overview'], ['members', 'Members'], ['settings', 'How it works'], ['dirs', 'Directives'], ['decs', 'Decisions'], ['chats', 'Chats'], ['hist', 'History']];
+// A tab's own filter, the third part of the address: Directives' This team, Members or Hub-wide; Decisions' and History's status.
+const TP_SUB = { dirs: ['', 'members', 'hub'], decs: ['', 'open', 'answered', 'all'], hist: ['', 'pending', 'approved', 'denied'] };
+// The tabs the background refresh redraws; Members redraws its list only (MEM_DRAW), How it works and History not at all.
+const TP_LIVE = ['ov', 'dirs', 'decs', 'chats'];
+const tpParse = (a) => { const [id, t = '', ...s] = String(a ?? '').split('|'); return { id, tab: TP_TABS.some(([k]) => k === t) ? t : 'ov', sub: s.join('|') }; };
+const tpArg = (id, tab = 'ov', sub = '') => (sub ? `${id}|${tab}|${sub}` : tab && tab !== 'ov' ? `${id}|${tab}` : id);
+const tpTabNow = () => (DR.type === 'tpage' ? tpParse(DR.arg).tab : '');
+const tpOn = (id, tab) => DR.type === 'tpage' && tpParse(DR.arg).id === id && tpParse(DR.arg).tab === tab;
+// The old screens open their tab: links, Back history and every openD('members', …) a sheet makes when it is done.
+Object.assign(BP_REDIRECT, {
+  members: async (a) => ['tpage', tpArg(navArg0(a), 'members')],
+  tsettings: async (a) => ['tpage', tpArg(navArg0(a), 'settings')],
+  tchats: async (a) => ['tpage', tpArg(navArg0(a), 'chats')],
+  tdirs: async (a) => { const [i, k = ''] = String(a).split('|'); return ['tpage', tpArg(i, 'dirs', k === 'team' ? '' : k)]; },
+  decisions: async (a) => { const [i, f = ''] = String(a).split('|'); return ['tpage', tpArg(i, 'decs', f)]; },
+  thist: async (a) => { const [i, s = ''] = String(a).split('|'); return ['tpage', tpArg(i, 'hist', s)]; },
+});
+VIEWS.tpage = async (arg) => {
+  const p = tpParse(arg), { id, sub } = p, tp = '/teams/' + encodeURIComponent(id), adm = S.me?.role === 'admin';
+  const tab = p.tab === 'hist' && !adm ? 'ov' : p.tab, withSub = (x) => (x ? `${id}|${x}` : id);
+  const inner = { members: () => VIEWS.members(id), settings: () => VIEWS.tsettings(id), dirs: () => VIEWS.tdirs(withSub(sub)),
+    decs: () => VIEWS.decisions(withSub(sub)), chats: () => VIEWS.tchats(id), hist: () => VIEWS.thist(withSub(sub)) }[tab];
+  const [t, tdir, v] = await Promise.all([api(tp).then((r) => withDecisions(r.team)), api(tp + '/directives').catch(() => null), inner ? inner() : null]);
+  const R = await teamRunsState(t, tp), nMem = t.members.length, first = t.members.slice(0, 4);
+  // Context size per member (admin only, as on the agent's page): read for the four Overview shows.
+  const cx = tab === 'ov' && adm ? await Promise.all(first.map((m) => api('/agents/' + encodeURIComponent(m.agent_id) + '/context').catch(() => null))) : [];
+  const again = async () => { await refresh(); openD('tpage', arg, true); };
+  const dots = () => $(matchMedia('(max-width: 767.98px)').matches ? '#dbar [data-dbar-more]' : '#viewHeader [data-dbar-more]');
+  const go = (k, x = '') => `data-tp-tab="${esc(tpArg(id, k, x))}"`;
+  // Header: Run members, then Start, Pause or Resume (the operator's); ⋯ holds Stop team (with its confirm), Change the pause and Recruit.
+  const prim = adm ? [t.status === 'draft' ? ['start', 'play', 'Start', 'ok'] : null, t.status === 'running' ? ['pause', 'pause', 'Pause', ''] : null,
+    t.status === 'paused' && !coHeld(t) ? ['resume', 'play', 'Resume', 'ok'] : null].filter(Boolean) : [];
+  const pauseFn = () => teamPauseSheet(t, tp, again), act = (k) => (k === 'pause' ? pauseFn() : run(async () => { await post(`${tp}/${k}`); await again(); }));
+  const stopTeam = () => run(async () => { await post(`${tp}/stop`); await again(); });
+  const teamMenu = adm ? [
+    ['draft', 'running', 'paused'].includes(t.status) ? { label: `Stop ${t.name}…`, detail: 'End the team and remove members’ team access', icon: 'stop', bad: true, confirm: 'Tap again to stop the team', fn: stopTeam } : null,
+    t.status === 'paused' && ['admin', 'coordinator'].includes(t.paused_reason) ? { label: 'Change the pause', icon: 'clock', fn: pauseFn } : null,
+    tmgCanAdd(t) ? { label: 'Recruit…', detail: 'Add an agent to this team', icon: 'plus', fn: () => tmgAddMember(t, null) } : null,
+  ].filter(Boolean) : [];
+  // On a phone the header's buttons are the first items of ⋯ (phone: true), then the team's items, then the tab's own.
+  const menu = [R.any ? { label: 'Run members', icon: 'pc', phone: true, val: R.checkoutOpen ? 'Checkout' : '', fn: () => teamRunsPop(t, tp, R, dots(), again) } : null,
+    ...prim.map(([k, i, l]) => ({ label: l, icon: i, phone: true, fn: () => act(k) })), ...teamMenu, ...(v?.dbar?.menu || [])].filter(Boolean);
+  const head = (R.any ? `<button type="button" class="btn sm" id="tpRuns" aria-haspopup="dialog" title="${esc(TEAM_RUNS_WHY(R))}">${ic('pc')}Run members</button>` : '')
+    + prim.map(([k, i, l, c]) => `<button type="button" class="btn sm${c ? ' ' + c : ''}" data-tp-act="${k}">${ic(i)}${l}</button>`).join('');
+  // Counts: members, the directives in force here, the open questions; a zero shows no count, as on Decisions.
+  const D = tdir?.directives || [], inForce = D.filter((x) => !x.exempt_here), hubN = inForce.filter((x) => x.tab === 'hub').length;
+  const unread = inForce.filter((x) => x.tab !== 'hub' && x.current < x.agents).length, openDec = (t.dec || []).filter((d) => DEC_OPEN.includes(d.status)).length;
+  const n = { members: nMem, dirs: inForce.length || null, decs: openDec || null };
+  const tabs = `<nav class="tabs tp-tabs" role="tablist" aria-label="${esc(t.name)}">${TP_TABS.filter(([k]) => k !== 'hist' || adm).map(([k, l]) => `<button type="button" role="tab" class="${k === tab ? 'on' : ''}" aria-selected="${k === tab}" ${go(k)}>${l}${n[k] != null ? `<span class="cnt">${n[k]}</span>` : ''}</button>`).join('')}</nav>`;
+  const overview = () => {
+    const sess = teamSessions(t), doing = (aid) => (t.board || []).find((k) => k.assignee === aid && k.status === 'in_progress');
+    // A member: live state and where it runs, or the task it works on; its context size under it when its PC shares it; its role at the end.
+    const mem = (m, i) => {
+      const s = sess.find((x) => x.agent.id === m.agent_id), l = s?.logins?.[0], k = doing(m.agent_id), name = m.label || m.agent_id;
+      const state = m.standby ? 'On standby' : k ? `Working · ${k.title}` : s?.live ? ['Live', l?.pc?.name, l ? agentClientName(s.agent, l.app) : ''].filter(Boolean).join(' · ')
+        : m.last_activity_at ? `Idle · active ${ago(m.last_activity_at)} ago` : 'Idle';
+      return row({ cls: 'tp-mem', lead: `<span class="av lg">${esc(initials(name || '?'))}<i class="st${s?.live ? ' on' : ''}${m.stalled ? ' warn' : ''}"></i></span>`, title: name,
+        meta: raw(`<span class="tp-st">${esc(state)}</span>` + (cx[i]?.shared ? cxBar(cx[i]) : '')), trail: `<span>${esc(cap(m.role))}</span>`, chev: true, attrs: { 'data-ses': m.agent_id, title: `Open ${name}` } });
+    };
+    const all = (label, attrs) => `<button type="button" class="btn sm ghost" ${attrs}>${esc(label)}${ic('chev')}</button>`;
+    const card = (title, link, body) => `<section class="pcard kd-card">${kd(title, link)}${body}</section>`;
+    const sw = (on) => `<span class="switch tp-sw${on ? ' on' : ''}" aria-hidden="true"></span><span class="sr">${on ? 'On' : 'Off'}</span>`;
+    const more = nMem - first.length, note = [more > 0 ? `+${more} more` : '', teamMenu.some((x) => x.label === 'Recruit…') ? 'Recruit is under ⋯' : ''].filter(Boolean).join(' · ');
+    const members = card('Members', nMem ? all(`All ${nMem}`, go('members')) : '', (first.map(mem).join('') || none('team', 'No members')) + (note ? `<p class="meta tp-note">${note}</p>` : ''));
+    const way = t.dynamic ? card('Way of working', teamCanSwitch(t) ? all('Change', `data-tdyn="${esc(id)}" aria-haspopup="dialog"`) : '',
+      kv('Kind of work', esc(dynKindL(t.dynamic.kind))) + kv('Pace', esc(dynKindL(t.dynamic.pace))) + (t.dynamic.name ? kv('Saved as', esc(t.dynamic.name)) : '') + `<p class="meta tp-note">${esc(cap(dynNote(t)))}</p>`) : '';
+    const how = card('How it works', all('All settings', go('settings')), kv('Close on approval', sw(t.close_on_approve)) + kv('Coordinator may review', sw(t.coordinator_reviews))
+      + kv('Messaging', t.grant_messaging ? 'On' : 'Off') + (t.project_id ? kv('Team findings', (t.task_intake || 'backlog') === 'open' ? 'Open at once' : 'Wait for you') : ''));
+    const rules = card('Rules for this team', all('Directives', go('dirs')), `<p class="tp-note">${!tdir ? 'The directives could not be read.' : inForce.length
+      ? `${inForce.length} in effect: ${hubN} from the whole hub, ${inForce.length - hubN} for this team. ${unread ? `<span class="warn-t">${unread} not read</span>` : 'All read.'}` : 'No directives in effect.'}</p>`);
+    return `<div class="tp-ov"><div class="tp-col">${members}</div><div class="tp-col">${way}${how}${rules}</div></div>`;
+  };
+  return {
+    t: `${ic('team')}<span class="ellip">${esc(t.name)} · Team</span>${coHeld(t) ? pill('Paused for checkout', 'warn') : pill(teamStatusText(t), TEAM_TONE[t.status] || 'idle')}`,
+    here: { label: 'Team', meta: `${teamStatusText(t)} · ${plural(nMem, 'member')}` },
+    a: head + (v?.a || '') + (menu.some((m) => !m.phone) ? moreBtn() : ''),
+    dbar: { title: 'Team', menu },
+    b: tabs + (inner ? v.b : overview()),
+    after() {
+      $$('[data-tp-tab]').forEach((b) => (b.onclick = () => openD('tpage', b.dataset.tpTab, true)));
+      $('#tpRuns')?.addEventListener('click', (e) => teamRunsPop(t, tp, R, e.currentTarget, again));
+      $$('[data-tp-act]').forEach((b) => (b.onclick = () => act(b.dataset.tpAct)));
+      $$('[data-tdyn]').forEach((b) => (b.onclick = () => dynSheet(t, tp, again)));
+      v?.after?.();
     },
   };
 };
@@ -13893,7 +14286,7 @@ VIEWS.task = async (arg) => {
     const assign = what === 'Assignee' && k.status === 'open' && !aid && S.me?.role === 'admin'
       ? `<button type="button" class="btn sm" data-reassign="${esc(teamId + '|' + k.id)}">Assign</button>` : '';
     const r = t.members.find((m) => m.agent_id === aid)?.role;
-    return aid ? row({ as: 'div', lead: `<span class="av lg">${esc(initials(nm(aid)))}</span>`, title: raw(who(aid)), meta: [what, r && cap(r) !== what && cap(r)].filter(Boolean).join(' · '), trail: (what === 'Assignee' ? cxBar(kcx, { quiet: true }) : '') + askBtn(aid) })
+    return aid ? row({ as: 'div', lead: `<span class="av lg">${esc(initials(nm(aid)))}</span>`, title: raw(who(aid)), meta: [what, r && cap(r) !== what && cap(r)].filter(Boolean).join(' · '), sub: what === 'Assignee' ? cxBar(kcx, { quiet: true }) : '', trail: askBtn(aid) })
       : row({ as: 'div', cls: 'tk-none', lead: `<span class="av lg tk-nav">${ic('user')}</span>`, title: what === 'Assignee' ? 'Not assigned' : 'No reviewer', meta: what, trail: assign });
   };
   // A cancelled or discarded task's share is dropped by the hub: the row goes (its attachments, if any, still show above).
@@ -17080,18 +17473,22 @@ function asstState(q, now = Date.now()) {
   // The end of a role voids every message not yet voided, old ones too, so what was done under each stays said.
   if (q.voided) return `No longer usable: ${ASST_VOID[q.voided] || 'the role ended'}${q.allow_changes || q.changes_made ? ` · ${made}` : ''}`;
   const live = q.usable_until !== null && q.usable_until > now;
-  if (q.delivered_at === null) return live ? 'Waiting for the agent to pick it up' : 'Expired before the agent picked it up';
+  // An answer proves the agent has the message, even if its pick-up was not recorded (a reply without a fetch, or seeded data).
+  if (q.delivered_at === null && !q.replies?.length) return live ? 'Waiting for the agent to pick it up' : 'Expired before the agent picked it up';
   if (!q.allow_changes) return 'Picked up by the agent';
   return live ? `Changes allowed until ${asstWhen(q.usable_until, now)} · ${made}` : `Expired · ${made}`;
 }
-/* One request and everything that came of it, in the order it happened. */
-function asstReqHtml(q, who, now = Date.now(), prompts = new Map(), results = new Map()) {
+/* One request and everything that came of it, in the order it happened. The mode it was sent in (Requests, ADR-028) is said
+   under the message and under each answer, and the page line in front of This page messages is not shown. ro: an earlier
+   chat, read only (its words and answers, no Undo or cards). */
+function asstReqHtml(q, who, now = Date.now(), prompts = new Map(), results = new Map(), { ro = false } = {}) {
+  const c = rqCtxOf(q.text), mode = rqModeWords(c);
   const items = [
-    ...q.replies.map((x) => [x.created_at, `<div class="as-msg"><span class="meta">${esc(who(x.agent_id))} · ${esc(asstWhen(x.created_at, now))}</span>${asstMd(x.text)}</div>`]),
-    ...q.changes.map((c) => [c.created_at, asstChangeHtml(c, q, now, prompts)]),
-    ...q.cards.map((c) => [c.created_at, asstCardHtml(c, now, results.get(c.id))]),
+    ...q.replies.map((x) => [x.created_at, `<div class="as-msg"><span class="meta">${esc(who(x.agent_id))} · ${esc(asstWhen(x.created_at, now))} · ${esc(mode)}</span>${asstMd(x.text)}</div>`]),
+    ...(ro ? [] : q.changes.map((x) => [x.created_at, asstChangeHtml(x, q, now, prompts)])),
+    ...(ro ? [] : q.cards.map((x) => [x.created_at, asstCardHtml(x, now, results.get(x.id))])),
   ].sort((a, b) => a[0] - b[0]);
-  return `<section class="as-req" data-req="${esc(q.id)}"><div class="as-me"><p>${esc(q.text)}</p><span class="meta">${esc(asstWhen(q.sent_at, now))} · ${q.allow_changes ? 'Changes allowed' : 'Question'}</span></div>`
+  return `<section class="as-req${ro ? ' as-ro' : ''}" data-req="${esc(q.id)}"><div class="as-me"><p>${esc(c.body)}</p><span class="meta">${esc(asstWhen(q.sent_at, now))} · ${q.allow_changes ? 'Changes allowed' : 'Question'} · ${esc(mode)}</span></div>`
     + `<p class="meta as-state">${esc(asstState(q, now))}</p>${items.map((i) => i[1]).join('')}</section>`;
 }
 function asstTopHtml(s) {
@@ -17888,9 +18285,13 @@ const reqPopClose = () => {
   const { el, opener } = RQ_POP; RQ_POP = null; el.remove();
   if (opener?.isConnected) opener.focus({ preventScroll: true });
 };
-const reqPopShow = async (typ, arg, focus = false) => {
+/* from: 'asst' when the Assistant icon or Ctrl/Cmd + / opened it, so the Assistant is the first choice (asks.js view). */
+let RQ_FROM = '';
+/* draft: words to start the text box with (Chat with coordinator's "About the backlog: "). */
+let RQ_DRAFT = '';
+const reqPopShow = async (typ, arg, focus = false, from = '', draft = '') => {
   const ticket = ++RQ_TICKET, opener = RQ_POP ? RQ_POP.opener : document.activeElement;
-  RQ_FOCUS = focus;
+  RQ_FOCUS = focus; RQ_FROM = from; RQ_DRAFT = draft;
   let v;
   try { v = await (typ === 'treqs' ? asks.treqs : asks.asks)(arg); }
   catch (e) { RQ_FOCUS = false; if (e.status !== 401) toast(e.message, true); return; }
@@ -17899,7 +18300,7 @@ const reqPopShow = async (typ, arg, focus = false) => {
   if (!RQ_POP) document.body.append(el);
   RQ_POP = { el, typ, arg, opener };
   el.className = 'reqpop';
-  el.innerHTML = `<div class="reqpop-box" role="dialog" aria-modal="true" aria-labelledby="reqPopT" tabindex="-1"><div class="sheet-hd"><h2 id="reqPopT">Requests</h2>${v.here?.meta ? `<span class="meta">${esc(v.here.meta)}</span>` : ''}${asstOn() ? `<button type="button" class="btn sm" data-asst="">${ic('bot')}Assistant chat</button>` : ''}<button type="button" class="ibtn" data-reqpop-close aria-label="Close">${ic('x')}</button></div><div class="reqpop-body">${v.b}</div></div>`;
+  el.innerHTML = `<div class="reqpop-box" role="dialog" aria-modal="true" aria-labelledby="reqPopT" tabindex="-1"><div class="sheet-hd"><h2 id="reqPopT">Requests</h2><span class="meta ql-sub">Everything you asked, and where it stands</span><button type="button" class="ibtn" data-reqpop-close aria-label="Close">${ic('x')}</button></div><div class="reqpop-body">${v.b}</div></div>`;
   el.onclick = (e) => { if (e.target === el || e.target.closest('[data-reqpop-close]')) reqPopClose(); };
   const box = el.querySelector('.reqpop-box');
   // Tab stays inside the popup, so it is modal for the keyboard as well as for the mouse.
@@ -17921,8 +18322,26 @@ const asks = createAsksView({
   store: { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* per browser only */ } } },
   takeFocus: () => { const f = RQ_FOCUS; RQ_FOCUS = false; return f; },
   refilter: (typ, arg) => reqPopShow(typ, arg), leave: () => reqPopClose(),
+  asstOn: () => asstOn(), openAssistantRole: async () => { await asstOpen(''); if (ASST.sh) await asstView('role'); },
+  openedFrom: () => { const f = RQ_FROM; RQ_FROM = ''; return f; }, takeDraft: () => { const d = RQ_DRAFT; RQ_DRAFT = ''; return d; }, pageCtx: () => rqPageCtx(), confirm: (t) => confirm(t),
+  asstReqHtml: (q, _c, ro) => asstReqHtml(q, agLabel, Date.now(), ASST.prompts, ASST.results, { ro }),
 });
+/* This page (the Assistant's mode): the project, team or agent on screen under the popup, by its name. A screen that shows
+   none of them gives nothing, and This page is off there. */
+const RQ_TEAM_VIEWS = new Set(['team', 'tasks', 'tpage', 'members', 'tdirs', 'tdir', 'tchats', 'tses', 'tsettings', 'rules', 'task', 'tstatus', 'thist', 'replan', 'tbuild']);
+function rqPageCtx() {
+  if (!DR.type) return null;
+  const first = String(DR.arg ?? '').split('|')[0];
+  if (RQ_TEAM_VIEWS.has(DR.type)) { const t = (S.teams || []).find((x) => x.id === first); return t ? { kind: 'team', id: t.id, label: t.name } : null; }
+  if (DR.type === 'blueprint' || DR.type === 'bp') { const n = NAV_NAMES.get(first) || (S.teams || []).find((x) => x.project_id === first)?.project_name; return n ? { kind: 'project', id: first, label: n } : null; }
+  if (DR.type === 'ses') { const a = AG(first); return a ? { kind: 'agent', id: first, label: a.label } : null; }
+  return null;
+}
+/* Ctrl/Cmd + / and the Assistant icon: Requests with the Assistant chosen (while it holds a role), the text box focused. */
+const askAssistant = () => reqPopShow('asks', '', true, 'asst');
 const askTeam = (id) => reqPopShow('treqs', id, true);
+/* A team's Requests with its coordinator as To (whatever was last picked there) and the text begun. */
+const askTeamAbout = (id, text) => reqPopShow('treqs', id, true, 'coord', text);
 
 /* shares + channels */
 /* Channels in words: who sends what to whom (the arrow is the way the data flows), how, and why it ended. */
@@ -18470,7 +18889,7 @@ document.addEventListener('click', (e) => {
   const dirs = t.closest('[data-dirs]'); if (dirs) { e.preventDefault(); openD('directives', dirs.dataset.dirs, true); return; }
   const dec = t.closest('[data-dec]'); if (dec) { e.preventDefault(); openD('dec', dec.dataset.dec); return; }
   const obr = t.closest('[data-ob]'); if (obr) { e.preventDefault(); closeSheet(); openD('ob', obr.dataset.ob); return; }
-  const decs = t.closest('[data-decs]'); if (decs) { e.preventDefault(); openD('decisions', decs.dataset.decs, DR.type === 'decisions'); return; }
+  const decs = t.closest('[data-decs]'); if (decs) { e.preventDefault(); openD('decisions', decs.dataset.decs, tpTabNow() === 'decs'); return; }
   const treq = t.closest('[data-treqs]'); if (treq) { e.preventDefault(); closeSheet(); reqPopShow('treqs', treq.dataset.treqs); return; }
   const fbb = t.closest('[data-fbb]'); if (fbb) { openD('feedback', fbb.dataset.fbb, true); return; }
   const moduleRoute = t.closest('[data-module-route]');
@@ -18489,6 +18908,8 @@ document.addEventListener('click', (e) => {
   const nk = t.closest('[data-new-key]');
   if (nk) { openMenu([{ label: 'New session key', icon: 'key', fn: () => go('new') }, { label: 'Advanced: new app key', icon: 'app', fn: () => go('app') }], nk); return; }
   const fdb = t.closest('[data-fd-pc]'); if (fdb) { fdDecide(fdb); return; }
+  // The Assistant icon (rail, phone app bar, a detail screen's bar) is every data-go=asks button.
+  const ae = t.closest('[data-go="asks"]'); if (ae) { e.preventDefault(); closeSheet(); askAssistant(); return; }
   const g = t.closest('[data-go]'); if (g) { closeSheet(); go(g.dataset.go, g.dataset.arg); return; }
   const ap = t.closest('[data-appr]'); if (ap && ap.dataset.appr.includes('|')) { const [tid, kid] = ap.dataset.appr.split('|'); run(async () => { await post(`/teams/${tid}/tasks/${kid}/approve`); toast('Approved'); await refresh(); if (DR.type === 'log') reopen(); }); return; }
   const el = t.closest('[data-end-logins]'); if (el) { run(async () => { await post(`/keys/${el.dataset.endLogins}/end-logins`); toast('Ended'); await refresh(); if (DR.type === 'log') reopen(); }); return; }
@@ -18567,19 +18988,22 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     // Escape while typing leaves the field; it must not navigate away and drop a drafted directive or form.
     if (e.target.matches?.('input,select,textarea')) { e.target.blur(); return; }
-    if ((topoOn() || DR.type === 'members') && EGO.focus) { egoSet(null); return; }
+    if ((topoOn() || tpTabNow() === 'members') && EGO.focus) { egoSet(null); return; }
     if (topoOn() && TZ.z > TZ_MIN) { tzTo(TZ_MIN); return; } // Esc zooms back out to Overview first
     if (topoOn() && TG_S.focus) { topoFocus(null); return; }
     // On an open screen Esc is Back by the one rule (detailBack, as ‹ and the phone back); a screen opened by a link or a reload has no stack.
     if (DR.type && !$('#workspaceView').hidden) { detailBack(); return; }
     back(); return;
   }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === '/') {
+    if (e.target.matches?.('input,select,textarea') || e.target.isContentEditable) return;
+    if (S.me?.role === 'admin') { e.preventDefault(); askAssistant(); }
+    return;
+  }
   if (e.target.matches?.('input,select,textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('[role=button],tr[data-key],tr[data-ses],.ev[data-df],.tm-row[tabindex]')) { e.preventDefault(); e.target.dispatchEvent(new MouseEvent('click', { bubbles: true })); return; }
   // Some layouts report Shift+/ as "/" with Shift held rather than "?".
   const key = e.key === '/' && e.shiftKey ? '?' : e.key.toLowerCase();
-  // In Work → Directives, j and k move through the list (k is Keys elsewhere).
-  if (DR.type === 'directives' && !$('#workspaceView').hidden && (key === 'j' || key === 'k')) { e.preventDefault(); dirStep(key === 'j' ? 1 : -1); return; }
   // On a feedback report, j and k step through the queue (k is Keys elsewhere).
   if (DR.type === 'fbr' && !$('#workspaceView').hidden && (key === 'j' || key === 'k')) { e.preventDefault(); fbStep(key === 'j' ? 1 : -1); return; }
   const m = { s: 'sessions', m: 'hometeams', c: 'chats', k: 'keys', p: 'pcs', v: 'vault', r: 'req', h: 'shares', o: 'lock', g: 'agents', l: 'log', t: 'theme', '?': 'shortcuts' }[key];

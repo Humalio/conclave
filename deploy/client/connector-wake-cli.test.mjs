@@ -42,7 +42,7 @@ describe('conclave wake', () => {
     assert.match(r.out, /^dev: wake on$/m, 'on by default, though registered by hand');
     assert.match(r.out, /^rev: wake on$/m);
     assert.match(r.out, /Agent messages wake an agent: on/);
-    assert.deepEqual(JSON.parse((await run(home, ['status', '--json'])).out), { agents: [{ label: 'dev', hub_id: 'hub-w', wake: true }, { label: 'rev', hub_id: 'hub-w', wake: true }], agent_messages: true, paused: false, notice: null });
+    assert.deepEqual(JSON.parse((await run(home, ['status', '--json'])).out), { agents: [{ label: 'dev', hub_id: 'hub-w', wake: true }, { label: 'rev', hub_id: 'hub-w', wake: true }], agent_messages: true, open_chat: true, paused: false, notice: null });
     off(home, 'dev');
     assert.match((await run(home, ['status'])).out, /^dev: wake off$/m);
   });

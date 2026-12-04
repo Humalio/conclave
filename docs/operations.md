@@ -107,7 +107,7 @@ If the PC's connector ever calls again, its app key is refused as revoked and th
 
 ## Backups
 
-Before every run the hub writes a backup. Its own backups (`health-…`) are rotated: the newest of each of the last 7 days and the newest of each of the 4 weeks before that are kept. Backups written by a deploy, by Reset or by hand are never rotated by the hub.
+Before every run the hub writes a backup. It keeps one of its own backups (`health-…`), the newest: no daily or weekly copies. A new backup is written, set to a single self-contained file and checked with SQLite's quick check first, and only then is the older one deleted. If the new backup cannot be written or fails the check, it is removed, the older one stays, and the run stops with nothing removed. A scheduled run reuses a backup already written that day. Backups written by a deploy, by Reset or by hand are never touched by the hub.
 
 Reset writes a folder `reset-<date>-<time>` before it deletes anything: SQLite's online backup of the database (`agent-hub.db`), the stored files (`blobs/`), a copy of the vault folder (`vault/`) and `config.env` with the settings the hub runs with (including `KEY_PEPPER`; the folder and file are readable only by the hub's account), and `SHA256SUMS` with the checksum of each file. It is written under a temporary name and renamed when complete. If any part fails, the folder is removed and the reset does not run: nothing is deleted, no `system.reset` event is written, and the console shows the reason. The confirmation names the folder it will write, and the answer and the audit event name the one it did.
 
@@ -119,7 +119,7 @@ To check an upgrade that moved columns out of core on a copy first, keep the cop
 
 ### Removed data
 
-Removed data still exists in the backups until they age out, and in the audit archives, which are never rotated: keep that in mind for a privacy request. The backups folder is created readable only by the hub's account. The page shows the backups' count and total size.
+Removed data still exists in the backups until the next run replaces the hub's own backup (and in a deploy's backup until the next deploy), and in the audit archives, which are never rotated: keep that in mind for a privacy request. The backups folder is created readable only by the hub's account. The page shows the backups' count and total size.
 
 ### The secrets folder
 

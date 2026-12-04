@@ -5,7 +5,7 @@
  * Assistant rows are an administrator's only, refused to a member by the server.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { mkdtempSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
@@ -62,6 +62,14 @@ describe('a request to one agent', () => {
     expect(r.body.message).toMatch(/Builders is paused, so Worker can't take a request now/);
     expect((await ok('POST', '/asks', { team_id: team, text: 'For the coordinator' })).request.agent_id).toBe(lead.id);
     app.teams.resume(team, sys);
+  });
+  it('a team that is not running is never called paused: one not started yet says to start it', async () => {
+    const a = agent('Planner'), b = agent('Drafter');
+    const draft = app.teams.create({ name: 'Northwind', goal: 'g', members: [{ agent_id: a.id, role: 'coordinator', credential_id: a.cred }, { agent_id: b.id, role: 'worker', credential_id: b.cred }] }, sys).id;
+    const r = await api('POST', '/asks', { team_id: draft, agent_id: b.id, text: 'Check the build' });
+    expect(r.status).toBe(409);
+    expect(r.body.message).toBe('A request goes to a running or paused team: start this team first.');
+    expect(readFileSync(join(process.cwd(), 'src', 'teams', 'requests.ts'), 'utf8')).toContain("if (team.status === 'paused') throw fail('invalid_state', `${team.name} is paused, so");
   });
   it('is refused when the agent is not running in the team: its team key is off', async () => {
     app.keys.setStatus(worker.cred, 'suspended', 'test', sys);
@@ -132,6 +140,18 @@ describe('the Assistant conversation', () => {
     const q = (await ok('POST', '/assistant/requests', { text: 'Fresh start', allow_changes: false })).request;
     expect(q.conversation_id).toBe(next.id);
     expect(notices(holder.id, 'assistant_request').at(-1)!.body).toContain('its first message: start fresh');
+  });
+  it('earlier chats are the operator\'s own: another administrator\'s requests are neither listed nor counted', async () => {
+    const cols = (app.db.prepare('PRAGMA table_info(assistant_requests)').all() as { name: string }[]).map((c) => c.name);
+    const pick = cols.map((c) => (c === 'id' ? "'asr_other_admin'" : c === 'admin_id' ? "'adm_someone_else'" : c === 'conversation_id' ? 'NULL' : c === 'text' ? "'Not yours'" : c)).join(',');
+    app.db.exec('PRAGMA foreign_keys=OFF');
+    try { app.db.prepare(`INSERT INTO assistant_requests (${cols.join(',')}) SELECT ${pick} FROM assistant_requests LIMIT 1`).run(); } finally { app.db.exec('PRAGMA foreign_keys=ON'); }
+    const earlier = (await ok('GET', '/assistant/requests?scope=earlier')).requests;
+    expect(earlier.length).toBeGreaterThan(0);
+    expect(earlier.map((q: any) => q.text)).not.toContain('Not yours');
+    const mine = (app.db.prepare("SELECT COUNT(*) n FROM assistant_requests WHERE admin_id<>'adm_someone_else'").get() as { n: number }).n;
+    const c = (await ok('GET', '/assistant/conversation')).conversation;
+    expect(c.earlier).toBe(mine - c.requests);
   });
 });
 

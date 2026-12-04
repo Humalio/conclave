@@ -94,6 +94,7 @@ const READ = list(`
   GET /api/projects/:id/browse
   GET /api/projects/:id/designs
   GET /api/projects/:id/designs/:key
+  GET /api/projects/:id/directives
   GET /api/projects/:id/dynamics
   GET /api/projects/:id/dynamics/compose
   POST /api/projects/:id/dynamics/:dynamicId/preview
@@ -236,6 +237,8 @@ const NEVER = list(`
   POST /api/asks
   POST /api/asks/:id/close
   POST /api/asks/:id/reopen
+  POST /api/asks/:id/dismiss
+  POST /api/asks/:id/restore
   POST /api/agents/:id/wake/again
   POST /api/alerts/:id/ack
   POST /api/alerts/:id/close
@@ -271,6 +274,8 @@ const NEVER = list(`
   POST /api/demo/replay
   POST /api/demo/stop
   POST /api/directive-reports/:id/retire
+  POST /api/directives/:id/overrides
+  DELETE /api/directives/:id/overrides/:overridesId
   POST /api/directives/:id/review
   POST /api/directives/categorize
   POST /api/directives/merge

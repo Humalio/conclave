@@ -4,7 +4,7 @@
  * calling agent's own folder by its real path, and the hub writes them into the task's set with the inline rules. These
  * tests run the connector's real transfer loop against the hub.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, realpathSync, readFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { buildApp, type App } from '../src/app.js';
-import { uploadReason } from '../src/shares/taskAttachments.js';
+import { uploadReason, SUBMIT_WAIT } from '../src/shares/taskAttachments.js';
 import { intakeOpen } from './intake.js';
 import { testConfig } from './hub.js';
 import { runLoop } from '../../deploy/client/connector/transfers.mjs';
@@ -422,5 +422,105 @@ describe('working files from the PC', () => {
     expect(s.error).toBe(true);
     expect(s.text).toContain('still uploading');
     expect(app.teams.task(id)!.status).toBe('in_progress');
+  });
+  it('five 400 KB screenshots by local_paths on task_submit: the task is in review with all five received', async () => {
+    const f = await team('Five');
+    const id = await started(f);
+    const paths = [1, 2, 3, 4, 5].map((n) => png(join(f.worker.folder, `shot-${n}.png`), 400));
+    const s = await f.worker.call('task_submit', { task_id: id, summary: 'Done, five screenshots.', local_paths: paths });
+    expect(s.error, s.text).toBe(false);
+    expect(s.text).toContain('connector delivered 5 files before submission');
+    expect(app.teams.task(id)!.status).toBe('in_review');
+    const round = app.taskAttachments.consoleView(id).rounds;
+    expect(round).toHaveLength(1);
+    expect(round[0]!.files.map((x) => [x.path, x.size])).toEqual([1, 2, 3, 4, 5].map((n) => [`shot-${n}.png`, 400 * 1024]));
+    const ups = (await f.worker.call('task_list', { task_id: id })).data.tasks[0].uploads as { state: string; files: { name: string }[] }[];
+    expect(ups.map((u) => [u.state, u.files.length])).toEqual([['received', 5]]);
+  });
+
+  describe('a slow upload (docs/transfers.md, "A wait that ends does not end the upload")', () => {
+    const wait0 = { ...SUBMIT_WAIT };
+    afterEach(() => { Object.assign(SUBMIT_WAIT, wait0); });
+    /** A PC whose connector checked in, and whose transfer loop the test starts when it wants. */
+    const latePc = (name: string) => {
+      const p = pc(name, true);
+      app.db.prepare('UPDATE machines SET os=? WHERE id=?').run(process.platform === 'win32' ? 'windows' : 'linux', p.id);
+      return p;
+    };
+    const fromPath = (chn: string) => (app.db.prepare('SELECT from_local_path p FROM data_channels WHERE id=?').get(chn) as { p: string }).p;
+    const uploadsOf = (id: string) => app.db.prepare("SELECT id, status FROM data_channels WHERE opened_with='task_attach' AND target LIKE ?").all(`${id}#%`) as { id: string; status: string }[];
+
+    it('a connector that starts late: the first call says so and leaves the upload open; the next call takes it, with one upload and one round', async () => {
+      SUBMIT_WAIT.idleMs = 300;
+      const late = latePc('late-pc');
+      const f = await team('Late', late);
+      const id = await started(f);
+      const paths = [1, 2].map((n) => png(join(f.worker.folder, `late-${n}.png`), 400));
+      const first = await f.worker.call('task_submit', { task_id: id, summary: 'Done.', local_paths: paths });
+      expect(first.error).toBe(true);
+      expect(first.text).toContain('has not started the upload');
+      expect(first.text).toContain('call task_submit again with the same local_paths');
+      expect(app.teams.task(id)!.status).toBe('in_progress');
+      expect(uploadsOf(id).map((u) => u.status)).toEqual(['open']); // not failed: it waits for the connector
+      // The connector comes back and sends the files while nobody waits.
+      const stop = new AbortController();
+      void runLoop({ hub: base, key: late.key, signal: stop.signal, log: () => {}, agentFolders: () => [f.worker.folder], refusedDirs: [connHome] });
+      const chn = uploadsOf(id)[0]!.id;
+      try {
+        await settled(chn);
+        expect(channel(chn).status).toBe('done');
+        expect(app.teams.task(id)!.status).toBe('in_progress'); // finished, but nothing is submitted without a call
+        SUBMIT_WAIT.idleMs = wait0.idleMs;
+        const again = await f.worker.call('task_submit', { task_id: id, summary: 'Done.', local_paths: paths });
+        expect(again.error, again.text).toBe(false);
+        expect(again.data.upload.channel_id).toBe(chn);
+      } finally { stop.abort(); }
+      expect(uploadsOf(id)).toHaveLength(1);
+      expect(app.teams.task(id)!.status).toBe('in_review');
+      expect(app.taskAttachments.consoleView(id).rounds.map((r) => r.files.map((x) => x.path))).toEqual([['late-1.png', 'late-2.png']]);
+      // Submitted: the upload is no longer pending, so another call with the same paths sends them again as a new round.
+      expect(app.taskAttachments.pendingSubmissionUpload(id, { agentId: f.worker.id, credId: '', machineId: late.id, actor: { kind: 'agent', id: f.worker.id } }, fromPath(chn))).toBeNull();
+    });
+
+    it('while bytes keep coming the wait goes on; once they stop, it says how far it got, and other paths start their own upload', async () => {
+      SUBMIT_WAIT.idleMs = 600;
+      const slow = latePc('slow-pc');
+      const f = await team('Slow', slow);
+      const id = await started(f);
+      const paths = [png(join(f.worker.folder, 'slow.png'), 400)];
+      const t0 = Date.now();
+      const call = f.worker.call('task_submit', { task_id: id, summary: 'Done.', local_paths: paths });
+      // A connector that sends a few small pieces, 300 ms apart, then stalls: the bridge routes, with the PC's key.
+      const api = (method: string, p: string, body?: BodyInit, headers: Record<string, string> = {}) => fetch(`${base}${p}`, { method, body, headers: { authorization: `Bearer ${slow.key}`, ...headers } });
+      let job: Job | undefined;
+      for (let i = 0; i < 50 && !job; i++) {
+        const r = await (await api('POST', '/bridge/poll', JSON.stringify({ wait_s: 0 }), { 'content-type': 'application/json' })).json() as { jobs: Job[] };
+        job = r.jobs.find((j) => j.kind === 'send');
+        if (!job) await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(job).toBeDefined();
+      const total = 400 * 1024 + 4096;
+      let at = 0;
+      for (let i = 0; i < 4; i++) {
+        const piece = Buffer.alloc(1024);
+        const r = await api('PUT', `/bridge/channels/${job!.channel_id}/chunk?offset=${at}`, piece, { 'content-type': 'application/octet-stream', 'x-ah-total': String(total) });
+        expect(r.ok).toBe(true);
+        at += piece.length;
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      const sentFor = Date.now() - t0;
+      const r = await call;
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(sentFor); // the wait outlived the 600 ms idle limit while bytes came
+      expect(r.error).toBe(true);
+      expect(r.text).toContain('still uploading (4 KB of 404 KB received)');
+      expect(r.text).toContain('never starts a second one');
+      expect(channel(job!.channel_id).status).toBe('open');
+      // A call with other paths is another upload; the same paths would continue this one.
+      const w = { agentId: f.worker.id, credId: '', machineId: slow.id, actor: { kind: 'agent' as const, id: f.worker.id } };
+      expect(app.taskAttachments.pendingSubmissionUpload(id, w, fromPath(job!.channel_id))).toBe(job!.channel_id);
+      expect(app.taskAttachments.pendingSubmissionUpload(id, w, JSON.stringify(['/elsewhere/other.png']))).toBeNull();
+      // Another agent of the team naming the same paths never takes it.
+      expect(app.taskAttachments.pendingSubmissionUpload(id, { ...w, agentId: f.coord.id }, fromPath(job!.channel_id))).toBeNull();
+    });
   });
 });

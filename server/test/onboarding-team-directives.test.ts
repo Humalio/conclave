@@ -390,8 +390,9 @@ describe('6. the console shows requirements and standard directives safely', () 
   });
   it('approving sends the standard wording and the kept requirements; suggestions name the team', () => {
     expect(js).toContain('...(STD.length ? { standard } : {}), ...(E.requirements.length ? { requirements } : {})');
-    expect(js).toContain("kd('Suggestions from agents'");
-    expect(js).toContain('[r.agent_label, r.team_label, r.source');
+    // The Directives screen's inbox and its review sheet name the reporter's team (docs/directives.md#the-directives-screen).
+    expect(js).toContain('<b>Suggestions from agents</b>');
+    expect(js).toContain('[`From ${r.agent_label}`, r.team_label, r.source');
     expect(js).toContain("['max_requirements', 'Requirements per request'");
   });
 });

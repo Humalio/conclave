@@ -30,6 +30,7 @@ import { runCheck } from './connector/check.mjs';
 import { speakUp, withRequestId } from './connector/mcpserver.mjs';
 import { runHook } from './connector/hook.mjs';
 import { startBroker, askBroker, brokerAddress } from './connector/broker.mjs';
+import { runningAgents } from './connector/run.mjs';
 import { brokerSecretPath, brokerProof } from './connector/brokerclient.mjs';
 import { connect as netConnect } from 'node:net';
 import { pendingList, approveFolder as allowFolder, approveFolderByConnector } from './connector/approvals.mjs';
@@ -555,6 +556,81 @@ describe('conclave mcp', { concurrency: false }, () => {
     assert.match(brokerAddress('/home/someone/.config/conclave', 'linux', {}), /broker\.sock$/);
     assert.match(brokerAddress(long, 'win32', {}), /^\\\\\.\\pipe\\conclave-broker-/);
   });
+  test('an open chat stays seen when its relay runs another program than the broker (an installed connector runs as its own executable)', tlsOpts, async () => {
+    const pki = makePki('Relay mark CA'), hub = await stubHub(pki);
+    // A stand-in relay that is not node: the broker (node here) must record the relay's program, not its own.
+    const other = WIN ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'PING.EXE') : '/bin/sleep';
+    const relay = spawn(other, WIN ? ['-n', '60', '127.0.0.1'] : ['60'], { stdio: 'ignore', windowsHide: true });
+    try {
+      const s = setup(pki, hub);
+      await withBroker(s, async () => {
+        const marks = () => { const d = join(s.home, 'run'); return readdirSync(d, { recursive: true }).filter((n) => String(n).endsWith('.json') && String(n).includes(s.label)).map((n) => JSON.parse(readFileSync(join(d, String(n)), 'utf8'))); };
+        // The relay says which program it is: the mark keeps that, and reading it does not drop it.
+        assert.equal((await askBroker(s.home, { op: 'turn', folder: s.folder, pid: relay.pid, program: other, script: null })).ok, true);
+        assert.equal(marks()[0].program, other);
+        assert.deepEqual(runningAgents(s.home, s.hubKey).map((r) => r.agent_id), ['agent-1'], 'the open chat is seen');
+        // A claim the process does not match (a recycled id) is not taken as an open chat.
+        assert.equal((await askBroker(s.home, { op: 'turn', folder: s.folder, pid: relay.pid, program: process.execPath, fresh: true })).ok, true);
+        assert.deepEqual(runningAgents(s.home, s.hubKey), [], 'a process running another program is not the relay');
+        // A relay started before this update says nothing: it is marked by its id alone, as older marks were.
+        assert.equal((await askBroker(s.home, { op: 'turn', folder: s.folder, pid: relay.pid, fresh: true })).ok, true);
+        assert.equal(marks()[0].program, null);
+        assert.deepEqual(runningAgents(s.home, s.hubKey).map((r) => r.agent_id), ['agent-1']);
+      });
+    } finally { relay.kill(); await hub.close(); }
+  }, 30000);
+  test("a real relay marks its own script, never the broker's", tlsOpts, async () => {
+    const pki = makePki('Relay script CA'), hub = await stubHub(pki);
+    try {
+      const s = setup(pki, hub);
+      await withBroker(s, async () => {
+        const c = spawn(process.execPath, [CLI, 'mcp', s.folder], { env: { ...process.env, CONCLAVE_HOME: s.home, CONCLAVE_MCP_RETRY_MS: '0' }, stdio: ['pipe', 'pipe', 'pipe'] });
+        try {
+          const d = join(s.home, 'run'), mark = () => { try { const n = readdirSync(d, { recursive: true }).find((x) => String(x).endsWith(`${s.label}.json`)); return n ? JSON.parse(readFileSync(join(d, String(n)), 'utf8')) : null; } catch { return null; } };
+          c.stdin.write(JSON.stringify(INIT) + '\n');
+          const t0 = Date.now(); while (!mark() && Date.now() - t0 < 10000) await new Promise((r) => setTimeout(r, 25));
+          const m = mark();
+          assert.equal(m?.pid, c.pid);
+          assert.equal(m.program, process.execPath);
+          assert.equal(m.script, CLI, "the relay's script, not the test runner the broker runs in");
+        } finally { c.stdin.end(); await new Promise((r) => c.on('close', r)); }
+      });
+    } finally { await hub.close(); }
+  }, 30000);
+  test('a real relay posts the fixed line into its own session when nudged, and reports a started turn once the chat calls a tool', tlsOpts, async () => {
+    const pki = makePki('Open chat CA'), hub = await stubHub(pki);
+    // A stand-in for the session's inbox (docs/connector.md, "Into the open chat"): the relay finds it in its own environment.
+    const inboxAt = WIN ? `\\\\.\\pipe\\conclave-test-inbox-${process.pid}` : join(mk(), 'inbox.sock');
+    const got = [];
+    const inbox = createNet((c) => { let b = ''; c.setEncoding('utf8'); c.on('error', () => {}); c.on('data', (d) => { b += d; }); c.on('end', () => { got.push(b); c.end(); }); });
+    await new Promise((r, no) => { inbox.once("error", no); inbox.listen(inboxAt, r); });
+    try {
+      const s = setup(pki, hub);
+      await withBroker(s, async (b) => {
+        const env = { ...process.env, CONCLAVE_HOME: s.home, CONCLAVE_MCP_RETRY_MS: '0', CLAUDE_CODE_MESSAGING_SOCKET: inboxAt, CLAUDE_CODE_MESSAGING_TOKEN: 'inbox-token-for-tests' };
+        const c = spawn(process.execPath, [CLI, 'mcp', s.folder], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+        const out = []; let buf = '';
+        c.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { out.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1); } });
+        const until = async (f, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms && !f()) await new Promise((r) => setTimeout(r, 25)); return f(); };
+        try {
+          c.stdin.write(JSON.stringify(INIT) + '\n');
+          assert.ok(await until(() => b.hasListener(s.hubKey, 'agent-1')), 'the signed-in relay listens');
+          const outcome = b.nudge(s.hubKey, 'agent-1', 'Conclave: waiting for you: 1 request from the operator.');
+          assert.ok(await until(() => got.length === 1), 'the inbox got one post');
+          const [auth, line] = got[0].split('\n');
+          assert.deepEqual(JSON.parse(auth), { type: 'auth', token: 'inbox-token-for-tests' });
+          assert.deepEqual(JSON.parse(line), { type: 'user', message: { role: 'user', content: 'Conclave: waiting for you: 1 request from the operator.' } });
+          // The chat starts its turn: it calls a Conclave tool.
+          c.stdin.write(JSON.stringify(call(2, 'session_whoami')) + '\n');
+          assert.equal(await outcome, 'turn_started');
+          const log = readFileSync(join(s.home, 'connector.log'), 'utf8');
+          assert.equal(log.includes('inbox-token-for-tests'), false, 'the token is never logged');
+          assert.match(log, /open chat: the chat started a turn/);
+        } finally { c.stdin.end(); await new Promise((r) => c.on('close', r)); }
+        assert.equal(b.hasListener(s.hubKey, 'agent-1'), false, 'a relay that ended listens no more');
+      });
+    } finally { await new Promise((r) => inbox.close(r)); await hub.close(); }
+  }, 40000);
   test('a long turn keeps its token through renewal; a hub refusal ends the run', tlsOpts, async () => {
     const pki = makePki('Renew CA'), hub = await stubHub(pki);
     try {

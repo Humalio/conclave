@@ -685,7 +685,10 @@ export class GraphExt {
     const c = this.db.prepare("SELECT * FROM kg_claims WHERE id=? AND status='accepted' AND object_text IS NOT NULL AND valid_to IS NULL").get(claimId) as Row | undefined;
     if (!c) return;
     const others = this.db.prepare("SELECT * FROM kg_claims WHERE subject_id=? AND lower(predicate)=lower(?) AND src_file<>? AND status='accepted' AND object_text IS NOT NULL AND valid_to IS NULL AND lower(trim(object_text))<>lower(trim(?)) LIMIT 5").all(c.subject_id, c.predicate, c.src_file, c.object_text) as Row[];
+    const memo = new Map<string, string | null>(), mine = this.g.projectOfFile(String(c.src_file), memo);
     for (const o of others) {
+      // Another project's "Action 3" is another thing: different values there are no contradiction.
+      if (otherProjects(mine, this.g.projectOfFile(String(o.src_file), memo))) continue;
       this.db.prepare("UPDATE kg_claims SET status='disputed' WHERE id IN (?,?)").run(c.id, o.id);
       const why = `"${clip(c.text, 100)}" conflicts with "${clip(o.text, 100)}" (same subject and predicate, different value)`;
       this.raiseFlag({ fileId: c.src_file, anchor: c.src_anchor, causeFile: o.src_file, causeRev: o.src_rev, kind: 'contradiction', reason: why, evidence: [c.id, o.id], raisedBy: 'hub', teamAgent: agentId });
@@ -694,12 +697,23 @@ export class GraphExt {
   }
   private proposeMergeJob(a: string, b: string): void {
     const ea = this.db.prepare("SELECT * FROM kg_entities WHERE id=? AND status='active'").get(a) as Row | undefined, eb = this.db.prepare("SELECT * FROM kg_entities WHERE id=? AND status='active'").get(b) as Row | undefined;
-    if (!ea || !eb || a === b || lookAlike(ea, eb)) return;
+    if (!ea || !eb || a === b || lookAlike(ea, eb) || this.apartByProject(a, b)) return;
     const [x, y] = [a, b].sort() as [string, string];
     if (this.db.prepare('SELECT 1 z FROM kg_keepapart WHERE a=? AND b=?').get(x, y)) return;
     const key = `entity_merge:${x}:${y}`;
     if (this.db.prepare('SELECT 1 z FROM kg_jobs WHERE dedupe_key=?').get(key)) return;
     this.enqueue('entity_merge', 3, 'light', `${x}|${y}`, key);
+  }
+  /**
+   * Two entities whose claims come only from notes of different projects are never offered as a merge: a shared number or
+   * code ("Action 3") names a different item in each project. An entity without project notes blocks nothing.
+   */
+  private apartByProject(a: string, b: string): boolean {
+    const memo = new Map<string, string | null>();
+    const of = (eid: string) => new Set((this.db.prepare("SELECT DISTINCT src_file FROM kg_claims WHERE (subject_id=? OR object_id=?) AND status<>'invalidated'").all(eid, eid) as { src_file: string }[])
+      .map((c) => this.g.projectOfFile(c.src_file, memo)).filter((p): p is string => !!p));
+    const pa = of(a), pb = of(b);
+    return pa.size > 0 && pb.size > 0 && ![...pa].some((p) => pb.has(p));
   }
   private claimCount(eid: string): number {
     return (this.db.prepare("SELECT COUNT(*) n FROM kg_claims WHERE (subject_id=? OR object_id=?) AND status<>'invalidated'").get(eid, eid) as { n: number }).n;
@@ -1129,6 +1143,8 @@ export class GraphExt {
 // ───────────── entity look-alike and similarity rules ─────────────
 const tokens = (n: string): string[] => n.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 /** Pairs that must never be merged automatically: numbers differ (2023 vs 2024, v1 vs v2) or the types differ. */
+/** Two notes (or entities) of different projects: both lie in a project folder, and not the same one (Graph.projectOf). */
+export const otherProjects = (a: string | null, b: string | null): boolean => !!a && !!b && a !== b;
 export function lookAlike(a: Row, b: Row): boolean {
   const digits = (n: string) => (n.match(/\d+/g) ?? []).join(',');
   if (digits(a.name) !== digits(b.name)) return true;

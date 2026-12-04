@@ -156,7 +156,7 @@ describe('HOME-3: Topology as its own Work tab', () => {
 
   it('a focus change writes #topology/<focus>, and the background refresh never rebuilds the Topology screen', () => {
     expect(take(/^function topoFocus\(/m)).toContain("setRoute('topology', DR.arg, false)");
-    expect(SRC).toContain("REFRESH_VIEWS.has(DR.type) && DR.type !== 'topology' && !viewInUse()");
+    expect(SRC).toContain("REFRESH_VIEWS.has(DR.type) && (DR.type !== 'tpage' || TP_LIVE.includes(tpTabNow())) && DR.type !== 'topology' && !viewInUse()");
     expect(take(/^const REFRESH_VIEWS = /m)).not.toContain("'topology'");
     expect(take(/^const topoOn = /m)).toContain("DR.type === 'topology'");
     expect(SRC).not.toMatch(/\btmTopoOn\b|\btopoArg\b/);

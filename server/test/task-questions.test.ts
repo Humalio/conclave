@@ -247,7 +247,7 @@ describe('the console', () => {
   it('puts a Message button on the assignee, reviewer and creator rows, for the operator only', () => {
     expect(view).toContain("const canAsk = (aid) => S.me?.role === 'admin' && !!aid && (TQ.people || []).some((x) => x.agent_id === aid);");
     expect(view).toContain('data-tq="${esc(aid)}"');
-    expect(view).toContain("+ askBtn(aid) })"); // the person rows
+    expect(view).toContain("trail: askBtn(aid) })"); // the person rows
     expect(view).toContain("kv('Created by', esc(k.created_by_label) + askBtn(k.created_by))");
   });
   it('opens the composer in place, prefilled with "About <title>:", and sends to the question route', () => {

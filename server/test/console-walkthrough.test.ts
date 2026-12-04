@@ -1,8 +1,8 @@
 /**
  * The operator's console walk-through for 0.9.6: Add PC shows that it is working and a way on when the name is taken (1),
  * moved keys are named by their checkout, not its id, and the key id shows once (4), Rotate says what happens to the agent
- * and how the new key gets there (5), Feedback never shows a number next to an empty list (6), the same directive set for
- * several scopes is one row and "not read by everyone" filters (7), the lockdown chips say what they are and what X does (8),
+ * and how the new key gets there (5), Feedback never shows a number next to an empty list (6), each directive shows who has
+ * not read it where it applies (7, since the Directives screen's rebuild: console-directives-screen.test.ts), the lockdown chips say what they are and what X does (8),
  * and the small items (9): the 2FA warning, one meaning of "live", Connector versions under a search, Re-enrol's confirm,
  * no refused /api/me before sign-in, and what an empty Approve box grants. Mostly read from the source files; the pure
  * helpers run in a sandbox, and GET /api/session runs on a hub.
@@ -86,30 +86,12 @@ describe('6. Feedback', () => {
 });
 
 describe('7. Directives', () => {
-  type D = { id: string; title: string; body: string; current: number; agents: number; twins?: D[] };
-  const dirFold = run<(L: D[]) => D[]>(`${between('const dirTwinKey = ', '\n')}\n${between('const dirFold = ', '\n};\n')}\n};\ndirFold`);
-  const d = (id: string, title: string, current: number, agents: number, body = 'Every timing cites its capture ID.'): D => ({ id, title, body, current, agents });
-  it('the same rule set for several scopes is one row, with the reads added up', () => {
-    const L = dirFold([d('a', 'Cite the capture ID', 0, 5), d('k', 'Never paste a key', 1, 47, 'Never.'), d('b', 'cite the capture ID ', 2, 3), d('c', 'Cite the capture ID', 0, 0)]);
-    expect(L.map((x) => x.id)).toEqual(['a', 'k']);
-    expect(L[0]).toMatchObject({ current: 2, agents: 8 });
-    expect(L[0]!.twins!.map((x) => x.id)).toEqual(['b', 'c']);
-    expect(L[1]!.twins).toBeUndefined();
-    // A different text is a different rule.
-    expect(dirFold([d('a', 'Same title', 0, 1, 'One.'), d('b', 'Same title', 0, 1, 'Two.')])).toHaveLength(2);
-  });
-  it('the row names every scope; ticking it ticks each directive; the pane names the others', () => {
-    const row = fn('dirRow');
-    expect(row).toContain('`${all.length} scopes`');
-    expect(row).toContain('`Same rule for ${targets.join(\', \')}`');
-    expect(js).toContain("for (const id of [chk.dataset.dchk, ...(DIR_UI.twins.get(chk.dataset.dchk) || []).map((x) => x.id)])");
-    expect(fn('dirShowPane')).toContain('The same rule is also set for');
-    expect(fn('dirShowPane')).toContain("$$('[data-dtw]', pane).forEach((b) => { b.onclick = () => dirSelect(b.dataset.dtw); });");
-  });
-  it('"not read by everyone" filters to those rules, the most unread first', () => {
-    expect(fn('dirListHtml')).toContain('data-drd="behind"');
-    expect(js).toContain("if (t.closest('[data-drd]')) { dirSet({ rd: t.closest('[data-drd]').dataset.drd });");
-    expect(between('const dirOrdered = ', '\n};\n')).toContain("if (f.rd === 'behind') L.sort((a, b) => (b.agents - b.current) - (a.agents - a.current));");
+  // The old list folded the same rule set for several scopes into one row and filtered "not read by everyone". The rebuilt
+  // screen lists each rule under the scope it applies to, and every row says how many read it, with a warn bar when some lag.
+  it('each row says how many read it, how many read an old version, with a warn bar while some lag', () => {
+    const row = fn('dirRuleRow');
+    expect(row).toContain("`${d.current} of ${d.agents} read${d.outdated ? ` · ${d.outdated} out of date` : ''}`");
+    expect(row).toContain("<i class=\"${behind ? 'w' : ''}\" style=\"width:${pct}%\"></i>");
   });
 });
 

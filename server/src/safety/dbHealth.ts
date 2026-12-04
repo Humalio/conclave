@@ -7,7 +7,7 @@
  * the rule may touch and is itself removable (the guard, built from the schema's own foreign keys). The walk then marks
  * exactly what goes; if it still reaches a table the rule may not touch, the rule is refused, never trimmed.
  */
-import { backup as sqliteBackup } from 'node:sqlite';
+import { backup as sqliteBackup, DatabaseSync } from 'node:sqlite';
 import type { ModuleManifest } from '../modules/registry.js';
 import { createHash } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, statfsSync, unlinkSync, writeSync } from 'node:fs';
@@ -665,10 +665,39 @@ export class DbHealth {
     }
     let name = `health-${stamp}.db`;
     for (let i = 1; existsSync(join(this.d.backupDir, name)); i++) name = `health-${stamp}-${i}.db`;
-    await sqliteBackup(this.db, join(this.d.backupDir, name));
-    try { chmodSync(join(this.d.backupDir, name), 0o600); } catch { /* as above */ }
+    const path = join(this.d.backupDir, name);
+    // Written and checked before the older one goes: a backup that fails leaves the previous one in place, and the run stops.
+    let ok = false;
+    try {
+      await sqliteBackup(this.db, path);
+      try { chmodSync(path, 0o600); } catch { /* as above */ }
+      ok = this.checkBackup(path);
+    } catch { ok = false; }
+    if (!ok) {
+      this.removeBackup(name);
+      throw new HealthError('refused', 'The backup before the clean-up could not be written or failed its integrity check, so nothing was removed. The previous backup is kept.');
+    }
     this.rotate();
     return name;
+  }
+
+  /** One of the hub's own backups, with any -wal or -shm beside it. */
+  private removeBackup(name: string): void {
+    for (const f of [name, `${name}-wal`, `${name}-shm`]) { try { unlinkSync(join(this.d.backupDir, f)); } catch { /* not there */ } }
+  }
+
+  /**
+   * A written backup opens and passes SQLite's quick check. The copy is set to the plain rollback journal first, so it is
+   * one self-contained file with no -wal or -shm beside it (the hub turns WAL back on when it opens a restored copy).
+   */
+  checkBackup(path: string): boolean {
+    let db: DatabaseSync | null = null;
+    try {
+      db = new DatabaseSync(path);
+      db.exec('PRAGMA journal_mode=DELETE');
+      const rows = db.prepare('PRAGMA quick_check').all() as Record<string, unknown>[];
+      return rows.length === 1 && String(Object.values(rows[0]!)[0]) === 'ok';
+    } catch { return false; } finally { try { db?.close(); } catch { /* closed */ } }
   }
 
   private ownBackups(): { name: string; size: number; at: number }[] {
@@ -678,23 +707,13 @@ export class DbHealth {
       .sort((a, b) => b.at - a.at || b.name.localeCompare(a.name));
   }
 
-  /** Keep the newest of each of the last 7 days that have one, and the newest of each of the 4 weeks before those. Only the hub's own (health-…). */
+  /**
+   * Keep only the newest of the hub's own backups (health-…): one backup, no daily or weekly copies (the operator's rule,
+   * docs/operations.md). Called once a new backup is written and checked. Backups written by a deploy, Reset or by hand stay.
+   */
   rotate(): string[] {
-    const own = this.ownBackups();
-    const keep = new Set<string>();
-    const days = new Map<string, string>(), weeks = new Map<number, string>();
-    for (const b of own) { const d = b.name.slice(7, 15); if (!days.has(d)) days.set(d, b.name); }
-    const daily = [...days.values()].slice(0, 7);
-    daily.forEach((n) => keep.add(n));
-    const oldestDaily = daily.length ? own.find((b) => b.name === daily[daily.length - 1])!.at : Infinity;
-    for (const b of own) {
-      if (b.at >= oldestDaily) continue;
-      const w = Math.floor((b.at / DAY + 3) / 7); // weeks starting Monday
-      if (!weeks.has(w)) weeks.set(w, b.name);
-    }
-    [...weeks.values()].slice(0, 4).forEach((n) => keep.add(n));
-    const gone = own.filter((b) => !keep.has(b.name)).map((b) => b.name);
-    for (const n of gone) { try { unlinkSync(join(this.d.backupDir, n)); } catch { /* already gone */ } }
+    const gone = this.ownBackups().slice(1).map((b) => b.name);
+    for (const n of gone) this.removeBackup(n);
     return gone;
   }
 

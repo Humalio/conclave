@@ -68,7 +68,7 @@ const nav = (teams: Record<string, unknown>[] = [{ id: 'team_cd', name: 'Conclav
 };
 /* A well-formed argument per screen that takes one. */
 const SAMPLE: Record<string, string> = {
-  team: 'team_cd', members: 'team_cd', tsettings: 'team_cd', tstatus: 'team_cd', tdirs: 'team_cd', tchats: 'team_cd', tses: 'team_cd', tco: 'team_cd',
+  team: 'team_cd', tpage: 'team_cd|members', members: 'team_cd', tsettings: 'team_cd', tstatus: 'team_cd', tdirs: 'team_cd', tchats: 'team_cd', tses: 'team_cd', tco: 'team_cd',
   tasks: 'team_cd|open', task: 'team_cd|task_1', decisions: 'team_cd|open', dec: 'dec_1', tdir: 'team_cd|dir_1', thist: 'team_cd|pending',
   blueprint: 'prj_c|needs|team_cd', bp: 'prj_c|FR-1', replan: 'rp_1', ses: 'agt_leonor|overview', key: 'key_1|overview', pc: 'pc_1', ob: 'ob_1',
   room: 'conv_1', fbr: 'fb_1', idea: 'idea_1', directive: 'dir_1', share: 'shr_1', user: 'usr_1', app: 'pc_1', diff: 'file_1|absent', log: 'calls', home: 'o=az',
@@ -119,13 +119,17 @@ describe('route registry', () => {
     expect(ROUTES.needs.parent('team=team_cd')).toEqual(['team', 'team_cd']);
     expect(ROUTES.needs.parent('project=prj_c&s=aw')).toEqual(['team', 'team_cd']);
     expect(ROUTES.members.parent('team_cd')).toEqual(['team', 'team_cd']);
+    // The Team page (#tpage/<team>|<tab>) hangs under its team; a member's Sessions return to its Members tab.
+    expect(ROUTES.tpage.parent('team_cd|dirs|hub')).toEqual(['team', 'team_cd']);
+    expect(ROUTES.tpage.label('team_cd')).toBe('Team');
+    expect(ROUTES.tses.parent('team_cd')).toEqual(['tpage', 'team_cd|members']);
     expect(ROUTES.task.parent('team_cd|task_1')).toEqual(['team', 'team_cd']);
-    expect(ROUTES.tdir.parent('team_cd|dir_1')).toEqual(['tdirs', 'team_cd']);
+    expect(ROUTES.tdir.parent('team_cd|dir_1')).toEqual(['tpage', 'team_cd|dirs']);
     // #tdirs/<team>|<tab> (DIRECTIVES-4): the tab stays under the team, and a directive opened from a tab returns to it.
     expect(ROUTES.tdirs.parent('team_cd|hub')).toEqual(['team', 'team_cd']);
     expect(ROUTES.tdirs.label('team_cd|members')).toBe('Directives');
-    expect(ROUTES.tdir.parent('team_cd|dir_1|members')).toEqual(['tdirs', 'team_cd|members']);
-    expect(ROUTES.tdir.parent('team_cd|dir_1|team')).toEqual(['tdirs', 'team_cd']);
+    expect(ROUTES.tdir.parent('team_cd|dir_1|members')).toEqual(['tpage', 'team_cd|dirs|members']);
+    expect(ROUTES.tdir.parent('team_cd|dir_1|team')).toEqual(['tpage', 'team_cd|dirs']);
     expect(ROUTES.ses.parent('agt_leonor|overview')).toEqual(['sessions']);
   });
 
@@ -133,7 +137,7 @@ describe('route registry', () => {
     const n = nav();
     expect(n.ROUTES.dec.parent('dec_1')).toEqual(['home', 'o=az']);
     n.navHere('dec', 'dec_1', { label: 'Question', team: 'team_cd' });
-    expect(n.ROUTES.dec.parent('dec_1')).toEqual(['decisions', 'team_cd']);
+    expect(n.ROUTES.dec.parent('dec_1')).toEqual(['tpage', 'team_cd|decs']);
   });
 });
 
@@ -457,7 +461,9 @@ describe('trail rendering', () => {
     n.navHere('members', 'team_cd', { label: 'Members', meta: '3 members' });
     expect(u.navMeta(u.trail!('members', 'team_cd'))).toBe('Home › Conclave Developers · 3 members');
     expect(u.navMeta(u.trail!('team', 'team_cd'))).toBe('Home');
-    expect(u.navMeta(u.trail!('tdir', 'team_cd|dir_1'))).toBe('Home › … › Directives');
+    expect(u.navMeta(u.trail!('tdir', 'team_cd|dir_1'))).toBe('Home › … › Team');
+    n.navHere('tpage', 'team_cd|dirs', { label: 'Team', meta: 'Running · 3 members' });
+    expect(u.navMeta(u.trail!('tpage', 'team_cd|dirs'))).toBe('Home › Conclave Developers · Running · 3 members');
     // 6.A13: any #tdirs tab reads Home › <team> › Directives.
     const td = n.navTrail('tdirs', 'team_cd|hub');
     expect([...td.crumbs.map((c: any) => c.label), td.here.label]).toEqual(['Home', 'Conclave Developers', 'Directives']);

@@ -172,10 +172,10 @@ describe('the team page', () => {
     // On touch both are 44 px; the menu button is square.
     expect(css).toContain('\n@media (pointer:coarse){.bh-acts .btn{height:var(--h-touch)}.bh-acts .btn.ic{width:var(--h-touch)}}\n');
     expect(page).toContain("const canSwitch = S.me?.role === 'admin' && !!t.project_id && ['draft', 'running', 'paused'].includes(t.status);");
-    // Way of working is a row of the team's Members screen (teamLinkRows), not of the Teams menu; there it opens the same sheet.
-    expect(fn('function teamLinkRows(')).toContain("attrs: { 'data-tdyn': id, title: 'Change the way of working' }");
-    expect(fn('function teamLinkRows(')).toContain("const canSwitch = S.me?.role === 'admin' && !!t.project_id && ['draft', 'running', 'paused'].includes(t.status);");
-    expect(fn('VIEWS.members = async')).toContain("$('[data-tdyn]')?.addEventListener('click', () => dynSheet(t, tp,");
+    // Way of working is the first row of the Team page's How it works and a card of its Overview, not of the Teams menu; both open the same sheet.
+    expect(js).toContain("const teamWayRow = (t, id) => (teamCanSwitch(t) && t.dynamic ? row({ lead: ic('swap'), title: 'Way of working', meta: `${t.dynamic.label} · ${dynNote(t)}`, chev: true, attrs: { 'data-tdyn': id, title: 'Change the way of working' } }) : '');");
+    expect(js).toContain("const teamCanSwitch = (t) => S.me?.role === 'admin' && !!t.project_id && ['draft', 'running', 'paused'].includes(t.status);");
+    expect(fn('VIEWS.tpage = async')).toContain("$$('[data-tdyn]').forEach((b) => (b.onclick = () => dynSheet(t, tp, again)));");
     expect(page).not.toContain("'data-tdyn'");
   });
 
@@ -195,6 +195,24 @@ describe('the team page', () => {
 });
 
 describe('the switch sheet', () => {
+  it('shows Solo after Broker, greyed "For a team of one" unless the team has exactly one member (docs/team-dynamics.md#solo)', async () => {
+    const t = await makeTeam();
+    await open(t.id);
+    const pick = at('#dynPick').innerHTML;
+    expect(pick.indexOf('<b>Solo</b>')).toBeGreaterThan(pick.indexOf('<b>Broker</b>'));
+    // Five members: the card cannot be chosen, and says why.
+    expect(pick).toContain('role="radio" aria-checked="false" tabindex="-1" disabled data-dyn-kind="solo" data-dk="kind:solo"><span class="us-co-h"><b>Solo</b></span><span class="meta">For a team of one</span></button>');
+    expect(pick).not.toMatch(/disabled data-dyn-kind="(?!solo)/);
+    // One member: it is a card like the others, with its line.
+    const cat = await api(`/projects/${t.project}/dynamics`);
+    const one = con.dynPickHtml(cat, { kind: 'development', pace: 'balanced' }, 1);
+    expect(one).toContain('tabindex="-1" data-dyn-kind="solo" data-dk="kind:solo"><span class="us-co-h"><b>Solo</b></span><span class="meta">One agent plans, builds, checks its own work and reports to you</span>');
+    expect(con.dynPickHtml(cat, { kind: 'development', pace: 'balanced' })).not.toContain('disabled'); // no team named: nothing is greyed
+    // A greyed card reads as unavailable; the preview names the one default Solo changes in a per-task project.
+    expect(css).toContain('.dyn-kinds .us-co:disabled{cursor:not-allowed;opacity:.55}');
+    expect(js).toContain("new_task_review: 'New tasks start with review'");
+    expect(js).toContain("s.field === 'new_task_review' && !s.to ? 'New tasks start without review. You can switch review on for a single task.' : ''");
+  });
   it('opens on the way in use, previews each choice with the hub, and switches only on the button', async () => {
     const t = await makeTeam();
     await giveTask(t.tp, t.rel);
@@ -587,7 +605,9 @@ describe('members on standby', () => {
     expect(off.indexOf('mem-sb-pill')).toBeGreaterThan(off.indexOf('lrow-trail'));
     expect(off).toContain(`${t.rel}">W${n} · Release Manager</button></span>`);
     expect(off).not.toContain('9999');
-    expect(off).toContain(`data-tell="${t.rel}"`);
+    // Its trail keeps Run location (Message is in its ⋯ menu); the row has no chat button.
+    expect(off).toContain(`data-member-run="${t.rel}"`);
+    expect(off).not.toContain('data-tell=');
     expect(off).toContain(`data-ses="${t.rel}"`);
   });
 

@@ -21,7 +21,7 @@ import { validModel } from '../checkout/fields.js';
 import { OPEN as OPEN_CHECKOUT } from '../checkout/checkout.js';
 import type { MemberRow, ReviewPolicy, TeamRow } from './teams.js';
 
-export const KINDS = ['planning', 'research', 'research_develop', 'development', 'broker'] as const;
+export const KINDS = ['planning', 'research', 'research_develop', 'development', 'broker', 'solo'] as const;
 export const PACES = ['balanced', 'fast', 'max_quality', 'cost_saver'] as const;
 export type Kind = typeof KINDS[number];
 export type Pace = typeof PACES[number];
@@ -118,7 +118,24 @@ export const KIND_INFO: Record<Kind, KindInfo> = {
       rhythm: 'Release in batches, when the operator asks.',
     },
   },
+  // A team of one (SOLO_*): its one member is the coordinator and works as the whole team. Review stays the project's; the
+  // coordinator never reviews, so a reviewed task waits for a person: the team's approver, else the operator (Teams.submit).
+  solo: {
+    label: 'Solo', purpose: 'One agent plans, builds, checks its own work and reports to you', output: 'As you ask', releases: 'As you ask',
+    def: {
+      others: 'all',
+      coordinator_reviews: false,
+      roles: {
+        coordinator: { active: 'all', wording: 'You are a team of one. Turn the work into tasks, assign each to yourself, build it, check it and submit it. Say in each submit summary how you checked the work: the tests you ran, the screenshots you took. Never approve or close your own work; the operator or the project\'s rule decides. Report and ask the operator directly. What stays with the operator still applies in full.' },
+      },
+      rhythm: '',
+    },
+  },
 };
+/** Whether a team works Solo now: the switch it last applied was the Solo kind (a saved copy of it included). */
+export const isSolo = (t: { dyn_applied?: string | null }): boolean => appliedOf(t)?.kind === 'solo';
+/** A Solo team takes no second member and no change of its member's role. */
+export const soloRefusal = (team: string) => `${team} works Solo, for a team of one. Switch its way of working first.`;
 interface PaceInfo { label: string; summary: string; def: Pick<DynamicDef, 'max_review_rounds' | 'coordinator_reviews' | 'close_on_approve' | 'rhythm'> }
 /** A pace is a dial on any kind. Built-in paces name no model: model names differ per client, so the operator sets them. */
 export const PACE_INFO: Record<Pace, PaceInfo> = {
@@ -489,8 +506,11 @@ export class Dynamics {
    */
   memberAdded(teamId: string, agentId: string): void {
     const t = this.host.mustTeam(teamId), a = appliedOf(t);
-    if (!a || t.status !== 'draft') return;
     const members = this.host.members(teamId);
+    // Every way in (adding, recruiting, an onboarding approval) passes here inside its own transaction: refusing undoes the join.
+    // A team role never changes in place (remove, then add again), so this also keeps a Solo team's one member its coordinator.
+    if (a?.kind === 'solo' && (members.length > 1 || members.some((m) => m.agent_id === agentId && m.role !== 'coordinator'))) throw err('invalid_state', soloRefusal(t.name));
+    if (!a || t.status !== 'draft') return;
     const there = new Set(members.filter((m) => m.agent_id !== agentId && !this.standbyRow(teamId, m.agent_id)).map((m) => m.agent_id));
     const { active, choices } = this.pick(a.def, members, there);
     const out = !active.has(agentId) ? [agentId]
@@ -566,7 +586,11 @@ export class Dynamics {
     if (coordinators.length && !coordinators.some((m) => activeIds.has(m.agent_id))) blockers.push({ message: 'Keep a coordinator active.' });
     const mayReview = (m: MemberRow, coordinatorReviews: number) => m.role === 'reviewer' || (m.role === 'coordinator' && !!coordinatorReviews);
     const policy = { from: effectivePolicy(project, from?.def), to: effectivePolicy(project, def) };
-    if (policy.to !== 'none' && !this.host.activeApprovers(teamId)
+    // Solo: a team of one, whose one member is its coordinator. The operator reviews there, so the next check does not apply.
+    const solo = src.kind === 'solo';
+    if (solo && members.length !== 1) blockers.push({ message: `Solo is for a team of one. This team has ${members.length ? `${members.length} members` : 'no member'}.` });
+    else if (solo && members[0]!.role !== 'coordinator') blockers.push({ message: 'Solo needs the team\'s one member to be its coordinator.', agent_id: members[0]!.agent_id });
+    if (!solo && policy.to !== 'none' && !this.host.activeApprovers(teamId)
       && members.some((m) => !standbyNow.has(m.agent_id) && mayReview(m, t.coordinator_reviews))
       && !members.some((m) => activeIds.has(m.agent_id) && mayReview(m, settings.coordinator_reviews))) {
       blockers.push({ message: 'Review is on, but nobody active could review: keep a reviewer active, or let the coordinator review.' });
@@ -594,6 +618,9 @@ export class Dynamics {
       .map((k) => (k === 'max_review_rounds' ? { field: k, from: own[k], to: settings[k] } : { field: k, from: !!own[k], to: !!settings[k] }));
     const proposes = { from: from?.def.coordinator_proposes !== false, to: def.coordinator_proposes };
     if (proposes.from !== proposes.to) changed.push({ field: 'coordinator_proposes', ...proposes });
+    // Where review is set per task, a Solo team's new tasks start without it (Teams.checkReview): the one default Solo changes.
+    const perTask = project === 'per_task' && policy.to === 'per_task', soloFrom = from?.kind === 'solo';
+    if (perTask && solo !== soloFrom) changed.push({ field: 'new_task_review', from: soloFrom ? false : true, to: solo ? false : true });
 
     const tasks: Preview['tasks'] = [];
     for (const m of members.filter((x) => !activeIds.has(x.agent_id))) {

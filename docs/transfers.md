@@ -60,10 +60,21 @@ bridge routes, and the hub writes them into the task's brief, submission or work
   mockup at most 2 MB, and the set, task and team limits. Text goes through the leak guard. The task is checked again before
   each chunk and as the files land: it has not ended, the agent may still change that set, no lockdown and no pause.
 - **Result:** the set's next version. A brief merges onto its previous version and working files (`task_progress`) merge into the assignee's draft.
-  `task_submit` waits up to 45 seconds for the connector to send all the files. A rejection or timeout is reported in the tool's reply.
-  The task and any previous submission stay as they were, and the reviewer gets no new request. When the upload succeeds,
-  the files and any working draft are saved with the new submission before the reviewer is notified. To send files that need
-  more time, publish a share with `share_upload`, then name it in `task_submit`.
+  `task_submit` waits for the connector to send all the files. The wait follows the upload: it ends when nothing has moved for
+  45 seconds (the connector has not started, or no bytes came), and while bytes keep coming it goes on, up to 3 minutes in one
+  call. A rejection is reported in the tool's reply. The task and any previous submission stay as they were, and the reviewer
+  gets no new request. When the upload succeeds, the files and any working draft are saved with the new submission before the
+  reviewer is notified.
+  - **A wait that ends does not end the upload.** The connector keeps sending, and the reply says how far it got and to call
+    `task_submit` again with the same `local_paths`. That call continues the same upload, or takes its files if it has
+    finished meanwhile; it never starts a second one, so a retry is not a second submission. The same holds when the agent's
+    own client gives up on the call first (Codex, by default, stops a tool call after 60 seconds). An upload counts as the same when it is
+    for the same task's submission, from the same agent, with the same paths, and is still uploading, or finished and not
+    submitted yet. A finished upload is taken for 30 minutes; after that the next call sends the files again. Files changed
+    after the upload finished are not sent again within that time: name them under another path to send the new ones.
+  - **Why it took long.** A slow or briefly unreachable hub slows the connector's polls (it waits up to a minute between
+    attempts after failures), so the upload may start late; the retry above covers that. To send files that need more time
+    than a few calls, publish a share with `share_upload`, then name it in `task_submit`.
 - **State on the task:** `task_list` with `task_id` (or `detail: "full"`) lists the task's uploads from the PC, newest first,
   each with its state, to everyone who may already read the task's files (its creator, assignee and reviewer while it is live,
   and the team's coordinators) and to no one else:
