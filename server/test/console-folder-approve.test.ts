@@ -170,7 +170,7 @@ const live = () => {
     async (path: string) => { S.hub = [pcWith(path.endsWith('/reject') ? 'rejected' : 'approved'), S.pcs[1]]; return { pc: S.hub[0] }; },
     (fn: () => Promise<void>) => fn(), () => {}, async () => {}, async () => draw(), { type: 'pc', arg: 'pc_1' }, null, () => el,
     () => false, () => api('/needs-you').then(() => ({ n: 'read' })), '', async () => {}, () => '', () => {}, {}, () => false, () => {}, false, new Set(), () => false, () => null, null, () => {}, {}, encodeURIComponent];
-  const run = new Function(...names, `let busy = false;\n${at('let fdDone = 0;', "/* The operator's own choices")}\n${at('async function refresh() {', "/* Topology's 4 s tick")}
+  const run = new Function(...names, `let busy = false;\n${at('let fdDone = 0;', "/* The operator's own choices")}\n${at('const REFRESH_CATALOG =', '/* The estimated cost')}\n${at('async function refresh(', "/* Topology's 4 s tick")}
 ${at('const fdDecide =', 'const teamRulesNot =')}\nreturn { refresh, fdDecide };`)(...values) as { refresh: () => Promise<void>; fdDecide: (b: Button) => Promise<void> };
   const press = (how: string) => run.fdDecide({ dataset: { fd: how, fdPc: 'pc_1', path: '/srv/b/new' }, disabled: false, closest: () => null });
   return { ...run, S, drawn, press, holdReads: (on: boolean) => { hold = on; }, letThrough: () => held.splice(0).forEach((f) => f()) };

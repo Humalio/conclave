@@ -78,6 +78,7 @@ import { HubCertificate } from './connector/hubCertificate.js';
 import { ReleaseWatch } from './connector/releaseWatch.js';
 import { ReleaseCache } from './connector/releaseCache.js';
 import { HubReleases } from './connector/hubReleases.js';
+import { MachineWork } from './teams/machineWork.js';
 import { HUB_VERSION } from './version.js';
 
 /** The body limit of the /mcp route: the vault's 2 MiB text limit plus 64 KiB for the JSON around it (the figure docs/relay.md gives for the largest body a hub route takes). */
@@ -289,6 +290,9 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   taskAttachments.lockdown = lockdown;
   const feedback = new Feedback(db, keys, audit, teams);
   teams.taskPanel=(task)=>modules.enabled().flatMap((module)=>module.taskPanel?.(db,task) ?? []);
+  // Work on this machine (docs/connector.md): reports from task_progress, plus the rows and names modules know.
+  teams.machineWork = new MachineWork(db);
+  teams.machineWork.providers = () => modules.enabled().flatMap((module) => module.machineWork ? [module.machineWork] : []);
   optionalModulePorts({ config, db, keys, audit, guard, teams, connector, store, lockdown, taskAttachments, modules });
   // A module whose services did not start is not loaded either.
   if (modules.all.length !== allModules.length) {

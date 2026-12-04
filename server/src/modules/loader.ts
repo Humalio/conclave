@@ -4,6 +4,7 @@
  * only the hub's service user (or root) can write it and everything in it, and never from the data folder, the vault or the
  * backup folder. A module that is refused leaves the rest of the hub running, and so does an error in a loaded module's code.
  */
+import { AUDIT_CATEGORIES, SECURITY } from '../audit/categories.js';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -12,7 +13,7 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import { consoleFiles, CORE_CARD_SURFACES, MODULE_API, type ModuleId, type ModuleManifest, type ModuleSource, type RefusedModule } from './registry.js';
-import type { Contributes, ModuleNeedsRow } from './contributions.js';
+import { auditEventNames, type Contributes, type ModuleNeedsRow } from './contributions.js';
 import { BASE_TOOLS, DEFAULT_TOOLS, GRANTED_TOOLS } from '../policy/catalogue.js';
 import { ROUTE_SCOPES } from '../admin/scopes.js';
 import { COMPONENTS } from './people.js';
@@ -59,6 +60,8 @@ const fn = z.custom<(...a: never[]) => unknown>((v) => typeof v === 'function', 
 const text = z.string().min(1);
 const words = z.array(z.string());
 const name = z.string().regex(/^[a-z][a-z0-9_]{0,59}$/, 'must be lower-case letters, digits and _');
+const AUDIT_NAME = z.string().regex(/^[a-z][a-z0-9_.]{0,59}$/);
+const AUDIT_CAT = z.enum(Object.keys(AUDIT_CATEGORIES) as [keyof typeof AUDIT_CATEGORIES, ...(keyof typeof AUDIT_CATEGORIES)[]]);
 const version = z.string().regex(/^\d+\.\d+\.\d+$/);
 const NEEDS_SOURCE = z.looseObject({
   source: name,
@@ -84,7 +87,8 @@ const CONTRIBUTES = z.strictObject({
   deliveryReasons: z.array(name).optional(),
   onboardingRequests: z.record(name, fn).optional(),
   orderKinds: z.record(name, z.looseObject({ minConnector: version, fetched: z.looseObject({ ms: z.number().int().positive(), why: text }).optional(), result: fn, onResult: fn })).optional(),
-  auditEvents: z.array(z.string().regex(/^[a-z][a-z0-9_.]{0,59}$/)).optional(),
+  // A list of event names, or a map from each audit action to its category, or [category, 'security'] (audit/categories.ts).
+  auditEvents: z.union([z.array(AUDIT_NAME), z.record(AUDIT_NAME, z.union([AUDIT_CAT, z.tuple([AUDIT_CAT, z.literal(SECURITY)])]))]).optional(),
   taskOrigin: z.looseObject({ event: name, note: fn, link: fn.optional(), view: fn.optional(), notATask: z.looseObject({ prefix: z.string().regex(/^[a-z][a-z0-9]*_$/), message: fn }).optional() }).optional(),
   checkInSwitches: z.strictObject({ fields: z.array(z.string().regex(MODULE_SWITCH_RE, 'must be a switch named <word>_opt_in')).min(1).max(10), report: fn }).optional(),
 });
@@ -106,6 +110,7 @@ const MANIFEST = z.looseObject({
   resetNames: z.record(name, z.tuple([text, text])).optional(),
   afterReset:fn.optional(),
   taskPanel:fn.optional(),
+  machineWork: z.strictObject({ resolve: fn.optional(), rows: fn.optional() }).optional(),
   pcStorage: z.strictObject({ followsRemoval: words.optional(), restrictsConnector: fn.optional(), removalWarning: fn.optional(), clearSoftReferences: fn.optional() }).optional(),
   projectStorage: z.strictObject({ names: z.record(name, z.tuple([text, text])).optional(), beforeDelete: fn.optional() }).optional(),
   legacyMigrations: z.strictObject({ first: text, last: text }).optional(),
@@ -145,7 +150,7 @@ class Taken {
     const sources = [...(c.needsYou ? [c.needsYou] : []), ...(c.needsSources ?? [])];
     return [['id', [m.id]], ['tool', [...(c.tools?.default ?? []), ...(c.tools?.granted ?? [])]], ['route', Object.keys(c.adminScopes ?? {})],
       ['Needs you source', sources.map((entry) => entry.source)], ['Needs you kind', sources.flatMap((entry) => Object.keys(entry.kinds))], ['notice', Object.keys(c.notices ?? {})],
-      ['delivery reason', [...(c.deliveryReasons ?? [])]], ['order kind', Object.keys(c.orderKinds ?? {})], ['onboarding request', Object.keys(c.onboardingRequests ?? {})], ['audit event', [...(c.auditEvents ?? [])]],
+      ['delivery reason', [...(c.deliveryReasons ?? [])]], ['order kind', Object.keys(c.orderKinds ?? {})], ['onboarding request', Object.keys(c.onboardingRequests ?? {})], ['audit event', auditEventNames(c)],
       ['task prefix', c.taskOrigin?.notATask ? [c.taskOrigin.notATask.prefix] : []], ['card surface', [...(m.cardSurfaces?.offers ?? [])]],
       ['connector route', (c.connectorRoutes ?? []).map((r) => `${r.method} ${r.url}`)], ['check-in field', Object.keys(c.checkIn ?? {})], ['channel target', Object.keys(c.channelTargets ?? {})],
       ['check-in switch', [...(c.checkInSwitches?.fields ?? [])]]];
@@ -246,6 +251,8 @@ const NEEDS_ROW = z.object({ id: z.string(), kind: z.string(), source: z.object(
 const AWARE_ROW = z.object({ id: z.string(), kind: z.string(), record: z.string(), episode: z.string(), scope: SCOPE, title: z.string(), reason: z.string(), open: OPEN, at: z.number(),
   until: z.number().nullable().optional() });
 const IN_FLIGHT = z.object({ label: z.string(), count: z.number() });
+const MACHINE_WORK_ROW = z.object({ source: z.enum(['hold', 'lease']), agent_id: z.string().nullable(), team_id: z.string().nullable(), task_id: z.string().nullable(),
+  what: z.string().max(500), started_at: z.number(), reported_at: z.number().nullable(), ends_at: z.number().nullable(), ends: z.enum(['about', 'fixed']), ended_at: z.number().nullable() });
 
 // Fastify sets a route's hook lists only in the step that attaches its hooks, which a failed plugin never runs, and its
 // context starts without these two: a request to such a route then throws inside Fastify and stops the hub. With an empty
@@ -344,6 +351,11 @@ function guarded(m: ModuleManifest, report: Report): ModuleManifest {
       must(report, 'cleaning its files after reset', () => m.afterReset!(...a)) } : {}),
     ...(m.taskPanel ? { taskPanel: (...a: Parameters<NonNullable<ModuleManifest['taskPanel']>>) =>
       entries(report, 'building its task panel', z.object({label:text, detail:text}), () => m.taskPanel!(...a)) } : {}),
+    ...(m.machineWork ? { machineWork: {
+      ...(m.machineWork.resolve ? { resolve: (db, name, team) => answer(report, 'resolving a machine name', null as string | null,
+        () => m.machineWork!.resolve!(db, name, team), (out) => typeof out === 'string' && out ? out : null) } : {}),
+      ...(m.machineWork.rows ? { rows: (db, machine, since) => entries(report, 'listing its work on a machine', MACHINE_WORK_ROW, () => m.machineWork!.rows!(db, machine, since)) } : {}),
+    } } : {}),
     ...(m.pcStorage ? { pcStorage: { ...m.pcStorage,
       ...(m.pcStorage.restrictsConnector ? { restrictsConnector: (db, pc) => answer(report, 'checking a PC restriction', true,
         () => m.pcStorage!.restrictsConnector!(db, pc), (out) => out !== false) } : {}),

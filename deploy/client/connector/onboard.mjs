@@ -10,18 +10,20 @@
  */
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { readJson, atomicWrite, canonicalFolder, pathKey, WIN, oneLine } from './paths.mjs';
+import { readJson, atomicWrite, canonicalFolder, folderIdentity, pathKey, WIN, oneLine } from './paths.mjs';
 import { readKeyFile, putAgentKey, removeAgentKey, LABEL_RE } from './keyfile.mjs';
 import { pickupApproved, requestPickup, spendPickup, pickupDenied, allowWithPickup, allowOwnPickup } from './approvals.mjs';
 import { isHardened } from './isolation.mjs';
 import { connect, request } from './hubclient.mjs';
 import { registerFolder } from './register.mjs';
-import { record, KINDS, entries as manifestEntries } from './manifest.mjs';
+import { record, forget, KINDS, entries as manifestEntries } from './manifest.mjs';
 import { runRemoval, readJournal } from './uninstall.mjs';
-import { rerecord, foldersOfHub, unbindFolder } from './registry.mjs';import { nodePath, connectorPath, gitPath } from './entries.mjs';
+import { allBindings, rerecord, foldersOfHub, resolveFolder, unbindFolder } from './registry.mjs';
+import { nodePath, connectorPath, gitPath } from './entries.mjs';
+import { folderVerdict } from './releaseorder.mjs';
 import { gitState } from './git.mjs';
 import { clientByName } from './clients/index.mjs';
 import { validateRequest, shellQuote, summary } from './request.mjs';
@@ -192,7 +194,7 @@ export function buildAgent(home, s, a, { claudeJson, node, connector, win = WIN,
       record(home, { kind: 'git_exclude', target: ex, folder, pointer: null, before: null, installed: '*' }, cx);
     }
   }
-  if (made) record(home, { kind: 'agent_folder', target: folder, folder, pointer: null, before: null, installed: 'made' }, cx);
+  if (made) record(home, { kind: 'agent_folder', target: folder, folder, installed: { identity: folderIdentity(folder) } }, cx);
   // After git init, so the role file and the connector's files are listed in .git/info/exclude as in a restored clone.
   // The connector wrote these files itself: record the folder's settings as they now are, so check sees no change.
   client.writeRole(home, folder, a.instructions ?? '', cx);
@@ -301,7 +303,6 @@ export async function retryAgent(home, hubKey, label, opts = {}) {
 /** The manifest kinds that live in (or point at) one agent folder, and its registration: what Clean up takes out of a folder. */
 const FOLDER_KINDS = Object.entries(KINDS).filter(([k, v]) => v.in === 'folder' || k === 'trust_flag' || k === 'registry_entry').map(([k]) => k);
 /** Whether the connector made this folder itself (it did not exist, or was empty, at setup or restore). */
-const madeByConnector = (home, folder) => manifestEntries(home).some((e) => e.kind === 'agent_folder' && pathKey(e.target ?? e.folder ?? '') === pathKey(folder));
 
 const startMsg = (a, team) => `You are ${a.hub_label ?? a.label}, ${a.role} of ${team ?? 'your team'}. Call directives_read {unread: true, ack: true}, then session_whoami, team_info, task_list and message_read, then follow your playbook.`.replace(/["'`$\\]/g, '');
 
@@ -379,27 +380,71 @@ export async function agentRows(home, hubKey, { win = WIN, env = process.env } =
 /**
  * Clean up on this PC (the screen's "Clean up"): for each agent the hub retired or took off its team, the connector's entries
  * in its folder and the folder's registration go (uninstall.mjs, folder scope), then its setup record and its spent key. The
- * folder itself stays on disk unless `deleteFolders` (the person ticked it), and even then only a folder the connector made
- * itself (manifest kind `agent_folder`); any other folder is kept, and said so.
+ * folder itself stays on disk unless `deleteFolders` and the same folder the connector made has no other bindings or local work.
  * Returns `{ok, cleaned: [label], kept: [{label, reason}], deleted: [path]}`; `busy` when another removal is under way.
  */
-export function cleanUpGone(home, hubKey, rows, { deleteFolders = false, claudeJson, madeHere = (f) => madeByConnector(home, f), rm = (p) => rmSync(p, { recursive: true, force: true, maxRetries: 2 }) } = {}) {
+export function cleanUpGone(home, hubKey, rows, { deleteFolders = false, claudeJson, rm = (p) => rmSync(p, { recursive: true, force: true, maxRetries: 2 }) } = {}) {
   const j = readJournal(home);
   if (j && j.steps.some((x) => x.state === 'pending')) return { ok: false, reason: 'busy', cleaned: [], kept: [], deleted: [] };
   const sec = hubOf(home, hubKey).section;
   const s = loadSetup(home, sec.hub_id);
   const out = { ok: true, cleaned: [], kept: [], deleted: [] };
   for (const a of rows.filter((x) => GONE_STATES.has(x.state))) {
-    if (a.folder && canonicalFolder(a.folder) && foldersOfHub(home, sec.hub_id, sec.ca_sha256).some((b) => pathKey(b.path) === pathKey(a.folder))) {
-      const r = runRemoval(home, { kind: 'folder', folder: a.folder, kinds: FOLDER_KINDS }, { claudeJson });
-      if (!r.done) { out.kept.push({ label: a.name ?? a.label, reason: 'not_removed' }); continue; }
-      unbindFolder(home, a.folder);
+    const label = a.name ?? a.label;
+    const keep = (reason) => out.kept.push({ label, reason });
+    const bindings = allBindings(home);
+    const folder = a.folder && canonicalFolder(a.folder);
+    const binding = a.folder && bindings.find((b) => pathKey(b.path) === pathKey(a.folder));
+    const sameAgent = (b) => b.hub_id === sec.hub_id && b.ca_sha256 === sec.ca_sha256 && b.agent === a.label
+      && (!b.agent_id || b.agent_id === a.agent_id);
+    if (binding && !sameAgent(binding)) {
+      keep('in_use');
+      continue;
     }
-    s.agents = s.agents.filter((x) => !(x.label === a.label || (a.agent_id && x.agent_id === a.agent_id)));
-    removeAgentKey(home, hubKey, a.label);
-    out.cleaned.push(a.name ?? a.label);
-    if (deleteFolders && a.folder && canonicalFolder(a.folder)) {
-      if (madeHere(a.folder)) { rm(a.folder); out.deleted.push(a.folder); } else out.kept.push({ label: a.name ?? a.label, reason: 'not_made_here' });
+    if (binding && (!folder || pathKey(a.folder) !== pathKey(folder) || !binding.identity || folderIdentity(folder) !== binding.identity)) {
+      keep('folder_changed');
+      continue;
+    }
+
+    let why = null;
+    if (deleteFolders && folder) {
+      const entries = manifestEntries(home);
+      const atFolder = entries.filter((m) => pathKey(m.folder ?? '') === pathKey(folder));
+      const creation = atFolder.find((m) => m.kind === 'agent_folder');
+      // Older records lack an identity. Require that their original registration is still current.
+      const verified = binding && (creation?.installed === 'made'
+        ? creation.recorded_at >= binding.recorded_at
+        : creation?.installed?.identity === binding.identity);
+      if (!verified) why = 'not_created_here';
+      else {
+        const own = new Set(atFolder.filter((m) => m !== creation).map((m) => relative(folder, m.target).split(sep).join('/').toLowerCase()));
+        const others = bindings.filter((b) => b !== binding).map((b) => b.path);
+        why = folderVerdict(folder, { binding, made: new Set([pathKey(creation.target)]), others, own, gitBin: gitPath(home) ?? 'git' });
+      }
+    }
+    if (binding) {
+      const current = resolveFolder(home, folder);
+      if (!current.ok || !sameAgent(current.binding) || current.binding.identity !== binding.identity) {
+        keep('in_use');
+        continue;
+      }
+      const r = runRemoval(home, { kind: 'folder', folder, kinds: FOLDER_KINDS }, { claudeJson });
+      if (!r.done) { keep('not_removed'); continue; }
+      unbindFolder(home, folder);
+    }
+    s.agents = s.agents.filter((x) => !(a.agent_id ? x.agent_id === a.agent_id : x.label === a.label));
+    if (!bindings.some((b) => b !== binding && b.hub_id === sec.hub_id && b.ca_sha256 === sec.ca_sha256 && b.agent === a.label)) {
+      removeAgentKey(home, hubKey, a.label);
+    }
+    out.cleaned.push(label);
+    if (deleteFolders && folder) {
+      if (why) { keep(why); continue; }
+      if (folderIdentity(folder) !== binding.identity) { keep('folder_changed'); continue; }
+      if (allBindings(home).some((b) => pathKey(b.path) === pathKey(folder))) { keep('in_use'); continue; }
+      try { rm(folder); } catch { keep('in_use'); continue; }
+      if (existsSync(folder)) { keep('in_use'); continue; }
+      forget(home, 'agent_folder', folder);
+      out.deleted.push(folder);
     }
   }
   save(home, s);

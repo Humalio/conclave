@@ -13,12 +13,36 @@ describe('console: loading and polling', () => {
     for (const f of ['refresh', 'refreshTopo', 'wmPoll', 'pollRoom', 'muPoll']) expect(fn(f)).not.toContain("'/me'");
   });
 
-  it('reads the shell in one batch on every screen: grants, requests, alerts and decisions are never gated', () => {
+  it('keeps global indicators fresh and scopes catalog and backlog reads to their views', () => {
     const b = batch();
-    for (const p of ["api('/keys')", "api('/agents')", "api('/alerts?status=open')", "api('/requests?status=pending')", "api('/decisions?status=open')", "api('/sessions?all=1')", "api('/teams')", "api('/lockdown')", "api('/onboarding?status=pending')"]) {
+    for (const p of ["api('/alerts?status=open')", "api('/requests?status=pending')", "api('/decisions?status=open')", "api('/lockdown')", "api('/onboarding?status=pending')"]) {
       expect(b, p).toContain(p);
       expect(b, p).not.toContain(`drawn ? ${p}`);
     }
+    for (const p of ["'/keys'", "'/agents'", "'/sessions?all=1'", "'/teams'"]) expect(b, p).not.toContain(p);
+    expect(b).toContain("home ? api('/tasks/backlog' + blQ())");
+    expect(fn('refresh')).toContain('readViewCatalog(DR.type)');
+    expect(fn('openD')).toContain('await readViewCatalog(type)');
+  });
+
+  it('coalesces reads for an opening view and refreshes its catalog after it ages', async () => {
+    let time = 60000;
+    const calls: string[] = [];
+    const load = new Function('S', 'api', 'Date', `const TEAM_SCREENS = new Set(['team','members']); let fdDone = 0;
+      ${js.slice(js.indexOf('const REFRESH_CATALOG ='), js.indexOf('/* The estimated cost'))}
+      return readViewCatalog;`)({ me: { id: 'admin' } }, async (path: string) => {
+      calls.push(path);
+      return { keys: [], pcs: [], agents: [] };
+    }, { now: () => time }) as (name: string) => Promise<void>;
+    await load('feedback');
+    expect(calls).toEqual([]);
+    await Promise.all([load('keys'), load('keys')]);
+    expect(calls).toEqual(['/keys', '/pcs', '/agents']);
+    await load('keys');
+    expect(calls).toHaveLength(3);
+    time += 10001;
+    await load('keys');
+    expect(calls).toHaveLength(6);
   });
 
   it("reads Needs you once and not the lists it already holds: Blueprint attention, open checkouts and vault conflicts", () => {
@@ -48,7 +72,7 @@ describe('console: loading and polling', () => {
   });
 
   it('ticks 10 s after the last full refresh ended, so sign-in and an action are not followed by a second full read', () => {
-    expect(js).toContain("const nextTick = () => { clearTimeout(refreshT); refreshT = setTimeout(() => { if (document.hidden) nextTick(); else refresh(); }, 10000); };");
+    expect(js).toContain("const nextTick = () => { clearTimeout(refreshT); refreshT = setTimeout(() => { if (document.hidden) nextTick(); else refresh(false); }, 10000); };");
     expect(fn('refresh')).toContain('finally { busy = false; if (S.me) nextTick(); }');
     expect(js).not.toContain('setInterval(() => { if (!document.hidden) refresh(); }, 10000);'); // no fixed 10 s interval beside it
   });

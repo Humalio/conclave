@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { buildApp, type App } from '../src/app.js';
+import { AuditRollup } from '../src/audit/rollup.js';
 import { intakeOpen } from './intake.js';
 import type { Config } from '../src/config.js';
 import { testConfig, adminLogin } from './hub.js';
@@ -1255,17 +1256,26 @@ describe('permission changes are explained', () => {
     expect((await A('file_read', { path: '/vault/B/x.md' })).structuredContent.error).toBe('denied');
     const denied = () => api('GET', `/invocations?credential=${a.cred.id}`).then((r) => r.body.invocations.find((i: any) => i.tool === 'file_read'));
     expect(await denied()).toMatchObject({ result: 'denied', now_allowed: false, denied_action: 'fs.read', denied_path: '/vault/B/x.md' });
+    // The Calls summary counts it as a failure while it is still refused, and leaves it out once it would pass, as the list does.
+    const failures = async () => { while (new AuditRollup(app.db).upkeep()) { /* caught up */ } return (await api('GET', `/invocations/summary?credential=${a.cred.id}`)).body; };
+    const before = await failures();
+    expect(before).toMatchObject({ denied: 1 });
+    expect(before.problems).toBeGreaterThanOrEqual(1);
+    expect(before.allowed_now).toBeUndefined();
     app.keys.setRules(a.cred.policy_id, [...base, { effect: 'allow', actions: ['fs.read'], resource: 'path:/vault/B/**' }], 'let it read B', sys);
     const n = ((await A('session_whoami')).structuredContent.notices ?? []) as { kind: string; body: string }[];
     const msg = n.find((x) => x.kind === 'permissions_changed')!.body;
     expect(msg).toContain('added fs.read on path:/vault/B/**');
     expect(msg).toContain('let it read B');
     expect(await denied()).toMatchObject({ result: 'denied', now_allowed: true });
+    const after = await failures();
+    expect(after).toMatchObject({ denied: 1, allowed_now: 1, problems: before.problems - 1 });
+    expect(after.bars.reduce((n: number, b: { problems: number }) => n + b.problems, 0)).toBe(after.problems);
     // the same rules again: no notice
     const count = () => (app.db.prepare("SELECT COUNT(*) n FROM agent_notices WHERE agent_id=? AND kind='permissions_changed'").get(a.id) as { n: number }).n;
-    const before = count();
+    const noticesBefore = count();
     app.keys.setRules(a.cred.policy_id, [...base, { effect: 'allow', actions: ['fs.read'], resource: 'path:/vault/B/**' }], 'same again', sys);
-    expect(count()).toBe(before);
+    expect(count()).toBe(noticesBefore);
   });
 });
 

@@ -8,5 +8,7 @@
   "0236_module_work_items.sql": "27158223bb9de58ceafe5f75dce388117baa3db53d27df94cf6236f8a2784a64",
   "0237_machine_folder_agent.sql": "02229f2605cedcfd326c23d2a98edffe616985ce4a3e4c170ccd22b958b993ad",
   "0238_task_origin_owner_parked.sql": "432509f075fdb138780d1a6f6d378ca8408814b7b12180c4ba1f984c5a724f56",
-  "0239_requests.sql": "92a4616e6ffda286a93c5274f0c1543fff70090a4e32331340f0fb7d4726a7d9"
+  "0239_requests.sql": "92a4616e6ffda286a93c5274f0c1543fff70090a4e32331340f0fb7d4726a7d9",
+  "0240_machine_work.sql": "9e76644333f280b6e43c3bae58243e2ffa54c7ab519c1e961b3f27695e1ad17b",
+  "0241_assistant_conversations.sql": "a637133c440f754ebcbd4bd8118668da3faa76f8248e4361846e8037a6ea41b1"
 }

@@ -177,15 +177,76 @@ describe('the Ask bar', () => {
     expect(v.b).toContain('<button type="submit" class="btn pri" id="rqGo" disabled>');
     expect(js).toContain("  ask: (who) => `${who} is not woken for this request, and nobody can work on it, until you resume the team.`,");
   });
-  it('is reachable from Work, the team page and the board, with Ask as the board\'s primary button', () => {
-    expect(html).toContain('<button data-go="asks"><svg class="i"><use href="#i-chat"/></svg>Requests</button>');
+  it('is reachable from the Assistant icon and the board, not the team page popup, with Ask as the board\'s primary button', () => {
+    // No Work tab (desktop or phone): the Assistant icon opens it, and no tab is lit for it.
+    const bar = html.slice(html.indexOf('id="agentsBar"'), html.indexOf('id="securityBar"'));
+    expect(bar).not.toContain('data-go="asks"');
+    expect(html.match(/data-go="asks" data-asks-entry/g)).toHaveLength(2);
+    expect(js).not.toContain("asks: 'asks',");
     expect(js).toContain("asks: navRoot('Requests'),");
     expect(js).toContain("treqs: navUnder(teamUp, 'Requests'),");
-    expect(js).toContain('data-ask-team="${esc(id)}">${ic(\'chat\')}Ask</button><button type="button" class="btn sm" data-new-task=');
-    expect(js).toContain("row({ lead: ic('chat'), title: 'Requests',");
+    expect(js).toContain('data-ask-team="${esc(id)}">${ic(\'chat\')}Ask</button>');
+    expect(js).not.toContain('data-new-task');
+    // main (slim team popup) has no Requests row on the team page; the board's Ask is the way in.
+    expect(js).not.toContain("row({ lead: ic('chat'), title: 'Requests',");
     expect(readFileSync(join(process.cwd(), 'src', 'app.ts'), 'utf8')).toContain("asset('asks.js', 'text/javascript; charset=utf-8');");
   });
+  it('each request is its own card, with the amber border on one that waits for the operator', () => {
+    expect(css).toContain('.ql-list{display:grid;gap:var(--s3);padding:0}');
+    expect(css).toContain('.ql-row{display:grid;gap:var(--s2);padding:var(--s3) var(--s4);min-inline-size:0;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-md)}');
+    expect(css).toContain('.ql-row.ql-s-needs_you{border-color:var(--warn)}');
+    expect(css).not.toContain('.ql-row + .ql-row');
+    expect(createAsksViewSrc()).not.toContain('pcard ql-list');
+  });
+  it('opens Requests as a popup over the page from Ask and the team\'s Requests row, closed by ✕, Esc or the dimmed page', () => {
+    expect(js).toContain("const askTeam = (id) => reqPopShow('treqs', id, true);");
+    expect(js).toContain("closeSheet(); reqPopShow('treqs', treq.dataset.treqs); return; }");
+    expect(js).toContain("if (RQ_POP && e.key === 'Escape')");
+    expect(js).toContain("el.onclick = (e) => { if (e.target === el || e.target.closest('[data-reqpop-close]')) reqPopClose(); };");
+    expect(js).toContain("refilter: (typ, arg) => reqPopShow(typ, arg), leave: () => reqPopClose(),");
+    // The popup is an overlay, not a sheet: the To picker opens over it without closing it.
+    expect(js).toContain('let RQ_POP = null, RQ_TICKET = 0;');
+    // One way to show Requests: the address, the work bar and the tabs all open the popup; the page is no longer a view.
+    expect(js).toContain("if (type === 'asks' || type === 'treqs') { if (!DR.type) homeOpen(null, false); reqPopShow(type, arg); return; }");
+    expect(js).toContain('  reqPopClose();\n  // From 1024 px a directive opens beside the list');
+    expect(js).not.toContain('VIEWS.treqs = asks.treqs');
+    expect(js).not.toContain('VIEWS.asks = asks.asks');
+    // Tab stays inside the popup.
+    expect(js).toContain("const f = $$(FOCUSABLE, box).filter((x) => !x.closest('[hidden]'));");
+    expect(css).toMatch(/\.reqpop\{position:fixed;inset:0;z-index:80;/);
+    expect(css).toMatch(/\.reqpop-box\{[^}]*width:90vw;height:90vh/);
+    expect(css).toMatch(/@media \(max-width: 767px\)\{\s*\.reqpop\{padding:0\}\s*\.reqpop-box\{width:100vw;height:100dvh/);
+  });
+  it('the Ask whom picker is search-first, keeps the last five picks on top, and shows each team as one row that opens its agents', () => {
+    const src = createAsksViewSrc();
+    // Search box, focused when the picker opens, filters as you type.
+    expect(src).toContain('id="qlPickQ"');
+    expect(src).toContain("sh?.querySelector('#qlPickQ')?.focus();");
+    expect(src).toContain("addEventListener('input', (e) => { expanded = null; draw(e.target.value); });");
+    // Recent picks: remembered per browser, capped at five, shown first when the search is empty.
+    expect(src).toContain('const RECENT_MAX = 5;');
+    expect(src).toContain("store?.set?.('ql-recent'");
+    expect(src).toContain('.slice(0, RECENT_MAX)');
+    expect(src).toContain("const top = recents.length && !s ? `<div class=\"overline sheet-group\">Recent</div>");
+    // Teams collapse to one row with an "N agents" control; only one team is open at a time.
+    expect(src).toContain('data-ql-expand=');
+    expect(src).toContain('let expanded = null;');
+    expect(src).toContain("expanded = expanded === ex.dataset.qlExpand ? null : ex.dataset.qlExpand;");
+    // Arrow keys move through the rows, Enter in the search box picks the first match.
+    expect(src).toContain("if (!['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return;");
+    expect(src).toContain("const next = e.key === 'ArrowDown' ? (cur + 1) % n : (cur <= 0 ? n - 1 : cur - 1);");
+    // Wide dialog, not a 260 px popover: the picker drops the sheet-list wrapper.
+    expect(src).toContain('<div class="ql-pick"><input type="search"');
+    expect(src).not.toContain('sheet-list ql-pick');
+    // Order: the team the popup is about, then teams with open requests, then the rest by name.
+    expect(src).toContain("const L = okTeams().sort((a, b) => (b.id === curTeam) - (a.id === curTeam) || (withOpen.has(b.id)) - (withOpen.has(a.id)) || String(a.name).localeCompare(String(b.name)));");
+    // Search also matches role and project.
+    expect(src).toContain('i.role, i.project');
+    expect(src).toContain("const { $, $$, api, post, toast, run, esc, ic, ago, trunc, mdDoc, row, none, openD, openSheet, closeSheet, teams, agentLabel, agentInfo");
+  });
 });
+
+function createAsksViewSrc() { return readFileSync(join(process.cwd(), 'public', 'asks.js'), 'utf8'); }
 
 function stubUi(L: unknown[] = [], pzNoteH = (_t: unknown, _w: string, _who: string) => '') {
   const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -195,7 +256,7 @@ function stubUi(L: unknown[] = [], pzNoteH = (_t: unknown, _w: string, _who: str
     ic: (n: string) => `<i data-i="${n}"></i>`, ago: () => '5m', trunc: (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s),
     row: ({ title = '', meta = '' }: { title?: string; meta?: string }) => `<div class="lrow">${esc(title)} ${esc(meta)}</div>`, none: (_i: string, l: string) => `<div class="empty">${l}</div>`,
     openD: () => {}, openSheet: () => null, closeSheet: () => {}, pzNoteH, pzToast: (s: string) => s, teams: () => teams, agentLabel: (id: string) => id.replace('agt_', ''),
-    isAdmin: () => true, currentView: () => ['asks', ''], store: { get: () => null, set: () => {} },
+    isAdmin: () => true, currentView: () => ['asks', ''], store: { get: () => null, set: () => {} }, refilter: () => {}, leave: () => {},
     // A stand-in for the console's Markdown renderer (mdDoc): bold only, enough for this test.
     mdDoc: (t: string) => `<p>${t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')}</p>`,
   };

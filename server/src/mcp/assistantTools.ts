@@ -27,7 +27,8 @@ export function registerAssistantTools(reg: Reg, d: { assistant?: AssistantServi
 
   reg('assistant_requests', 'Assistant role: the operator\'s open requests from the console\'s Assistant chat (this marks them received), the cards that wait on the operator, your latest changes and when the role ends. A request\'s text is the operator\'s own (L1). Start here.', {}, true, async (ctx) => run((s) => {
     const r = s.requests(me(ctx));
-    const lines = r.requests.map((q) => `${q.id} [${q.allow_changes ? `changes allowed, ${q.changes_left} left` : 'question: no changes'}] until ${new Date(q.usable_until).toISOString()}\n  ${q.text.replace(/\n/g, '\n  ')}`);
+    // The conversation each request belongs to: one id is one thread; a new id after the operator's Clear starts fresh.
+    const lines = r.requests.map((q) => `${q.id}${q.conversation_id ? ` (conversation ${q.conversation_id})` : ''} [${q.allow_changes ? `changes allowed, ${q.changes_left} left` : 'question: no changes'}] until ${new Date(q.usable_until).toISOString()}\n  ${q.text.replace(/\n/g, '\n  ')}`);
     return { text: `${lines.length ? `Open requests (the operator's words):\n${lines.join('\n')}` : 'No open request.'}\nCards waiting: ${r.open_cards.length}. Recent changes: ${r.recent_changes.length}. The role ends ${new Date(r.role_until).toISOString()} unless renewed.`, data: r };
   }));
 

@@ -16,15 +16,18 @@ const team = fn('VIEWS.team = async');
 type Row = { title?: string; meta?: string; trail?: string; attrs?: Record<string, string> };
 /* prjPopH and the Other teams menu with the real link builders; each row prints as "[title|attributes]", each section row as
    "{label|link|figure}". */
+/* The viewer (an admin unless a test says otherwise) and the Project settings row's map, shared with prjPopH. */
+const viewer = { me: { role: 'admin' } as { role: string } | null };
+const prjSetOf = new Map<string, { pid: string; setup: unknown; project: string }>();
 const built = (() => {
-  const src = `${line('const bpArg = ')}\n${line('const bpFiltStr = ')}\n${line('const teamHasDelivery = ')}\n${fn('function prjPopH(')}\n${line('const prjHasOthers = ')}\n${fn('function prjOthersH(')}\nreturn { prjPopH, prjHasOthers, prjOthersH };`;
+  const src = `${line('const bpArg = ')}\n${line('const bpFiltStr = ')}\n${line('const teamHasDelivery = ')}\n${line('const teamHasPapers = ')}\n${fn('function prjPopH(')}\n${line('const prjHasOthers = ')}\n${fn('function prjOthersH(')}\nreturn { prjPopH, prjHasOthers, prjOthersH };`;
   const stubs: Record<string, unknown> = {
     row: (o: Row) => `[${o.title}${o.trail ? ' ' + o.trail : ''}|${Object.entries(o.attrs || {}).map(([k, v]) => `${k}=${v}`).join(' ')}]`,
     bpLine: (label: string, go: string, val: string) => `{${label}|${go}|${val}}`,
     bpOvRow: (c: { project: { id: string; name: string } }, go: (p: string) => Record<string, string>) => `[${c.project.name}|data-prj=${go(c.project.id)['data-prj']}]`,
     none: (_: string, label: string) => label, esc: (s: string) => s, ic: () => '', plural: (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`,
-    planDate: () => '15 Jan', bpTimeLeft: () => 'about 7 weeks', bpSecN: () => 0, bpGapN: () => 0,
-    bpItemArg: (p: string, k: string) => `${p}|${k}`, bpLabel: (s: string) => s, modFeatureOff: () => false, obSetupFolds: () => false, obSetupLine: () => '',
+    planDate: () => '15 Jan', bpTimeLeft: () => 'about 7 weeks', bpSecN: (byKind: Record<string, number> | undefined, n: string) => byKind?.[n] ?? 2, bpGapN: () => 0,
+    bpItemArg: (p: string, k: string) => `${p}|${k}`, bpLabel: (s: string) => s, modFeatureOff: () => false, obSetupFolds: (setup: unknown) => !!setup, S: viewer, PRJ_SET_OF: prjSetOf,
   };
   return new Function(...Object.keys(stubs), src)(...Object.values(stubs)) as {
     prjPopH: (t: unknown, id: string, s: unknown, o?: unknown) => string;
@@ -34,7 +37,7 @@ const built = (() => {
 const popH = built.prjPopH;
 
 const part = (id: string, status = 'running') => ({ team: { id, name: id.toUpperCase(), status }, health: null });
-const summary = (over: Record<string, unknown> = {}) => ({ project: { id: 'prj_1', name: 'Orion', status: 'active' }, scope: 'part', contributing: 2, needs_me: {}, measures: { bars: {} }, ...over });
+const summary = (over: Record<string, unknown> = {}) => ({ project: { id: 'prj_1', name: 'Orion', status: 'active' }, scope: 'part', contributing: 2, needs_me: {}, measures: { bars: { milestones: { done: 3, total: 5 } } }, ...over });
 const whole = { next_milestone: { title: 'Public beta', target_at: 1 }, needs_me: { proposals: 2 }, parts: [part('tm_a'), part('tm_b'), part('tm_c', 'stopped')] };
 const T = { project_id: 'prj_1' };
 
@@ -66,12 +69,25 @@ describe('the Project popup', () => {
     expect(solo).not.toContain('{Proposals|');
   });
 
-  it('lists Papers and hypotheses after the main sections in a research project', () => {
+  it('leaves out Decisions and Milestones when the team has none of them', () => {
+    const empty = popH(T, 'tm_a', summary({ risks: { open: 1 }, by_kind: { '3': 0 }, measures: { bars: { milestones: { done: 0, total: 0 } } } }), { whole });
+    expect(empty).not.toContain('{Decisions|');
+    expect(empty).not.toContain('{Milestones|');
+    expect(empty).toContain('{Risks|');
+    expect(empty).toContain('{Foundation|');
+    // Questions: no row, and no "None open", when none is open or blocking.
+    const noQ = popH(T, 'tm_a', summary({ questions: { open: 0, blocking: 0 } }), { whole });
+    expect(noQ).not.toContain('{Questions|');
+    expect(noQ).not.toContain('None open');
+    expect(popH(T, 'tm_a', summary({ questions: { open: 2, blocking: 0 } }))).toContain('{Questions|prj_1|q|tm_a|2 open}');
+  });
+
+  it('lists What we know after the main sections in a research project', () => {
     const research = popH(T, 'tm_a', summary({ measures: { kind: 'research', bars: {} } }), { whole });
-    expect(research.indexOf('{Papers and hypotheses|prj_1|res|tm_a|')).toBeGreaterThan(research.indexOf('{Decisions|'));
+    expect(research.indexOf('{What we know|prj_1|res|tm_a|')).toBeGreaterThan(research.indexOf('{Decisions|'));
     expect(research).not.toContain('More sections');
-    expect(research.indexOf('{Papers and hypotheses|')).toBeLessThan(research.indexOf('{Foundation|'));
-    expect(html).not.toContain('Papers and hypotheses');
+    expect(research.indexOf('{What we know|')).toBeLessThan(research.indexOf('{Foundation|'));
+    expect(html).not.toContain('What we know');
   });
 
   it('keeps proposals navigation without duplicating the team Needs you queue', () => {
@@ -101,30 +117,46 @@ describe('the Project popup', () => {
     expect(eco).toContain('[Child|data-prj=prj_2]');
   });
 
-  it('leaves out what the Delivery card shows, and keeps section 2 in the list after the main sections', () => {
-    const impl = popH(T, 'tm_a', summary({ project: { id: 'prj_1', name: 'Orion', kind: 'implementation' }, measures: { bars: { frs: { done: 1, total: 2 } } } }), { whole });
-    expect(impl).not.toMatch(/\{Requirements\||\{Acceptance\||Next milestone/);
-    for (const r of ['{Decisions|', '{Proposals|', '{Milestones|']) expect(impl).toContain(r);
+  it('leaves out everything the Delivery card shows, and keeps those rows without the card', () => {
+    const impl = popH(T, 'tm_a', summary({ project: { id: 'prj_1', name: 'Orion', kind: 'implementation' }, measures: { bars: { frs: { done: 1, total: 2 }, milestones: { done: 3, total: 5 } } } }), { whole });
+    // Requirements (the card's button and tile), Acceptance and the next milestone and Milestones (its tiles) are not rows.
+    expect(impl).not.toMatch(/\{Requirements\||\{Acceptance\||Next milestone|\{Milestones\|/);
+    for (const r of ['{Decisions|', '{Proposals|']) expect(impl).toContain(r);
+    // Blocking work stays first, then Decisions and the rest.
+    const blk = popH(T, 'tm_a', summary({ project: { id: 'prj_1', name: 'Orion', kind: 'implementation' }, questions: { blocking: 2 }, by_kind: { fr: 5 } }), { whole });
+    expect(blk.indexOf('{Blocking work|')).toBeGreaterThan(-1);
+    expect(blk.indexOf('{Blocking work|')).toBeLessThan(blk.indexOf('{Decisions|'));
+    expect(blk).not.toContain('{Requirements|');
+    // The card keeps the count the row had: the Requirements button reads the same bpSecN(by_kind, 2).
+    expect(js).toContain('const nReq = bpSecN(summary.by_kind, 2)');
     // Design is the Delivery card's button there, so it leaves the popup; without the card it stays a row.
     expect(impl).not.toContain('{Designs|');
     expect(html).toContain('{Designs|prj_1|des|tm_a|');
     expect(impl).not.toContain('More sections');
-    expect(impl.indexOf('{Product requirements|prj_1|2|tm_a|')).toBeGreaterThan(impl.indexOf('{Proposals|'));
-    expect(impl.indexOf('{Product requirements|')).toBeLessThan(impl.indexOf('{Foundation|'));
-    // No Delivery card (a project of another kind): the rows and the milestone stay, and no extra section row.
+    // No Delivery card (a project of another kind): the rows and the milestone stay.
     expect(html).toContain('{Requirements|');
+    expect(html).toContain('{Acceptance|');
+    expect(popH(T, 'tm_a', summary({ measures: { bars: { milestones: { done: 3, total: 5 } } } }), { whole })).toContain('{Milestones|');
     expect(html).toContain('Next milestone · Public beta');
     expect(html).not.toContain('Product requirements');
+    // The section's own name, in its page header, breadcrumbs and tabs, is Requirements too (BP_TABS).
+    expect(js).toContain("['2', 'Requirements']");
+    expect(js).not.toMatch(/Product [Rr]equirements/);
     expect(fn('function teamDeliveryCard(')).toContain("if (!teamHasDelivery(summary)) return '';");
   });
 
-  it('leaves the papers to the Papers card in a research project, and keeps Papers and hypotheses', () => {
+  it('leaves the papers to the Papers card in a research project, and its buttons replace the What we know and Designs rows', () => {
     const papers = [{ key: 'PAP-1', target_at: 1, supported: 1, total: 3, ready: false }];
     const research = (o: Record<string, unknown>) => popH(T, 'tm_a', summary({ measures: { kind: 'research', bars: {} }, ...o }), { whole });
     const withPapers = research({ papers });
     expect(withPapers).not.toContain('PAP-1');
-    expect(withPapers).toContain('{Papers and hypotheses|prj_1|res|tm_a|');
-    expect(research({ papers: [] })).toContain('{Papers and hypotheses|prj_1|res|tm_a|');
+    // The Papers card's What we know button opens the workspace, so with papers the popup has no row for it; without the card it keeps one.
+    expect(withPapers).not.toContain('{What we know|');
+    expect(research({ papers: [] })).toContain('{What we know|prj_1|res|tm_a|');
+    // The Papers card's Backlog button opens the designs, so with papers the popup has no Designs row; with no card it keeps one.
+    expect(withPapers).not.toContain('{Designs|');
+    expect(research({ papers: [], published_papers: 1 })).not.toContain('{Designs|');
+    expect(research({ papers: [] })).toContain('{Designs|prj_1|des|tm_a|');
     expect(withPapers).not.toContain('Product requirements');
   });
 
@@ -163,22 +195,90 @@ describe('the Other teams menu', () => {
   });
 });
 
+describe('Project settings, the popup\'s last row', () => {
+  it('ends an admin\'s popup, below Dropped, and carries the team\'s setup', () => {
+    const setup = { request_id: 'obr_1', state: 'done' };
+    const h = popH({ project_id: 'prj_1', setup }, 'tm_a', summary({ dropped: 2 }), { whole });
+    expect(h.endsWith('{Project settings|tm_a|}') || /\{Project settings\|tm_a\|\}(<\/[a-z]+>)*$/.test(h), h.slice(-200)).toBe(true);
+    expect(h.indexOf('{Dropped|')).toBeGreaterThan(-1);
+    expect(h.indexOf('{Dropped|')).toBeLessThan(h.indexOf('{Project settings|'));
+    expect(h).not.toContain('{Setup|');
+    expect(prjSetOf.get('tm_a')).toEqual({ pid: 'prj_1', setup, project: 'prj_1' });
+  });
+
+  it('carries no setup when the team has none, and is not there for anyone but an admin', () => {
+    popH(T, 'tm_b', summary(), { whole });
+    expect(prjSetOf.get('tm_b')).toEqual({ pid: 'prj_1', setup: null, project: 'prj_1' });
+    viewer.me = { role: 'member' };
+    try { expect(popH(T, 'tm_c', summary(), { whole })).not.toContain('Project settings'); } finally { viewer.me = { role: 'admin' }; }
+  });
+
+  it('is wired: the row opens Project settings with the setup, which shows it as a section', () => {
+    expect(js).toContain("bpLine('Project settings', id, '', null, 'data-prj-set', { title: 'Open Project settings' })");
+    expect(js).toContain("const pst = t.closest('[data-prj-set]'); if (pst) { prjSetOpen(pst); return; }");
+    expect(js).toContain('prjSettings(o.pid, { setup: o.setup, setupProject: o.project })');
+    expect(js).toContain('function admPrjSheet(p, L = [], { setup = null, setupProject = null } = {}) {');
+    expect(js).not.toContain("label: 'Project settings'");
+    // The setup's values wrap in Project settings, as in the setup sheet: the source shows in full.
+    expect(css).toContain('.prj-setup .kv-v{white-space:normal;overflow-wrap:anywhere}');
+  });
+});
+
+describe('the Project button\'s blocking count', () => {
+  // The button as the team page draws it, from the summary the popup reads (bps); plural as in app.js.
+  const button = (bps: unknown) => new Function('bps', 'ic', 'plural', `${line('  const blkN = ')}\n${line('  const popBtn = ')}\nreturn popBtn('project', 'Project', '', blkN);`)(
+    bps, () => '', (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`) as string;
+
+  it('shows the popup\'s Blocking work count as a square amber count, and says what it is', () => {
+    const s = summary({ questions: { blocking: 3 } });
+    expect(popH(T, 'tm_a', s, { whole })).toContain('{Blocking work|');
+    const h = button(s);
+    expect(h).toContain('Project<span class="n warn-n" aria-hidden="true">3</span>');
+    expect(h).toContain('aria-label="Project, 3 items blocking work"');
+    expect(h).toContain('title="3 items blocking work"');
+    expect(button(summary({ questions: { blocking: 1 } }))).toContain('aria-label="Project, 1 item blocking work"');
+  });
+
+  it('shows no count at 0 or with no project', () => {
+    for (const bps of [summary({ questions: { blocking: 0 } }), summary(), null]) {
+      const h = button(bps);
+      expect(h).not.toContain('warn-n');
+      expect(h).not.toContain('aria-label');
+    }
+  });
+
+  it('uses the popup\'s own source, and the phone menu\'s Project item carries it too', () => {
+    expect(fn('function prjPopH(')).toContain('const qn = s.questions;');
+    expect(team).toContain('prjPopH(t, id, bps, { whole, ov })');
+    expect(team).toContain("const blkN = bps?.questions?.blocking || 0");
+    expect(team).toContain("popBtn('project', 'Project', '', blkN)");
+    expect(team).toContain("{ label: 'Project', icon: 'graph', phone: true, n: blkN, nLabel: blkL, fn:");
+    expect(js).toContain('${m.n ? `<span class="n warn-n" aria-hidden="true">${m.n}</span>` : \'\'}');
+  });
+
+  it('is styled like the Backlog count, in amber', () => {
+    expect(css).toContain('.n.warn-n,.dh .n.warn-n{font:var(--t-cap);font-variant-numeric:tabular-nums;color:var(--warn-t);background:var(--warn-soft);border:1px solid var(--warn);padding:0 var(--s2);border-radius:var(--r-chip)}');
+    expect(css).toMatch(/\.tm-go \.n\{[^}]*border-radius:var\(--r-chip\)/);
+  });
+});
+
 describe('project actions in the overflow', () => {
   const acts = (role: string, s: unknown, leads: Record<string, string> = {}, accounts = false, secondStatus = 'running') => {
     const S = { me: { role }, teams: ['tm_a', 'tm_b'].map((id) => ({ id, project_id: 'prj_1', status: id === 'tm_a' ? 'running' : secondStatus, lead_id: leads[id] })) };
-    const [briefings, overflow] = new Function('S', 'projectPeople', 'openD', 'prjAskSheet', 'prjRefineSheet', 'prjExport', 'prjSettings', `${fn('function prjPopActs(')}\n${fn('function prjBriefingActs(')}\nreturn [prjBriefingActs, prjPopActs];`)(S, () => accounts ? {} : null);
+    const [briefings, overflow] = new Function('S', 'projectPeople', 'openD', 'prjRefineSheet', 'prjExport', 'prjSettings',`${fn('function prjPopActs(')}\n${fn('function prjBriefingActs(')}\nreturn [prjBriefingActs, prjPopActs];`)(S, () => accounts ? {} : null);
     const labels = (items: ({ label: string } | null)[]) => items.flatMap((a) => a ? [a.label] : []);
     return { briefings: labels(briefings('tm_a', s, () => null)), overflow: labels(overflow(s)) };
   };
 
   it('is the administrator\'s: ask, refine, invite, export, settings, and no New team', () => {
-    expect(acts('admin', summary(), { tm_a: 'ag_1', tm_b: 'ag_2' })).toEqual({ briefings: ['Ask all teams for reports', 'Refine requirements'], overflow: ['Export', 'Project settings'] });
+    expect(acts('admin', summary(), { tm_a: 'ag_1', tm_b: 'ag_2' })).toEqual({ briefings: ['Refine requirements'], overflow: ['Export'] });
     expect(acts('admin', summary(), { tm_b: 'ag_1' }, true).overflow).toContain('Invite someone');
     expect(acts('member', summary(), { tm_b: 'ag_1' })).toEqual({ briefings: [], overflow: [] });
   });
 
-  it('shows all-team requests only for multiple running teams with coordinators', () => {
+  it('shows Refine only with a running team that has a coordinator, and never the removed all-team report row', () => {
     const leads = { tm_a: 'ag_1', tm_b: 'ag_2' };
+    expect(acts('admin', summary(), leads).briefings).not.toContain('Ask all teams for reports');
     expect(acts('admin', summary(), leads, false, 'paused').briefings).toEqual(['Refine requirements']);
     expect(acts('admin', summary({ project: { id: 'prj_1', status: 'paused' } }), leads).briefings).toEqual(['Refine requirements']);
     expect(acts('admin', summary({ contributing: 1 }), { tm_a: 'ag_1' }).briefings).toEqual(['Refine requirements']);
@@ -199,7 +299,7 @@ describe('a popup', () => {
   };
   const target = (hit: string, el: unknown) => ({ target: { closest: (q: string) => (q.startsWith(hit) ? el : null) } });
 
-  it('hangs from its button, scrolls there, and lists its actions at the foot', () => {
+  it('opens from its button (a centred dialog with its body, a menu under the button without one) and lists its actions at the foot', () => {
     const { opts } = open([null, { label: 'Export', fn: () => {} }, { label: 'Stop team…', bad: true, fn: () => {} }]);
     expect(opts).toMatchObject({ title: 'Team', anchor: 'btn', cls: 'tm-pop', scroll: true });
     expect(opts.html).toContain('BODY');
@@ -238,14 +338,14 @@ describe('a popup', () => {
 
 describe('the team page', () => {
   it('has Project, Teams and Meetings in order in the header and in the phone overflow', () => {
-    expect(team).toContain("popBtn('project', 'Project') + popBtn('team', 'Teams', 'team') + popBtn('briefings', 'Meetings', 'note')");
+    expect(team).toContain("popBtn('project', 'Project', '', blkN) + popBtn('team', 'Teams', 'team') + popBtn('briefings', 'Meetings', 'note')");
     expect(team).not.toContain("'Briefings'");
     expect(team).toContain("const switchTeam = prjHasOthers(t, bps) ? row(");
     expect(team).toContain("if (r.matches('[data-team-others]')) openOthers(anchor);");
     expect(team).toContain('const popOpen = { project: openProject, team: openTeam, briefings: openMeetings };');
     expect(team).toContain('popOpen[b.dataset.tmPop](b)');
     expect(team).toContain('aria-haspopup="dialog"');
-    expect(team).toContain("{ label: 'Project', icon: 'graph', phone: true, fn: () => openProject($('#dbar [data-dbar-more]')) }");
+    expect(team).toContain("{ label: 'Project', icon: 'graph', phone: true, n: blkN, nLabel: blkL, fn: () => openProject($('#dbar [data-dbar-more]')) }");
     expect(team).toContain("{ label: 'Teams', icon: 'team', phone: true, fn: () => openTeam($('#dbar [data-dbar-more]')) }, { label: 'Meetings', icon: 'note', phone: true, fn: () => openMeetings($('#dbar [data-dbar-more]')) }, ...over");
   });
 
@@ -261,7 +361,10 @@ describe('the team page', () => {
     for (const r of ["title: 'Way of working'", "'data-tdyn': id", "title: 'Directives'", "'data-tdirs': id", "title: 'Chats'", "'data-tchats': id"]) expect(links).toContain(r);
     const members = fn('VIEWS.members = async');
     expect(members).toContain("const links = teamLinkRows(t, teamId, tdir, cv ? teamChats(t, cv.conversations) : null);");
-    expect(members).toContain('<section class="sec"><h4>Team</h4>${links}</section>');
+    expect(members).toContain('<section class="sec"><h4>Team</h4>${links}${decLink}</section>');
+    // Decisions moved here from the team popup: the same row, opened the same way.
+    expect(members).toContain("title: 'Decisions'");
+    expect(members).toContain("'data-decs': teamId");
     // Directives and Chats open through the page's own handlers, the same as from the menu.
     expect(js).toContain("const tds = t.closest('[data-tdirs]'); if (tds) { openD('tdirs', tds.dataset.tdirs); return; }");
     expect(js).toContain("const tch = t.closest('[data-tchats]'); if (tch) { openD('tchats', tch.dataset.tchats); return; }");
@@ -304,9 +407,9 @@ describe('the team page', () => {
 
   it('puts Stop team after Settings and above usage in the Teams popup', () => {
     const rows = team.slice(team.indexOf('const teamRows = '), team.indexOf('const again = async', team.indexOf('const teamRows = ')));
-    for (const l of ['Members', 'Decisions', 'Run members', 'Settings']) expect(rows).toContain(`title: '${l}'`);
-    expect(rows).not.toMatch(/title: '(Way of working|Directives|Chats)'/);
-    expect(rows).toContain('admTeamHistRow(t, id)');
+    for (const l of ['Members', 'Run members', 'Settings']) expect(rows).toContain(`title: '${l}'`);
+    expect(rows).not.toMatch(/title: '(Way of working|Directives|Chats|Decisions)'/);
+    expect(rows).toContain('admTeamHistRow(t, id, rps)');
     expect(rows).not.toMatch(/title: '(Agents|Start on PCs|Coordinator reports)'/);
     expect(team).toContain("else if (r.matches('[data-team-runs]')) openRuns(anchor);");
     expect(js).toContain("tses: navUnder((a) => ['members', navArg0(a)], 'Sessions')");

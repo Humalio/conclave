@@ -160,10 +160,11 @@ svg.i{width:var(--icon);height:var(--icon);fill:none;stroke:currentColor;stroke-
 .sheet-item svg{color:var(--muted)}
 .sheet-item.bad svg{color:var(--bad-t)}
 @media (min-width:768px){
-  /* centred by margin, not by a translate: a half-pixel offset blurs the text */
-  .sheet{inset:0;margin:auto;height:fit-content;width:min(440px,calc(100vw - 2 * var(--gutter)));border:1px solid var(--line-2);border-radius:var(--r-lg)}
+  /* centred by margin, not by a translate: a half-pixel offset blurs the text. About 70% of the window, 560-1100 px; a confirm
+     dialog (.compact) 440 px; only a menu (.pop) is a 260 px popover under its button. */
+  .sheet{inset:0;margin:auto;height:fit-content;width:min(max(560px,70vw),1100px,calc(100vw - 2 * var(--gutter)));border:1px solid var(--line-2);border-radius:var(--r-lg)}
+  .sheet.compact{width:min(440px,calc(100vw - 2 * var(--gutter)))}
   .sheet.pop{inset:0 auto auto 0;margin:0;width:260px;padding:var(--s2)}
-  .sheet.form:not(.pop):not(.wide){width:min(560px,calc(100vw - 2 * var(--gutter)))}
   .scrim.pop{background:transparent}
 }
 /* tabs: underline, scroll sideways with a 24 px fade on a clipped edge (tabsFade() sets .fade-l / .fade-r) */
@@ -191,6 +192,11 @@ svg.i{width:var(--icon);height:var(--icon);fill:none;stroke:currentColor;stroke-
 .lrow-meta.id{font:var(--t-id);color:var(--faint)}
 .lrow-trail{display:flex;align-items:center;gap:var(--s2);flex:none;font:var(--t-meta);color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .lrow-trail .chev{color:var(--faint)}
+/* Work on this machine (PC page): the time block right of a row, the end on top and the start under it; a phone keeps the end only. */
+.wk-when{display:flex;flex-direction:column;align-items:flex-end;text-align:right}.wk-when b{font:var(--t-label);color:var(--text)}
+.lrow-title .wk-what{font:var(--t-body)}
+.wk-who-m{display:none}
+@media (max-width:767px){.wk-when span{display:none}.wk-row .wk-who{display:none}.wk-row .wk-who-m{display:inline}.wk-row .wk-st{display:none}}
 a.lrow,button.lrow,.lrow.act{cursor:pointer}
 a.lrow:hover .chev,button.lrow:hover .chev,.lrow.act:hover .chev{color:var(--text)}
 .lrow.group .chev{transition:transform .15s}
@@ -203,7 +209,7 @@ a.lrow:hover .chev,button.lrow:hover .chev,.lrow.act:hover .chev{color:var(--tex
 .kv-v.id{font:var(--t-id)}
 /* The setup details sheet reads the source and the next step in full: its values wrap, never cut (a returned setup's next step is a sentence). */
 .ob-setup-d .kv{height:auto;min-height:var(--h-touch);padding:var(--s2) 0;align-items:baseline}
-.ob-setup-d .kv-v{white-space:normal;overflow-wrap:anywhere}
+.ob-setup-d .kv-v,.prj-setup .kv-v{white-space:normal;overflow-wrap:anywhere}
 /* stat grid: every row shares one set of column tracks */
 .stats{display:grid;grid-template-columns:repeat(var(--cols,3),minmax(0,1fr));gap:var(--s3) var(--s2)}
 .stats>.overline{grid-column:1 / -1;margin:var(--s2) 0 0}
@@ -839,7 +845,7 @@ select.inp{width:auto;padding-right:var(--s8)}
 .bh h4{margin:0}
 .bh .tprog{flex:1;max-width:420px}
 .bh .meta{font:var(--t-meta);color:var(--muted)}
-.bh-acts{display:flex;gap:var(--s2);margin-left:auto} /* New task and the board's menu */
+.bh-acts{display:flex;gap:var(--s2);margin-left:auto} /* Ask and the board's menu */
 @media (pointer:coarse){.bh-acts .btn{height:var(--h-touch)}.bh-acts .btn.ic{width:var(--h-touch)}}
 /* task report */
 .task-md{padding:var(--s3) var(--s4);border-radius:var(--r-lg);background:var(--panel-2);border:1px solid var(--line)}
@@ -1866,6 +1872,7 @@ button.av{cursor:pointer}
 .kd-more>summary::before{content:"";border:solid currentColor;border-width:0 2px 2px 0;width:6px;height:6px;transform:rotate(-45deg);transition:transform .15s}
 .kd-more[open]>summary::before{transform:rotate(45deg)}
 .kd-h{display:flex;align-items:center;gap:var(--s2);min-height:var(--h-ctl);margin-bottom:var(--s1)}
+.kd-h.tm-go-row{justify-content:flex-end}
 .kd-h h3{flex:1;min-width:0;margin:0;font:var(--t-title);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kd-h+.kv,.kd-h+.lrow,.kd-h+.more-box>.lrow:first-child{border-top:0}
 .kd-card .stats{margin:var(--s1) 0 var(--s3)}
@@ -1881,6 +1888,8 @@ button.av{cursor:pointer}
 /* The Delivery card's Blueprint and Design buttons: equal, side by side. */
 .tm-go{min-width:88px}
 /* The Design button's open-design count (docs/blueprint.md, Delivery card): the header count's look (.hd .n), tabular, in a rule of its own. */
+.n.warn-n,.dh .n.warn-n{font:var(--t-cap);font-variant-numeric:tabular-nums;color:var(--warn-t);background:var(--warn-soft);border:1px solid var(--warn);padding:0 var(--s2);border-radius:var(--r-chip)}
+.sheet-item .n.warn-n{margin-left:auto}
 .tm-go .n{font:var(--t-cap);font-variant-numeric:tabular-nums;color:var(--muted);background:var(--panel-2);border:1px solid var(--line);padding:0 var(--s2);border-radius:var(--r-chip)}
 .kd-adv{margin:0 var(--s1)}
 .kv-v a{color:var(--accent);text-decoration:none}
@@ -1915,7 +1924,6 @@ button.av{cursor:pointer}
   .pc-apps,.pc-ag,.pc-tm,.pc-ob{display:none!important}
 }
 /* Onboarding (docs/onboarding.md): the prompt sheet and the one approval screen (#ob/<id>) */
-@media (min-width:768px){.sheet.wide{width:min(640px,calc(100vw - 2 * var(--gutter)))}}
 .ob-prompt{max-height:min(46dvh,420px);overflow:auto;padding-right:var(--s4);word-break:normal;overflow-wrap:anywhere}
 .ob-kv .kv{padding:var(--s1) 0}
 /* The pairing code and the hub check the PC user types on the connector's pairing screen: chips, selectable in one click. */
@@ -2068,7 +2076,6 @@ button.av{cursor:pointer}
 }
 /* The team page's two popups (Project ▾, Team ▾): a 360 px popover, a sheet on a phone. A row keeps one line of meta; the
    actions sit under a rule at the foot. */
-@media (min-width:768px){.sheet.pop.tm-pop{width:360px}}
 .tm-pop-b .lrow-main{min-width:0}
 .tm-pop-b .lrow-meta{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tm-pop-b>.meta{margin:0 0 var(--s2)}
@@ -3134,21 +3141,18 @@ a.btn{text-decoration:none}
 /* Needs you and For awareness rows (both consoles): the title may take two lines; on phones the actions go under it. */
 .lrow.ny-row .lrow-title{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .lrow.ny-row{height:auto;min-height:56px;padding-block:var(--s2)}
+/* A Needs you row's actions stay inside the card: when they do not fit beside the title (about 16rem of it) they wrap onto a
+   line of their own below it, right-aligned, and wrap again between buttons if that line is still too narrow. */
+.lrow.ny-row{flex-wrap:wrap;row-gap:var(--s2)}
+.lrow.ny-row .lrow-main{flex:1 1 16rem}
+.lrow.ny-row .lrow-trail{flex:0 1 auto;max-width:100%;margin-left:auto;justify-content:flex-end;flex-wrap:wrap}
 @media (max-width:767.98px){
-  .lrow.ny-row{flex-wrap:wrap}
   .lrow.ny-row .lrow-main{flex:1 1 calc(100% - var(--h-touch))}
-  .lrow.ny-row .lrow-trail{flex:1 1 100%;justify-content:flex-end;flex-wrap:wrap}
+  .lrow.ny-row .lrow-trail{flex:1 1 100%}
 }
-/* Later on a row (SPEC-ATTENTION-05) is quiet: with a mouse it shows while the row is hovered or holds the focus, in the room it
-   always keeps, so nothing moves; on a touch screen a long press or a swipe left opens it, and the button is there for screen
-   readers only. A team page with only rows set aside keeps the Later link alone (.tm-later). */
-.lrow .row-later{color:var(--muted)}
-@media (hover:hover){
-  .lrow .row-later{opacity:0}
-  .lrow:hover .row-later,.lrow:focus-within .row-later{opacity:1}
-}
+/* Later on a row (SPEC-ATTENTION-05) is a button like Dismiss, always shown; on a touch screen a long press or a swipe left
+   also opens it. A team page with only rows set aside keeps the Later link alone (.tm-later). */
 @media (hover:none){
-  .lrow .row-later{position:absolute;width:1px;height:1px;min-height:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;padding:0;border:0}
   .lrow[data-ny-row],.lrow[data-later-row]{touch-action:pan-y;-webkit-touch-callout:none;user-select:none}
 }
 .tm-later{margin:0;font:var(--t-meta)}
@@ -3554,7 +3558,6 @@ a.btn{text-decoration:none}
 
 /* r3-states-work */
 /* Form sheets: a popover holding a form is wider than a menu and keeps the card's 16 px edge. */
-@media (min-width:768px){.sheet.pop.form{width:360px;padding:var(--s4)}}
 /* No empty error line widening the gap above Cancel and the action; the line stays in the tree for role=alert. */
 .sheet-form .err:empty{min-height:0;margin-top:calc(-1 * var(--s3))}
 /* A field the last submit refused: red border (and ring while focused) next to the message. */
@@ -3629,6 +3632,17 @@ body.view-busy #app{cursor:progress}
 @media (max-width:767.98px){.bp-chip{min-height:var(--h-touch);min-width:var(--h-touch)}}
 /* The Blueprint status chips: one wrapping row under the filter row, above the list; the count is quieter than the name. */
 .bp-strow{display:flex;flex-wrap:wrap;gap:var(--s2)}
+/* What we know (docs/blueprint.md §9): the purpose line, one row of controls, the status chips, then one card per group. */
+.wn-why{margin:0 0 var(--s3);color:var(--muted);font:var(--t-body)}
+.wn-bar{justify-content:flex-start;margin-bottom:var(--s3)}.wn-bar .wn-q{flex:1 1 260px;min-width:0;margin-bottom:0}
+.wn-c{margin-top:var(--s3)}
+.wn-gh{display:flex;align-items:center;gap:var(--s2);min-width:0;padding-bottom:var(--s2);border-bottom:1px solid var(--line)}
+.wn-gt{display:inline-flex;align-items:baseline;gap:var(--s2);min-width:0;padding:0;border:0;background:none;color:var(--text);font:var(--t-title);text-align:left;cursor:pointer}
+span.wn-gt{cursor:default}.wn-gt b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--t-title)}button.wn-gt:hover b{text-decoration:underline}
+.wn-gn{margin-left:auto;font:var(--t-meta);color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+@media (max-width:767.98px){.wn-bar .wn-q{flex-basis:100%}.wn-bar .seg{flex:1}.wn-bar .seg button{flex:1}
+  .wn-strow{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 24px),transparent)}.wn-strow .bp-chip{flex:none}
+  .wn-gh{flex-wrap:wrap}.wn-gn{margin-left:0;flex-basis:100%}}
 .bp-strow .bp-stn{color:var(--muted);font-variant-numeric:tabular-nums}
 .bp-strow .bp-chip.on .bp-stn{color:inherit}
 
@@ -4458,7 +4472,7 @@ code.as-k{font:var(--t-id)}
 .tm-pop .sheet-list .sheet-group:first-child{margin-top:0;border-top:0;padding-top:var(--s2)}
 
 /* Move members: destination and roster stay in view together on wide screens. */
-@media(min-width:768px){.sheet.form.tf-sheet:not(.pop){width:min(820px,calc(100vw - 2 * var(--gutter)))}.tf-layout{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:768px){.tf-layout{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .tf-layout,.tf-panel{display:grid;align-content:start;min-width:0;gap:var(--s3)}
 .tf-panel{padding:var(--card-pad);border:1px solid var(--line);border-radius:var(--r-lg)}
 .tf-panel h3{margin:0;font:var(--t-title)}
@@ -4488,9 +4502,14 @@ code.as-k{font:var(--t-id)}
 .ql-chip{display:inline-flex;align-items:center;gap:var(--s2);min-block-size:32px;padding:0 var(--s3);border-radius:var(--r-chip);border:1px solid var(--line);background:var(--panel);color:var(--muted);font:var(--t-label);cursor:pointer}
 .ql-chip.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
 .ql-n{font:var(--t-label);font-weight:600;color:inherit}
-.ql-list{padding:0}
-.ql-row{display:grid;gap:var(--s2);padding:var(--s3) var(--s4);min-inline-size:0}
-.ql-row + .ql-row{border-top:1px solid var(--line)}
+.ql-list{display:grid;gap:var(--s3);padding:0}
+.ql-pick{display:grid;gap:var(--s2)}
+.ql-pick .ql-team{display:grid;gap:2px}
+.ql-pick-item small{margin-inline-start:auto;color:var(--muted)}
+.ql-team-h{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);padding-block-start:var(--s2)}
+/* Each request is its own card (task_2vnkq7kc6hwncja5): the ask, its state and the line stay inside it; a request that waits for the operator has an amber border. */
+.ql-row{display:grid;gap:var(--s2);padding:var(--s3) var(--s4);min-inline-size:0;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-md)}
+.ql-row.ql-s-needs_you{border-color:var(--warn)}
 .ql-hd{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s3);align-items:center;min-block-size:28px;cursor:pointer;border-radius:var(--r-sm)}
 .ql-hd:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .ql-text{margin:0;font:var(--t-label);color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -4566,4 +4585,16 @@ code.as-k{font:var(--t-id)}
   .ql-fan{display:none}
   .ql-brs{grid-auto-rows:auto;margin:0}
   .ql-l1,.ql-l2{white-space:normal}
+}
+
+/* Requests as a popup (asks.js; app.js reqPopShow): 90% of the window, the page dimmed behind and kept where it was; full screen on a phone. */
+.reqpop{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:5vh 5vw;background:var(--scrim)}
+.reqpop-box{display:flex;flex-direction:column;gap:var(--s2);width:90vw;height:90vh;min-height:0;padding:var(--s4);background:var(--panel-3);border:1px solid var(--line-2);border-radius:var(--r-lg);box-shadow:var(--shadow-pop);overflow:hidden}
+.reqpop-box:focus{outline:none}
+.reqpop-box .sheet-hd{margin:0;align-items:center}
+.reqpop-box .sheet-hd .meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.reqpop-body{flex:1;min-height:0;overflow:auto}
+@media (max-width: 767px){
+  .reqpop{padding:0}
+  .reqpop-box{width:100vw;height:100dvh;padding:var(--s3) var(--gutter);border:0;border-radius:0;box-shadow:none}
 }

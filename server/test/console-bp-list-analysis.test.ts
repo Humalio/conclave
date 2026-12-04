@@ -109,9 +109,11 @@ describe('console: Blueprint list analysis screen', () => {
     expect(js).not.toContain('data-bp-save');
   });
 
-  it('Ask for a report is the first row of ⋯ at every width; the app bar keeps only ⋯', () => {
+  it('the all-team report request is gone from ⋯ at every width; the app bar keeps only ⋯', () => {
     expect(js).toContain('a: moreBtn(),');
-    expect(js).toContain("menu: [!(sum.parts || []).length ? null : { label: 'Ask for a report', icon: 'note', fn: () => askFn($('[data-dbar-more]')) }, wide ? { label: 'Export'");
+    expect(js).not.toContain('Ask for a report');
+    expect(js).not.toContain('prjAskSheet');
+    expect(js).toContain("menu: [wide ? { label: 'Export'");
     expect(js).not.toContain('id="bpAsk"');
   });
 
@@ -266,7 +268,8 @@ describe('console: the count table above the list, at full width', () => {
     // No cross from the hub: Show asks for the first two dimensions. One dimension: no toggle.
     expect(L.bpLaXTog({ ...lst, cross: null }, F, '', goF)).toContain('data-bpv="x=area*status|f=|st=" data-bp-fk="xshow" aria-expanded="false"');
     expect(L.bpLaXTog({ ...lst, facets: lst.facets.slice(0, 1) }, F, '', goF)).toBe('');
-    expect(js).toContain("Refine with coordinator</button>' : ''}${xtog}</div>${bpStRow(lst, f, stx)}` : '';");
+    // The toggle ends the toolbar (Refine with coordinator moved to the header, beside ⋯).
+    expect(js).toContain("Views</button>' : ''}${xtog}</div>${bpStRow(lst, f, stx)}` : '';");
   });
 
   it('heads the drawn table with one line: "18 of 112" (its live region and focus target) · Rows by Columns and the swap', () => {

@@ -31,7 +31,7 @@ import type { TeamApprovals } from '../modules/people.js';
 import type { BpRouting } from './bpRouting.js';
 import type { Blueprint } from '../blueprint/blueprint.js';
 import { BP_RULES, milestoneLate, type BpRule } from '../blueprint/kinds.js';
-import { hasDeliveringLinks, hasOpenRequirement } from '../blueprint/milestones.js';
+import { hasOpenRequirement, milestoneOpenWorkSql } from '../blueprint/milestones.js';
 import { pauseLabel, type Teams, type TeamRow, type MemberRow } from '../teams/teams.js';
 import type { Onboarding } from '../onboarding/onboarding.js';
 import { KeyError, LEAK_HOLD } from '../keys/keys.js';
@@ -182,6 +182,8 @@ export interface AwareRow {
   title: string; reason: string; open: NeedsOpen; at: number;
   until?: number | null;
   revision?: number;
+  /** A missed milestone: work it delivers is still open, so Mark reached warns first (docs/blueprint.md §6.1). */
+  open_work?: boolean;
   /** This viewer had set it aside with Later, and its time passed or its episode changed. */
   back_from_later?: boolean;
 }
@@ -934,18 +936,18 @@ export class NeedsYou {
         title: `${t.name} is paused`, reason: pauseLabel(t), open: { kind: 'team', id: t.id, team_id: t.id }, at, until: t.paused_until });
     }
     // Missed milestones, only in projects that switched them on.
-    type M = { project_id: string; key: string; title: string; team_id: string | null; status: string; fields: string; updated_at: number; rev: number };
-    for (const x of this.db.prepare(`SELECT i.project_id, i.key, i.title, i.team_id, i.status, i.fields, i.updated_at, i.rev
+    type M = { project_id: string; key: string; title: string; team_id: string | null; status: string; fields: string; updated_at: number; rev: number; open_req: number };
+    for (const x of this.db.prepare(`SELECT i.project_id, i.key, i.title, i.team_id, i.status, i.fields, i.updated_at, i.rev, ${hasOpenRequirement('i')} open_req
       FROM bp_items i JOIN projects p ON p.id=i.project_id
       WHERE p.missed_warnings=1 AND i.kind='milestone' AND i.status IN ('missed','planned','in_progress') AND i.deleted_at IS NULL AND i.archived=0
-        AND (NOT ${hasDeliveringLinks('i')} OR ${hasOpenRequirement('i')})`).all() as M[]) {
+        AND ${milestoneOpenWorkSql('i')}`).all() as M[]) {
       if (!v.isAdmin && !v.can(x.project_id, 'blueprint')) continue;
       const due = (JSON.parse(x.fields) as { target_at?: number }).target_at ?? null;
-      // The missed state of the one late-milestone function the section 2 summary's At risk list also reads (kinds.ts).
-      const late = milestoneLate({ status: x.status, target_at: due }, now);
+      // The one late-milestone function (kinds.ts); the query above already kept only milestones with open work.
+      const late = milestoneLate({ status: x.status, target_at: due, open_work: true }, now);
       if (!late) continue;
       out.push({ id: `missed:${x.project_id}:${x.key}`, kind: 'missed_milestone', record: `milestone:${x.project_id}:${x.key}`, episode: `${late.state}:${due ?? ''}`, scope: { project_id: x.project_id, team_id: x.team_id },
-        title: x.title, reason: late.state === 'missed' ? 'Milestone missed' : 'Milestone overdue', open: { kind: 'item', id: x.key, project_id: x.project_id, team_id: x.team_id }, at: x.updated_at, revision: x.rev });
+        title: x.title, reason: late.state === 'missed' ? 'Milestone missed' : 'Milestone overdue', open: { kind: 'item', id: x.key, project_id: x.project_id, team_id: x.team_id }, at: x.updated_at, revision: x.rev, open_work: !!x.open_req });
     }
     // Claims not supported, in projects this viewer may read. The episode is the support level and the claim's last
     // change: linking, unlinking or removing evidence, or a change to its status or result, changes the claim (with a

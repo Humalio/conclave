@@ -66,6 +66,7 @@ const who = (a: Actor) => (a.id ? `${a.kind}:${a.id}` : a.kind);
 
 export class HubReleases {
   private mod: ReleaseMod | null = null;
+  private readonly uploads = new Map<string, Promise<UploadState>>();
   /** Small files read back from the blob store, by hash (a release's manifest and signature are read on every check). */
   private cache = new Map<string, Buffer>();
   constructor(private o: { db: Db; store: BlobStore; connector: Connector; audit: Audit; clientDir: string | null; now?: () => number }) {}
@@ -131,6 +132,17 @@ export class HubReleases {
     if (!Buffer.isBuffer(body) || body.length === 0) throw new KeyError('invalid_argument', 'Send the file as raw bytes (application/octet-stream).');
     if (body.length > n.limits[name]!) throw new KeyError('too_large', `${name} is larger than a release file may be (${n.limits[name]} bytes).`);
     const sha = sha256(body);
+
+    // Checks read a set of files across awaits. Keep uploads for this version in order until the entire set has been checked.
+    const previous = this.uploads.get(version);
+    const pending = (previous ? previous.catch(() => undefined) : Promise.resolve())
+      .then(() => this.storeUpload(version, name, body, actor, sha, n));
+    this.uploads.set(version, pending);
+    try { return await pending; }
+    finally { if (this.uploads.get(version) === pending) this.uploads.delete(version); }
+  }
+
+  private async storeUpload(version: string, name: string, body: Buffer, actor: Actor, sha: string, n: ReturnType<typeof releaseFileNames>): Promise<UploadState> {
     const had = this.rows(version).find((f) => f.name === name);
     if (this.info(version)) {
       // A checked release never changes: the same bytes again are fine (a repeated run of the script), anything else is refused.

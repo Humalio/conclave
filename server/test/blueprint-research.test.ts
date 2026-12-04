@@ -2,7 +2,8 @@ import { accountFixture } from './accountFixture.js';
 /**
  * The research workspace (docs/blueprint.md §2.3, §2.4, §6, §9): the `studies` link (paper → hypothesis), its rights,
  * the matching rules in support.ts, GET /api/projects/:id/research with its milestone and hypothesis filters, and a
- * hypothesis's drill-downs (papers with reasons, results through evidence only, runs only when tagged, dated changes).
+ * hypothesis's drill-downs (papers with reasons, results through evidence only, runs only when tagged, dated changes), and
+ * what What we know reads for each hypothesis (its papers, claims, milestones, last result and latest result line).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { HAS_ACCOUNT_PROVIDER } from './builtins.js';
@@ -12,7 +13,7 @@ import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
 import type { Op, SubmitResult } from '../src/blueprint/blueprint.js';
 import type { Who } from '../src/teams/teams.js';
-import { papersForHypothesis, papersForMilestone, resultsOf, isRun, reasonText } from '../src/blueprint/support.js';
+import { papersForHypothesis, papersForMilestone, resultsOf, isRun, reasonText, hypothesisDates } from '../src/blueprint/support.js';
 import { testConfig, adminLogin, ADMIN_PASSWORD } from './hub.js';
 
 const sys = { kind: 'system' as const, id: null };
@@ -116,6 +117,25 @@ describe('matching rules (support.ts)', () => {
   it('takes results only from evidence links, each finding once', () => {
     expect(resultsOf('H1', links)).toEqual(['F1']);
   });
+  describe("a hypothesis's dates on What we know (hypothesisDates)", () => {
+    const H = (...L: [number, string][]) => L.map(([at, status]) => ({ at, status }));
+    it('has no result while untested, and the time it was made', () => {
+      expect(hypothesisDates(H([1, 'untested']), [])).toEqual({ status_at: 1, result_at: null });
+    });
+    it('a move into testing is not a result; a revision that keeps the status does not move status_at', () => {
+      expect(hypothesisDates(H([1, 'untested'], [2, 'testing'], [4, 'testing']), [])).toEqual({ status_at: 2, result_at: null });
+    });
+    it('a move into confirmed, refuted or inconclusive is a result, and so is a later evidence link', () => {
+      expect(hypothesisDates(H([1, 'untested'], [2, 'testing'], [5, 'confirmed']), [3])).toEqual({ status_at: 5, result_at: 5 });
+      expect(hypothesisDates(H([1, 'untested'], [2, 'testing'], [5, 'refuted']), [7])).toEqual({ status_at: 5, result_at: 7 });
+      expect(hypothesisDates(H([1, 'untested'], [2, 'testing']), [3])).toEqual({ status_at: 2, result_at: 3 });
+    });
+    it('dropping keeps the last result, and a reset to untested starts again', () => {
+      expect(hypothesisDates(H([1, 'untested'], [2, 'confirmed'], [6, 'dropped']), [])).toEqual({ status_at: 6, result_at: 2 });
+      expect(hypothesisDates(H([1, 'untested'], [5, 'confirmed'], [8, 'untested']), [3])).toEqual({ status_at: 8, result_at: null });
+      expect(hypothesisDates(H([1, 'untested'], [5, 'confirmed'], [8, 'untested'], [9, 'testing']), [3, 10])).toEqual({ status_at: 9, result_at: 10 });
+    });
+  });
   it('counts a task as a run only with the run tag and the hypothesis in its refs', () => {
     expect(isRun({ tags: ['run'], refs: ['H1'] }, 'H1')).toBe(true);
     expect(isRun({ tags: [], refs: ['H1'] }, 'H1')).toBe(false);
@@ -164,6 +184,17 @@ describe('GET /api/projects/:id/research (§6, §9)', () => {
     const both = await call(admin, `/projects/${P}/research?milestone=M1&hypothesis=H-L1-02`);
     expect(both.body.papers).toEqual([]);
   });
+  it('gives each hypothesis its papers, claims, milestones, dates and latest result (What we know)', async () => {
+    const r = await call(admin, `/projects/${P}/research`);
+    const [h1, h2] = r.body.hypotheses;
+    expect(h1).toMatchObject({ key: 'H-L1-01', status: 'testing', claims: [{ key: 'PAP-3/C1', paper: 'PAP-3' }], milestones: ['M1'], result: { text: 'Run 46 is symmetric', finding: 'F-L1-01' } });
+    expect([...h1.paper_keys].sort()).toEqual(['PAP-1', 'PAP-2', 'PAP-3']);
+    // The finding linked as evidence is its last result; the move into testing is when its run started.
+    const link = app.blueprint.links(P).find((l) => l.from_key === 'F-L1-01' && l.to_key === 'H-L1-01')!;
+    expect(h1.result_at).toBe(link.created_at);
+    expect(typeof h1.status_at).toBe('number');
+    expect(h2).toMatchObject({ key: 'H-L1-02', status: 'untested', paper_keys: [], claims: [], milestones: [], result: null, result_at: null });
+  });
   it('refuses a key of the wrong kind', async () => {
     expect((await call(admin, `/projects/${P}/research?milestone=H-L1-01`)).status).toBe(400);
   });
@@ -185,5 +216,12 @@ describe('a hypothesis page (§2.4)', () => {
     expect(r.body.research.runs).toEqual([]);
     expect(r.body.research.results.length).toBe(1);
     expect((await call(member, `/projects/${P}/research?hypothesis=H-L1-01`)).body.papers.length).toBe(3);
+  });
+  it.runIf(HAS_ACCOUNT_PROVIDER)('a member sees a result finding on What we know only as they may open it on its own page', async () => {
+    const h = (await call(member, `/projects/${P}/research`)).body.hypotheses.find((x: any) => x.key === 'H-L1-01');
+    expect(h.result).toEqual({ text: 'Run 46 is symmetric', finding: 'F-L1-01' });
+    const f = await call(member, `/projects/${P}/items/F-L1-01`);
+    expect(f.status).toBe(200);
+    expect(f.body.item.title).toBe('Run 46 is symmetric');
   });
 });

@@ -29,30 +29,32 @@ const SOURCE_WORDS = {
 };
 
 /** The sign-in state from what the status command printed: `signed_in`, `signed_out`, or `unknown` (an older CLI, a timeout). */
-export function readStatus(provider, { status, stdout = '' }) {
+export function readStatus(provider, { status, stdout = '', stderr = '' }) {
   if (provider === 'claude') {
     try { const j = JSON.parse(stdout); if (typeof j?.loggedIn === 'boolean') return j.loggedIn ? 'signed_in' : 'signed_out'; } catch { /* text */ }
     if (/not logged in|log in again|login: expired/i.test(stdout)) return 'signed_out';
     return 'unknown';
   }
   if (provider === 'codex') {
-    if (/not logged in/i.test(stdout)) return 'signed_out';
-    if (status === 0 && /logged in/i.test(stdout)) return 'signed_in';
+    const output = `${stdout}\n${stderr}`;
+    if (/not logged in/i.test(output)) return 'signed_out';
+    if (status === 0 && /logged in/i.test(output)) return 'signed_in';
     return 'unknown';
   }
   return 'unknown';
 }
 
-/** Runs the status command: `{status, stdout}`, `status: null` when it could not run or took too long, `missing: true` when there is no such file. */
+/** Runs the status command, returning its exit code and both output streams. */
 export function runStatus(file, args, env, timeoutMs = TIMEOUT_MS) {
   return new Promise((resolve) => {
-    let child, out = '', done = false;
+    let child, stdout = '', stderr = '', done = false;
     const end = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
-    try { child = spawn(file, args, { env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }); } catch (e) { resolve({ status: null, stdout: '', missing: e.code === 'ENOENT' }); return; }
-    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } end({ status: null, stdout: out }); }, timeoutMs);
-    child.stdout.on('data', (c) => { if (out.length < 65_536) out += c; });
-    child.on('error', (e) => end({ status: null, stdout: '', missing: e.code === 'ENOENT' }));
-    child.on('close', (code) => end({ status: code, stdout: out }));
+    try { child = spawn(file, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); } catch (e) { resolve({ status: null, stdout, stderr, missing: e.code === 'ENOENT' }); return; }
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } end({ status: null, stdout, stderr }); }, timeoutMs);
+    child.stdout.on('data', (c) => { if (stdout.length < 65_536) stdout += c; });
+    child.stderr.on('data', (c) => { if (stderr.length < 65_536) stderr += c; });
+    child.on('error', (e) => end({ status: null, stdout, stderr, missing: e.code === 'ENOENT' }));
+    child.on('close', (code) => end({ status: code, stdout, stderr }));
   });
 }
 

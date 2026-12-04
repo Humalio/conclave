@@ -5,7 +5,7 @@
  * keys, numbers and days only, never a writer's text (a question's `asked_to` stays in the row's fields).
  */
 import type { Db } from '../db/db.js';
-import { isOpen, RETIRED, milestoneLate } from './kinds.js';
+import { isOpen, RETIRED, milestoneLate, milestoneOpenWork } from './kinds.js';
 import { questionSince } from './coverage.js';
 
 const DAY = 86_400_000;
@@ -37,6 +37,9 @@ export function summarize(db: Db, projectId: string, research: boolean, now = Da
   const by = new Map(rows.map((r) => [r.key, { ...r, f: parse(r.fields) }]));
   const into = new Map<string, { from: string; rel: string }[]>();
   for (const l of links) (into.get(l.to_key) ?? into.set(l.to_key, []).get(l.to_key)!).push({ from: l.from_key, rel: l.rel });
+  // What each milestone delivers, live items only: whether it still has open work decides whether it is late (kinds.ts).
+  const delivered = new Map<string, { kind: string; status: string | null }[]>();
+  for (const l of links) { const t = l.rel === 'delivers' ? by.get(l.to_key) : undefined; if (t) (delivered.get(l.from_key) ?? delivered.set(l.from_key, []).get(l.from_key)!).push(t); }
   const failing = new Map<string, number>();
   for (const r of rows) if (r.kind === 'ac' && r.status === 'failing' && r.parent_key) failing.set(r.parent_key, (failing.get(r.parent_key) ?? 0) + 1);
   // What each open question or issue blocks: only open items count, as in the Questions view.
@@ -79,7 +82,7 @@ export function summarize(db: Db, projectId: string, research: boolean, now = Da
       const s = by.get(l.from);
       if (!s) continue;
       if (l.rel === 'delivers' && s.kind === 'milestone') {
-        const late = milestoneLate({ status: s.status, target_at: s.f['target_at'] }, now);
+        const late = milestoneLate({ status: s.status, target_at: s.f['target_at'], open_work: milestoneOpenWork(delivered.get(s.key) ?? []) }, now);
         if (late) v.risk.push({ code: 'late', text: late.state === 'missed' ? `${s.key} missed` : `${s.key} overdue by ${plural(late.days, 'day')}`, tone: 'warn' });
       } else if (l.rel === 'threatens' && s.kind === 'risk' && s.status === 'open' && (s.f['likelihood'] === 'high' || s.f['impact'] === 'high')) {
         v.risk.push({ code: 'threat', text: `Threatened by ${s.key}`, tone: 'warn' });

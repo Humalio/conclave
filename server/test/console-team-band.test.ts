@@ -75,14 +75,14 @@ describe('team page', () => {
     expect(css).toContain('.tm-later{margin:0;font:var(--t-meta)}');
   });
   it('Later on a For awareness row: the card disappears when it held only that row, and "Later · 1" holds it until it changes', () => {
-    // Before: one unclear Could requirement is the card's one row, with a quiet Later that names it by record and revision.
+    // Before: one unclear Could requirement is the card's one row, with a Later that names it by record and revision.
     const before = real({ items: [], total: 0, awareness: { items: [] }, later: { items: [], total: 0 } });
     expect(before.startsWith('<section class="sec"><h4>For awareness · 1</h4>')).toBe(true);
     expect(before).toContain('Moving a team to Codex');
     expect(before).toContain('Requirement · Could · Unclear');
     expect(before).toContain('role="button" tabindex="0" data-later-row="plan:team_a:FR-9"');
     expect(before).toContain('data-plan="team_a|req|FR-9"');
-    expect(before).toContain('<button type="button" class="btn sm ghost row-later" data-ny-later="plan:team_a:FR-9|3" data-later-aw="1" aria-haspopup="true" aria-label="Later: Moving a team to Codex">Later</button>');
+    expect(before).toContain('<button type="button" class="btn sm row-later" data-ny-later="plan:team_a:FR-9|3" data-later-aw="1" aria-haspopup="true" aria-label="Later: Moving a team to Codex">Later</button>');
     // After Later: the hub lists it under later; the card is gone and the Later link holds it.
     const after = real({ items: [], total: 0, awareness: { items: [] }, later: { items: [{ id: 'plan:team_a:FR-9' }], total: 1 } });
     expect(after).not.toContain('For awareness');
@@ -103,11 +103,15 @@ describe('team page', () => {
     expect(shown).toContain('data-ny-later="task:k1|4:99"');
     expect(shown).toContain('data-task="team_a|k1"');
   });
-  it('Later is quiet: shown on hover on a desktop, long-press or swipe on a phone, with Undo, and Bring back in the Later list', () => {
-    // Every For awareness row carries the quiet Later button beside Dismiss.
-    expect(fnOf('function awBtns(')).toContain('ghost row-later" data-${pfx}-later="${esc(`${r.record}|${r.episode}`)}" data-later-aw="1"');
-    expect(css).toContain('@media (hover:hover){\n  .lrow .row-later{opacity:0}\n  .lrow:hover .row-later,.lrow:focus-within .row-later{opacity:1}');
-    expect(css).toMatch(/@media \(hover:none\)\{\n  \.lrow \.row-later\{position:absolute;width:1px/);
+  it('Later is a button like Dismiss, always shown; long-press or swipe on a phone too, with Undo, and Bring back in the Later list', () => {
+    // Every For awareness row carries Later beside Dismiss, in the same button style: never hidden, faded or muted.
+    const aw = fnOf('function awBtns(');
+    expect(aw).toContain('<button type="button" class="btn${s}" data-${pfx}-dis=');
+    expect(aw).toContain('<button type="button" class="btn${s} row-later" data-${pfx}-later="${esc(`${r.record}|${r.episode}`)}" data-later-aw="1"');
+    expect(js).not.toContain('ghost row-later');
+    expect(css).not.toMatch(/\.row-later\{/);
+    // A Needs you row wraps its actions below the title when they do not fit beside it, at every width, so none is cut off.
+    expect(css).toContain('.lrow.ny-row{flex-wrap:wrap;row-gap:var(--s2)}\n.lrow.ny-row .lrow-main{flex:1 1 16rem}\n.lrow.ny-row .lrow-trail{flex:0 1 auto;max-width:100%;margin-left:auto;justify-content:flex-end;flex-wrap:wrap}');
     // A phone opens the same menu on a long press or a swipe to the left; a scroll cancels it.
     expect(js).toContain("const LATER_SEL = '[data-ny-later],[data-mu-ny-later]';");
     expect(js).toContain('setTimeout(() => { if (laterTouch?.r === r) { laterTouch = null; laterOpenFor(r); } }, 500)');

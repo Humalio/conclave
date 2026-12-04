@@ -3,6 +3,11 @@ import { newId } from '../util/ids.js';
 import { OFFLINE_ALERT, expected, waitingTurns } from '../connector/offlineWork.js';
 import { attribution } from './attribution.js';
 import { peopleOf } from '../modules/people.js';
+import { auditEntry, mustHaveCategory } from './categories.js';
+
+/** Under test (Vitest, or NODE_ENV=test) an action with no category throws. */
+const STRICT = !!process.env['VITEST'] || process.env['NODE_ENV'] === 'test';
+const UNCATEGORIZED = new Set<string>();
 
 /** `via`: a routed act (TeamApprovals.act, modules/people.ts), recorded in the event details as `via` and `via_team`. */
 type Via = { via: string; team: string };
@@ -80,6 +85,12 @@ export class Audit {
   /** Told after each event is recorded (the vault copy schedules a team's pages). Must not throw or write. */
   onEvent?: (action: string, target: { kind: string; id: string } | null, details: unknown) => void;
   event(actor: Actor, action: string, target: { kind: string; id: string } | null, details?: unknown): void {
+    // Every action has a category (categories.ts). Under test a missing one throws, so a suite catches it; a running hub
+    // records the event anyway and says so once, because an audit row must never cost the action it records.
+    if (!auditEntry(action)) {
+      if (STRICT) mustHaveCategory(action);
+      else if (!UNCATEGORIZED.has(action)) { UNCATEGORIZED.add(action); console.error(`audit: the action ${action} has no category`); }
+    }
     try { this.onEvent?.(action, target, details); } catch { /* the vault copy must never break an action */ }
     const asObject = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? v : v === undefined ? {} : { details: v });
     if (actor.via) details = { ...asObject(details), via: actor.via.via, via_team: actor.via.team };

@@ -70,11 +70,14 @@ describe('the Blueprint Designs filter', () => {
     expect(js).toContain('data-design-item=');
     expect(js).toContain('designDraw(r.design, null,');
   });
-  it('the team page\'s Design button counts the open designs from the summary, as a square count, none at 0', () => {
+  it('the team page\'s Backlog button counts the open designs from the summary, as a square count, none at 0', () => {
     const card = js.slice(js.indexOf('function teamDeliveryCard('), js.indexOf('const tiles = [', js.indexOf('function teamDeliveryCard(')));
-    expect(card).toContain('const nDes = summary.open_designs || 0;');
-    expect(card).toContain("Design${nDes ? `<span class=\"n\" aria-hidden=\"true\">${nDes}</span>` : ''}</a>");
-    expect(card).not.toMatch(/api\(/);
+    // The button is tmBacklogBtn, shared with the research cards above the board.
+    expect(card).toContain('+ tmBacklogBtn(summary, team);');
+    const btn = js.slice(js.indexOf('const tmBacklogBtn = '), js.indexOf('\n};\n', js.indexOf('const tmBacklogBtn = ')));
+    expect(btn).toContain('const n = summary.open_designs || 0;');
+    expect(btn).toContain("Backlog${n ? `<span class=\"n\" aria-hidden=\"true\">${n}</span>` : ''}</a>");
+    expect(card + btn).not.toMatch(/api\(/);
     expect(css).toMatch(/\.tm-go \.n\{font:var\(--t-cap\)[^}]*border-radius:var\(--r-chip\)\}/);
   });
 });

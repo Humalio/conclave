@@ -678,10 +678,17 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
         if (!r.ok) return back(res, { bad: true, text: 'Another removal is still under way on this PC, so nothing was cleaned up. Try again in a minute.' });
         out.cleaned.push(...r.cleaned); out.kept.push(...r.kept); out.deleted.push(...r.deleted);
       }
-      const notMine = out.kept.filter((x) => x.reason === 'not_made_here').length, stuck = out.kept.filter((x) => x.reason === 'not_removed').length;
+      const notMine = out.kept.filter((x) => x.reason === 'not_created_here').length;
+      const localWork = out.kept.filter((x) => x.reason === 'unmerged_work' || x.reason === 'ignored_files').length;
+      const inUse = out.kept.filter((x) => x.reason === 'in_use').length;
+      const changed = out.kept.filter((x) => x.reason === 'folder_changed').length;
+      const stuck = out.kept.filter((x) => x.reason === 'not_removed').length;
       let text = out.cleaned.length ? `Cleaned up ${plural(out.cleaned.length, 'agent')}.` : 'There was nothing to clean up.';
       if (out.cleaned.length) text += out.deleted.length ? ` ${plural(out.deleted.length, 'folder')} deleted.` : f.get('delete') === '1' ? '' : ' Their folders are still on disk.';
-      if (notMine) text += ` ${plural(notMine, 'folder')} kept: the connector did not make ${notMine === 1 ? 'it' : 'them'}.`;
+      if (notMine) text += ` ${plural(notMine, 'folder')} kept because the connector could not verify where ${notMine === 1 ? 'it came' : 'they came'} from.`;
+      if (localWork) text += ` ${plural(localWork, 'folder')} kept because ${localWork === 1 ? 'it contains' : 'they contain'} local files or Git work.`;
+      if (inUse) text += ` ${plural(inUse, 'folder')} kept because ${inUse === 1 ? 'it is' : 'they are'} in use or could not be removed.`;
+      if (changed) text += ` ${plural(changed, 'folder')} kept because ${changed === 1 ? 'its identity has' : 'their identities have'} changed.`;
       if (stuck) text += ` ${plural(stuck, 'agent')} could not be cleaned up; try again later.`;
       return back(res, { bad: !!stuck, text });
     }

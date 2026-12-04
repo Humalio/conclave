@@ -1,7 +1,7 @@
 /**
- * The team page's Setup (docs/onboarding.md#setup-progress): the setup is one row in the Project popup in every state,
- * the state alone in the state's tone (the source in its tooltip), opening the setup details; a team with no Blueprint to show, or a
- * setup with no request id, keeps the card. Static, like console-nav.test.ts: the functions from public/app.js run in vm.
+ * The team page's Setup (docs/onboarding.md#setup-progress): for an admin the setup is a section of Project settings in every
+ * state, opened from the Project popup's last row (the state as a pill, the source in full, Set the source); a team with no
+ * Blueprint to show, a setup with no request id, or a viewer without Project settings keeps the card. Static, like console-nav.test.ts: the functions from public/app.js run in vm.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -13,8 +13,8 @@ const at = (s: string) => { const i = js.indexOf(`\n${s}`); if (i < 0) throw new
 const part = (s: string, end: string) => { const i = at(s); return js.slice(i, js.indexOf(end, i) + end.length); };
 const line = (name: string) => part(`const ${name} = `, '\n');
 
-const SRC = [...['esc', 'cap', 'pill', 'OB_SRC', 'OB_SETUP', 'obSrcText', 'OB_NOACCESS', 'obSetBtn', 'obSetupFolds', 'OB_SETUP_OF', 'OB_TONE_T'].map(line),
-  part('const obSetupRows = ', '\n};\n'), part('const obSetupCard = ', '\n};\n'), part('const obSetupLine = ', '\n};\n'), part('async function obSetupSheet(', '\n}\n'),
+const SRC = [...['esc', 'cap', 'pill', 'OB_SRC', 'OB_SETUP', 'obSrcText', 'OB_NOACCESS', 'obSetBtn', 'obSetupFolds', 'OB_SETUP_OF'].map(line),
+  part('const obSetupRows = ', '\n};\n'), part('const obSetupCard = ', '\n};\n'), part('const obSetupSection = ', '\n};\n'), part('async function obSetupSheet(', '\n}\n'),
   part('const bpLine = ', '</button>`;\n'), part('function nyOpenAttr(', '\n}\n')].join('');
 const sheets: { html: string }[] = [];
 const teams: Record<string, unknown> = {};
@@ -23,15 +23,14 @@ const ctx = vm.createContext({
   bpArg: () => 'arg', bpItemArg: () => 'item', bpTrack: () => '', openSheet: (o: { html: string }) => sheets.push(o), toast: () => {},
   api: async (p: string) => teams[decodeURIComponent(p.split('/')[2]!)],
 });
-vm.runInContext(SRC + '\nthis.F = { obSetupFolds, obSetupLine, obSetupCard, obSetupSheet, nyOpenAttr, OB_SETUP_OF };', ctx);
+vm.runInContext(SRC + '\nthis.F = { obSetupFolds, obSetupSection, obSetupCard, obSetupSheet, nyOpenAttr, OB_SETUP_OF };', ctx);
 const F = (ctx as unknown as { F: Record<string, any> }).F;
 const STATES = ['not_asked', 'from_source', 'coordinator_derives', 'operator_supplies', 'in_review', 'done', 'returned'] as const;
 const LONG = 'C:/Users/someone/Vault/Projects/Project Tracking.md';
 const setup = (state: string, source: unknown = { from: 'existing', ref: LONG }, id = 'obr_1') => ({ state, responsible: null, next: 'Next step.', source, request_id: id, proposal: null, filed: [] });
-const value = (h: string) => /<span class="bp-li-v([^"]*)">([^<]*)</.exec(h)!;
-const sheet = async (s: ReturnType<typeof setup>, project: string | null) => { F.obSetupLine(s, project); sheets.length = 0; await F.obSetupSheet({ dataset: { obSetup: s.request_id } }); return sheets[0]!.html; };
+const sheet = async (s: ReturnType<typeof setup>, project: string | null) => { F.OB_SETUP_OF.set(s.request_id, [s, project]); sheets.length = 0; await F.obSetupSheet({ dataset: { obSetup: s.request_id } }); return sheets[0]!.html; };
 
-describe('the setup is one row in the Project popup in every state', () => {
+describe('the setup is a section of Project settings in every state', () => {
   it('folds every state when the team has a Blueprint and the setup a request id; otherwise the card stays', () => {
     for (const st of STATES) expect(F.obSetupFolds(setup(st), { project: {} })).toBe(true);
     expect(F.obSetupFolds(setup('done'), null)).toBe(false); // no Blueprint to show
@@ -39,29 +38,25 @@ describe('the setup is one row in the Project popup in every state', () => {
     expect(F.obSetupFolds(null, { project: {} })).toBe(false);
   });
 
-  it('reads the state alone, in the state\'s tone; info and Done plain', () => {
+  it('shows the state as a pill in the state\'s tone, the source in full and the access note', () => {
     const want: Record<string, [string, string]> = {
-      not_asked: ['Source not asked', ' warn-t'], from_source: ['From a source', ''], coordinator_derives: ['Coordinator derives', ''],
-      operator_supplies: ['Waiting for you', ' warn-t'], in_review: ['Proposal to review', ' warn-t'],
-      done: ['Done', ''], returned: ['Returned', ' bad-t'],
+      not_asked: ['Source not asked', 'warn'], from_source: ['From a source', 'info'], coordinator_derives: ['Coordinator derives', 'info'],
+      operator_supplies: ['Waiting for you', 'warn'], in_review: ['Proposal to review', 'warn'], done: ['Done', 'ok'], returned: ['Returned', 'bad'],
     };
     for (const st of STATES) {
-      const r = F.obSetupLine(setup(st), 'prj_1'), [, cls, val] = value(r);
-      expect([val, cls], st).toEqual(want[st]);
-      expect(r).toContain('>Setup<');
-      expect(r).toContain('data-ob-setup="obr_1"');
+      const h = F.obSetupSection(setup(st), 'prj_1');
+      expect(h, st).toContain('<section class="kvc prj-setup" aria-label="Setup"><h3>Setup</h3>');
+      expect(h, st).toContain('>' + want[st]![0] + '<');
+      expect(h, st).toContain('grants no access to read it');
+      expect(h, st).toContain(LONG);
     }
-    expect(value(F.obSetupLine(setup('operator_supplies', { from: 'operator' }), 'prj_1'))[2]).toBe('Waiting for you');
-    expect(value(F.obSetupLine(setup('done', null), 'prj_1'))[2]).toBe('Done');
+    expect(F.obSetupSection(setup('operator_supplies', { from: 'operator' }), 'prj_1')).toContain('Waiting for you');
+    expect(F.obSetupSection(setup('done', null), 'prj_1')).toContain('Done');
   });
 
-  it('holds the full source in its tooltip and in its sheet, never in the value', async () => {
-    const r = F.obSetupLine(setup('done', { from: 'existing', ref: 'C:/Users/someone/Vault/TWINARK-HANDOVER-2026-11-26.md' }), 'prj_1');
-    expect(value(r)[2]).toBe('Done');
-    expect(r).toContain('title="Setup · An existing source · C:/Users/someone/Vault/TWINARK-HANDOVER-2026-11-26.md"');
-    expect(F.obSetupLine(setup('done'), 'prj_1')).toContain(`title="Setup · An existing source · ${LONG}"`);
-    expect(F.obSetupLine(setup('not_asked', null), 'prj_1')).toContain('title="Setup · Not asked: the onboarding client did not ask"');
-    expect(await sheet(setup('done'), 'prj_1')).toContain(LONG);
+  it('offers Set the source in every state but a proposal in review, and only with a project', () => {
+    for (const st of STATES) expect(F.obSetupSection(setup(st), 'prj_1').includes('data-ob-src="obr_1"'), st).toBe(st !== 'in_review');
+    expect(F.obSetupSection(setup('not_asked'), null)).not.toContain('data-ob-src');
   });
 
   it('keeps every popup row\'s title whole: the value gives way with an ellipsis, at most 45% of the row', () => {
@@ -99,11 +94,13 @@ describe('the setup is one row in the Project popup in every state', () => {
     expect(F.obSetupCard(setup('in_review'), 'prj_1')).not.toContain('data-ob-src');
   });
 
-  it('is wired: the team page hides the card when it folds, the Project popup adds the row, the request page and member console keep the card', () => {
-    expect(js).toContain("${t.setup && !obSetupFolds(t.setup, bps) ? obSetupCard(t.setup, t.project_id) : ''}");
-    expect(js).toContain('if (obSetupFolds(t.setup, s)) rest.push(obSetupLine(t.setup, t.project_id));');
+  it('is wired: Project settings holds the section, the card stays for anyone without it, the popup has no Setup row', () => {
+    expect(js).toContain("${t.setup && !(S.me?.role === 'admin' && obSetupFolds(t.setup, bps)) ? obSetupCard(t.setup, t.project_id) : ''}");
+    expect(js).toContain("PRJ_SET_OF.set(id, { pid, setup: obSetupFolds(t.setup, s) ? t.setup : null, project: t.project_id });");
+    expect(js).toContain("+ (setup ? obSetupSection(setup, setupProject) : '')");
     expect(js).toContain("const obd = t.closest('[data-ob-setup]'); if (obd) { obSetupSheet(obd); return; }");
     expect(js).toContain('${obSetupCard(R.setup, null)}'); // the request page
-    expect(js.match(/obSetupLine\(/g)).toHaveLength(1); // called only in the Project popup
+    expect(js).not.toContain('obSetupLine');
+    expect(js).not.toContain("bpLine('Setup'");
   });
 });

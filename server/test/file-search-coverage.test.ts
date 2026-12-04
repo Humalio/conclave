@@ -1,6 +1,6 @@
 /**
  * file_search says when it did not look everywhere (docs/vault.md): a search that did not cover every file the session may
- * read and search names the reason (`entry_cap`, `size_skip` or `budget`), and files it may not read never use up a limit.
+ * read and search names the reason, and files it may not read never use up a limit.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -63,6 +63,23 @@ afterAll(async () => { await app.close(); });
 const gaps = (r: { structuredContent?: any }) => (r.structuredContent.gaps ?? []) as { reason: string; [k: string]: unknown }[];
 
 describe('a search that covered everything says nothing about gaps', () => {
+  it('searches a readable exact file as well as a folder', async () => {
+    const s = await session('Whole/a.md');
+    const r = await s.search('needle', '/vault/Whole/a.md');
+    expect(r.structuredContent.hits).toMatchObject([{ path: '/vault/Whole/a.md', snippet: 'a: needle' }]);
+    expect(r.structuredContent.scanned).toBe(1);
+    expect(r.structuredContent.partial).toBeUndefined();
+    await s.close();
+  });
+
+  it('distinguishes an unavailable scope from a searched scope with no match', async () => {
+    const s = await session('Whole/**');
+    const r = await s.search('needle', '/vault/Whole/missing');
+    expect(r.structuredContent).toMatchObject({ hits: [], scanned: 0, partial: true, gaps: [{ reason: 'unavailable' }] });
+    expect(r.content[0]!.text).toMatch(/could not be opened or read/);
+    await s.close();
+  });
+
   it('finds all the files and reports no gap', async () => {
     const s = await session('**');
     const r = await s.search('needle', '/vault/Whole');

@@ -85,6 +85,25 @@ beforeAll(async () => {
 afterAll(async () => { await app?.close(); });
 
 describe('requests', () => {
+  it('keeps an old open request visible after more than a thousand newer requests have closed', async () => {
+    const X = await team();
+    const now = Date.now(), old = `req-old-${X.id}`;
+    const insert = app.db.prepare('INSERT INTO requests(id, team_id, agent_id, author, text, created_at, updated_at, closed_at) VALUES (?,?,?,?,?,?,?,?)');
+    insert.run(old, X.id, X.c.id, 'operator', 'Still waiting', now - 10_000, now - 10_000, null);
+    for (let i = 0; i < 1_000; i++) {
+      const time = now - 5_000 + i;
+      insert.run(`req-${X.id}-${i}`, X.id, X.c.id, 'operator', `Closed ${i}`, time, time, time);
+    }
+    app.db.prepare('INSERT INTO request_replies(id, request_id, agent_id, text, created_at) VALUES(?,?,?,?,?)').run(`reply-${X.id}`, old, X.c.id, 'Still working on it', now);
+    const detail = await get(old);
+    expect(detail.state).not.toBe('done');
+    const { body } = await api('GET', `/asks?team=${X.id}&state=${detail.state}&limit=1`);
+    expect(body.counts).toMatchObject({ all: 1001, done: 1000, [detail.state]: 1 });
+    expect(body.requests).toMatchObject([{ id: old, items: [{ type: 'reply', text: 'Still working on it' }] }]);
+    const unfiltered = await api('GET', `/asks?team=${X.id}&limit=1`);
+    expect(unfiltered.body.requests).toMatchObject([{ id: old }]);
+  });
+
   it('wakes the coordinator at once with the words and how to answer: plan_request on connector 1.0.10, request on 1.0.11', async () => {
     const X = await team();
     bindAll([X.c.cred]);

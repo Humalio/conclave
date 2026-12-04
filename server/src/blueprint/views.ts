@@ -8,7 +8,7 @@ import type { Db } from '../db/db.js';
 import { KeyError } from '../keys/keys.js';
 import { Blueprint, SECTION_KINDS, statusMeanings, type Item, type ProjectRow, type ChainLink } from './blueprint.js';
 import { projectRequests } from './requests.js';
-import { contradicts, papersForHypothesis, papersForMilestone, resultsOf, isRun, reasonText, type MatchReason } from './support.js';
+import { contradicts, papersForHypothesis, papersForMilestone, resultsOf, isRun, reasonText, hypothesisDates, type MatchReason } from './support.js';
 import { issueText, type Warning } from './plain.js';
 import { NOT_COUNTED } from '../teams/teams.js';
 import { isRetired, isOpen, paperDrop, paperStep } from './browse.js';
@@ -47,6 +47,8 @@ const actorLabel = (kind: string, id: string | null, db?: Db) => {
 const userName = (db: Db, kind: string, id: string | null): string | null => kind === 'operator' && id ? (db.prepare('SELECT username FROM admin_users WHERE id=?').get(id) as { username: string } | undefined)?.username ?? null : null;
 
 export interface Bar { done: number; total: number }
+/** The hypothesis statuses the research screen's Needs evidence list holds. */
+export const NEEDS_EVIDENCE = ['untested', 'testing', 'inconclusive'];
 export interface Measures {
   kind: 'implementation' | 'research';
   /** implementation: FRs verified of live, ACs passing, milestones reached; research: hypotheses decided, lines active, findings this month (§9). */
@@ -78,6 +80,8 @@ export class BlueprintViews {
       const hs = st('hypothesis').filter(liveOf);
       return { kind, bars: {
         hypotheses: { done: count(hs, (h) => ['confirmed', 'refuted', 'inconclusive'].includes(h.status ?? '')), total: hs.length },
+        // Needs evidence (the research screen's default list): untested, testing or inconclusive; the team page's What we know count.
+        needs_evidence: { done: count(hs, (h) => NEEDS_EVIDENCE.includes(h.status ?? '')), total: hs.length },
         lines: { done: count(st('line'), (l) => isOpen(l.kind, l.status)), total: st('line').length },
         findings_month: { done: count(st('finding'), (f) => f.created_at >= now - 30 * DAY), total: st('finding').length },
       } };
@@ -121,7 +125,7 @@ export class BlueprintViews {
       if (!it || it.kind !== kind) throw err('invalid_argument', `${key} is not a ${kind} of ${p.key}.`);
     };
     want(f.milestone, 'milestone'); want(f.hypothesis, 'hypothesis');
-    const items = this.bp.items(p.id, { kinds: ['paper', 'hypothesis', 'claim', 'line'] });
+    const items = this.bp.items(p.id, { kinds: ['paper', 'hypothesis', 'claim', 'line', 'finding'] });
     const shared = !!f.shared && !!f.team && f.team !== 'project';
     const inPart = (i: Item) => !f.team || (f.team === 'project' ? i.team_id === null : i.team_id === f.team || (shared && i.team_id === null));
     const level = (teamId: string | null) => (shared && teamId === null ? { project_level: true as const } : {});
@@ -135,11 +139,33 @@ export class BlueprintViews {
       studies: links.filter((l) => l.rel === 'studies' && l.from_key === x.key).map((l) => l.to_key),
       reasons: filters.flatMap((m) => m.get(x.key) ?? []).map((r) => ({ ...r, text: reasonText(r) })),
     }));
-    const hypotheses = items.filter((i) => i.kind === 'hypothesis' && inPart(i)).map((h) => ({
-      key: h.key, title: h.title, status: h.status, line: h.parent_key, line_title: h.parent_key ? by.get(h.parent_key)?.title ?? null : null, team_id: h.team_id, ...level(h.team_id),
-      criteria: (h.fields['criteria'] as string | undefined) || null, statement: (h.fields['statement'] as string | undefined) || null,
-      papers: papersForHypothesis(h.key, keys, links, claims).size,
-    })).sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
+    // What we know (§9): each hypothesis's papers, the claims it carries, the milestones that deliver it (directly or
+    // through one of its papers), its result dates and its latest result line. One read of the status history for all.
+    const hyp = items.filter((i) => i.kind === 'hypothesis' && inPart(i));
+    const history = new Map<string, { at: number; status: string | null }[]>();
+    if (hyp.length) {
+      const rows_ = this.db.prepare(`SELECT r.item_id, r.at, json_extract(r.snapshot,'$.status') AS status FROM bp_revisions r JOIN bp_items i ON i.id=r.item_id
+        WHERE i.project_id=? AND i.kind='hypothesis' AND i.deleted_at IS NULL ORDER BY r.item_id, r.rev`).all(p.id) as { item_id: string; at: number; status: string | null }[];
+      for (const r of rows_) (history.get(r.item_id) ?? history.set(r.item_id, []).get(r.item_id)!).push({ at: r.at, status: r.status });
+    }
+    const liveClaims = new Map(claims.filter((c) => c.status !== 'cut' && c.parent && keys.includes(c.parent)).map((c) => [c.key, c.parent!]));
+    const hypotheses = hyp.map((h) => {
+      const inPapers = [...papersForHypothesis(h.key, keys, links, claims).keys()];
+      const evidence = links.filter((l) => l.rel === 'evidence' && l.to_key === h.key && by.get(l.from_key)?.kind === 'finding').sort((a, b) => b.created_at - a.created_at);
+      const dates = hypothesisDates(history.get(h.id) ?? [{ at: h.created_at, status: h.status }], evidence.map((l) => l.created_at));
+      const latest = evidence[0] ? by.get(evidence[0].from_key)! : null;
+      const own = (h.fields['evidence'] as string | undefined) || null;
+      return {
+        key: h.key, title: h.title, status: h.status, line: h.parent_key, line_title: h.parent_key ? by.get(h.parent_key)?.title ?? null : null, team_id: h.team_id, ...level(h.team_id),
+        criteria: (h.fields['criteria'] as string | undefined) || null, statement: (h.fields['statement'] as string | undefined) || null,
+        papers: inPapers.length, paper_keys: inPapers,
+        claims: links.filter((l) => l.rel === 'evidence' && l.from_key === h.key && liveClaims.has(l.to_key)).map((l) => ({ key: l.to_key, paper: liveClaims.get(l.to_key)! })),
+        milestones: [...new Set(links.filter((l) => l.rel === 'delivers' && (l.to_key === h.key || inPapers.includes(l.to_key))).map((l) => l.from_key))],
+        status_at: dates.status_at, result_at: dates.result_at,
+        // The latest finding linked as evidence, else the hypothesis's own evidence text. Its title is no secret: a member who may read this Blueprint may open every item of it.
+        result: latest ? { text: latest.title, finding: latest.key } : own ? { text: own, finding: null } : null,
+      };
+    }).sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
     return { project: ref(p), filter: { milestone: f.milestone ?? null, hypothesis: f.hypothesis ?? null, team: f.team ?? null }, papers: rows, hypotheses };
   }
 

@@ -214,6 +214,7 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'POST /api/pcs/:id/cleanup-retired': 'admin',
   'POST /api/pcs/:id/disconnect': 'admin',
   'GET /api/pcs/:id/usage': 'admin',
+  'GET /api/pcs/:id/work': 'admin',
   'GET /api/agents/:id/usage': 'admin',
   'GET /api/agents/:id/context/history': 'admin',
   'GET /api/teams/:id/context/history': 'admin',

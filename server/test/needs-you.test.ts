@@ -287,6 +287,25 @@ describe('For awareness and dismissal', () => {
     await call(admin, 'PUT', `/projects/${cnv}/attention`, { missed_warnings: false });
   });
 
+  it('uses the one definition of late: Resolve refuses once the work is closed, and the row says whether work is still open', async () => {
+    await missedFixture('M58', 'FR-ONE-58');
+    expect((await call(admin, 'POST', `/projects/${cnv}/ops`, { version: ver(cnv), ops: [
+      { op: 'upsert', kind: 'milestone', key: 'M59', title: 'Nothing linked yet', team_id: one, fields: { target_at: Date.parse('2026-03-03') } },
+    ] })).status).toBe(200);
+    expect((await call(admin, 'POST', `/projects/${cnv}/ops`, { version: ver(cnv), ops: [{ op: 'upsert', kind: 'milestone', key: 'M59', status: 'missed' }] })).status).toBe(200);
+    await call(admin, 'PUT', `/projects/${cnv}/attention`, { missed_warnings: true });
+    const rows = (await needs(admin)).awareness.items.filter((r: any) => r.kind === 'missed_milestone');
+    expect(rows.find((r: any) => r.open.id === 'M58')).toMatchObject({ title: 'Missed release', open_work: true });
+    // A milestone that delivers nothing yet is still listed, with an action, and has no open work to warn about.
+    expect(rows.find((r: any) => r.open.id === 'M59')).toMatchObject({ title: 'Nothing linked yet', open_work: false });
+    expect((await call(admin, 'POST', `/projects/${cnv}/ops`, { version: ver(cnv), ops: [{ op: 'upsert', kind: 'fr', key: 'FR-ONE-58', status: 'verified' }] })).status).toBe(200);
+    const item = app.blueprint.item(cnv, 'M58')!;
+    expect((await call(admin, 'POST', `/projects/${cnv}/items/M58/resolve-missed`, { action: 'reach', rev: item.rev })).status).toBe(409);
+    const m59 = app.blueprint.item(cnv, 'M59')!;
+    expect((await call(admin, 'POST', `/projects/${cnv}/items/M59/resolve-missed`, { action: 'reach', rev: m59.rev })).status).toBe(200);
+    await call(admin, 'PUT', `/projects/${cnv}/attention`, { missed_warnings: false });
+  });
+
   it('a postponed backlog task leaves Needs you, and comes back when restored', async () => {
     const k = app.teams.create_task(who(coord2), { operator_request: { source: 'Fixture request', start_now: true }, team_id: two, title: 'Postpone me', description: 'd' }).id;
     app.db.prepare("UPDATE tasks SET status='backlog', prep_stage='ready', version=version+1 WHERE id=?").run(k);

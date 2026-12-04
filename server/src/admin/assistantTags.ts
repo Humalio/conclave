@@ -88,6 +88,7 @@ const READ = list(`
   GET /api/pcs/:id/remove
   GET /api/pcs/:id/setup-timeline
   GET /api/pcs/:id/usage
+  GET /api/pcs/:id/work
   GET /api/projects
   GET /api/projects/:id/blueprint
   GET /api/projects/:id/browse

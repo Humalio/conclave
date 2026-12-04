@@ -1,5 +1,5 @@
 /** Admin API under /api (JSON). Cookie session + CSRF header; TOTP once enrolled. */
-import { modernLogQuery, readLog, sendLogExport, summary } from '../audit/list.js';
+import { exportScope, modernLogQuery, readLog, sendLogExport, summary } from '../audit/list.js';
 import type { EventRow } from '../audit/rows.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { readFileSync } from 'node:fs';
@@ -738,7 +738,7 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     });
 
     registerPhase2(api, { db, keys, setup: d.setup, links: d.links, chiefOfStaff: d.chiefOfStaff, config, audit, connector: d.connector }, actor);
-    if (d.connector) registerConnectorApi(api, { keys, connector: d.connector, messaging: d.messaging, hubReleases: d.hubReleases ?? null }, actor);
+    if (d.connector) registerConnectorApi(api, { keys, connector: d.connector, messaging: d.messaging, hubReleases: d.hubReleases ?? null, machineWork: d.teams.machineWork ?? null }, actor);
     registerPhase3(api, { db, keys, messaging: d.messaging }, actor);
     registerVaultAccess(api, { db, keys, vault, ...(d.ownerScope ? { ownerScope: d.ownerScope } : {}), ...(d.vaultSync ? { vaultSync: d.vaultSync } : {}), teams: d.teams });
     registerVaultPathRule(api, { keys, vault, ...(d.vaultSync ? { vaultSync: d.vaultSync } : {}) }, actor);
@@ -782,6 +782,9 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
 
     // ───── audit ─────
     const limit = (req: FastifyRequest, max = 200) => Math.min(max, Math.max(1, Number((req.query as { limit?: string }).limit ?? 200) || 200));
+    // The old list forms (no window, cursor or filters) answer at most OLD_LOG_LIMIT rows until they are removed
+    // (docs/operations.md, "Audit browsing").
+    const OLD_LOG_LIMIT = 100;
     api.get('/api/audit', async (req) => {
       // target: one object's rows. actor: what one console user did; the account module may narrow it further (People.auditFilter).
       const q = req.query as { target?: string; actor?: string } & Record<string, unknown>;
@@ -797,10 +800,14 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
         const page = await readLog(db, 'audit', q, { audit: where.map((sql) => ({ sql, args: args.splice(0, (sql.match(/\?/g) ?? []).length) })) });
         return { events: page.rows.map((row) => row.value), ...page };
       }
-      return { events: db.prepare(`SELECT * FROM audit_events${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`).all(...args, limit(req)) };
+      return { events: db.prepare(`SELECT * FROM audit_events${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`).all(...args, limit(req, OLD_LOG_LIMIT)) };
     });
-    api.get('/api/audit/summary', async (req) => summary(db, 'audit', req.query));
-    /** since (epoch ms) bounds the window, so "calls in the last hour" counts more than the latest 200 rows (up to 2000). */
+    api.get('/api/audit/summary', async (req) => {
+      const q = req.query as Record<string, unknown>;
+      const counted = summary(db, 'audit', q);
+      const own = d.additionalAccounts?.() ? users.auditFilter(undefined, q) : null;
+      return own?.where.length ? { ...counted, unavailable: 'Counts are not kept for this filter. The list below is complete.' } : counted;
+    });
     /**
      * A denied call stays denied in the record, but the console should not present it as an open problem once the
      * access was granted. For denied calls on a vault path (the hub logged the refused action and path), re-check
@@ -839,18 +846,18 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
         const page = await readLog(db, 'calls', q, { enrich: (rows) => nowAllowed(rows) as EventRow[] });
         return { invocations: page.rows.map((row) => row.value), ...page };
       }
-      const since = Number(q.since ?? 0) || 0, n = limit(req, 2000);
+      const since = Number(q.since ?? 0) || 0, n = limit(req, OLD_LOG_LIMIT);
       const rows = q.credential
         ? db.prepare('SELECT * FROM tool_invocations WHERE credential_id=? AND created_at>=? UNION SELECT * FROM tool_invocations WHERE app_credential_id=? AND created_at>=? ORDER BY created_at DESC LIMIT ?').all(q.credential, since, q.credential, since, n)
         : db.prepare('SELECT * FROM tool_invocations WHERE created_at>=? ORDER BY created_at DESC LIMIT ?').all(since, n);
       return { invocations: nowAllowed(rows as Record<string, unknown>[]) };
     });
-    api.get('/api/invocations/summary', async (req) => summary(db, 'calls', req.query));
+    // Failures leave out denied calls that would pass today, as the list does (nowAllowed above).
+    api.get('/api/invocations/summary', async (req) => summary(db, 'calls', req.query, { enrich: (rows) => nowAllowed(rows) as EventRow[] }));
     api.get('/api/invocations/export', async (req, reply) => {
-      const query = req.query as { format?: string };
-      const page = await readLog(db, 'calls', { ...query, fold:'0' }, { enrich: (rows) => nowAllowed(rows) as EventRow[] });
-      audit.event(actor(req), 'audit.export', null, { log:'calls', rows:page.rows.length });
-      return sendLogExport(reply,'calls',query.format,page);
+      const query = req.query as Record<string, string | undefined>;
+      return sendLogExport(reply,'calls',query.format,(cursor,limit) => readLog(db, 'calls', { ...query, fold:'0', cursor, limit }, { enrich: (rows) => nowAllowed(rows) as EventRow[] }),query.cursor,
+        (sent) => audit.event(actor(req),'audit.export',null,{ log:'calls',format:query.format ?? 'json',...exportScope(query),...sent }));
     });
     api.get('/api/alerts', async (req) => {
       const { credential: c, status } = req.query as { credential?: string; status?: string };

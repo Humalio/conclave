@@ -103,6 +103,30 @@ export function resultsOf(hypothesis: string, links: readonly LinkLike[]): strin
   return [...new Set(links.filter((l) => l.rel === 'evidence' && l.to_key === hypothesis).map((l) => l.from_key))];
 }
 
+/** What we know (docs/blueprint.md §9): the statuses that are a result, and the ones that still need evidence. */
+export const RESULT_STATUSES: readonly string[] = ['confirmed', 'refuted', 'inconclusive'];
+export const NEEDS_EVIDENCE: readonly string[] = ['untested', 'testing', 'inconclusive'];
+
+/**
+ * A hypothesis's dates on What we know, from its status history (oldest first) and the times findings were linked to it
+ * as evidence. `status_at` is when it entered the status it has now (its creation when it never moved). `result_at` is the
+ * latest of an evidence link and a move into confirmed, refuted or inconclusive, counted since it last entered untested: a
+ * move into testing, dropped or untested is not a result, and a hypothesis put back to untested starts again (null while
+ * untested). Experiment runs are tasks and never count, so every viewer of the screen sees the same date.
+ */
+export function hypothesisDates(history: readonly { at: number; status: string | null }[], evidenceAt: readonly number[]): { status_at: number | null; result_at: number | null } {
+  let was: string | null | undefined, statusAt: number | null = null, resetAt = -Infinity, moved: number | null = null;
+  for (const h of history) {
+    if (h.status === was) continue;
+    was = h.status; statusAt = h.at;
+    if (h.status === 'untested') { resetAt = h.at; moved = null; } else if (h.status && RESULT_STATUSES.includes(h.status)) moved = h.at;
+  }
+  if (was === 'untested') return { status_at: statusAt, result_at: null };
+  const linked = evidenceAt.filter((t) => t >= resetAt);
+  const best = Math.max(moved ?? -Infinity, ...linked);
+  return { status_at: statusAt, result_at: Number.isFinite(best) ? best : null };
+}
+
 /** The tag a team puts on a task to mark it as an experiment run of the hypotheses it names in its refs. */
 export const RUN_TAG = 'run';
 /** A task is a run of a hypothesis only when the team says so: the `run` tag and the hypothesis in its refs. */

@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { readJson, atomicWrite, canonicalFolder, pathKey, trustKeys, oneLine, WIN } from './paths.mjs';
+import { readJson, atomicWrite, canonicalFolder, folderIdentity, pathKey, trustKeys, oneLine, WIN } from './paths.mjs';
 import { readKeyFile, putAgentKey, removeAgentKey, agentKey, LABEL_RE } from './keyfile.mjs';
 import { pickupApproved, requestPickup, spendPickup, pickupDenied, allowWithPickup } from './approvals.mjs';
 import { request, callTool, download } from './hubclient.mjs';
@@ -497,7 +497,10 @@ export async function runRestore(cx, s) {
         taken.add(label);
         registerFolder(home, dir, { hubId: cx.section.hub_id, caSha256: cx.section.ca_sha256, agent: label, agentId: a.agent_id, claudeJson: cx.claudeJson, node: cx.node, connector: cx.connector, win, held: true, pickup: true, provider: a.provider, team: view.team_id ? { id: view.team_id, name: view.team } : null });
         s.agents.push({ agent_id: a.agent_id, folder: a.folder, dir: canonicalFolder(dir) ?? dir, label, session_var: a.session_var });
-        if ((s.made ?? []).includes(a.folder)) { const cd = canonicalFolder(dir) ?? dir; record(home, { kind: 'agent_folder', target: cd, folder: cd, pointer: null, before: null, installed: 'made' }, { home, claudeJson: cx.claudeJson, folders: [cd] }); }
+        if ((s.made ?? []).includes(a.folder)) {
+          const cd = canonicalFolder(dir) ?? dir;
+          record(home, { kind: 'agent_folder', target: cd, folder: cd, installed: { identity: folderIdentity(cd) } }, { home, claudeJson: cx.claudeJson, folders: [cd] });
+        }
       }
       s.registered = true; save(home, s);
     }

@@ -1,7 +1,7 @@
 /**
  * Operator console, the shared sheet (docs/design-guidelines.md, Overflow sheet): what openSheet() and the .sheet styles
- * promise every dialog. Content never widens a sheet, the centred dialog is not placed with a translate, and a popover
- * that holds a form or a document is the 360 px form popover, never the 260 px menu one.
+ * promise every dialog. Content never widens a sheet, the centred dialog is not placed with a translate and is about 70%
+ * of the window, only a menu stays a 260 px popover under its button, and a confirm dialog stays compact.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -28,13 +28,13 @@ class El {
   focus() {}
   matches() { return false; }
 }
-function open(opts: { html: string; cls?: string; anchor?: El; desktop?: boolean; tall?: boolean }) {
+function open(opts: { html: string; cls?: string; anchor?: El; desktop?: boolean; tall?: boolean; title?: string }) {
   const body: El[] = [];
   const doc = { createElement: () => new El(0, opts.tall ? 2000 : 200), body: { append: (...e: El[]) => body.push(...e) }, activeElement: null };
   const src = `let SHEET = null; const FOCUSABLE = 'button';\nfunction closeSheet() {}\n${fn('openSheet')}\nreturn openSheet;`;
   const openSheet = new Function('document', 'matchMedia', 'innerHeight', 'innerWidth', 'esc', 'ic', '$$', 'sheetFit', src)(
     doc, () => ({ matches: opts.desktop !== false }), 900, 1440, (s: string) => s, () => '', () => [], () => null);
-  const sh = openSheet({ title: 'T', html: opts.html, cls: opts.cls ?? '', anchor: opts.anchor }) as El;
+  const sh = openSheet({ title: opts.title ?? 'T', html: opts.html, cls: opts.cls ?? '', anchor: opts.anchor }) as El;
   return { sh, scrim: body[0]! };
 }
 const anchor = () => new El(32, 32, { top: 100, bottom: 132, right: 1200, left: 1168 });
@@ -55,22 +55,36 @@ describe('console: the shared sheet', () => {
     expect(rules('.sheet.pop').join(';')).toContain('margin:0');
   });
 
-  it('makes a popover that holds a form or a document the 360 px form popover; a menu stays the 260 px one', () => {
-    expect(css).toContain('.sheet.pop.form{width:360px;padding:var(--s4)}');
-    const paper = open({ html: '<div class="sheet-form mu-item"><b>Paper</b></div>', anchor: anchor() });
-    expect(paper.sh.className.split(' ')).toEqual(['sheet', 'pop', 'form']);
-    expect(paper.sh.style.left).toBe(`${1200 - 360}px`);
-    expect(paper.sh.style.top).toBe('140px');
-    expect(paper.scrim.className).toBe('scrim pop');
-    const menu = open({ html: '<button class="sheet-item">Edit</button>', anchor: anchor() });
+  it('keeps only a menu as the 260 px popover under its button; a form, a filter or a list opened from a button is the centred dialog', () => {
+    expect(css).not.toMatch(/\.sheet\.pop\.form\{width/);
+    const menu = open({ html: '<div class="sheet-list"><button class="sheet-item">Edit</button></div>', anchor: anchor() });
     expect(menu.sh.className).toBe('sheet pop');
+    expect(menu.sh.style.left).toBe(`${1200 - 260}px`);
+    expect(menu.sh.style.top).toBe('140px');
+    expect(menu.scrim.className).toBe('scrim pop');
+    for (const html of ['<div class="sheet-form mu-item"><b>Paper</b></div>', '<div class="tm-pop-b"><div class="lrow">Past meeting</div></div>']) {
+      const d = open({ html, anchor: anchor() });
+      expect(d.sh.className.split(' ')).not.toContain('pop');
+      expect(d.scrim.className).toBe('scrim');
+      expect(d.sh.style.left).toBeUndefined();
+    }
+    // The team page's Project, Teams and Meetings popups (teamPop, .tm-pop) are lists of actions too, but open as the dialog.
+    const team = open({ html: '<div class="sheet-list"><button class="sheet-item">Coordinator reports</button></div>', cls: 'tm-pop', anchor: anchor() });
+    expect(team.sh.className).toBe('sheet tm-pop');
+    expect(team.scrim.className).toBe('scrim');
     // fbSheet already passes form: it is not added twice.
-    expect(open({ html: '<div class="sheet-form">x</div>', cls: 'form wide', anchor: anchor() }).sh.className).toBe('sheet pop form wide');
+    expect(open({ html: '<div class="sheet-form">x</div>', cls: 'form wide', anchor: anchor() }).sh.className).toBe('sheet form wide');
   });
 
-  it('is wide enough to read: a document opens as the 640 px dialog, never a popover, and a form dialog is 560 px', () => {
-    expect(css).toContain('.sheet.form:not(.pop):not(.wide){width:min(560px,calc(100vw - 2 * var(--gutter)))}');
-    expect(css).toContain('.sheet.wide{width:min(640px,calc(100vw - 2 * var(--gutter)))}');
+  it('is about 70% of the window (560-1100 px) on desktop; a confirm dialog, whose title asks a question, stays 440 px', () => {
+    expect(css).toContain('.sheet{inset:0;margin:auto;height:fit-content;width:min(max(560px,70vw),1100px,calc(100vw - 2 * var(--gutter)));');
+    expect(css).toContain('.sheet.compact{width:min(440px,calc(100vw - 2 * var(--gutter)))}');
+    expect(css).not.toMatch(/\.sheet\.(form|wide)[^{]*\{width:min\((560|640)px/);
+    expect(open({ html: '<div class="sheet-form">x</div>', title: 'Remove pc-07?' }).sh.className).toBe('sheet form compact');
+    expect(open({ html: '<div class="sheet-form">x</div>', title: 'Edit project' }).sh.className).toBe('sheet form');
+    expect(open({ html: '<div class="sheet-form">x</div>', cls: 'compact', title: 'Delete 2 parts?' }).sh.className).toBe('sheet compact form');
+    expect(js).toContain("openSheet({ title: inf.dataset.infoTitle || 'Details', cls: 'compact',");
+    expect(js).toContain("openSheet({ title: `Disconnect this hub from ${p.name}`, cls: 'compact',");
     const paper = open({ html: '<div class="sheet-form mu-item"><b>Paper</b><div class="md prose"><p>Body</p></div></div>', anchor: anchor() });
     expect(paper.sh.className).toBe('sheet form wide');
     expect(paper.scrim.className).toBe('scrim');
@@ -78,9 +92,9 @@ describe('console: the shared sheet', () => {
     expect(open({ html: '<div class="md prose">x</div>', cls: 'wide' }).sh.className).toBe('sheet wide');
   });
 
-  it('opens whole: a popover too tall for the room beside its button, or one on a phone, is the centred dialog or bottom sheet', () => {
-    const tall = open({ html: '<div class="sheet-form">long paper</div>', anchor: anchor(), tall: true });
-    expect(tall.sh.className).toBe('sheet form');
+  it('opens whole: a menu too tall for the room beside its button, or one on a phone, is the centred dialog or bottom sheet', () => {
+    const tall = open({ html: '<div class="sheet-list">long menu</div>', anchor: anchor(), tall: true });
+    expect(tall.sh.className).toBe('sheet');
     expect(tall.scrim.className).toBe('scrim');
     expect(tall.sh.style.left).toBeUndefined();
     const phone = open({ html: '<div class="sheet-form">x</div>', anchor: anchor(), desktop: false });

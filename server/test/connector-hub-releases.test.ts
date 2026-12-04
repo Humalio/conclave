@@ -213,3 +213,40 @@ describe('a PC updates from the hub', () => {
     expect((await report({ version: '50.0.3', ok: false, reason: 'Not A Code' })).status).toBe(400);
   });
 });
+
+it('keeps checked files when an overlapping upload of different bytes reaches storage late', async () => {
+  const version = '50.0.10';
+  const out = signRelease(version), names = R.releaseNames(version);
+  for (const name of [names.manifest, names.signature, names.bundle, names.installer]) {
+    await app.hubReleases.upload(version, name, readFileSync(join(out, name)), sys);
+  }
+  const sums = readFileSync(join(out, 'SHA256SUMS'));
+  const stale = Buffer.from('different bundle');
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const resumeStale = Promise.withResolvers<void>();
+  const original = app.store.putBlob.bind(app.store);
+  const writes = vi.spyOn(app.store, 'putBlob').mockImplementation(async (body, limit) => {
+    if (body === sums) { entered.resolve(); await finish.promise; }
+    if (body === stale) await resumeStale.promise;
+    return original(body, limit);
+  });
+  try {
+    const completing = app.hubReleases.upload(version, 'SHA256SUMS', sums, sys);
+    await entered.promise;
+    const competing = Promise.allSettled([app.hubReleases.upload(version, names.bundle, stale, sys)]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    finish.resolve();
+    await expect(completing).resolves.toMatchObject({ checked: true });
+    resumeStale.resolve();
+    expect(await competing).toMatchObject([{ status: 'rejected', reason: { code: 'conflict' } }]);
+    expect(app.hubReleases.info(version)?.files).toHaveLength(5);
+    const installer = await pub(version, names.installer);
+    expect(installer.status).toBe(200);
+    expect(installer.body).toEqual(readFileSync(join(out, names.installer)));
+  } finally {
+    finish.resolve();
+    resumeStale.resolve();
+    writes.mockRestore();
+  }
+});

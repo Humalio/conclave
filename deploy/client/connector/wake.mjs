@@ -353,6 +353,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
   const hubs = new Map();     // hubKey -> ctx, kept so a child's exit can finish its turn at once
   const starting = new Set(); // the queued head stays on disk until its child has actually spawned
   const signInAt = new Map(); // hubKey -> when its agents' sign-in was last checked
+  const signInPending = new Set();
 
   // The program is found by absolute path, never from the agent's folder (entries.mjs, clientProgram); `deps.bin` is for tests.
   const program = (provider, folder) => { const b = deps.bin?.(provider); return b ? { file: b, prefix: [] } : (deps.program ? deps.program(provider, { folder }) : programFor(home, provider, folder)); };
@@ -661,16 +662,22 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
    */
   // A test's stand-in program (deps.bin, deps.program) does not answer a status check: only deps.signIn checks there.
   const signIn = deps.signIn ?? (deps.bin || deps.program ? null : signInOf);
-  async function checkSignIn(ctx, { force = false } = {}) {
-    if (!signIn) return;
+  function scheduleSignIn(ctx, { force = false } = {}) {
+    if (!signIn || signInPending.has(ctx.hubKey)) return;
     const t = now();
     if (!force && t - (signInAt.get(ctx.hubKey) ?? 0) < SIGNIN_CHECK_MS) return;
     signInAt.set(ctx.hubKey, t);
+    signInPending.add(ctx.hubKey);
+    checkSignIn(ctx, t).catch((e) => log(`wake: the sign-in check failed (${e.message})`))
+      .finally(() => signInPending.delete(ctx.hubKey));
+  }
+
+  async function checkSignIn(ctx, t) {
     let d = load(home, ctx.hubKey);
     const woken = (label) => { const b = folderOf(ctx, label); return !!b && wakeEnabled(home, b) && ['claude', 'codex'].includes(clientFor(b.provider).kind); };
     const unknown = Object.keys(ctx.section.agents ?? {}).filter((l) => !Object.values(d.ids).includes(l) && woken(l));
     if (unknown.length) { await labelOf(ctx, null, d); d = load(home, ctx.hubKey); }
-    const byKey = new Map(), checks = [];
+    const profiles = new Map(), agents = [];
     for (const [agentId, label] of Object.entries(d.ids)) {
       const bind = folderOf(ctx, label);
       if (!bind || !wakeEnabled(home, bind)) continue;
@@ -679,18 +686,35 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       let prog = null, env = {};
       try { prog = program(provider, bind.path); env = runEnvironment(process.env, { ...runEnv(home, bind.path), ...(clientFor(provider).runEnv?.(bind.path) ?? {}) }, deps.env); } catch { /* said as missing */ }
       const key = `${provider}|${prog?.file ?? '-'}|${env.CLAUDE_CONFIG_DIR ?? env.CODEX_HOME ?? '-'}`;
-      if (!byKey.has(key)) {
+      if (!profiles.has(key)) {
         const setting = !!readPathSetting(home, clientFor(provider).program.pathSetting ?? '');
-        const r = await signIn(provider, prog, env, { setting });
-        byKey.set(key, r);
-        checks.push({ provider: r.provider, source: r.source, state: r.state, command: r.command, line: r.line });
+        profiles.set(key, { provider, prog, env, setting });
       }
-      const r = byKey.get(key);
+      agents.push({ agentId, label, bind, provider, key, profile: profileOf(home, bind.path) ?? '-' });
+    }
+
+    // A batch may have several account profiles. Bound subprocess use without delaying the connector's check-in or wake heartbeat.
+    const entries = Array.from(profiles);
+    const results = new Map();
+    for (let i = 0; i < entries.length; i += 4) {
+      const batch = await Promise.all(entries.slice(i, i + 4).map(async ([key, { provider, prog, env, setting }]) => {
+        try { return [key, await signIn(provider, prog, env, { setting })]; }
+        catch (e) { log(`wake: the ${provider} sign-in check failed (${e.message})`); return [key, null]; }
+      }));
+      for (const [key, result] of batch) if (result) results.set(key, result);
+    }
+
+    for (const { agentId, label, bind, provider, key, profile } of agents) {
+      const r = results.get(key);
+      if (!r) continue;
       if (provider !== 'claude' || (r.state !== 'signed_out' && r.state !== 'signed_in')) continue;
+      const current = folderOf(ctx, label);
+      if (!current || current.path !== bind.path || current.recorded_at !== bind.recorded_at || !wakeEnabled(home, current)) continue;
+      if ((profileOf(home, current.path) ?? '-') !== profile) continue;
       const x = load(home, ctx.hubKey), a = agentOf(x, agentId, label);
       if (a.run) continue; // a running turn says how it went when it ends
       if (r.state === 'signed_out' && !a.signed_out) {
-        a.signed_out = { profile: profileOf(home, bind.path) ?? '-', at: now(), checked: true };
+        a.signed_out = { profile, at: now(), checked: true };
         save(home, ctx.hubKey, x);
         log(`wake: ${a.label}: ${r.line}`);
         await report(ctx, agentId, a, 'ended', { problem: 'claude_signed_out' });
@@ -701,6 +725,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
         if (a.queue.length) await drain(ctx, agentId); else await report(ctx, agentId, a, 'ended');
       }
     }
+    const checks = Array.from(results.values(), ({ provider, source, state, command, line }) => ({ provider, source, state, command, line }));
     try { saveSignIn(home, ctx.hubKey, t, checks); } catch (e) { log(`wake: the sign-in check could not be saved (${e.message})`); }
   }
 
@@ -834,7 +859,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     /** Each check-in: finds runs that ended (including ones this process did not start), heartbeats, resumes paused work. */
     async tick(ctx) {
       hubs.set(ctx.hubKey, ctx);
-      await checkSignIn(ctx).catch((e) => log(`wake: the sign-in check failed (${e.message})`));
+      scheduleSignIn(ctx);
       for (const agentId of Object.keys(load(home, ctx.hubKey).agents)) {
         // Each agent is read fresh: what an earlier agent's finish or drain saved (or a delivery during its awaits) is on disk.
         const d = load(home, ctx.hubKey), a = d.agents[agentId];
@@ -868,8 +893,8 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
         const x = load(home, ctx.hubKey).agents[id];
         if (x && !x.run && !x.queue.length) await report(ctx, id, x, 'ended');
       }
-      // At start, the sign-in is asked at once: a PC whose Claude Code is signed out shows it before the first wake fails.
-      await checkSignIn(ctx, { force: true }).catch((e) => log(`wake: the sign-in check failed (${e.message})`));
+      // Start checking immediately without holding up orders or wake heartbeats.
+      scheduleSignIn(ctx, { force: true });
     },
 
     /** The operator's Stop: ends the run (whole process tree) and records it as stopped; the session is kept. */

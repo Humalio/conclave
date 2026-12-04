@@ -117,6 +117,28 @@ export interface JobSpec {
   /** Stops a job started at start: when the hub closes, or when its module goes off (unless it protects data). */
   stop?(hub: any): Promise<void> | void;
 }
+/**
+ * One row a module adds to a PC page's Work on this machine card (docs/connector.md, "Work on this machine"): a machine hold,
+ * a GPU lease. Ids only; core looks up the labels. `ends`: about for an estimate, fixed for an end the module enforces.
+ */
+export interface MachineWorkRow {
+  source: 'hold' | 'lease';
+  agent_id: string | null; team_id: string | null; task_id: string | null;
+  what: string;
+  started_at: number; reported_at: number | null;
+  ends_at: number | null; ends: 'about' | 'fixed';
+  ended_at: number | null;
+}
+/**
+ * A module's part in Work on this machine. `resolve`: the machine id a name means when no machine has that name (such as
+ * an SSH alias), for an agent of `team`; the module applies its own rules on which teams may name it. `rows`: its open
+ * rows on the machine and those that ended since `since`.
+ */
+export interface MachineWorkProvider {
+  resolve?(db: Db, name: string, team: string): string | null;
+  rows?(db: Db, machine: string, since: number): MachineWorkRow[];
+}
+
 /** Work a module has in flight: while any count is above zero, the module can't go off (the preview lists it). */
 export interface InFlight { label: string; count: number }
 
@@ -136,6 +158,8 @@ export interface ModuleManifest {
   resetNames?: Readonly<Record<string, readonly [singular: string, plural: string]>>;
   afterReset?(db:Db,parts:readonly string[]):void;
   taskPanel?(db:Db,task:string): { label:string; detail:string }[];
+  /** Work on this machine (docs/connector.md): rows the module adds to a PC page's card, and machine names it knows beyond core's. */
+  machineWork?: MachineWorkProvider;
   /** Stored PC relationships that remain relevant even when a module's routes are switched off. */
   pcStorage?: {
     followsRemoval?: readonly string[];

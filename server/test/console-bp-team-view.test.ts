@@ -37,7 +37,8 @@ describe('the scope a screen asks for', () => {
 
   it('has no team switch on any screen', () => {
     for (const gone of ['data-bp-team', 'teamSel', 'bp-hsel', 'BP_SHARED']) expect(js, gone).not.toContain(gone);
-    expect(view).toContain('a: moreBtn(),');
+    // The header holds only Refine with coordinator (on Requirements) and ⋯.
+    expect(view).toContain(`a: (tab === '2' && (sum.parts || []).length ? '<button type="button" class="btn sm pri only-d" id="bpRefine" aria-haspopup="dialog">Refine with coordinator</button>' : '') + moreBtn(),`);
   });
 
   it('keeps the project-level rows out of what Refine sends', () => {

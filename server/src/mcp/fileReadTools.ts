@@ -25,7 +25,7 @@ const DENIED = NOT_ALLOWED;
  */
 export const SEARCH_LIMITS = { entries: 20_000, examined: 200_000, files: 5000, bytes: 64 * 1024 * 1024, fileBytes: 2 * 1024 * 1024 };
 const sizeText = (b: number) => (b >= 1024 * 1024 ? `${+(b / (1024 * 1024)).toFixed(2)} MiB` : `${b} bytes`);
-type Gap = { reason: 'entry_cap' | 'size_skip' | 'budget'; note: string; [k: string]: unknown };
+type Gap = { reason: 'entry_cap' | 'size_skip' | 'budget' | 'unavailable'; note: string; [k: string]: unknown };
 
 export function registerFileReadTools(reg: Reg, d: FileReadToolDeps): void {
   reg('file_list', 'List a vault folder. Shows only entries you may list or reach.', {
@@ -126,7 +126,7 @@ export function registerFileReadTools(reg: Reg, d: FileReadToolDeps): void {
     const hits: { path: string; revision: string; snippet: string }[] = [];
     // One search must not read the whole vault. Files the session may not read and search are not counted against any limit.
     const L = SEARCH_LIMITS;
-    let scanned = 0, bytesRead = 0, hidden = false, budget: 'files' | 'bytes' | null = null;
+    let scanned = 0, bytesRead = 0, hidden = false, unavailable = false, budget: 'files' | 'bytes' | null = null;
     const tooLarge: string[] = [];
     let tooLargeCount = 0;
     const walked = { capped: false, examined: false };
@@ -136,15 +136,19 @@ export function registerFileReadTools(reg: Reg, d: FileReadToolDeps): void {
       if (!ok) hidden = true;
       return ok;
     };
-    for await (const f of d.vault.walk(rel, L.entries, { agent: true, accept: mayRead, maxExamined: L.examined, stats: walked })) {
+    const onUnavailable = (entry: string[]) => {
+      const path = d.vault.virtual(entry);
+      if (canReach(s.rules, s.cap, 'fs.read', path) && canReach(s.rules, s.cap, 'fs.search', path)) unavailable = true;
+    };
+    for await (const f of d.vault.walk(rel, L.entries, { agent: true, accept: mayRead, maxExamined: L.examined, stats: walked, includeRootFile: true, onUnavailable })) {
       if (hits.length >= limit) break;
       const vp = d.vault.virtual(f.rel);
       if (f.size > L.fileBytes) { tooLargeCount++; if (tooLarge.length < 5) tooLarge.push(vp); continue; }
       if (scanned >= L.files) { budget = 'files'; break; }
       if (bytesRead + f.size > L.bytes) { budget = 'bytes'; break; }
-      scanned++;
       let buf: Buffer;
-      try { buf = await fs.readFile(await d.vault.resolve(f.rel)); } catch { continue; }
+      try { buf = await fs.readFile(await d.vault.resolve(f.rel)); } catch { unavailable = true; continue; }
+      scanned++;
       bytesRead += buf.length;
       if (!isText(buf)) continue;
       const text = buf.toString('utf8'), i = text.toLowerCase().indexOf(q);
@@ -165,7 +169,8 @@ export function registerFileReadTools(reg: Reg, d: FileReadToolDeps): void {
     if (walked.examined) gaps.push({ reason: 'entry_cap', limit: L.examined, note: `The search gave up after looking at ${L.examined} entries and did not reach the rest.` });
     if (tooLargeCount) gaps.push({ reason: 'size_skip', files: tooLargeCount, limit_bytes: L.fileBytes, examples: tooLarge, note: `${tooLargeCount} file${tooLargeCount === 1 ? '' : 's'} you may read ${tooLargeCount === 1 ? 'is' : 'are'} over ${sizeText(L.fileBytes)} and ${tooLargeCount === 1 ? 'was' : 'were'} not searched${tooLarge.length ? ` (${tooLarge.join(', ')}${tooLargeCount > tooLarge.length ? ', …' : ''})` : ''}; read ${tooLargeCount === 1 ? 'it' : 'them'} with \`file_read\`.` });
     if (budget) gaps.push({ reason: 'budget', limit: budget, files_read: scanned, bytes_read: bytesRead, note: `The search stopped at its reading budget (${budget === 'files' ? `${L.files} files` : `${sizeText(L.bytes)}`}) after reading ${scanned} files and did not reach the rest.` });
-    const narrow = gaps.some((g) => g.reason !== 'size_skip') ? ' Narrow it with path_prefix.' : '';
+    if (unavailable) gaps.push({ reason: 'unavailable', note: 'Some paths could not be opened or read. Check the path or try again.' });
+    const narrow = gaps.some((g) => g.reason === 'entry_cap' || g.reason === 'budget') ? ' Narrow it with path_prefix.' : '';
     const gapNote = gaps.length ? `\n(${gaps.map((g) => g.note).join(' ')}${narrow})` : '';
     const note = gapNote + (hiddenNote ? `\n${hiddenNote}` : '');
     const none = gaps.length ? 'No matches in the files that were searched.' : 'No matches.';

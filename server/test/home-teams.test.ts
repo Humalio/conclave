@@ -184,7 +184,12 @@ describe('HOME-4: aliases, Teams tab removed, one Home parent', () => {
   it('the Work bar has no Teams tab and the console has no Teams view (5.A2)', () => {
     expect(HTML).not.toContain('data-go="teams"');
     const bar = HTML.slice(HTML.indexOf('id="agentsBar"'), HTML.indexOf('id="securityBar"'));
-    for (const tab of ['home', 'topology', 'sessions', 'chats', 'feedback', 'directives']) expect(bar.match(new RegExp(`data-go="${tab}"`, 'g'))).toHaveLength(2);
+    for (const tab of ['home', 'topology', 'sessions', 'feedback', 'directives']) expect(bar.match(new RegExp(`data-go="${tab}"`, 'g'))).toHaveLength(2);
+    // Chats has no Work tab (desktop or phone): the list opens from the Msgs figure and shortcut G C, a chat from its agent or team.
+    expect(bar).not.toContain('data-go="chats"');
+    expect(take(/^function navOn\(/m)).not.toMatch(/chats: 'chats'|room: 'chats'/);
+    expect(take(/^function kpiDefs\(/m)).toContain("{ id: 'msgs', l: 'Msgs', u: '/h', go: 'chats',");
+    expect(SRC).toContain("const m = { s: 'sessions', m: 'hometeams', c: 'chats',");
     expect(bar.indexOf('data-go="home"')).toBeLessThan(bar.indexOf('data-go="topology"'));
     expect(SRC).not.toMatch(/^VIEWS\.teams = /m);
     expect(SRC).not.toMatch(/\bteams: async \(arg/);

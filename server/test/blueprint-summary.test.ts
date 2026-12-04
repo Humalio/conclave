@@ -9,7 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
 import type { Op } from '../src/blueprint/blueprint.js';
-import { milestoneLate } from '../src/blueprint/kinds.js';
+import { DatabaseSync } from 'node:sqlite';
+import { KINDS, milestoneLate, milestoneOpenWork } from '../src/blueprint/kinds.js';
+import { milestoneOpenWorkSql } from '../src/blueprint/milestones.js';
 import { testConfig, adminLogin } from './hub.js';
 
 const DAY = 86_400_000;
@@ -139,13 +141,41 @@ describe('the section 2 summary lists', () => {
 
 describe('the late-milestone function', () => {
   it('is missed, or overdue only while planned or in progress', () => {
+    const now = 100 * DAY, open_work = true;
+    expect(milestoneLate({ status: 'missed', open_work }, now)).toEqual({ state: 'missed' });
+    expect(milestoneLate({ status: 'in_progress', target_at: now - 3 * DAY, open_work }, now)).toEqual({ state: 'overdue', days: 3 });
+    expect(milestoneLate({ status: 'planned', target_at: now - 1, open_work }, now)).toMatchObject({ state: 'overdue' });
+    expect(milestoneLate({ status: 'reached', target_at: now - 3 * DAY, open_work }, now)).toBeNull();
+    expect(milestoneLate({ status: 'planned', target_at: now + DAY, open_work }, now)).toBeNull();
+    expect(milestoneLate({ status: 'planned', open_work }, now)).toBeNull();
+  });
+
+  it('is never late once all the work it delivers is closed; an inconclusive hypothesis and a paper still count as open', () => {
     const now = 100 * DAY;
-    expect(milestoneLate({ status: 'missed' }, now)).toEqual({ state: 'missed' });
-    expect(milestoneLate({ status: 'in_progress', target_at: now - 3 * DAY }, now)).toEqual({ state: 'overdue', days: 3 });
-    expect(milestoneLate({ status: 'planned', target_at: now - 1 }, now)).toMatchObject({ state: 'overdue' });
-    expect(milestoneLate({ status: 'reached', target_at: now - 3 * DAY }, now)).toBeNull();
-    expect(milestoneLate({ status: 'planned', target_at: now + DAY }, now)).toBeNull();
-    expect(milestoneLate({ status: 'planned' }, now)).toBeNull();
+    for (const status of ['missed', 'planned']) expect(milestoneLate({ status, target_at: now - DAY, open_work: false }, now)).toBeNull();
+    expect(milestoneOpenWork([])).toBe(true);
+    expect(milestoneOpenWork([{ kind: 'fr', status: 'verified' }, { kind: 'nfr', status: 'dropped' }])).toBe(false);
+    expect(milestoneOpenWork([{ kind: 'fr', status: 'verified' }, { kind: 'hypothesis', status: 'inconclusive' }])).toBe(true);
+    expect(milestoneOpenWork([{ kind: 'paper', status: 'drafting' }])).toBe(true);
+    expect(milestoneOpenWork([{ kind: 'paper', status: 'published' }, { kind: 'ac', status: 'open' }])).toBe(false);
+  });
+
+  it('has one definition: the SQL test the Needs you row and Resolve use agrees with it for every kind and status', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(`CREATE TABLE bp_items (project_id TEXT, key TEXT, kind TEXT, status TEXT, deleted_at INTEGER, archived INTEGER DEFAULT 0);
+      CREATE TABLE bp_links (project_id TEXT, from_key TEXT, to_key TEXT, rel TEXT)`);
+    const sql = db.prepare(`SELECT ${milestoneOpenWorkSql('i')} w FROM bp_items i WHERE i.project_id='p' AND i.key='M'`);
+    db.prepare("INSERT INTO bp_items VALUES ('p','M','milestone','missed',NULL,0)").run();
+    expect((sql.get() as { w: number }).w).toBe(1); // delivers nothing yet
+    for (const kind of ['fr', 'nfr', 'hypothesis', 'paper', 'ac']) for (const status of KINDS[kind]!.statuses!) {
+      db.exec("DELETE FROM bp_links; DELETE FROM bp_items WHERE key<>'M'");
+      db.prepare("INSERT INTO bp_items VALUES ('p','X',?,?,NULL,0)").run(kind, status);
+      db.prepare("INSERT INTO bp_links VALUES ('p','M','X','delivers')").run();
+      expect(!!(sql.get() as { w: number }).w, `${kind} ${status}`).toBe(milestoneOpenWork([{ kind, status }]));
+    }
+    // A link to an archived or deleted item counts as no link, in both forms.
+    db.exec("UPDATE bp_items SET kind='fr', status='verified', archived=1 WHERE key='X'");
+    expect((sql.get() as { w: number }).w).toBe(1);
   });
 });
 

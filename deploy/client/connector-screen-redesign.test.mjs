@@ -5,13 +5,14 @@
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import https from 'node:https';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { testCa } from '../../server/test/test-ca.mjs';
 import { putHub, putAgentKey, caFingerprint } from './connector/keyfile.mjs';
 import { bindFolder, foldersOfHub } from './connector/registry.mjs';
-import { canonicalFolder } from './connector/paths.mjs';
+import { canonicalFolder, folderIdentity } from './connector/paths.mjs';
+import { record } from './connector/manifest.mjs';
 import { agentRows, cleanUpGone, roleWords } from './connector/onboard.mjs';
 import { startScreen, teamsHtml, noticeHtml, rolesLine } from './connector/screen.mjs';
 import { readSettings, autoUpdateOn, checksOff, readPathSetting } from './connector/settings.mjs';
@@ -158,19 +159,57 @@ describe('agents the hub removed or retired', () => {
     try {
       const k = pairWith(home, hub.origin);
       const fa = bind(home, 'writer_1', 'ag_a'), fb = bind(home, 'writer_2', 'ag_b');
+      const claudeJson = join(home, 'claude.json');
+      record(home, { kind: 'agent_folder', target: fa, folder: fa, installed: 'made' }, { home, claudeJson, folders: [fa] });
       const rows = (await agentRows(home, k, { win: false })).agents;
-      const deleted = [];
-      const r = cleanUpGone(home, k, rows, { deleteFolders: true, claudeJson: join(home, 'claude.json'), madeHere: (f) => f === fa, rm: (p) => deleted.push(p) });
+      const r = cleanUpGone(home, k, rows, { deleteFolders: true, claudeJson });
       assert.deepEqual(r.cleaned.sort(), ['Writer 1', 'Writer 2']);
-      assert.deepEqual(deleted, [fa]);
-      assert.deepEqual(r.kept, [{ label: 'Writer 2', reason: 'not_made_here' }]);
+      assert.deepEqual(r.deleted, [fa]);
+      assert.deepEqual(r.kept, [{ label: 'Writer 2', reason: 'not_created_here' }]);
+      assert.ok(!existsSync(fa));
       assert.ok(existsSync(fb));
       // Not ticked: nothing is deleted, whoever made the folder.
       const home2 = mk(), k2 = pairWith(home2, hub.origin), fc = bind(home2, 'writer_1', 'ag_a');
       const none = [];
-      cleanUpGone(home2, k2, (await agentRows(home2, k2, { win: false })).agents, { claudeJson: join(home2, 'claude.json'), madeHere: () => true, rm: (p) => none.push(p) });
+      cleanUpGone(home2, k2, (await agentRows(home2, k2, { win: false })).agents, { claudeJson: join(home2, 'claude.json'), rm: (p) => none.push(p) });
       assert.deepEqual(none, []); assert.ok(existsSync(fc));
     } finally { hub.server.close(); }
+  });
+
+  test('retired cleanup keeps a replacement directory, a newly bound agent, and local work', () => {
+    const home = mk(), k = pairWith(home, 'https://127.0.0.1:1');
+    const claudeJson = join(home, 'claude.json');
+    const opts = { claudeJson, deleteFolders: true };
+    const retired = (folder, label) => ({ folder, label, agent_id: `ag_${label}`, state: 'retired' });
+    const made = (label) => {
+      const f = bind(home, label, `ag_${label}`);
+      record(home, { kind: 'agent_folder', target: f, folder: f, installed: { identity: folderIdentity(f) } }, { home, claudeJson, folders: [f] });
+      return f;
+    };
+    const replacement = made('replacement');
+    renameSync(replacement, join(home, 'original'));
+    mkdirSync(replacement);
+    writeFileSync(join(replacement, 'unrelated.txt'), 'preserve');
+    const rebound = made('rebound');
+    renameSync(rebound, join(home, 'rebound-original'));
+    bind(home, 'rebound', 'ag_rebound');
+    const active = bind(home, 'active', 'ag_new');
+    const dirty = made('dirty');
+    writeFileSync(join(dirty, 'unmerged.txt'), 'preserve');
+    const retiredRows = [retired(replacement, 'replacement'), retired(rebound, 'rebound'), retired(active, 'active'), retired(dirty, 'dirty')];
+    const r = cleanUpGone(home, k, retiredRows, opts);
+    assert.deepEqual(r.kept, [
+      { label: 'replacement', reason: 'folder_changed' },
+      { label: 'rebound', reason: 'not_created_here' },
+      { label: 'active', reason: 'in_use' },
+      { label: 'dirty', reason: 'unmerged_work' },
+    ]);
+    assert.deepEqual(r.deleted, []);
+    assert.ok(existsSync(join(replacement, 'unrelated.txt')));
+    assert.ok(existsSync(rebound));
+    assert.ok(existsSync(join(dirty, 'unmerged.txt')));
+    cleanUpGone(home, k, [retired(active, 'active')], { claudeJson });
+    assert.equal(foldersOfHub(home, HUB, caFingerprint(pki.caPem)).find((b) => b.path === active)?.agent_id, 'ag_new');
   });
 
   test('the notice reads "N retired agents still have folders here." on one line, the count opens the list, and it is the only notice', () => {

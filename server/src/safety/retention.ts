@@ -5,6 +5,7 @@ import type { VaultStore } from '../vault/store.js';
 import type { Access } from '../access/access.js';
 import type { Alerts } from './alerts.js';
 import type { DbHealth } from './dbHealth.js';
+import { STALE_MS } from '../teams/machineWork.js';
 
 const DAY = 86400_000;
 export const BATCH = 5000;
@@ -60,6 +61,9 @@ export class Maintenance {
     out.usage = this.batched('DELETE FROM connector_usage WHERE rowid IN (SELECT rowid FROM connector_usage WHERE day<? LIMIT ?)', usageCutoff);
     // Context readings follow daily usage: the same days, the same opt-in, deleted with the PC's data.
     out.usage += this.batched('DELETE FROM agent_context_history WHERE rowid IN (SELECT rowid FROM agent_context_history WHERE reported_at<? LIMIT ?)', now - this.days('retention.usage_days', this.cfg.usageDays) * DAY);
+    // Work on this machine sits beside daily usage on the PC page: open rows silent for a day close, and ended rows go with the usage days.
+    this.db.prepare("UPDATE machine_work SET ended_at=?, end_reason='no_report' WHERE ended_at IS NULL AND reported_at<?").run(now, now - STALE_MS);
+    out.usage += this.batched('DELETE FROM machine_work WHERE rowid IN (SELECT rowid FROM machine_work WHERE ended_at IS NOT NULL AND ended_at<? LIMIT ?)', now - this.days('retention.usage_days', this.cfg.usageDays) * DAY);
     out.pruned = this.prune(now);
     out.blobs = await this.gcBlobs(now - this.cfg.blobGraceMs);
     return out;

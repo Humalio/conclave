@@ -4,7 +4,7 @@
  * The per-item values are kept per project version, task state and viewer scope, so a browse is one pass over the project.
  */
 import type { Db } from '../db/db.js';
-import { KINDS, isOpen, milestoneLate } from './kinds.js';
+import { KINDS, isOpen, milestoneLate, milestoneOpenWork } from './kinds.js';
 import type { Item, LinkRow } from './blueprint.js';
 import { COVERAGE_TESTS, GAP_LISTS, GAP_NAMES, coverageSets, type CoverageSets, type TasksSeen } from './coverage.js';
 
@@ -65,6 +65,8 @@ export interface FacetEntry {
   vals: Vals; item: Item;
   /** Newest evidence link from a finding (hypotheses), and whether a finding is evidence for anything. */
   lastFinding: number; evidenceFor: boolean;
+  /** A milestone: whether it still has work to deliver (milestoneOpenWork); true for every other kind. */
+  openWork: boolean;
 }
 export interface FacetContext { entries: Map<string, FacetEntry>; sets: CoverageSets; labels: Map<DimId, Map<string, string>>; seen: TasksSeen }
 
@@ -90,11 +92,12 @@ function build(db: Db, projectId: string, seen: TasksSeen): FacetContext {
   const label = (d: DimId, v: string, l: string) => { if (!labels.get(d)!.has(v)) labels.get(d)!.set(v, l); };
   // Links that count: both ends live, a milestone not dropped.
   const liveMs = (k: string) => { const m = byKey.get(k); return !!m && m.kind === 'milestone' && m.status !== 'dropped'; };
-  const msOf = new Map<string, string[]>(), papersOf = new Map<string, string[]>(), lastFinding = new Map<string, number>(), evidenceFrom = new Set<string>();
+  const delivered = new Map<string, { kind: string; status: string | null }[]>(), msOf = new Map<string, string[]>(), papersOf = new Map<string, string[]>(), lastFinding = new Map<string, number>(), evidenceFrom = new Set<string>();
   const push = (m: Map<string, string[]>, k: string, v: string) => { const a = m.get(k) ?? []; if (!a.includes(v)) a.push(v); m.set(k, a); };
   for (const l of links) {
     const from = byKey.get(l.from_key), to = byKey.get(l.to_key);
     if (!from || !to) continue;
+    if (l.rel === 'delivers' && from.kind === 'milestone') (delivered.get(l.from_key) ?? delivered.set(l.from_key, []).get(l.from_key)!).push(to);
     if (l.rel === 'delivers' && liveMs(l.from_key)) push(msOf, l.to_key, l.from_key);
     else if ((l.rel === 'threatens' && from.kind === 'risk' && liveMs(l.to_key)) || (l.rel === 'blocks' && from.kind === 'issue' && liveMs(l.to_key))) push(msOf, l.from_key, l.to_key);
     else if (l.rel === 'studies' && from.kind === 'paper' && to.kind === 'hypothesis' && from.status !== 'dropped') push(papersOf, l.to_key, l.from_key);
@@ -150,7 +153,7 @@ function build(db: Db, projectId: string, seen: TasksSeen): FacetContext {
     }
     entries.set(i.key, {
       key: i.key, kind: i.kind, status: i.status, team_id: i.team_id, created_at: i.created_at, updated_at: i.updated_at, vals: v, item: i,
-      lastFinding: lastFinding.get(i.key) ?? 0, evidenceFor: evidenceFrom.has(i.key),
+      lastFinding: lastFinding.get(i.key) ?? 0, evidenceFor: evidenceFrom.has(i.key), openWork: i.kind !== 'milestone' || milestoneOpenWork(delivered.get(i.key) ?? []),
     });
   }
   return { entries, sets, labels, seen };
@@ -162,7 +165,7 @@ export function inGap(id: GapId, e: FacetEntry, s: CoverageSets, now: number): b
     case 'unclear': return (e.kind === 'fr' || e.kind === 'nfr') && e.status !== 'dropped' && e.item.fields['unclear'] === true;
     case 'stale': return e.kind === 'hypothesis' && e.status === 'testing' && now - Math.max(e.created_at, e.lastFinding) > 30 * DAY;
     case 'unlinked': return e.kind === 'finding' && !e.evidenceFor;
-    case 'late': return e.kind === 'milestone' && !!milestoneLate({ status: e.status, target_at: e.item.fields['target_at'] }, now);
+    case 'late': return e.kind === 'milestone' && !!milestoneLate({ status: e.status, target_at: e.item.fields['target_at'], open_work: e.openWork }, now);
     case 'no_owner': return (e.kind === 'risk' || e.kind === 'issue') && isOpen(e.kind, e.status) && !String(e.item.fields['owner'] ?? '').trim();
     case 'no_change': return isOpen(e.kind, e.status) && now - e.updated_at > 30 * DAY;
     default: return COVERAGE_TESTS[id](e.item, s, now);

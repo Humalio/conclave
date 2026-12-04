@@ -269,10 +269,24 @@ export const OPEN: Readonly<Record<string, readonly string[]>> = {
 export const isOpen = (kind: string, status: string | null): boolean => !!status && !!OPEN[kind]?.includes(status);
 
 /**
- * A late milestone (docs/blueprint.md §6.1, `risk`): missed, or a target date that has passed while it is planned or in
- * progress. The one function the section 2 summary's At risk list and the For awareness missed-milestone row both read.
+ * The work a milestone delivers that is still open (docs/blueprint.md §6.1): requirements, hypotheses and papers in their
+ * OPEN statuses, and an inconclusive hypothesis too, since it still waits for a retest or a verdict. The one table behind
+ * both milestoneOpenWork below and its SQL form in milestones.ts.
  */
-export function milestoneLate(m: { status: string | null; target_at?: unknown }, now = Date.now()): { state: 'missed' } | { state: 'overdue'; days: number } | null {
+export const DELIVERING_OPEN: Readonly<Record<string, readonly string[]>> = {
+  fr: OPEN['fr']!, nfr: OPEN['nfr']!, hypothesis: [...OPEN['hypothesis']!, 'inconclusive'], paper: OPEN['paper']!,
+};
+/** Whether a milestone still has work to deliver: it delivers nothing yet, or something live it delivers is still open. */
+export const milestoneOpenWork = (delivered: readonly { kind: string; status: string | null }[]): boolean =>
+  !delivered.length || delivered.some((d) => !!d.status && !!DELIVERING_OPEN[d.kind]?.includes(d.status));
+
+/**
+ * A late milestone (docs/blueprint.md §6.1, `risk`): one that still has work to deliver (milestoneOpenWork) and is missed,
+ * or whose target date has passed while it is planned or in progress. The one definition of late: the section 2 summary's
+ * At risk list, the Late gap, the For awareness missed-milestone row and its Resolve all read it.
+ */
+export function milestoneLate(m: { status: string | null; target_at?: unknown; open_work: boolean }, now = Date.now()): { state: 'missed' } | { state: 'overdue'; days: number } | null {
+  if (!m.open_work) return null;
   if (m.status === 'missed') return { state: 'missed' };
   const due = typeof m.target_at === 'number' ? m.target_at : null;
   if ((m.status === 'planned' || m.status === 'in_progress') && due !== null && due < now) return { state: 'overdue', days: Math.max(1, Math.floor((now - due) / 86_400_000)) };

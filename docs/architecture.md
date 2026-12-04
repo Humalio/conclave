@@ -110,7 +110,7 @@ Besides the fields above (dependencies, settings, tools, routes, console, instru
 | `deliveryReasons` | Further reasons why a delivery did not happen. | none yet |
 | `orderKinds` | PC order kinds: the oldest connector that takes one, how long a fetched one waits, how its result is checked and where it goes. | Hardware: `reach` |
 | `checkIn` | The PC user's switches the module reads from the connector's check-in (`<word>_opt_in`, true, false or null), and what it does with them. Core keeps none of them and passes each check-in's values on, in the same transaction as its report ([connector.md](connector.md#the-connectors-report)). | Hardware: `hardware_opt_in` |
-| `auditEvents` | The audit and task-history event names the module records. | Ideas: `idea_promote` |
+| `auditEvents` | The audit and task-history event names the module records. As a map, each audit action with its category, or `[category, "security"]` for one that counts as a security problem ([operations.md](operations.md#audit-categories)). Every audit action the module records must be in the map: under test, recording one that is not throws. A plain list still names task-history events. | Users: `{ "user.create": ["accounts", "security"], "team.deciders_set": "agents" }` |
 | `taskOrigin` | Makes tasks from the module's own records: the task history line, the link back and what the task view shows. | Ideas: promote |
 
 Limits until later steps:

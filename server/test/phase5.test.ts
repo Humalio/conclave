@@ -352,7 +352,9 @@ describe('retention', () => {
 describe('audit export', () => {
   it('exports a time range as json and csv, redacted and formula-safe', async () => {
     const t0 = Date.now();
-    app.audit.event(sys, '=HYPERLINK("x")', { kind: 'system', id: 'x' }, { note: 'hello, "world"' });
+    // A hostile action name, written as a row: Audit.event refuses an action with no category (categories.ts).
+    app.db.prepare('INSERT INTO audit_events(actor_kind,actor_id,action,target_kind,target_id,details,created_at) VALUES (?,?,?,?,?,?,?)')
+      .run('system', null, '=HYPERLINK("x")', 'system', 'x', JSON.stringify({ note: 'hello, "world"' }), Date.now());
     app.db.prepare('INSERT INTO audit_events(actor_kind,actor_id,action,target_kind,target_id,details,created_at) VALUES (?,?,?,?,?,?,?)')
       .run('system', null, 'legacy.row', null, null, JSON.stringify({ text: 'oops ah_app_abcdefghijkl_ABCDEFGHIJKLMNOP leaked' }), Date.now());
     const j = await api('GET', `/audit/export?from=${t0}&to=${Date.now() + 1000}&format=json`);

@@ -10,6 +10,7 @@ import { wakeLine, type Handoff, type TurnView } from '../teams/turns.js';
 import { SHORT_SUMMARY_MAX } from '../teams/shortSummary.js';
 import type { Decisions, DecisionView } from '../teams/decisions.js';
 import type { Requests } from '../teams/requests.js';
+import { MachineWork } from '../teams/machineWork.js';
 import { ATTACH_LIMITS, type AttachRole, type TaskAttachments, type Attacher, type AttachFile, type Staged, type UploadView } from '../shares/taskAttachments.js';
 
 type Out = { text: string; data: Record<string, unknown>; authorizedSecrets?: string[] };
@@ -422,12 +423,18 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     return { share_id: ref.id, share_version: ref.version ?? version };
   };
   reg('task_start', 'Assignee: assigned or changes_requested -> in_progress. This starts the task\'s clock; assigned tasks wait queued without one. Set an honest until (epoch ms, in the future: when you expect to report next) so the task is not flagged overdue while you work; without it the check-in time is the team\'s default.', { task_id: taskId, until: z.number().int().optional() }, true, async (ctx, a) => one('Started', await run(() => teams.start_task(who(ctx), a.task_id, a.until))));
-  reg('task_progress', 'Assignee heartbeat: renews your lease and records note. until (epoch ms, in the future, at most 14 days ahead; later values are cut to 14 days) says you are busy until then, and covers everything you hold until then: it is your check-in time, and the task is flagged overdue only once it has passed (it stays yours). Another member of the team (not the assignee) may add a note to an open, assigned, in-progress or changes-requested task, such as an umbrella task. While a task is in review or approved, its assignee and the coordinators may add a note, such as where approved work was deployed. Either way it records the note only and leaves the lease, check-in time, state and version alone (until is refused); done and cancelled tasks take none. With attachments or local_paths the assignee also saves working files: a draft of the submission the reviewer does not see, which the next task_submit carries.', {
+  reg('task_progress', 'Assignee heartbeat: renews your lease and records note. until (epoch ms, in the future, at most 14 days ahead; later values are cut to 14 days) says you are busy until then, and covers everything you hold until then: it is your check-in time, and the task is flagged overdue only once it has passed (it stays yours). Another member of the team (not the assignee) may add a note to an open, assigned, in-progress or changes-requested task, such as an umbrella task. While a task is in review or approved, its assignee and the coordinators may add a note, such as where approved work was deployed. Either way it records the note only and leaves the lease, check-in time, state and version alone (until is refused); done and cancelled tasks take none. With attachments or local_paths the assignee also saves working files: a draft of the submission the reviewer does not see, which the next task_submit carries. When the work runs on a server, the assignee adds machine (its name on the hub, or an SSH alias the hub knows): the PC page then shows it under Work on this machine, with note as what you are doing and machine_until as your own estimate of when that work ends; machine_done: true says it ended.', {
     task_id: taskId, note: z.string().max(500).optional().describe(forOperator('Where the work stands and what comes next.')), until: z.number().int().optional(),
+    machine: z.string().min(1).max(200).optional().describe('The server this work runs on: its name on the hub, or an SSH alias the hub knows.'),
+    machine_until: z.number().int().optional().describe('Your estimate of when the work on machine ends (epoch ms, at most 14 days ahead). Without it the page shows your check-in time.'),
+    machine_done: z.boolean().optional().describe('true: the work on machine ended (without machine: on every machine of this task).'),
     attachments: attachFiles.optional().describe(`${ATTACH_BASE} Here they are working files, for the assignee only: kept until your next task_submit and not shown to the reviewer before it; a path given again replaces that file. Larger files: local_paths.`),
     local_paths: localPaths, local_path: localPath,
   }, true, async (ctx, a) => {
-    const { attachments: files, local_paths: _lp, local_path: _l, ...rest } = a;
+    const { attachments: files, local_paths: _lp, local_path: _l, machine, machine_until, machine_done, ...rest } = a;
+    const onMachine = { machine, machine_until, machine_done, note: rest.note };
+    const bad = MachineWork.problem(onMachine, Date.now());
+    if (bad) throw new ToolError('invalid_argument', bad);
     const local = await localPre(ctx, a, !!files?.length);
     if (files?.length || local) {
       // Files are the assignee's, before the submission: checked here so a note-only path never drops them silently.
@@ -437,12 +444,15 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
       if (t0.status === 'in_review' || t0.status === 'approved') throw new ToolError('invalid_state', `Task ${t0.id} is ${t0.status.replace('_', ' ')}: it takes no working files. In review, replace the submission with task_submit.`);
     }
     const staged = await stage(ctx, files, undefined);
+    let onPage = null as string | null;
     const t = await run(() => withFiles(staged, () => {
       const row = teams.progress(who(ctx), rest);
       if (staged) att!.commit(row, 'draft', staged, attacher(ctx));
+      // Work on this machine (machineWork.ts): only the assignee's report on a task in progress puts it on a PC page.
+      onPage = teams.machineWork?.report(who(ctx).agentId, row, onMachine) ?? null;
       return row;
     }));
-    const o = one('Progress noted', t), draft = staged ? att!.draft(t.id) : null;
+    const o0 = one('Progress noted', t), o = onPage ? { ...o0, text: `${o0.text}\n${onPage}` } : o0, draft = staged ? att!.draft(t.id) : null;
     const saved = draft ? { text: `${o.text}\nSaved as working files (${draft.files.length} in the draft). The reviewer does not see them; your next task_submit carries them.`, data: { ...o.data, working_files: draft } } : o;
     return localOpen(ctx, saved, t.id, 'draft', local);
   });

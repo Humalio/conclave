@@ -1,0 +1,162 @@
+/**
+ * Requests as the one place to ask anyone (ADR-028), the hub side: a request to one agent needs that agent running in an
+ * unpaused team; the Assistant's messages belong to a conversation kept on the hub, which Clear hides without deleting
+ * anything; the sending session's safeguards stay strict when a conversation follows the operator to another device; and
+ * Assistant rows are an administrator's only, refused to a member by the server.
+ */
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { mkdtempSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildApp, type App } from '../src/app.js';
+import { testConfig, adminLogin, ADMIN_PASSWORD } from './hub.js';
+import { HAS_ACCOUNT_PROVIDER } from './builtins.js';
+
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
+const sys = { kind: 'system' as const, id: null };
+type Auth = { cookie: string; csrf: string };
+let app: App, base = '', admin: Auth;
+const api = async (method: string, path: string, body?: unknown, auth: Auth = admin) => {
+  const r = await fetch(`${base}/api${path}`, { method, headers: { 'content-type': 'application/json', cookie: auth.cookie, 'x-csrf-token': auth.csrf }, body: body === undefined ? undefined : JSON.stringify(body) });
+  return { status: r.status, body: (await r.json().catch(() => ({}))) as any };
+};
+const ok = async (method: string, path: string, body?: unknown, auth?: Auth) => {
+  const r = await api(method, path, body, auth);
+  expect(r.status, `${method} ${path}: ${JSON.stringify(r.body)}`).toBe(200);
+  return r.body;
+};
+const agent = (label: string) => {
+  const a = app.keys.createAgent(label, null, sys);
+  return { id: a.id, cred: app.keys.createSessionKey({ agentId: a.id, label }, sys).credential.id };
+};
+const notices = (agentId: string, kind: string) => app.db.prepare('SELECT body FROM agent_notices WHERE agent_id=? AND kind=? ORDER BY rowid').all(agentId, kind) as { body: string }[];
+
+let lead: ReturnType<typeof agent>, worker: ReturnType<typeof agent>, holder: ReturnType<typeof agent>, team = '';
+
+beforeAll(async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ahreq1-'));
+  mkdirSync(join(dir, 'vault'), { recursive: true });
+  app = await buildApp(testConfig(dir));
+  await app.store.ready;
+  await app.fastify.listen({ port: 0, host: '127.0.0.1' });
+  base = `http://127.0.0.1:${(app.fastify.server.address() as { port: number }).port}`;
+  admin = await adminLogin(base);
+  lead = agent('Lead'); worker = agent('Worker'); holder = agent('Helper');
+  team = app.teams.create({ name: 'Builders', goal: 'g', members: [{ agent_id: lead.id, role: 'coordinator', credential_id: lead.cred }, { agent_id: worker.id, role: 'worker', credential_id: worker.cred }] }, sys).id;
+  app.teams.start(team, sys);
+  await ok('POST', '/modules/assistant', { on: true, password: ADMIN_PASSWORD });
+  await ok('PUT', '/assistant/role', { agent_id: holder.id, password: ADMIN_PASSWORD });
+});
+afterAll(async () => { await app?.close(); });
+
+describe('a request to one agent', () => {
+  it('reaches a member running in a running team', async () => {
+    const r = (await ok('POST', '/asks', { team_id: team, agent_id: worker.id, text: 'Check the build' })).request;
+    expect(r).toMatchObject({ agent_id: worker.id, team_id: team });
+  });
+  it('is refused, in plain words, while the team is paused; the coordinator still takes it and reads it on resume', async () => {
+    app.teams.pause(team, 'test', sys);
+    const r = await api('POST', '/asks', { team_id: team, agent_id: worker.id, text: 'Check the build' });
+    expect(r.status).toBe(409);
+    expect(r.body.message).toMatch(/Builders is paused, so Worker can't take a request now/);
+    expect((await ok('POST', '/asks', { team_id: team, text: 'For the coordinator' })).request.agent_id).toBe(lead.id);
+    app.teams.resume(team, sys);
+  });
+  it('is refused when the agent is not running in the team: its team key is off', async () => {
+    app.keys.setStatus(worker.cred, 'suspended', 'test', sys);
+    const r = await api('POST', '/asks', { team_id: team, agent_id: worker.id, text: 'Check the build' });
+    expect(r.status).toBe(409);
+    expect(r.body.message).toMatch(/Worker isn't running in Builders/);
+    app.keys.setStatus(worker.cred, 'active', null, sys);
+  });
+  it('keeps the membership check: an agent outside the team is refused as before', async () => {
+    expect((await api('POST', '/asks', { team_id: team, agent_id: holder.id, text: 'x' })).body.message).toBe('Ask a member of this team.');
+  });
+});
+
+describe('the Assistant conversation', () => {
+  let conv = '';
+  it('is kept on the hub: every request carries its id, and the Assistant is told it', async () => {
+    conv = (await ok('GET', '/assistant/conversation')).conversation.id;
+    expect(conv).toMatch(/^conv_/);
+    const q = (await ok('POST', '/assistant/requests', { text: 'First question', allow_changes: false, conversation_id: conv })).request;
+    expect(q.conversation_id).toBe(conv);
+    expect(notices(holder.id, 'assistant_request').at(-1)!.body).toContain(`conversation ${conv}, its first message: start fresh`);
+    await ok('POST', '/assistant/requests', { text: 'Second question', allow_changes: false });
+    expect(notices(holder.id, 'assistant_request').at(-1)!.body).toContain(`conversation ${conv}, a question`);
+    expect(app.assistant.requests(holder.id).requests.map((x) => x.conversation_id)).toEqual([conv, conv]);
+  });
+  it('shows as one row: Waiting until a reply comes, then Done; Working is never used', async () => {
+    let c = (await ok('GET', '/assistant/conversation')).conversation;
+    expect(c).toMatchObject({ id: conv, state: 'waiting', last_text: 'Second question', requests: 2 });
+    const last = app.db.prepare('SELECT id FROM assistant_requests WHERE conversation_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(conv) as { id: string };
+    app.assistant.core.reply(app.assistant.core.current()!, last.id, 'Here is the answer');
+    c = (await ok('GET', '/assistant/conversation')).conversation;
+    expect(c.state).toBe('done');
+    expect(c.done_at).toBeGreaterThan(0);
+  });
+  it('follows the operator to another device, while each request stays bound to the session that sent it', async () => {
+    const phone = await adminLogin(base);
+    expect((await ok('GET', '/assistant/conversation', undefined, phone)).conversation.id).toBe(conv);
+    const fromPhone = (await ok('POST', '/assistant/requests', { text: 'From the phone', allow_changes: true, conversation_id: conv }, phone)).request.id as string;
+    const desk = await adminLogin(base);
+    const fromDesk = (await ok('POST', '/assistant/requests', { text: 'From the desk', allow_changes: true, conversation_id: conv }, desk)).request.id as string;
+    await ok('POST', '/logout', {}, phone);
+    const role = app.assistant.core.current()!;
+    // Same conversation, but the phone's session ended: its request no longer works, and the desk's still does.
+    expect(() => app.assistant.core.cite(role, fromPhone, true)).toThrow(/signed out of the console session that sent it/);
+    expect(app.assistant.core.cite(role, fromDesk, true).id).toBe(fromDesk);
+  });
+  it('Clear starts a new conversation for every device, hides the old one and deletes nothing', async () => {
+    const before = (app.db.prepare('SELECT COUNT(*) n FROM assistant_requests').get() as { n: number }).n;
+    const replies = (app.db.prepare('SELECT COUNT(*) n FROM assistant_replies').get() as { n: number }).n;
+    const asks = (app.db.prepare('SELECT COUNT(*) n FROM requests').get() as { n: number }).n;
+    const next = (await ok('POST', '/assistant/conversation/clear', {})).conversation;
+    expect(next.id).not.toBe(conv);
+    expect(next).toMatchObject({ state: null, requests: 0, earlier: before });
+    // Nothing deleted: requests, replies, and requests to teams and agents are all still there.
+    expect((app.db.prepare('SELECT COUNT(*) n FROM assistant_requests').get() as { n: number }).n).toBe(before);
+    expect((app.db.prepare('SELECT COUNT(*) n FROM assistant_replies').get() as { n: number }).n).toBe(replies);
+    expect((app.db.prepare('SELECT COUNT(*) n FROM requests').get() as { n: number }).n).toBe(asks);
+    // The Assistant is told the next request starts fresh, and the clear is audited.
+    expect(notices(holder.id, 'assistant_clear').at(-1)!.body).toContain(`starts a new conversation (${next.id})`);
+    expect(app.db.prepare("SELECT target_id FROM audit_events WHERE action='assistant.conversation_clear'").all()).toEqual([{ target_id: conv }]);
+    // The popup's list holds the new conversation only; the old one reads under earlier chats.
+    expect((await ok('GET', '/assistant/requests?scope=current')).requests).toEqual([]);
+    expect((await ok('GET', '/assistant/requests?scope=earlier')).requests.every((q: any) => q.conversation_id === conv)).toBe(true);
+    // A device still showing the old conversation cannot add to it.
+    const late = await api('POST', '/assistant/requests', { text: 'Late', allow_changes: false, conversation_id: conv });
+    expect(late.status).toBe(409);
+    expect(late.body.message).toMatch(/This conversation was cleared/);
+    const q = (await ok('POST', '/assistant/requests', { text: 'Fresh start', allow_changes: false })).request;
+    expect(q.conversation_id).toBe(next.id);
+    expect(notices(holder.id, 'assistant_request').at(-1)!.body).toContain('its first message: start fresh');
+  });
+});
+
+describe('Assistant rows are an administrator\'s only', () => {
+  it('the Requests list (/api/asks) never carries them', async () => {
+    const list = await ok('GET', '/asks');
+    expect(list.requests.every((r: any) => r.id && r.team_id)).toBe(true);
+    expect(JSON.stringify(list)).not.toContain('Fresh start');
+  });
+  it.runIf(HAS_ACCOUNT_PROVIDER)('a member with a team grant is refused every Assistant route by the server', async () => {
+    const PW = 'requests member password 1234';
+    const c = await ok('POST', '/users', { username: 'rhea' });
+    const first = await adminLogin(base, 'rhea', c.password);
+    await ok('POST', '/me/password', { current: c.password, new: PW }, first);
+    const project = app.blueprint.projectOfTeam(team)!.id;
+    await ok('PUT', `/users/${c.user.id}/grants`, { grants: [{ project_id: project, components: ['tasks'], vault_folders: [], may_export: false }] });
+    const member = await adminLogin(base, 'rhea', PW);
+    // A signed-in member, so each refusal below is the route's, not a missing sign-in.
+    expect((await api('GET', '/me', undefined, member)).status).toBe(200);
+    for (const [m, p] of [['GET', '/assistant/conversation'], ['GET', '/assistant/requests'], ['GET', '/assistant/requests?scope=earlier'], ['POST', '/assistant/conversation/clear']] as const) {
+      expect((await api(m, p, m === 'POST' ? {} : undefined, member)).status, `${m} ${p}`).toBe(403);
+    }
+    // The Requests list, whether or not it is open to members yet, never carries an Assistant row.
+    const asks = await api('GET', '/asks', undefined, member);
+    expect([200, 403]).toContain(asks.status);
+    expect(JSON.stringify(asks.body)).not.toContain('Fresh start');
+  });
+});

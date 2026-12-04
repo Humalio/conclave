@@ -117,7 +117,7 @@ describe('console: the Auditing filters', () => {
     expect(c.auditListLabel('calls', 'result', 'failed')).toBe('Errors');
     expect(c.auditListLabel('files', 'change', 'outside')).toBe('Outside the hub');
     expect(c.auditListLabel('files', 'action', 'fs.read')).toBe('Read');
-    expect(c.auditListLabel('audit', 'category', 'agent|link|team')).toBe('Agents & teams');
+    expect(c.auditListLabel('audit', 'category', 'agents')).toBe('Agents & teams');
   });
 
   const apply = (tab: string, picks: Record<string, string>, filters = '') => {
@@ -157,7 +157,9 @@ describe('console: the Auditing filters', () => {
 
 describe('the people category of the Audit filter', () => {
   it('takes its value from the people.labels slot, so core names no category of its own', () => {
-    expect(js).toContain("(F.cat === peopleLabels()?.auditCategory[0] ? e.actor_role === 'member'");
+    // The Filters sheet offers the slot's category among core's; the hub filters by it (the old in-page match is gone).
+    expect(js).toContain("const audCats = () => { const c = peopleLabels()?.auditCategory; return c ? [...AUD_CAT, c] : AUD_CAT; };");
+    expect(js).toContain("selField('auC', 'Category', audCats(), val('category'))");
     expect(js).not.toContain("'@member'");
   });
 });

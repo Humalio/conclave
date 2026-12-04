@@ -114,7 +114,8 @@ describe('Files, All', () => {
 
     const json = (await exported(query, 'json')).json() as { rows: Row[] };
     expect(json.rows.map((r) => r.id)).toEqual(ids);
-    const csv = (await exported(query, 'csv')).body.trim().split('\n').slice(1);
+    // The last line is the export's trailer (capped, next part), not a record.
+    const csv = (await exported(query, 'csv')).body.trim().split('\n').slice(1).filter((line) => !line.startsWith('# capped'));
     expect(csv.map((line) => line.split('","')[0]!.slice(1))).toEqual(ids);
   });
 

@@ -48,7 +48,7 @@ export function registerAssistantApi(api: FastifyInstance, d: AssistantApiDeps, 
   };
 
   const requestView = (q: RequestRow) => ({
-    id: q.id, agent_id: q.agent_id, admin_id: q.admin_id, text: q.text, allow_changes: !!q.allow_changes, sent_at: q.created_at, delivered_at: q.delivered_at,
+    id: q.id, conversation_id: q.conversation_id, agent_id: q.agent_id, admin_id: q.admin_id, text: q.text, allow_changes: !!q.allow_changes, sent_at: q.created_at, delivered_at: q.delivered_at,
     usable_until: q.voided_at === null ? core.until(q) : null, voided: q.void_reason, changes_made: q.changes,
     replies: db.prepare('SELECT id, agent_id, text, created_at FROM assistant_replies WHERE request_id=? ORDER BY created_at, rowid').all(q.id),
     changes: changes.forRequest(q.id).map((c) => changes.view(c)), cards: cards.forRequest(q.id).map((c) => cards.view(c)),
@@ -74,21 +74,47 @@ export function registerAssistantApi(api: FastifyInstance, d: AssistantApiDeps, 
     return status(req.admin!.id);
   });
 
+  // scope: current is the operator's open conversation; earlier is every request outside it (cleared conversations and the
+  // chats from before conversations), read-only in the console; without it, every request as before.
   api.get('/api/assistant/requests', async (req) => {
-    const q = z.object({ before: z.coerce.number().int().optional() }).parse(req.query ?? {});
-    const rows = db.prepare(`SELECT * FROM assistant_requests ${q.before === undefined ? '' : 'WHERE created_at<?'} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
-      .all(...(q.before === undefined ? [] : [q.before]), PAGE + 1) as unknown as RequestRow[];
+    const q = z.object({ before: z.coerce.number().int().optional(), scope: z.enum(['current', 'earlier']).optional() }).parse(req.query ?? {});
+    const where: string[] = [], args: (string | number)[] = [];
+    if (q.scope) { where.push(q.scope === 'current' ? 'conversation_id=?' : '(conversation_id IS NULL OR conversation_id<>?)'); args.push(core.conversation(req.admin!.id).id); }
+    if (q.before !== undefined) { where.push('created_at<?'); args.push(q.before); }
+    const rows = db.prepare(`SELECT * FROM assistant_requests ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+      .all(...args, PAGE + 1) as unknown as RequestRow[];
     const page = rows.slice(0, PAGE);
     return { requests: page.map(requestView), before: rows.length > PAGE ? page.at(-1)!.created_at : null, request_minutes: ASSISTANT_LIMITS.requestMs / 60_000 };
   });
   // The only way a request comes to exist: a signed-in console session sends it.
   api.post('/api/assistant/requests', async (req) => {
-    const b = body(z.object({ text: z.string().max(ASSISTANT_LIMITS.requestText), allow_changes: z.boolean() }).strict(), req);
+    const b = body(z.object({ text: z.string().max(ASSISTANT_LIMITS.requestText), allow_changes: z.boolean(), conversation_id: z.string().min(1).max(100).optional() }).strict(), req);
     const sid = req.cookies['ah_admin'];
     if (!sid) throw new KeyError('denied', 'Only a signed-in console session sends a request.');
-    const q = core.send({ text: b.text, allowChanges: b.allow_changes, adminId: req.admin!.id, sessionHash: Buffer.from(sha256Hex(sid), 'hex') }, actor(req));
+    const q = core.send({ text: b.text, allowChanges: b.allow_changes, adminId: req.admin!.id, conversationId: b.conversation_id, sessionHash: Buffer.from(sha256Hex(sid), 'hex') }, actor(req));
     return { request: requestView(q) };
   });
+  // The operator's open conversation (ADR-028), the same on every device, as one row of the Requests list: its last message
+  // and the chip it shows. Needs you: a card of its waits for the operator; Waiting: its last message has no answer yet;
+  // Done: answered, nothing pending. Working is not used for the Assistant. Like every route here, an administrator's only.
+  const conversationView = (adminId: string) => {
+    const c = core.conversation(adminId);
+    const rows = db.prepare('SELECT * FROM assistant_requests WHERE conversation_id=? ORDER BY created_at, rowid').all(c.id) as unknown as RequestRow[];
+    const last = rows.at(-1);
+    const lastReply = last ? db.prepare('SELECT MAX(created_at) t FROM assistant_replies WHERE request_id=?').get(last.id) as { t: number | null } : { t: null };
+    const needs = rows.some((q) => cards.forRequest(q.id).some((x) => x.status === 'open' && x.expires_at > core.clock()));
+    const state = !last ? null : needs ? 'needs_you' : lastReply.t === null && last.voided_at === null ? 'waiting' : 'done';
+    return { id: c.id, started_at: c.started_at, state, last_text: last?.text ?? null, last_at: last ? Math.max(last.created_at, lastReply.t ?? 0) : null,
+      done_at: state === 'done' ? lastReply.t ?? last!.created_at : null, requests: rows.length,
+      earlier: (db.prepare('SELECT COUNT(*) n FROM assistant_requests WHERE conversation_id IS NULL OR conversation_id<>?').get(c.id) as { n: number }).n };
+  };
+  api.get('/api/assistant/conversation', async (req) => ({ conversation: conversationView(req.admin!.id) }));
+  // Clear: a new conversation for every device; the old one is hidden, never deleted, and requests to teams and agents stay.
+  api.post('/api/assistant/conversation/clear', async (req) => {
+    core.clear(req.admin!.id, actor(req));
+    return { conversation: conversationView(req.admin!.id) };
+  });
+
   // The PC prompts made for a request: each holds an enrolment code, so they are answered to the operator only.
   api.get('/api/assistant/requests/:id/prompt', async (req) => {
     if (!core.request(idOf(req))) throw new KeyError('not_found', 'No such request.');

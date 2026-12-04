@@ -1,5 +1,5 @@
 // The connector asks the Claude Code (or Codex) that wakes start whether it is signed in, at start and every few minutes, with no
-// model call: setup and the connector's screen say what to run, the hub hears it before a wake fails, and it clears by itself
+// model call: setup and the connector's screen say what to run, the hub hears the result, and it clears by itself
 // once the PC user signs in. Temporary folders only; node:test.
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -64,10 +64,10 @@ describe('one check', () => {
   });
 
   test('Codex: `codex login status`, and its own line', async () => {
-    const r = await checkSignIn('codex', { file: '/usr/bin/codex', prefix: [] }, {}, { run: answer({ status: 1, stdout: 'Not logged in\n' }), user: 'ana', win: false });
+    const r = await checkSignIn('codex', { file: '/usr/bin/codex', prefix: [] }, {}, { run: answer({ status: 1, stderr: 'Not logged in\n' }), user: 'ana', win: false });
     assert.deepEqual(asked.at(-1).args, ['login', 'status']);
     assert.match(r.line, /^Codex isn't signed in on this PC: run `\/usr\/bin\/codex login` as ana, then wakes work\.$/);
-    assert.equal(readStatus('codex', { status: 0, stdout: 'Logged in using ChatGPT\n' }), 'signed_in');
+    assert.equal(readStatus('codex', { status: 0, stderr: 'Logged in using ChatGPT\n' }), 'signed_in');
   });
 
   test('the real run reads what the program prints and its exit code', async () => {
@@ -75,6 +75,11 @@ describe('one check', () => {
     writeFileSync(prog, `console.log(JSON.stringify({ loggedIn: process.argv.slice(2).join(' ') === 'auth status' && !!process.env.SIGNED }));`);
     assert.equal((await checkSignIn('claude', { file: process.execPath, prefix: [prog] }, { ...process.env, SIGNED: '1' })).state, 'signed_in');
     assert.equal((await checkSignIn('claude', { file: process.execPath, prefix: [prog] }, { PATH: process.env.PATH ?? '' })).state, 'signed_out');
+    const codex = join(base, 'codex-status.mjs');
+    writeFileSync(codex, "console.error('Not logged in'); process.exitCode = 1;");
+    const codexResult = await checkSignIn('codex', { file: process.execPath, prefix: [codex] }, process.env);
+    assert.equal(codexResult.state, 'signed_out');
+    assert.match(codexResult.line, /Codex isn't signed in/);
     assert.equal((await runStatus(join(base, 'no-such-program'), [], {})).missing, true);
   });
 });
@@ -108,7 +113,7 @@ describe('setup and the screen', () => {
 
 describe('the wake checks at start and every few minutes', () => {
   /** Two Claude agents and one Codex agent on one PC; `signedIn` is what the check answers, `clock` the wake's time. */
-  function pc() {
+  function pc({ beforeAuth } = {}) {
     const root = join(base, `pc${++n}`), home = join(root, 'home');
     mkdirSync(home, { recursive: true });
     for (const [label, provider] of [['dev', 'claude'], ['rev', 'claude'], ['cx', 'codex']]) {
@@ -134,7 +139,7 @@ process.exitCode = ok ? 0 : 1;`);
         return { status: 200, json: {} };
       },
       bin: () => process.execPath, args: () => [prog], startTime: () => Date.now(),
-      signIn: async (provider) => { s.checks.push(provider); const ok = provider === 'codex' ? s.codexIn : s.signedIn;
+      signIn: async (provider) => { s.checks.push(provider); await beforeAuth?.(); const ok = provider === 'codex' ? s.codexIn : s.signedIn;
         return ok ? { provider, source: 'path', state: 'signed_in', command: 'claude auth login', line: null }
           : { provider, source: 'path', state: 'signed_out', command: `${provider} login`, line: `${provider === 'codex' ? 'Codex' : 'Claude'} isn't signed in on this PC` }; },
     } });
@@ -145,14 +150,23 @@ process.exitCode = ok ? 0 : 1;`);
       while (runs().length < total || Object.values(wake.state('hk').agents).some((a) => a.run)) { if (Date.now() - t0 > 20000) throw new Error(`timed out\n${s.logs.join('\n')}`); await new Promise((r) => setTimeout(r, 25)); }
       await new Promise((r) => setTimeout(r, 300)); await wake.finishAll();
     };
-    return { s, wake, ctx, home, runs, settle, agent: (l) => wake.state('hk').agents[`agent-${l}`], last: (l) => s.reports.filter((r) => r.agent_id === `agent-${l}`).at(-1),
+    const checked = async () => {
+      const file = join(home, 'signin.json');
+      const deadline = Date.now() + 2_000;
+      while (!existsSync(file) || JSON.parse(readFileSync(file, 'utf8')).hubs.hk.at !== s.clock) {
+        assert.ok(Date.now() < deadline, 'sign-in check finished');
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+    return { s, wake, ctx, home, runs, settle, checked, agent: (l) => wake.state('hk').agents[`agent-${l}`], last: (l) => s.reports.filter((r) => r.agent_id === `agent-${l}`).at(-1),
       signIn: () => { s.signedIn = true; writeFileSync(flag, ''); },
       deliver: (label, id) => wake.onDeliver(ctx, { id, kind: 'deliver', payload: { agent_id: `agent-${label}`, items: [{ notice: 'task_assigned', task: 'task_aaaa1111' }] } }, ORDER_REASONS) };
   }
 
-  test('at start, a signed-out Claude Code holds its agents and the hub hears it before any wake; Codex is said on this PC only', async () => {
+  test('the startup check reports signed-out Claude Code to the hub and keeps the Codex warning local', async () => {
     const p = pc();
     await p.wake.adopt(p.ctx);
+    await p.checked();
     for (const l of ['dev', 'rev']) {
       assert.deepEqual(p.last(l), { agent_id: `agent-${l}`, state: 'ended', problem: 'claude_signed_out' });
       assert.equal(p.agent(l).signed_out.checked, true);
@@ -167,6 +181,7 @@ process.exitCode = ok ? 0 : 1;`);
   test('it asks again only every few minutes, and a sign-in clears the warning by itself, with no restart', async () => {
     const p = pc();
     await p.wake.adopt(p.ctx);
+    await p.checked();
     const reports = p.s.reports.length;
     p.s.clock += SIGNIN_CHECK_MS - 1;
     await p.wake.tick(p.ctx);
@@ -175,6 +190,7 @@ process.exitCode = ok ? 0 : 1;`);
     p.s.signedIn = true;
     p.s.clock += 1;
     await p.wake.tick(p.ctx);
+    await p.checked();
     for (const l of ['dev', 'rev']) {
       assert.deepEqual(p.last(l), { agent_id: `agent-${l}`, state: 'ended' }, 'the hub\'s warning clears');
       assert.equal(p.agent(l).signed_out, undefined);
@@ -185,6 +201,7 @@ process.exitCode = ok ? 0 : 1;`);
   test('work held while signed out starts once the check sees the sign-in', async () => {
     const p = pc();
     await p.wake.adopt(p.ctx);
+    await p.checked();
     await p.deliver('dev', 'pca_1');   // new work is one more try: it fails signed out and is held
     await p.settle(1);
     assert.equal(p.agent('dev').queue.length, 1, p.s.logs.join('\n'));
@@ -195,5 +212,24 @@ process.exitCode = ok ? 0 : 1;`);
     await p.settle(2);
     assert.deepEqual(p.runs(), ['dev', 'dev'], p.s.logs.join('\n'));
     assert.deepEqual(p.agent('dev').queue, []);
+  });
+
+  test('slow probes run together while startup and tick remain responsive', { timeout: 2_000 }, async () => {
+    let release;
+    const blocked = new Promise((resolve) => { release = resolve; });
+    const p = pc({ beforeAuth: () => blocked });
+    try {
+      await p.wake.adopt(p.ctx);
+      await p.wake.tick(p.ctx);
+      const deadline = Date.now() + 1_000;
+      while (p.s.checks.length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.deepEqual(p.s.checks.sort(), ['claude', 'codex'], 'both probes can start before either completes');
+      assert.deepEqual(p.s.reports, []);
+      p.s.clock += SIGNIN_CHECK_MS;
+      await p.wake.tick(p.ctx);
+      assert.equal(p.s.checks.length, 2, 'at most one check per hub can be in flight');
+    } finally { release(); }
+    p.s.clock -= SIGNIN_CHECK_MS;
+    await p.checked();
   });
 });

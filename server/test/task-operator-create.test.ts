@@ -63,23 +63,24 @@ describe('operator New task', () => {
     expect((await api('POST', `/teams/${D.id}/tasks`, { title: 'x' })).status).toBe(409);
   });
 
-  it('the console offers New task to the operator only, on a team and on Home', () => {
+  it('the console offers Ask to the operator only, on a team and on Home; New task has no entry point left', () => {
     const js = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
     expect(js).toContain("S.me?.role === 'admin' && ['running', 'paused'].includes(t0.status)");
     // Home's button is in the Work bar, not in the Needs you card, so it stays when that card is hidden.
     const bar = html.slice(html.indexOf('id="agentsBar"'), html.indexOf('id="securityBar"'));
-    expect(bar).toMatch(/<button type="button" class="btn sm ws-grant" id="homeNew" hidden><svg class="i"><use href="#i-plus"\/><\/svg>New task<\/button>/);
+    expect(bar).toMatch(/<button type="button" class="btn sm ws-grant" id="homeNew" hidden><svg class="i"><use href="#i-chat"\/><\/svg>Ask<\/button>/);
+    expect(js).not.toContain('newTaskSheet');
+    expect(js).not.toContain('homeNewTask');
     expect(html).not.toContain('blNew');
     expect(js).toContain("function renderHomeNew() { const b = $('#homeNew'); if (b) b.hidden = S.me?.role !== 'admin' || !NT_TEAMS().length; }");
     expect(js).toContain('if (ov) { renderKpis(); renderHomeNew(); for (const c of HOME_CARDS) c.render?.(); }');
-    expect(js).toContain("e.target.closest?.('#homeNew'); if (b) homeNewTask(b);");
+    expect(js).toContain("e.target.closest?.('#homeNew'); if (b) homeAsk(b);");
     // Only Home shows it; on a phone it moves to the app bar's overflow, on Home only.
     const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
     expect(css).toContain('#agentsBar:has(~#overview[hidden])>#homeNew{display:none}');
     expect(css).toContain('.section-bar>.ws-grant{display:none}');
-    expect(js).toContain("newTask = me.role === 'admin' && !$('#overview').hidden && NT_TEAMS().length;");
-    expect(js).toContain("newTask ? item('newtask', 'plus', 'New task')");
-    expect(js).toContain("else if (t === 'newtask') homeNewTask(null);");
-    expect(js).toContain("'/teams/' + encodeURIComponent(team) + '/tasks'");
+    expect(js).toContain("askHome = me.role === 'admin' && !$('#overview').hidden && NT_TEAMS().length;");
+    expect(js).toContain("askHome ? item('ask', 'chat', 'Ask')");
+    expect(js).toContain("else if (t === 'ask') homeAsk(null);");
   });
 });

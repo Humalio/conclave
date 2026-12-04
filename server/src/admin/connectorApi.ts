@@ -8,11 +8,12 @@ import { ACTION_KINDS, DESTINATION_RE, type Connector } from '../connector/conne
 import type { Messaging } from '../messaging/messaging.js';
 import { PRICES_DATE, EUR_PER_USD } from '../connector/prices.js';
 import type { HubReleases, HubReleaseInfo } from '../connector/hubReleases.js';
+import type { MachineWork } from '../teams/machineWork.js';
 
 /** The largest upload of one release file: the bundle's limit (deploy/client/connector/release.mjs MAX_BUNDLE) and a byte to tell it apart. */
 const RELEASE_UPLOAD_MAX = 25 * 1024 * 1024 + 1;
 
-export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; connector: Connector; messaging: Messaging; hubReleases?: HubReleases | null }, actor: (req: FastifyRequest) => Actor): void {
+export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; connector: Connector; messaging: Messaging; hubReleases?: HubReleases | null; machineWork?: MachineWork | null }, actor: (req: FastifyRequest) => Actor): void {
   const { keys, connector: cn } = d;
   const idOf = (req: FastifyRequest) => (req.params as { id: string }).id;
   const pc = (req: FastifyRequest) => { const id = idOf(req); if (!keys.machine(id)) throw new KeyError('not_found', 'PC not found'); return id; };
@@ -47,6 +48,11 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
   api.post('/api/agents/:id/wake/again', async (req) => {
     const b = z.object({ task_id: z.string().min(1).max(100).optional() }).strict().parse(req.body ?? {});
     return cn.wakeAgain(agent(req), actor(req), b.task_id);
+  });
+  // Work on this machine (docs/connector.md): what agents report doing there, with machine holds and GPU leases from their modules.
+  api.get('/api/pcs/:id/work', async (req) => {
+    const id = pc(req);
+    return d.machineWork ? d.machineWork.list(id) : { work: [], open: 0, ended: 0 };
   });
   api.get('/api/pcs/:id/usage', async (req) => {
     const q = z.object({ days: z.coerce.number().int().min(1).max(90).optional() }).parse(req.query ?? {});

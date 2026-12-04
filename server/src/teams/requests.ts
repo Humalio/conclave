@@ -29,6 +29,17 @@ export interface RequestItem {
   assignee?: string | null; assignee_label?: string | null; phase?: string | null; health?: string | null; text?: string; final?: boolean; agent_id?: string; agent_label?: string | null;
 }
 interface RequestRow { id: string; project_id: string | null; team_id: string; agent_id: string; author: string; text: string; created_at: number; updated_at: number; closed_at: number | null; closed_by: string | null; reopened_at: number | null }
+interface RequestActivity extends Pick<RequestRow, 'id' | 'team_id' | 'agent_id' | 'created_at' | 'updated_at' | 'closed_at' | 'reopened_at'> {
+  last_item_at: number | null;
+  last_created_at: number | null;
+  open_task: number | null;
+  open_question: number | null;
+  done_task_at: number | null;
+  recent_done_task_at: number | null;
+  recent_answer_at: number | null;
+  final_reply_at: number | null;
+}
+type RequestStatus = Pick<RequestView, 'state' | 'reason' | 'done_by' | 'done_at' | 'last_item_at'>;
 
 const MAX_TEXT = 4000;
 /** Items per request in the list (the latest); the request itself carries all of them. */
@@ -54,7 +65,9 @@ export class Requests {
     const members = this.teams.members(team.id);
     const agent = a.agent_id ?? members.find((m) => m.role === 'coordinator')?.agent_id;
     if (!agent) throw fail('invalid_argument', 'This team has no coordinator: name the member to ask (agent_id).');
-    if (!members.some((m) => m.agent_id === agent)) throw fail('invalid_argument', 'Ask a member of this team.');
+    const member = members.find((m) => m.agent_id === agent);
+    if (!member) throw fail('invalid_argument', 'Ask a member of this team.');
+    if (member.role !== 'coordinator') this.mustRun(team, member);
     const id = `req_${randomToken(10)}`, now = this.now();
     tx(this.db, () => {
       this.db.prepare('INSERT INTO requests(id,project_id,team_id,agent_id,author,text,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)')
@@ -63,6 +76,19 @@ export class Requests {
     this.audit.event(actor, 'request.create', { kind: 'request', id }, { team: team.id, agent });
     this.wake(id);
     return this.view(this.must(id));
+  }
+
+  /**
+   * A request to one agent rather than the team's coordinator (ADR-028): the agent must be running in the team now, so the
+   * ask is never dropped silently. A paused team wakes nobody; an archived agent or one whose team key is off cannot answer.
+   * A request to the coordinator is held while the team is paused instead, and sent when it resumes (wake).
+   */
+  private mustRun(team: { name: string; status: string }, member: { agent_id: string; credential_id: string }) {
+    const who = this.label(member.agent_id) ?? 'This agent';
+    if (team.status !== 'running') throw fail('invalid_state', `${team.name} is paused, so ${who} can't take a request now. Resume the team, or ask the team instead: its coordinator reads it when the team resumes.`);
+    const agent = this.keys.agent(member.agent_id), cred = this.keys.credential(member.credential_id);
+    if (!agent || agent.status !== 'active' || !cred || this.keys.effectiveStatus(cred, this.now()) !== 'active')
+      throw fail('invalid_state', `${who} isn't running in ${team.name}, so it can't take a request. Ask the team instead.`);
   }
 
   /** The request's wake: its words and id, and how to answer it. A paused team holds it; the resume wakes for it (waitingWork). */
@@ -83,7 +109,8 @@ export class Requests {
   }
   reopen(id: string, actor: Actor): RequestView {
     const r = this.must(id), now = this.now();
-    if (this.view(r).state !== 'done') return this.view(r);
+    const current = this.view(r);
+    if (current.state !== 'done') return current;
     this.db.prepare('UPDATE requests SET closed_at=NULL, closed_by=NULL, reopened_at=?, updated_at=? WHERE id=?').run(now, now, id);
     this.audit.event(actor, 'request.reopen', { kind: 'request', id }, {});
     this.wake(id);
@@ -92,18 +119,32 @@ export class Requests {
 
   /** The operator's list: newest activity first, with counts per state (the filter does not change the counts). */
   list(o: { teams?: string[]; team?: string; state?: RequestState | 'done_today'; limit?: number } = {}): { requests: (RequestView & { items: RequestItem[] })[]; counts: Record<string, number>; teams: Record<string, { paused: boolean }> } {
-    if (o.teams && !o.teams.length) return { requests: [], counts: Object.fromEntries(['all', ...REQUEST_STATES, 'done_today'].map((k) => [k, 0])), teams: {} };
+    const counts: Record<string, number> = Object.fromEntries(['all', ...REQUEST_STATES, 'done_today'].map((k) => [k, 0]));
+    if (o.teams && !o.teams.length) return { requests: [], counts, teams: {} };
     const where: string[] = [], args: string[] = [];
     if (o.teams) { where.push(`team_id IN (${o.teams.map(() => '?').join(',')})`); args.push(...o.teams); }
     if (o.team) { where.push('team_id=?'); args.push(o.team); }
-    const rows = this.db.prepare(`SELECT * FROM requests ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT 1000`).all(...args) as unknown as RequestRow[];
-    const all = rows.map((r) => this.view(r)), today = day(this.now());
-    const counts: Record<string, number> = { all: all.length, ...Object.fromEntries(REQUEST_STATES.map((s) => [s, all.filter((v) => v.state === s).length])), done_today: all.filter((v) => v.state === 'done' && (v.done_at ?? 0) >= today).length };
-    const shown = all.filter((v) => !o.state || (o.state === 'done_today' ? v.state === 'done' && (v.done_at ?? 0) >= today : v.state === o.state))
-      .sort((a, b) => b.last_item_at - a.last_item_at || b.created_at - a.created_at).slice(0, o.limit ?? 200);
+    const now = this.now(), today = day(now);
+    const matching: { id: string; created_at: number; status: RequestStatus }[] = [];
+    for (const row of this.activities(where.join(' AND '), args)) {
+      const status = this.status(row, now);
+      const doneToday = status.state === 'done' && (status.done_at ?? 0) >= today;
+      counts['all']!++;
+      counts[status.state]!++;
+      if (doneToday) counts['done_today']!++;
+      if (!o.state || o.state === status.state || (o.state === 'done_today' && doneToday)) matching.push({ id: row.id, created_at: row.created_at, status });
+    }
+    const shown = matching.sort((a, b) => b.status.last_item_at - a.status.last_item_at || b.created_at - a.created_at).slice(0, o.limit ?? 200);
+    if (!shown.length) return { requests: [], counts, teams: {} };
+    const rows = this.db.prepare(`SELECT * FROM requests WHERE id IN (${shown.map(() => '?').join(',')})`).all(...shown.map((r) => r.id)) as unknown as RequestRow[];
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const requests = shown.map(({ id, status }) => {
+      const r = byId.get(id)!;
+      return { ...this.view(r, status), items: this.items(r).slice(-LIST_ITEMS) };
+    });
     // Each row with its latest items (oldest first), so the list draws every line without a fetch per row; the teams shown, paused or not.
-    const teams = Object.fromEntries([...new Set(shown.map((v) => v.team_id))].map((t) => [t, { paused: this.teams.team(t)?.status === 'paused' }]));
-    return { requests: shown.map((v) => ({ ...v, items: this.items(this.must(v.id)).slice(-LIST_ITEMS) })), counts, teams };
+    const teams = Object.fromEntries([...new Set(requests.map((v) => v.team_id))].map((t) => [t, { paused: this.teams.team(t)?.status === 'paused' }]));
+    return { requests, counts, teams };
   }
 
   /** One request with everything that links to it, oldest first. `teams` limits it to those teams (a member's view). */
@@ -111,6 +152,37 @@ export class Requests {
     const r = this.must(id);
     if (teams && !teams.includes(r.team_id)) throw fail('not_found', 'request not found');
     return { ...this.view(r), items: this.items(r) };
+  }
+
+  /** Read just the linked facts used for state and sorting. Item text, labels and task phases are expanded only for displayed requests. */
+  private activities(where: string, args: string[]): RequestActivity[] {
+    return this.db.prepare(`WITH matching AS (
+      SELECT id, team_id, agent_id, created_at, updated_at, closed_at, reopened_at FROM requests ${where ? `WHERE ${where}` : ''}
+    ), items AS (
+      SELECT m.id, m.reopened_at, 'task' kind, t.status, t.created_at, t.updated_at
+      FROM matching m JOIN tasks t ON t.request_id=m.id
+      UNION ALL
+      SELECT m.id, m.reopened_at, 'question', CASE WHEN d.relay_state='pending' THEN 'open' ELSE d.status END, d.created_at, d.updated_at
+      FROM matching m JOIN decisions d ON d.request_id=m.id
+      UNION ALL
+      SELECT m.id, m.reopened_at, 'report', NULL, b.created_at, b.updated_at
+      FROM matching m JOIN bp_items b ON b.request_id=m.id WHERE b.kind='report' AND b.deleted_at IS NULL
+      UNION ALL
+      SELECT m.id, m.reopened_at, 'reply', CASE WHEN r.final=1 THEN 'final' END, r.created_at, r.created_at
+      FROM matching m JOIN request_replies r ON r.request_id=m.id
+    ), activity AS (
+      SELECT id, MAX(updated_at) last_item_at, MAX(created_at) last_created_at,
+        MAX(kind='task' AND status NOT IN ('done','cancelled','discarded')) open_task,
+        MAX(kind='question' AND status='open') open_question,
+        MAX(CASE WHEN kind='task' AND status='done' THEN updated_at END) done_task_at,
+        MAX(CASE WHEN kind='task' AND status='done' AND created_at>=COALESCE(reopened_at,0) THEN updated_at END) recent_done_task_at,
+        MAX(CASE WHEN kind IN ('reply','report') AND created_at>=COALESCE(reopened_at,0) THEN created_at END) recent_answer_at,
+        MIN(CASE WHEN kind='reply' AND status='final' AND created_at>=COALESCE(reopened_at,0) THEN created_at END) final_reply_at
+      FROM items GROUP BY id
+    )
+    SELECT m.*, a.last_item_at, a.last_created_at, a.open_task, a.open_question, a.done_task_at,
+      a.recent_done_task_at, a.recent_answer_at, a.final_reply_at
+    FROM matching m LEFT JOIN activity a ON a.id=m.id`).all(...args) as unknown as RequestActivity[];
   }
 
   private items(r: RequestRow): RequestItem[] {
@@ -125,46 +197,46 @@ export class Requests {
     return [...tasks, ...questions, ...reports, ...replies].sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
   }
 
-  /**
-   * The state, from the links (precedence done > needs_you > working > waiting > seen > sent):
-   * done: the operator closed it, a final reply with no linked task open, or every linked task is done with at least one reply or report (since a reopen);
-   * needs_you: a linked question waits on the operator; working: a linked task is open; waiting: the team is paused or the
-   * recipient's last wake failed (reason says why); seen: its wake reached the agent; sent: not yet.
-   */
-  private view(r: RequestRow): RequestView {
-    const since = r.reopened_at ?? 0, items = this.items(r), team = this.teams.team(r.team_id);
+  private view(r: RequestRow, status = this.status(this.activities('id=?', [r.id])[0]!, this.now())): RequestView {
+    const team = this.teams.team(r.team_id);
     const qs = this.db.prepare("SELECT id, question, options, recommended, status, relay_state, relayed_by, relayed_source, relayed_option, relayed_text, relayed_at FROM decisions WHERE request_id=? AND (status='open' OR relay_state='pending') ORDER BY created_at").all(r.id) as { id: string; question: string; options: string; recommended: string | null; status: string; relay_state: string | null; relayed_by: string | null; relayed_source: string | null; relayed_option: string | null; relayed_text: string | null; relayed_at: number | null }[];
     const needs_you = qs.map((q) => ({ decision_id: q.id, question: q.question, options: (JSON.parse(q.options) as { key: string; label: string }[]).map((o) => ({ key: o.key, label: o.label })), recommended: q.recommended, status: q.relay_state === 'pending' ? 'relayed' : q.status,
       // The answer route's stale check (options_version) and whether words may go with the answer (always: with an option, or alone).
       options_version: (this.db.prepare('SELECT MAX(version) v FROM decision_versions WHERE decision_id=?').get(q.id) as { v: number | null }).v ?? 1, allows_text: true,
       relayed: q.relay_state === 'pending' ? { option: q.relayed_option, option_label: q.relayed_option ? (JSON.parse(q.options) as { key: string; label: string }[]).find((o) => o.key === q.relayed_option)?.label ?? null : null,
         text: q.relayed_text, source: q.relayed_source, by: q.relayed_by, by_label: q.relayed_by ? this.label(q.relayed_by) : null, at: q.relayed_at } : null }));
-    const tasks = items.filter((i) => i.type === 'task'), answers = items.filter((i) => (i.type === 'reply' || i.type === 'report') && i.created_at >= since);
-    const finalReply = items.find((i) => i.type === 'reply' && i.final && i.created_at >= since);
-    const openTasks = tasks.filter((t) => !['done', 'cancelled', 'discarded'].includes(t.status));
-    // After a reopen, only tasks made since count toward done: the work that answered the first ask does not answer the new one.
-    const doneTasks = tasks.filter((t) => t.status === 'done' && t.created_at >= since);
+    return {
+      id: r.id, team_id: r.team_id, team_name: team?.name ?? null, project_id: r.project_id, agent_id: r.agent_id, agent_label: this.label(r.agent_id),
+      text: r.text, author: 'operator', created_at: r.created_at, updated_at: r.updated_at, closed_at: r.closed_at, closed_by: r.closed_by ? 'operator' : null, reopened_at: r.reopened_at,
+      ...status, needs_you,
+    };
+  }
+
+  /**
+   * The state, from the links (precedence done > needs_you > working > waiting > seen > sent):
+   * done: the operator closed it, a final reply with no linked task open, or every linked task is done with at least one reply or report (since a reopen);
+   * needs_you: a linked question waits on the operator; working: a linked task is open; waiting: the team is paused or the
+   * recipient's last wake failed (reason says why); seen: its wake reached the agent; sent: not yet.
+   */
+  private status(r: RequestActivity, now: number): RequestStatus {
     let state: RequestState, reason: string | null = null, done_by: RequestView['done_by'] = null, done_at: number | null = null;
     if (r.closed_at) { state = 'done'; done_by = 'closed'; done_at = r.closed_at; }
     // A final reply ends it only once no linked task is open: the work it announced is still under way until then.
-    else if (finalReply && !openTasks.length) { state = 'done'; done_by = 'final_reply'; done_at = Math.max(finalReply.created_at, ...tasks.filter((t) => t.status === 'done').map((t) => t.updated_at)); }
-    else if (!openTasks.length && doneTasks.length && answers.length) {
-      state = 'done'; done_by = 'tasks_done'; done_at = Math.max(...doneTasks.map((t) => t.updated_at), ...answers.map((a) => a.created_at));
-    } else if (needs_you.length) state = 'needs_you';
-    else if (openTasks.length) state = 'working';
+    else if (r.final_reply_at !== null && !r.open_task) { state = 'done'; done_by = 'final_reply'; done_at = Math.max(r.final_reply_at, r.done_task_at ?? r.final_reply_at); }
+    // After a reopen, only tasks and answers made since count toward done.
+    else if (!r.open_task && r.recent_done_task_at !== null && r.recent_answer_at !== null) {
+      state = 'done'; done_by = 'tasks_done'; done_at = Math.max(r.recent_done_task_at, r.recent_answer_at);
+    } else if (r.open_question) state = 'needs_you';
+    else if (r.open_task) state = 'working';
     else {
-      const reach = this.teams.requestReach(r.team_id, [r.agent_id], 'request', Math.max(r.created_at, since), r.id, this.now());
-      const anyAnswer = items.some((i) => i.created_at >= since);
+      const since = r.reopened_at ?? 0;
+      const reach = this.teams.requestReach(r.team_id, [r.agent_id], 'request', Math.max(r.created_at, since), r.id, now);
+      const anyAnswer = r.last_created_at !== null && r.last_created_at >= since;
       if (reach.state === 'held') { state = 'waiting'; reason = 'team_paused'; }
       else if (reach.state === 'not_delivered' && reach.problem) { state = 'waiting'; reason = reach.problem; }
       else state = reach.seen_at || anyAnswer ? 'seen' : 'sent';
     }
-    const last = Math.max(r.updated_at, ...items.map((i) => i.updated_at));
-    return {
-      id: r.id, team_id: r.team_id, team_name: team?.name ?? null, project_id: r.project_id, agent_id: r.agent_id, agent_label: this.label(r.agent_id),
-      text: r.text, author: 'operator', created_at: r.created_at, updated_at: r.updated_at, closed_at: r.closed_at, closed_by: r.closed_by ? 'operator' : null, reopened_at: r.reopened_at,
-      state, reason, done_by, done_at, last_item_at: last, needs_you,
-    };
+    return { state, reason, done_by, done_at, last_item_at: Math.max(r.updated_at, r.last_item_at ?? r.updated_at) };
   }
 
   // ───────────── agents ─────────────

@@ -1,8 +1,10 @@
 import { logProblem } from './problems.js';
 import type { Db } from '../db/db.js';
+import { streamHorizons, type StreamHorizons } from '../safety/dbHealth.js';
 
 const HOUR = 3_600_000;
-const HORIZON = 365 * 24 * HOUR;
+/** The longest the hourly counts reach back: the Auditing window is a year at most. */
+export const COUNTED_DAYS = 365;
 const BATCH = 2_000;
 
 const dimensions = {
@@ -37,12 +39,13 @@ const rootFolder = (path: string): string => path.replace(/^\/+/, '').split('/',
 
 /** The lack of a checkpoint signals that a stream needs a backfill. The aggregate and checkpoint always move together. */
 export class AuditRollup {
-  constructor(private readonly db: Db) {}
+  /** horizons: days each stream keeps its rows (the DB health rules); its counts are trimmed with it, a year at most. */
+  constructor(private readonly db: Db, private readonly horizons: () => StreamHorizons = () => streamHorizons(db)) {}
 
   upkeep(now = Date.now()): boolean {
     let more = false;
     const db = this.db;
-    const cutoff = Math.max(0, now - HORIZON);
+    const kept = this.horizons();
     const cursor = db.prepare('SELECT last_row FROM audit_hourly_cursor WHERE stream=?');
     const advance = db.prepare(`INSERT INTO audit_hourly_cursor(stream,last_row) VALUES (?,?)
       ON CONFLICT(stream) DO UPDATE SET last_row=excluded.last_row`);
@@ -54,13 +57,14 @@ export class AuditRollup {
     const totalUpsert = db.prepare('INSERT INTO audit_hourly_totals VALUES (?,?,?,?,?) ON CONFLICT(stream,hour) DO UPDATE SET total=total+excluded.total, problems=problems+excluded.problems, denied=denied+excluded.denied');
     const leaderUpsert = db.prepare('INSERT INTO audit_hourly_leaders VALUES (?,?,?,?,?,?) ON CONFLICT(stream,hour,kind,value) DO UPDATE SET total=total+excluded.total, problems=problems+excluded.problems');
     for (const [stream, columns] of Object.entries(dimensions)) {
+      const cutoff = Math.max(0, now - Math.min(kept[stream as AuditStream] ?? COUNTED_DAYS, COUNTED_DAYS) * 24 * HOUR);
       const horizon = Math.floor(cutoff / HOUR) * HOUR;
       for (const table of ['audit_hourly_totals','audit_hourly_leaders']) db.prepare('DELETE FROM '+table+' WHERE rowid IN (SELECT rowid FROM '+table+' WHERE stream=? AND hour<? LIMIT ?)').run(stream,horizon,BATCH);
       db.prepare(`DELETE FROM audit_hourly
         WHERE (stream,hour,actor_kind,actor_id,credential,app_credential,action,result,origin,folder) IN (
           SELECT stream,hour,actor_kind,actor_id,credential,app_credential,action,result,origin,folder
           FROM audit_hourly WHERE stream=? AND hour<? ORDER BY hour LIMIT ?
-        )`).run(stream, Math.floor(cutoff / HOUR) * HOUR, BATCH);
+        )`).run(stream, horizon, BATCH);
       const last = (cursor.get(stream) as { last_row: number } | undefined)?.last_row ?? 0;
       const batch = db.prepare(`SELECT rowid _row, created_at, (${columns.include}) included,
         ${columns.actor} actor_kind, ${columns.who} actor_id, ${columns.credential} credential,

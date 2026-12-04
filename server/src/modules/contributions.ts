@@ -5,6 +5,7 @@
  *
  * The merge is per registry (never global state), so each hub reads only the modules it loaded.
  */
+import { declareAuditActions, type AuditEntry } from '../audit/categories.js';
 import type { Db } from '../db/db.js';
 import type { Actor } from '../audit/audit.js';
 import type { Scope } from '../admin/scopes.js';
@@ -165,7 +166,12 @@ export interface Contributes {
   orderKinds?: Record<string, OrderKindSpec>;
   onboardingRequests?: Record<string, (client: import('../keys/keys.js').Credential, record: string, ip: string,
     onboarding: import('../onboarding/onboarding.js').Onboarding) => unknown>;
-  auditEvents?: readonly string[];
+  /**
+   * The audit and task-history event names the module records. As a map, each audit action with its category
+   * (audit/categories.ts): Audit.event refuses an action nobody declared. A plain list names events without a category,
+   * which is enough for task-history events only.
+   */
+  auditEvents?: readonly string[] | Readonly<Record<string, AuditEntry>>;
   taskOrigin?: TaskOrigin;
   /** The PC user's switches for the module in the check-in report; `checkIn` is what the answer carries. */
   checkInSwitches?: CheckInSwitches;
@@ -201,8 +207,13 @@ export interface Contributions {
 /** Module default tools go before these core ones, so the order the console and the key prompts show stays as it was. */
 const LAST_DEFAULTS: readonly string[] = ['channel_status'];
 
+/** The event names a module's auditEvents gives, in either form. */
+export const auditEventNames = (c: Pick<Contributes, 'auditEvents'>): string[] => (Array.isArray(c.auditEvents) ? [...c.auditEvents] : Object.keys(c.auditEvents ?? {}));
+
 export function contributionsOf(modules: readonly { id: string; contributes?: Contributes }[]): Contributions {
   const list = modules.flatMap((m) => (m.contributes ? [{ id: String(m.id), c: m.contributes }] : []));
+  // Each module's audit actions get their categories, for every Audit instance and log read in this process.
+  for (const { id, c } of list) if (c.auditEvents && !Array.isArray(c.auditEvents)) declareAuditActions(id, c.auditEvents as Readonly<Record<string, AuditEntry>>);
   const scopes = new Map(list.map(({ id, c }) => [id, c.adminScopes ?? {}]));
   const needsSources = list.flatMap(({ c }) => [...(c.needsYou ? [c.needsYou] : []), ...(c.needsSources ?? [])]);
   const core = DEFAULT_TOOLS as readonly string[];
@@ -219,7 +230,7 @@ export function contributionsOf(modules: readonly { id: string; contributes?: Co
     notices: new Map(list.flatMap(({ c }) => Object.entries(c.notices ?? {}))),
     deliveryReasons: list.flatMap(({ c }) => c.deliveryReasons ?? []),
     orderKinds: new Map(list.flatMap(({ c }) => Object.entries(c.orderKinds ?? {}))),
-    auditEvents: list.flatMap(({ c }) => c.auditEvents ?? []),
+    auditEvents: list.flatMap(({ c }) => auditEventNames(c)),
     taskOrigins: new Map(list.flatMap(({ id, c }) => (c.taskOrigin ? [[id, c.taskOrigin] as const] : []))),
     checkInFields: new Map(list.flatMap(({ c }) => Object.entries(c.checkIn ?? {}))),
     channelTargets: new Map(list.flatMap(({ id, c }) => Object.entries(c.channelTargets ?? {}).map(([kind, target]) => [kind, { module: id, target }] as const))),

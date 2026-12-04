@@ -108,18 +108,20 @@ describe('the way in', () => {
     expect(html).toContain('No messages yet.');
     expect(html).not.toContain('<svg');
   });
-  it('a rail button on desktop and an app bar button on phones, both hidden until the module is on', () => {
-    expect(html.match(/data-asst="" data-asst-entry[^>]*aria-label="Assistant" hidden/g)).toHaveLength(2);
-    expect(html).toMatch(/class="ibtn show-m" data-asst="" data-asst-entry/);
+  it('the Assistant icon (rail on desktop, app bar on phones) opens Requests, for the operator whether or not the module is on', () => {
+    expect(html.match(/data-go="asks" data-asks-entry[^>]*aria-label="Requests" hidden/g)).toHaveLength(2);
+    expect(html).toMatch(/class="ibtn show-m" data-go="asks" data-asks-entry/);
+    expect(html).not.toContain('data-asst-entry');
     const src = cut('function moduleNav(me) {', '/* A screen of a module that is off');
-    const entry = { dataset: { asst: '', asstEntry: '' }, hidden: true };
+    const entry = { dataset: { go: 'asks', asksEntry: '' }, hidden: true };
     const nav = (me: unknown) => { new Function('$$', `${src}; return moduleNav;`)(() => [entry])(me); return entry.hidden; };
     expect(nav({ role: 'admin', modules: [{ id: 'assistant', on: true, nav: [] }] })).toBe(false);
-    expect(nav({ role: 'admin', modules: [{ id: 'assistant', on: false, nav: [] }] })).toBe(true);
+    expect(nav({ role: 'admin', modules: [{ id: 'assistant', on: false, nav: [] }] })).toBe(false);
     expect(nav({ role: 'user', modules: [{ id: 'assistant', on: true, nav: [] }] })).toBe(true);
   });
-  it('a detail screen keeps it, and one click handler opens the panel from anywhere', () => {
-    expect(js).toContain('${asstOn() ? `<button type="button" class="ibtn show-m" data-asst="" aria-label="Assistant">');
+  it('a detail screen keeps the icon; Requests keeps a way into the chat panel, and one click handler opens the panel from anywhere', () => {
+    expect(js).toContain('${S.me?.role === \'admin\' ? `<button type="button" class="ibtn show-m" data-go="asks" aria-label="Requests">${ic(\'bot\')}</button>` : \'\'}');
+    expect(js).toContain("${asstOn() ? `<button type=\"button\" class=\"btn sm\" data-asst=\"\">${ic('bot')}Assistant chat</button>` : ''}");
     expect(js).toContain("const asb = t.closest('[data-asst]'); if (asb) { e.preventDefault(); run(() => asstOpen(asb.dataset.asst)); return; }");
     expect(consoleWith({ role: 'admin', modules: [{ id: 'assistant', on: false }] }).F.asstOn()).toBe(false);
     expect(consoleWith().F.asstOn()).toBe(true);
@@ -517,12 +519,9 @@ describe('the role is renewed, moved and ended in the panel', () => {
 
 describe('Auditing: the Assistant filter', () => {
   it('is offered while the module is on and asks the hub for the Assistant\'s own events', () => {
-    const ev = cut('function auditEvents(', '\n}\n');
-    expect(ev).toContain("...(asstOn() ? [['assistant', 'Assistant']] : [])");
-    const path = new Function('F', `${/ {2}const path = .*;/.exec(ev)![0]}\nreturn path();`);
-    expect(path({ who: 'assistant', by: '', dec: false })).toBe('/audit?limit=200&actor=assistant');
-    expect(path({ who: 'agent', by: '', dec: false })).toBe('/audit?limit=200');
-    expect(ev).toContain("F.who === 'assistant' || e.actor_kind === F.who");
+    const sheet = cut('function auditFilterSheet(', '\n}\n');
+    expect(sheet).toContain("...(asstOn() ? [['assistant', 'Assistant']] : [])");
+    expect(sheet).toContain("actor: w === 'assistant' ? w : null");
   });
   it('what it did for the operator names the message it came from, not ids', () => {
     const src = `${cut('function auditFields(e, details) {', '\n}\n')}\n}`;

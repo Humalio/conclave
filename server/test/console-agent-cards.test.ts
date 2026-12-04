@@ -124,14 +124,24 @@ describe('Agent page tabs', () => {
     expect(overview()).toContain("col: cx?.shared ? 2 : 1, narrow: 2");
   });
 
-  it('the Files and Calls cards count records in the singular and plural', () => {
+  it('the Files and Calls cards count the problems they list, in the singular and plural (A7)', () => {
     // eslint-disable-next-line no-new-func
-    const auditCount = new Function(`${block(js, 'const auditCount = ', '\n')} return auditCount;`)() as (n: number) => string;
-    expect(auditCount(0)).toBe('0 records in the last 24 h');
-    expect(auditCount(1)).toBe('1 record in the last 24 h');
-    expect(auditCount(2)).toBe('2 records in the last 24 h');
-    expect(sesView()).toContain("'<p class=\"meta\">'+auditCount(summary.total)+'</p>'");
-    expect(js).not.toContain(" records in the last 24 h</p>'");
+    const count = new Function(`${block(js, 'const LOG_PROBLEM_NOUN = ', '\n')} ${block(js, 'const auditProblemCount = ', '\n')} return auditProblemCount;`)() as (tab: string, n: number) => string;
+    expect(count('calls', 0)).toBe('0 failures in the last 24 h');
+    expect(count('calls', 1)).toBe('1 failure in the last 24 h');
+    expect(count('files', 2)).toBe('2 deletes, refusals or outside changes in the last 24 h');
+    expect(count('files', 1)).toBe('1 delete, refusal or outside change in the last 24 h');
+    expect(sesView()).toContain("esc(auditProblemCount(kind,summary.value.problems))");
+    expect(sesView()).not.toContain('summary.total');
+    expect(js).not.toContain('const auditCount =');
+  });
+
+  it('one failed request fails only its own card (A7)', () => {
+    const v = sesView();
+    expect(v).toContain("await Promise.allSettled([api(path+'?'+query),api(path+'/summary?'+query)])");
+    expect(v).toContain("page.status === 'rejected' ? none('warn','Could not load '+LOG_TABS[kind].toLowerCase(),false)");
+    // A failed summary drops only the count; the rows still show.
+    expect(v).toContain("(summary.status === 'fulfilled' ? ");
   });
 
   it('each set has one narrow-order slot per card', () => {

@@ -13,6 +13,9 @@ const err = (msg: string) => new KeyError('invalid_argument', msg);
 
 /** The longest export text a restore reads: whatever the hub exports (views.EXPORT_JSON_MAX). The restore route takes a body large enough for it. */
 export const MAX_RESTORE_TEXT = EXPORT_JSON_MAX;
+// For generated JSON exports, a UTF-16 code unit needs at most three UTF-8 bytes when wrapped in the restore request's
+// JSON string. Control characters in item text are already escaped in the export. Leave room for the request's other fields.
+export const MAX_RESTORE_BODY = 3 * MAX_RESTORE_TEXT + 1024 * 1024;
 /** The longest export an agent's restore proposal carries (`bp_write {restore}`): a tool call is bounded at about 2 MB. */
 export const MAX_PROPOSE_RESTORE_TEXT = 1_900_000;
 /** The section titles of the Markdown export (views.exportMarkdown), by number. */

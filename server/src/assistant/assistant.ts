@@ -49,7 +49,11 @@ export interface RoleRow {
 export interface RequestRow {
   id: string; role_id: string; agent_id: string; admin_id: string; session_hash: Uint8Array; text: string; allow_changes: number;
   created_at: number; delivered_at: number | null; changes: number; voided_at: number | null; void_reason: string | null;
+  /** The conversation it belongs to (migration 0241); null for a request sent before conversations existed. */
+  conversation_id: string | null;
 }
+/** One conversation of an administrator's with the Assistant (ADR-028): Clear ends it and starts the next. */
+export interface ConversationRow { id: string; admin_id: string; started_at: number; cleared_at: number | null }
 
 /** How the hub calls itself: fastify.inject, set by app.ts once the server exists. */
 export type Inject = (o: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; url: string; headers: Record<string, string>; payload?: string; remoteAddress?: string }) => Promise<{ statusCode: number; payload: string; headers: Record<string, unknown> }>;
@@ -206,19 +210,48 @@ export class Assistant {
   // ───── requests: the operator's messages ─────
   request(id: string): RequestRow | null { return (this.db.prepare('SELECT * FROM assistant_requests WHERE id=?').get(id) as unknown as RequestRow) ?? null; }
   /** A message of the operator's, from their console session. Nothing an agent can call ends up here. */
-  send(a: { text: string; allowChanges: boolean; adminId: string; sessionHash: Uint8Array }, actor: Actor): RequestRow {
+  send(a: { text: string; allowChanges: boolean; adminId: string; sessionHash: Uint8Array; conversationId?: string }, actor: Actor): RequestRow {
     const r = this.current();
     if (!r) throw new KeyError('invalid_state', 'No agent holds the Assistant role. Give it to an agent first.');
     if (r.granted_by !== a.adminId) throw new KeyError('denied', 'Only the administrator who gave the Assistant role talks to it. Give the role again to take it over.');
     const text = a.text.trim();
     if (!text) throw new KeyError('invalid_argument', 'Write a message.');
     if (text.length > ASSISTANT_LIMITS.requestText) throw new KeyError('invalid_argument', `A message holds up to ${ASSISTANT_LIMITS.requestText} characters.`);
+    // The popup names the conversation it shows; one cleared meanwhile (on another device too) is refused, so a message
+    // never lands in a conversation the operator already cleared.
+    const conv = this.conversation(a.adminId);
+    if (a.conversationId !== undefined && a.conversationId !== conv.id) throw new KeyError('invalid_state', 'This conversation was cleared, perhaps on another device. Reload to continue in the new one.');
+    const first = !this.db.prepare('SELECT 1 FROM assistant_requests WHERE conversation_id=? LIMIT 1').get(conv.id);
     const id = `req_${randomToken(10)}`, now = this.clock();
-    this.db.prepare('INSERT INTO assistant_requests(id,role_id,agent_id,admin_id,session_hash,text,allow_changes,created_at) VALUES (?,?,?,?,?,?,?,?)')
-      .run(id, r.id, r.agent_id, a.adminId, a.sessionHash, text, a.allowChanges ? 1 : 0, now);
-    this.audit.event(actor, 'assistant.request', { kind: 'agent', id: r.agent_id }, { request: id, allow_changes: a.allowChanges });
-    this.tell(r.agent_id, 'assistant_request', `The operator wrote to you in the console's Assistant chat (request ${id}, ${a.allowChanges ? 'changes allowed' : 'a question: no changes'}). These are the operator's own words (L1):\n\n${text}\n\nRead your open requests with assistant_requests, and answer with assistant_reply.`);
+    this.db.prepare('INSERT INTO assistant_requests(id,role_id,agent_id,admin_id,session_hash,text,allow_changes,created_at,conversation_id) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(id, r.id, r.agent_id, a.adminId, a.sessionHash, text, a.allowChanges ? 1 : 0, now, conv.id);
+    this.audit.event(actor, 'assistant.request', { kind: 'agent', id: r.agent_id }, { request: id, allow_changes: a.allowChanges, conversation: conv.id });
+    this.tell(r.agent_id, 'assistant_request', `The operator wrote to you in the console's Assistant chat (request ${id}, conversation ${conv.id}${first ? ', its first message: start fresh' : ''}, ${a.allowChanges ? 'changes allowed' : 'a question: no changes'}). These are the operator's own words (L1):\n\n${text}\n\nRead your open requests with assistant_requests, and answer with assistant_reply.`);
     return this.request(id)!;
+  }
+
+  // ───── conversations (ADR-028) ─────
+  /** The administrator's open conversation, started now if there is none. It is on the hub, so every device shows the same one. */
+  conversation(adminId: string): ConversationRow {
+    const open = this.db.prepare('SELECT * FROM assistant_conversations WHERE admin_id=? AND cleared_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1').get(adminId) as unknown as ConversationRow | undefined;
+    if (open) return open;
+    const id = `conv_${randomToken(10)}`;
+    this.db.prepare('INSERT INTO assistant_conversations(id,admin_id,started_at) VALUES (?,?,?)').run(id, adminId, this.clock());
+    return this.db.prepare('SELECT * FROM assistant_conversations WHERE id=?').get(id) as unknown as ConversationRow;
+  }
+  /**
+   * Clear: hide the open conversation and start the next. Nothing is deleted (Undo and the audit refer to its requests,
+   * replies and changes), and requests to teams and agents are another table, never touched. The Assistant is told that the
+   * next request starts fresh; what an agent keeps in its own memory is beyond the hub, so the console promises no more.
+   */
+  clear(adminId: string, actor: Actor): ConversationRow {
+    const old = this.conversation(adminId);
+    this.db.prepare('UPDATE assistant_conversations SET cleared_at=? WHERE id=? AND cleared_at IS NULL').run(this.clock(), old.id);
+    const next = this.conversation(adminId);
+    this.audit.event(actor, 'assistant.conversation_clear', { kind: 'assistant_conversation', id: old.id }, { next: next.id });
+    const r = this.current();
+    if (r && r.granted_by === adminId) this.tell(r.agent_id, 'assistant_clear', `The operator cleared the Assistant conversation. The next request starts a new conversation (${next.id}): do not carry over what earlier requests asked or what you answered them.`);
+    return next;
   }
   /** Why a request cannot be used now, in words for the agent; null when it can. */
   private unusable(q: RequestRow): string | null {

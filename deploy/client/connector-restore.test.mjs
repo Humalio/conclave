@@ -22,6 +22,7 @@ import { pendingList, approvePickup, folderApproved } from './connector/approval
 import { verifyHandouts, repoPlan, prepareRepo, scanFolder, startLine, resumeMsg, writeAgentFiles, codexRoleBlock, beginRestore, runRestore as runRestoreRaw, activeRestores, restorePath } from './connector/restore.mjs';
 import { OVERRIDE_MARKER, overrideState } from './connector/role.mjs';
 import { resolveFolder } from './connector/registry.mjs';
+import { entries as manifestEntries } from './connector/manifest.mjs';
 import { addProfile } from './connector/profiles.mjs';
 import { buildPack, seal } from './connector/pack.mjs';
 import { onTransferKey } from './connector/packorder.mjs';
@@ -371,7 +372,10 @@ describe('a restore run', { skip: !hasGit }, () => {
       assert.match(r.start_lines[0], /claude/);
       assert.match(r.start_lines[0], /checkout_resume/);
       assert.equal(activeRestores(w.home, w.hubKey).length, 0);
-      assert.equal(folderApproved(w.home, dir, resolveFolder(w.home, dir).binding), true, 'a folder the user approved on the restore screen, with its trust given, needs no second click');
+      const { binding } = resolveFolder(w.home, dir);
+      assert.equal(folderApproved(w.home, dir, binding), true, 'a folder the user approved on the restore screen, with its trust given, needs no second click');
+      const creation = manifestEntries(w.home).find((entry) => entry.kind === 'agent_folder' && entry.folder === binding.path);
+      assert.equal(creation?.installed.identity, binding.identity, 'cleanup can verify this is still the folder created by restore');
     } finally { w.close(); }
   });
 

@@ -94,8 +94,12 @@ describe('the filters', () => {
     expect(await get('/api/vault/activity/summary?' + win() + '&' + filter)).toMatchObject({ total: expected.length });
   });
 
-  it('narrows the audit by action family and to the Assistant, and counts the same', async () => {
+  it('narrows the audit by category and to the Assistant, and counts the same', async () => {
     const actions = async (filter: string) => (await get('/api/audit?' + win() + '&' + filter)).rows.map((r) => r.value.action);
+    expect(await actions('category=agents')).toEqual(['team.create']);
+    expect(await get('/api/audit/summary?' + win() + '&category=agents')).toMatchObject({ total: 1 });
+    expect(await actions('category=permissions|agents')).toEqual(expect.arrayContaining(['team.create', 'policy.update']));
+    // A link from an older console names action families: it still matches by name.
     expect(await actions('category=agent|link|team')).toEqual(['team.create']);
     expect(await get('/api/audit/summary?' + win() + '&category=agent|link|team')).toMatchObject({ total: 1 });
     expect(await actions('actor=assistant')).toEqual(['policy.update']);

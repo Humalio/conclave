@@ -112,7 +112,7 @@ export const rqGlyph = (state) => `<svg class="ql-g" viewBox="0 0 16 16" width="
 const STATE_WORDS = { done: 'done', now: 'under way', needs: 'waits for you', ahead: 'ahead', end: 'done', pause: 'paused', warn: 'held' };
 
 export function createAsksView(ui) {
-  const { $, $$, api, post, toast, run, esc, ic, ago, trunc, mdDoc, row, none, openD, openSheet, closeSheet, teams, agentLabel, pzNoteH, pzToast, isAdmin, currentView, store } = ui;
+  const { $, $$, api, post, toast, run, esc, ic, ago, trunc, mdDoc, row, none, openD, openSheet, closeSheet, teams, agentLabel, agentInfo = () => ({}), pzNoteH, pzToast, isAdmin, currentView, store } = ui;
   const POLL_MS = 5000;
   const st = { L: [], counts: null, key: '', open: new Set(), to: null, timer: 0, hub: true };
 
@@ -211,12 +211,62 @@ export function createAsksView(ui) {
       <textarea class="inp ql-text-in" id="rqText" rows="1" maxlength="4000" placeholder="Ask in plain words, e.g. “Can we run the demo on the plant PC?”" aria-label="What to ask"></textarea>
       <button type="submit" class="btn pri" id="rqGo" disabled>${ic('up')}Ask</button></div>
       <div id="rqPz">${pzH(to)}</div></form>`;
+  /* The "Ask whom" picker: search first (focused), the last five picks on top, each team one row that opens its agents. */
+  const RECENT_MAX = 5;
+  const recentPicks = () => { try { return JSON.parse(store?.get?.('ql-recent') || '[]'); } catch { return []; } };
+  const rememberPick = (team, agent) => { store?.set?.('ql-recent', JSON.stringify([{ team, agent }, ...recentPicks().filter((r) => !(r.team === team && r.agent === agent))].slice(0, RECENT_MAX))); };
   function pickerSheet(anchor, onPick) {
-    const L = okTeams();
-    const html = `<div class="sheet-list ql-pick">${L.map((t) => `<div class="overline sheet-group">${esc(t.name)}${t.status === 'paused' ? ' · paused' : ''}</div>`
-      + [lead(t), ...(t.agent_ids || []).filter((a) => a !== lead(t))].filter(Boolean).map((a) => `<button type="button" class="sheet-item" data-ql-pick="${esc(t.id)}|${esc(a)}"${st.to?.team === t.id && st.to?.agent === a ? ' aria-current="true"' : ''}>${ic(a === lead(t) ? 'team' : 'user')}<span>${esc(a === lead(t) ? `Coordinator · ${agentLabel(a) || a}` : agentLabel(a) || a)}</span></button>`).join('')).join('') || none('team', 'No running team to ask')}</div>`;
+    // Order: the team the popup is about, then teams with requests still open, then the rest alphabetically.
+    const [curTyp, curArg] = currentView?.() || [];
+    const curTeam = curTyp === 'treqs' ? String(curArg || '').split('|')[0] : (st.to?.team || '');
+    const withOpen = new Set(st.L.filter((q) => q.state !== 'done').map((q) => q.team_id));
+    const L = okTeams().sort((a, b) => (b.id === curTeam) - (a.id === curTeam) || (withOpen.has(b.id)) - (withOpen.has(a.id)) || String(a.name).localeCompare(String(b.name)));
+    const name = (a) => (agentLabel(a) || a);
+    const who = (t, a) => (a === lead(t) ? `Coordinator · ${name(a)}` : name(a));
+    // Search matches the agent's name, its role and project, and the team's name and project.
+    const text = (t, a) => { const i = agentInfo(a) || {}; return [t.name, t.project_name, name(a), who(t, a), i.role, i.project].filter(Boolean).join(' ').toLowerCase(); };
+    const pickBtn = (t, a, showTeam = false) => `<button type="button" class="sheet-item ql-pick-item" data-ql-pick="${esc(t.id)}|${esc(a)}"${st.to?.team === t.id && st.to?.agent === a ? ' aria-current="true"' : ''}>${ic(a === lead(t) ? 'team' : 'user')}<span>${esc(who(t, a))}</span>${showTeam ? `<small class="overline">${esc(t.name)}</small>` : ''}</button>`;
+    const members = (t) => [lead(t), ...(t.agent_ids || []).filter((a) => a !== lead(t))].filter(Boolean);
+    let expanded = null;
+    const draw = (q) => {
+      const s = q.trim().toLowerCase();
+      const hit = (t, a) => !s || text(t, a).includes(s);
+      const recents = recentPicks().map((r) => ({ r, t: L.find((x) => x.id === r.team) })).filter(({ r, t }) => t && members(t).includes(r.agent) && hit(t, r.agent));
+      const teams = L.filter((t) => members(t).some((a) => hit(t, a)));
+      const top = recents.length && !s ? `<div class="overline sheet-group">Recent</div>${recents.map(({ r, t }) => pickBtn(t, r.agent, true)).join('')}` : '';
+      const rows = teams.map((t) => {
+        // Collapsed: the coordinator row and an "N agents" toggle. Expanded, or while searching: every matching agent of the team.
+        const all = members(t), ms = all.filter((a) => hit(t, a));
+        const open = (expanded === t.id || !!s) && ms.some((a) => a !== lead(t));
+        const others = open ? ms.filter((a) => a !== lead(t)).map((a) => pickBtn(t, a)).join('') : '';
+        const more = all.length > 1 ? `<button type="button" class="btn sm" data-ql-expand="${esc(t.id)}" aria-expanded="${open ? 'true' : 'false'}">${all.length - 1} agents</button>` : '';
+        return `<div class="ql-team" role="group" aria-label="${esc(t.name)}"><div class="ql-team-h"><span class="overline">${esc(t.name)}${t.status === 'paused' ? ' · paused' : ''}</span>${more}</div>${ms.includes(lead(t)) ? pickBtn(t, lead(t)) : ''}${others}</div>`;
+      }).join('');
+      const list = s && !recents.length && !teams.length ? none('search', 'No agent matches') : (top + rows || none('team', 'No running team to ask'));
+      const box = sh?.querySelector('[data-ql-list]');
+      if (box) box.innerHTML = list;
+    };
+    const html = `<div class="ql-pick"><input type="search" class="inp" id="qlPickQ" placeholder="Search an agent or team" aria-label="Search an agent or team" autocomplete="off"><div data-ql-list></div></div>`;
     const sh = openSheet({ title: 'Ask whom', anchor, html });
-    sh?.addEventListener('click', (e) => { const b = e.target.closest('[data-ql-pick]'); if (!b) return; const [team, agent] = b.dataset.qlPick.split('|'); closeSheet(); onPick({ team, agent }); });
+    draw('');
+    sh?.querySelector('#qlPickQ')?.focus();
+    sh?.querySelector('#qlPickQ')?.addEventListener('input', (e) => { expanded = null; draw(e.target.value); });
+    sh?.addEventListener('keydown', (e) => {
+      if (!['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return;
+      const items = [...sh.querySelectorAll('.ql-pick-item, [data-ql-expand]')];
+      if (e.key === 'Enter' && e.target.matches?.('#qlPickQ') && items[0]?.matches('[data-ql-pick]')) { e.preventDefault(); items[0].click(); return; }
+      if (e.key === 'Enter') return;
+      const n = items.length; if (!n) return;
+      const cur = items.indexOf(document.activeElement);
+      const next = e.key === 'ArrowDown' ? (cur + 1) % n : (cur <= 0 ? n - 1 : cur - 1);
+      e.preventDefault(); items[next].focus();
+    });
+    sh?.addEventListener('click', (e) => {
+      const ex = e.target.closest('[data-ql-expand]');
+      if (ex) { expanded = expanded === ex.dataset.qlExpand ? null : ex.dataset.qlExpand; draw(sh.querySelector('#qlPickQ')?.value || ''); return; }
+      const b = e.target.closest('[data-ql-pick]'); if (!b) return;
+      const [team, agent] = b.dataset.qlPick.split('|'); rememberPick(team, agent); closeSheet(); onPick({ team, agent });
+    });
     return sh;
   }
 
@@ -242,7 +292,7 @@ export function createAsksView(ui) {
       t: `${ic('chat')}Requests <span class="n">${c[''] ?? 0}</span>`,
       here: { label: 'Requests', meta: t ? t.name : '', team: team || undefined },
       dbar: { title: 'Requests' },
-      b: `<div class="ql">${isAdmin() ? askH(st.to, team) : ''}${chipsH(f, c)}<div class="pcard ql-list" id="rqList">${listH(st.L, f, team)}</div></div>`,
+      b: `<div class="ql">${isAdmin() ? askH(st.to, team) : ''}${chipsH(f, c)}<div class="ql-list" id="rqList">${listH(st.L, f, team)}</div></div>`,
       after() { bind(typ, arg, f, team, argOf); },
     };
   }
@@ -288,11 +338,13 @@ export function createAsksView(ui) {
     }
     root.addEventListener('click', (e) => {
       const ch = e.target.closest('[data-ql-f]');
-      if (ch) { openD(typ, argOf(ch.dataset.qlF), true); return; }
+      if (ch) { ui.refilter(typ, argOf(ch.dataset.qlF)); return; }
       const op = e.target.closest('[data-ql-open]');
       if (op) {
         e.stopPropagation();
         const [k, a, b] = op.dataset.qlOpen.split('|');
+        // A stop opens its screen: the popup closes first, so the screen is not drawn under it.
+        if (k !== 'row') ui.leave();
         if (k === 'task') openD('task', `${a}|${b}`); else if (k === 'dec') openD('dec', a); else if (k === 'tstatus') openD('tstatus', a); else toggle(a, true);
         return;
       }

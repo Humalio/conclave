@@ -7,6 +7,7 @@ import { gunzipSync } from 'node:zlib';
 import { buildApp, type App } from '../src/app.js';
 import type { Config } from '../src/config.js';
 import { DbHealth } from '../src/safety/dbHealth.js';
+import { AuditRollup } from '../src/audit/rollup.js';
 import { testConfig, adminLogin } from './hub.js';
 
 const sys = { kind: 'system' as const, id: null };
@@ -263,6 +264,26 @@ describe('backups and maintenance', () => {
     for (let i = 0; i < 7; i++) expect(left).toContain(name(i));
     expect(left).not.toContain(name(0, 9));
     expect(existsSync(join(backups(), 'pre-reset-2026.db'))).toBe(true);
+  });
+
+  it('Compact clears the hourly counts and cursors of calls, revisions and access, so upkeep rebuilds them from every row', async () => {
+    const call = app.db.prepare("INSERT INTO tool_invocations (id, tool, result, duration_ms, created_at) VALUES (?, 'test_read', 'ok', 1, ?)");
+    for (let i = 0; i < 5; i++) call.run('c' + i, Date.now() - i * 60_000);
+    const rollup = new AuditRollup(app.db);
+    const counted = () => (app.db.prepare("SELECT COALESCE(SUM(count),0) n FROM audit_hourly WHERE stream='calls'").get() as { n: number }).n;
+    const cursor = (stream: string) => app.db.prepare('SELECT last_row FROM audit_hourly_cursor WHERE stream=?').get(stream);
+    while (rollup.upkeep()) { /* until caught up */ }
+    expect(counted()).toBe(5);
+    const auditBefore = app.db.prepare("SELECT COALESCE(SUM(count),0) n FROM audit_hourly WHERE stream='audit'").get();
+    (health() as any).freeBytes = () => Number.MAX_SAFE_INTEGER;
+    await health().compact(sys);
+    for (const stream of ['calls', 'revisions', 'access']) expect(cursor(stream), stream).toBeUndefined();
+    expect(counted()).toBe(0);
+    // Audit events keep their counts and cursor: their ids never renumber.
+    expect(app.db.prepare("SELECT COALESCE(SUM(count),0) n FROM audit_hourly WHERE stream='audit'").get()).toEqual(auditBefore);
+    call.run('c5', Date.now());
+    while (rollup.upkeep()) { /* until caught up */ }
+    expect(counted()).toBe(6);
   });
 
   it('refuses Compact when the disk is short, and checks integrity', async () => {

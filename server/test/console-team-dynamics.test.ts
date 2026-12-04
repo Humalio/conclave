@@ -162,7 +162,7 @@ describe('the team page', () => {
     expect(boardMenu(v, { role: 'member', canSwitch: false, discarded: 1 }).labels).toEqual(['Discarded']);
     expect(boardMenu(v, { role: 'member', canSwitch: false }).labels).toEqual([]);
     const page = fn('VIEWS.team = async');
-    // The board's header holds New task and the menu, and no row sits over the page any more.
+    // The board's header holds Ask and the menu, and no row sits over the page any more.
     expect(page).toContain('<span class="bh-acts">');
     expect(page).toContain(`\${boardMenu().length ? '<button type="button" class="btn sm ic" data-board-more aria-label="More board actions" aria-haspopup="dialog">' + ic('more') + '</button>' : ''}</span></div>`);
     expect(page).toContain("$$('[data-board-more]').forEach((b) => (b.onclick = () => openMenu(boardMenu(b), b)));");

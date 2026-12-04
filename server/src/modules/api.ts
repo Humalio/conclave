@@ -16,7 +16,7 @@
 
 // ── The module contract: the manifest, its contributions and the registry a module is given ──
 export { defineModule, MODULE_API } from './registry.js';
-export type { ModuleId, ModuleManifest, ModuleRegistry, RouteKit, ToolKit } from './registry.js';
+export type { MachineWorkProvider, MachineWorkRow, ModuleId, ModuleManifest, ModuleRegistry, RouteKit, ToolKit } from './registry.js';
 export type { ConnectorCall, Contributes, ModuleNeedsRow, NeedsKit, NeedsSource, OrderKindSpec } from './contributions.js';
 export type { CardState } from '../assistant/cards.js';
 

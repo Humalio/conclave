@@ -1,5 +1,5 @@
 /** Admin routes for access requests, temporary grants, lockdown scopes, alert actions, shares and channels, and the audit export. */
-import { AUDIT_CSV_COLUMNS, auditCsvCell, readLog, sendLogExport } from '../audit/list.js';
+import { AUDIT_CSV_COLUMNS, auditCsvCell, EXPORT_CAP, exportScope, readLog, sendLogExport } from '../audit/list.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../db/db.js';
@@ -139,20 +139,21 @@ export function registerPhase5(api: FastifyInstance, d: Phase5Deps, actor: (req:
   // ───── audit export ─────
   api.get('/api/audit/export', async (req, reply) => {
     const query = q(req);
-    if (query.paged === '1') {
-      const page = await readLog(db, 'audit', { ...query, fold:'0' });
-      audit.event(actor(req), 'audit.export', null, { log:'audit', rows:page.rows.length });
-      return sendLogExport(reply,'audit',query.format,page);
-    }
+    if (query.paged === '1')
+      return sendLogExport(reply,'audit',query.format,(cursor,limit) => readLog(db, 'audit', { ...query, fold:'0', cursor, limit }),query.cursor,
+        (sent) => audit.event(actor(req),'audit.export',null,{ log:'audit',format:query.format ?? 'json',...exportScope(query),...sent }));
     const { format = 'json' } = query;
     if (format !== 'json' && format !== 'csv') throw new KeyError('invalid_argument', 'format must be json or csv');
     const from = when(q(req).from, 'from'), to = when(q(req).to, 'to');
-    const rows = db.prepare('SELECT * FROM audit_events WHERE (? IS NULL OR created_at>=?) AND (? IS NULL OR created_at<=?) ORDER BY id LIMIT 50000').all(from, from, to, to) as Record<string, unknown>[];
+    const found = db.prepare('SELECT * FROM audit_events WHERE (? IS NULL OR created_at>=?) AND (? IS NULL OR created_at<=?) ORDER BY id LIMIT ?').all(from, from, to, to, EXPORT_CAP + 1) as Record<string, unknown>[];
+    const capped = found.length > EXPORT_CAP, rows = found.slice(0, EXPORT_CAP);
     // details were redacted when written; redact again so nothing slips through an older row.
     const out: Record<string, unknown>[] = rows.map((r) => ({ ...r, details: r.details ? JSON.stringify(redact(JSON.parse(r.details as string))) : null }));
-    audit.event(actor(req), 'audit.export', null, { from, to, format, rows: out.length });
-    if (format === 'json') return reply.header('content-disposition', 'attachment; filename="audit.json"').send({ events: out });
-    const csv = [AUDIT_CSV_COLUMNS.join(','), ...out.map((r) => AUDIT_CSV_COLUMNS.map((c) => auditCsvCell(r[c])).join(','))].join('\n') + '\n';
+    audit.event(actor(req), 'audit.export', null, { from, to, format, rows: out.length, capped });
+    reply.header('x-audit-capped', capped ? 'yes' : 'no');
+    if (format === 'json') return reply.header('content-disposition', 'attachment; filename="audit.json"').send({ events: out, capped });
+    const csv = [AUDIT_CSV_COLUMNS.join(','), ...out.map((r) => AUDIT_CSV_COLUMNS.map((c) => auditCsvCell(r[c])).join(',')),
+      ...(capped ? ['# capped: yes; the first ' + EXPORT_CAP.toLocaleString('en') + ' rows. Narrow from and to, or use the paged export.'] : [])].join('\n') + '\n';
     return reply.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', 'attachment; filename="audit.csv"').send(csv);
   });
 }

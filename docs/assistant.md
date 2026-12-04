@@ -40,6 +40,16 @@ A change needs a **request**: a message the operator sends in the console's Assi
 
 A change asked for in the holder's terminal or phone chat is therefore refused, with a pointer to the console.
 
+### Conversations
+
+The operator's messages belong to one **conversation** at a time (ADR-028). It is kept on the hub under the administrator's account, so it follows them to another browser or device.
+
+- Each request carries the conversation's id, and the holder's notice and `assistant_requests` name it. The first message of a conversation tells the holder to start fresh.
+- **Clear** ends the open conversation and starts the next, for every device. The old one is hidden from the popup and the list, and its requests read under earlier chats. Nothing is deleted: requests, replies and changes stay, because Undo and the [audit](#audit) refer to them. Requests to teams and agents are never touched. The holder is told the next request starts fresh. What an agent keeps in its own memory is beyond the hub, so the console promises a new conversation, not that the Assistant forgets.
+- A message naming a conversation that was cleared, perhaps on another device, is refused: "This conversation was cleared, perhaps on another device. Reload to continue in the new one."
+- Following the operator across devices loosens nothing. A request still works only while the session that sent it is signed in, and Undo and confirming a card still run with the operator's own session.
+- In the Requests list the conversation is one row: **Waiting** until its last message has a reply, **Needs you** while a card of it waits, **Done** when answered with nothing pending. **Working** is not used for the Assistant. Every Assistant route is an administrator's, so a member never sees these rows, and `/api/asks` never carries them.
+
 ## Route tags
 
 Every admin route carries one Assistant tag, in core (`server/src/admin/assistantTags.ts`, or the module's `contributes.assistantTags`). A route with no tag is `never`, and a test fails for any route without one.
@@ -135,8 +145,10 @@ All are administrator console routes, tagged `never`.
 | `PUT /api/assistant/role` | Gives or moves the role (`agent_id`, `password`, `totp`). |
 | `POST /api/assistant/role/renew` | Another 30 days (`password`, `totp`). |
 | `DELETE /api/assistant/role` | Revokes it. |
-| `GET /api/assistant/requests` | The chat: requests with their replies, changes and cards (`before` pages). |
-| `POST /api/assistant/requests` | Sends a message (`text`, `allow_changes`). |
+| `GET /api/assistant/requests` | The chat: requests with their replies, changes and cards (`before` pages). `scope=current` gives the open conversation only, `scope=earlier` every request outside it. |
+| `POST /api/assistant/requests` | Sends a message (`text`, `allow_changes`, optional `conversation_id`). |
+| `GET /api/assistant/conversation` | The open [conversation](#conversations) as one list row: its state, last message and how many earlier requests there are. |
+| `POST /api/assistant/conversation/clear` | Clear: starts a new conversation and hides the old one. |
 | `GET /api/assistant/requests/:id/prompt` | The PC prompts made for that request. |
 | `POST /api/assistant/changes/:id/undo` | Undo. |
 | `POST /api/assistant/changes/:id/apply-now` | Applies a held directive change. |

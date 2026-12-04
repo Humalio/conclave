@@ -332,12 +332,10 @@ describe('Drop the paper', () => {
     expect(decl('const bpStepNote = ')).toContain('/^https:\\/\\/\\S+$/.test(n)');
   });
 
-  it('Research lists published papers under their own Published heading; the team card leaves them out and counts them', () => {
-    const r = decl('async function bpResearch(');
-    expect(r).toContain("const live = r.papers.filter((p) => p.status !== 'published'), pub = r.papers.filter((p) => p.status === 'published');");
-    expect(r).toContain("overline('Published', pub.length)");
+  it('What we know groups published papers like the others; the team card leaves them out and counts them', () => {
+    expect(decl('function wnGroups(')).toContain('...r.papers.map((p) => grp(p.key');
     const t = decl('function teamPapersCard(');
-    expect(t).toContain("published, listed in Papers and hypotheses");
+    expect(t).toContain("published, listed in Papers & Planning");
     expect(t).toContain("st = fin ? { text: 'Accepted', tone: 'ok' } : tmPaperState(paper)");
   });
 

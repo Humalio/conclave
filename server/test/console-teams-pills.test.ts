@@ -87,7 +87,8 @@ describe('the sheet uses a large screen', () => {
   const css2 = readFileSync(join(process.cwd(), 'public', 'style.css'), 'utf8');
   it('is up to 1200 px wide and 90% tall from 768 px, with the other wide sheets left alone', () => {
     expect(css2).toContain('@media (min-width:768px){.sheet.wide.tm-nysh{width:min(1200px,92vw);max-height:90dvh}}');
-    expect(css2).toContain('@media (min-width:768px){.sheet.wide{width:min(640px,calc(100vw - 2 * var(--gutter)))}}');
+    // Every other wide sheet takes the shared dialog width (about 70% of the window).
+    expect(css2).not.toContain('.sheet.wide{width:');
   });
   it('lays the cards in two columns from 1100 px and three from 1600 px; one column below, the empty note across', () => {
     expect(css2).toContain('@media (min-width:1100px){.tm-ny{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}.tm-ny>.empty{grid-column:1/-1}}');

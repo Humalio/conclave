@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
 import { BlueprintViews, EXPORT_JSON_MAX } from '../src/blueprint/views.js';
-import { MAX_PROPOSE_RESTORE_TEXT, MAX_RESTORE_TEXT } from '../src/blueprint/restore.js';
+import { MAX_PROPOSE_RESTORE_TEXT, MAX_RESTORE_BODY, MAX_RESTORE_TEXT } from '../src/blueprint/restore.js';
 import { testConfig, adminLogin, ADMIN_PASSWORD } from './hub.js';
 
 // 100 modules with 199 requirements each (198 under the last) and a milestone that carries the links: 20,000 items,
@@ -96,6 +96,10 @@ describe('a Blueprint of 20,000 items', () => {
     expect(MAX_RESTORE_TEXT).toBe(EXPORT_JSON_MAX);
     expect(EXPORT_JSON_MAX).toBeGreaterThanOrEqual(30_000_000);
     expect(MAX_PROPOSE_RESTORE_TEXT).toBeLessThan(2 * 1024 * 1024);
+    const sample = '漢'.repeat(1000);
+    const bytesPerCharacter = Buffer.byteLength(JSON.stringify(sample).slice(1, -1)) / sample.length;
+    const envelopeBytes = Buffer.byteLength(JSON.stringify({ text: '', team_id: 'team-long', check: true }));
+    expect(MAX_RESTORE_BODY).toBeGreaterThanOrEqual(MAX_RESTORE_TEXT * bytesPerCharacter + envelopeBytes);
   });
 
   it('over the bound, the export is refused with what to do', async () => {

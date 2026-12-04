@@ -14,6 +14,8 @@ const OPERATOR_ROUTES = [
   'GET /api/assistant/requests',
   'POST /api/assistant/requests',
   'GET /api/assistant/requests/:id/prompt',
+  'GET /api/assistant/conversation',
+  'POST /api/assistant/conversation/clear',
   'POST /api/assistant/changes/:id/undo',
   'POST /api/assistant/changes/:id/apply-now',
   'GET /api/assistant/cards',

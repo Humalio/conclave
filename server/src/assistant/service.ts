@@ -68,7 +68,7 @@ export class AssistantService {
 
   // ───── what the holder's tools ask ─────
   private requestView(q: RequestRow) {
-    return { id: q.id, text: q.text, allow_changes: !!q.allow_changes, sent_at: q.created_at, usable_until: this.core.until(q), changes_left: q.allow_changes ? ASSISTANT_LIMITS.requestChanges - q.changes : 0,
+    return { id: q.id, conversation_id: q.conversation_id, text: q.text, allow_changes: !!q.allow_changes, sent_at: q.created_at, usable_until: this.core.until(q), changes_left: q.allow_changes ? ASSISTANT_LIMITS.requestChanges - q.changes : 0,
       replies: (this.core.db.prepare('SELECT COUNT(*) n FROM assistant_replies WHERE request_id=?').get(q.id) as { n: number }).n };
   }
   /** The holder's open requests (now received), its cards that wait and its latest changes. */

@@ -52,7 +52,8 @@ describe('console: Auditing toolbar', () => {
   });
 
   it('uses the toolbar on all four tabs and takes the search out of every Filters sheet', () => {
-    const tabs: [string, string, string][] = [['function auditAlerts(', 'alQ', 'alMore'], ['function auditEvents(', 'auQ', 'auMore']];
+    // Audit, Calls and Files share auditList (below); Alerts keeps its own list.
+    const tabs: [string, string, string][] = [['function auditAlerts(', 'alQ', 'alMore']];
     for (const [h, q, more] of tabs) {
       const t = tab(h);
       expect(t, h).toContain(`auTools('${q}', `);
@@ -81,8 +82,23 @@ describe('console: Auditing toolbar', () => {
     expect(fn('function auditFilterSheet(')).toContain('>Clear filters</button>');
     expect(paged).toContain('Show 50 more');
     expect(paged).toContain('Search further');
-    const ev = tab('function auditEvents(');
-    expect(ev).toContain("F.from && auChip('from', 'From ' + F.from, 'date'), F.to && auChip('to', 'To ' + F.to, 'date')");
+  });
+
+  it('opens one person\'s audit in the shared list, with the person and the acts filter as chips (D6.10)', () => {
+    expect(js).not.toContain('function auditEvents(');
+    expect(js).not.toContain("'/audit?limit=200'");
+    expect(line("    if (tab === 'audit' && r) return ")).toContain("auditList('audit', auditPersonArgs(r, k, pre))");
+    // eslint-disable-next-line no-new-func
+    const args = new Function('labels', `const peopleLabels = () => labels;\n${fn('function auditPersonArgs(')}\nreturn auditPersonArgs;`);
+    const acts = { acts: { kind: 'decider', query: 'decider=1', label: 'Decider acts' } };
+    expect(args(acts)('usr_1', '', '')).toBe('w=30d&mode=all&actor_kind=admin&actor_id=usr_1');
+    expect(args(acts)('usr_1', 'decider', 'merge')).toBe('w=30d&mode=all&actor_kind=admin&actor_id=usr_1&decider=1&q=merge');
+    // Without the slot, an acts kind in an old link adds nothing.
+    expect(args(null)('usr_1', 'decider', '')).toBe('w=30d&mode=all&actor_kind=admin&actor_id=usr_1');
+    expect(fn('async function auditList(')).toContain("const filterKeys = [...Object.keys(AU_WHAT),...(tab === 'audit' ? auActsKeys() : []),'q'];");
+    const label = fn('function auditListLabel(');
+    expect(label).toContain("if (key === 'actor_id') return AUD_REF.users?.get(value)");
+    expect(label).toContain('if (auActsKeys().includes(key)) return peopleLabels()?.acts?.label || value;');
   });
 });
 
@@ -104,5 +120,46 @@ describe('console: Vault Activity toolbar', () => {
     expect(js).toContain("const redraw = auBind('vaQ', 'vaFilt', VA_F, vaChips, vaultTimelineFilter, () => { if (vaChips().length) VA_F.kind = ''; });");
     expect(js).toContain("$('#vaFilt').onclick = (e) => openVaultFilters(e.currentTarget, redraw);");
     expect(js.match(/id="vaMore"/g)).toHaveLength(1);
+  });
+});
+
+describe('console: Auditing paging and the Custom window', () => {
+  it('keeps the runs the operator opened, with their loaded rows, when Show 50 more redraws the list (A7)', () => {
+    const list = fn('async function auditList(');
+    expect(list).toContain("const kept = new Map($$('[data-audit-run]',body).filter((x) => x.open && x.dataset.loaded)");
+    expect(list).toContain("if (members) { $('[data-audit-members]',item).replaceWith(members); item.dataset.loaded = '1'; item.open = true; }");
+  });
+
+  it('names the 500-record cap instead of only asking to narrow (D6.9)', () => {
+    expect(line('const AUDIT_PAGE_CAP = ')).toContain('The list stops at 500 records.');
+    expect(fn('async function auditList(')).toContain("next ? '<p class=\"meta\">'+AUDIT_PAGE_CAP+'</p>'");
+  });
+
+  it('fills the Custom sheet with the viewer\'s own dates, and a day bar ends where the next begins (D6.9)', () => {
+    // eslint-disable-next-line no-new-func
+    const date = new Function(line('const auditLocalDate = ') + ' return auditLocalDate;')() as (ms: number) => string;
+    const late = new Date(2026, 2, 1, 23, 30).getTime();
+    expect(date(late)).toBe('2026-03-01');
+    expect(date(new Date(2026, 11, 31, 0, 5).getTime())).toBe('2026-12-31');
+    const list = fn('async function auditList(');
+    expect(list).toContain('const date = auditLocalDate;');
+    expect(list).not.toContain('toISOString().slice(0,10)');
+    expect(list).toContain('end = bars[index+1]?.at ?? item.at+');
+  });
+});
+
+describe('console: Auditing export', () => {
+  it('asks for JSON or CSV, keeps that format for later parts, and reads the next part from the trailer (A7)', () => {
+    // eslint-disable-next-line no-new-func
+    const trailer = new Function(fn('function auditExportTrailer(') + ' return auditExportTrailer;')() as (tail: string, csv: boolean) => { capped: boolean; next: string };
+    expect(trailer('{"id":"a"}],"capped":true,"next":"c\\"1"}', false)).toEqual({ capped: true, next: 'c"1' });
+    expect(trailer('{"id":"a"}],"capped":false,"next":null}', false)).toEqual({ capped: false, next: '' });
+    expect(trailer('"a","b"\n# capped: yes; next: abc\n', true)).toEqual({ capped: true, next: 'abc' });
+    expect(trailer('"a","b"\n# capped: no; next: \n', true)).toEqual({ capped: false, next: '' });
+    const list = fn('async function auditList(');
+    expect(list).toContain("selField('auExpF','Format',[['json','JSON'],['csv','CSV']],'json')");
+    expect(list).toContain("if (exportFormat) return downloadPart(button);");
+    expect(list).toContain("'&format='+exportFormat");
+    expect(list).not.toContain("headers.get('x-audit-next')");
   });
 });

@@ -1,5 +1,5 @@
 /** Admin routes for the vault explorer, activity, change inspector, conflicts, lockdown and alert triage. Registered inside the authenticated /api scope. */
-import { modernLogQuery, readLog, sendLogExport, summary } from '../audit/list.js';
+import { exportScope, modernLogQuery, readLog, sendLogExport, summary } from '../audit/list.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../db/db.js';
@@ -163,10 +163,9 @@ export function registerVaultApi(api: FastifyInstance, d: VaultApiDeps, actor: (
 
   api.get('/api/vault/activity/summary', async (req) => summary(db,'files',req.query));
   api.get('/api/vault/activity/export', async (req, reply) => {
-    const query = q(req);
-    const page = await readLog(db,'files',{ ...query, fold:'0' });
-    audit.event(actor(req),'audit.export',null,{log:'files',rows:page.rows.length});
-    return sendLogExport(reply,'files',query.format,page);
+    const query = q(req) as Record<string, string | undefined>;
+    return sendLogExport(reply,'files',query.format,(cursor,limit) => readLog(db,'files',{ ...query, fold:'0', cursor, limit }),query.cursor,
+      (sent) => audit.event(actor(req),'audit.export',null,{ log:'files',format:query.format ?? 'json',...exportScope(query),...sent }));
   });
 
   const PREVIEW_MAX = 1024 * 1024, PREVIEW_FIRST = 256 * 1024;

@@ -80,7 +80,7 @@ describe('console: Blueprint status chips', () => {
   });
 
   it('from the default Open view the row offers Passing, and choosing it lists the Passing items, not Open ones', () => {
-    // Product requirements opens on Open: the screen fills in sel=open when the address is bare.
+    // Requirements opens on Open: the screen fills in sel=open when the address is bare.
     const f = { ...lib.bpFilt(''), sel: 'open' };
     expect(js).toContain("const f = stN || f0.q || f0.kind || f0.sel || f0.at || !BP_OPEN_TABS.includes(tab) ? f0 : { ...f0, sel: 'open' };");
     expect(lib.bpStRow(lst, f, '')).toMatch(/data-bp-stc="passing"[^>]*>Passing <span class="bp-stn">39<\/span>/);

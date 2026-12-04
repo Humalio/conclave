@@ -189,23 +189,32 @@ export class Vault {
    * `maxExamined` bounds the entries looked at, accepted or not. `stats` says why a walk ended early: `capped` when more
    * accepted files than `maxFiles` exist, `examined` when `maxExamined` was reached first.
    */
-  async *walk(rel: string[], maxFiles = 20000, o: { agent?: boolean; accept?: (rel: string[], size: number) => boolean; maxExamined?: number; stats?: { capped: boolean; examined: boolean } } = {}): AsyncGenerator<{ rel: string[]; size: number }> {
+  async *walk(rel: string[], maxFiles = 20000, o: { agent?: boolean; accept?: (rel: string[], size: number) => boolean; maxExamined?: number; stats?: { capped: boolean; examined: boolean }; includeRootFile?: boolean; onUnavailable?: (rel: string[]) => void } = {}): AsyncGenerator<{ rel: string[]; size: number }> {
     let count = 0, looked = 0;
     if (o.agent && this.skipped(rel)) return;
+    if (o.includeRootFile) {
+      try {
+        const start = await fs.stat(await this.resolve(rel));
+        if (!start.isDirectory()) {
+          if (start.isFile() && (!o.accept || o.accept(rel, start.size))) yield { rel, size: start.size };
+          return;
+        }
+      } catch { o.onUnavailable?.(rel); return; }
+    }
     const stack: string[][] = [rel];
     while (stack.length) {
       const cur = stack.pop()!;
       let entries;
-      try { entries = await fs.readdir(await this.resolve(cur), { withFileTypes: true }); } catch { continue; }
+      try { entries = await fs.readdir(await this.resolve(cur), { withFileTypes: true }); } catch { o.onUnavailable?.(cur); continue; }
       for (const d of entries) {
         if (this.isHidden(d.name)) continue;
         const child = [...cur, d.name];
         if (o.agent && this.skipped(child)) continue;
         if (o.maxExamined !== undefined && ++looked > o.maxExamined) { if (o.stats) o.stats.examined = true; return; }
         let real: string;
-        try { real = await this.resolve(child); } catch { continue; }
+        try { real = await this.resolve(child); } catch { o.onUnavailable?.(child); continue; }
         const s = await fs.stat(real).catch(() => null);
-        if (!s) continue;
+        if (!s) { o.onUnavailable?.(child); continue; }
         if (s.isDirectory()) stack.push(child);
         else {
           if (o.accept && !o.accept(child, s.size)) continue;

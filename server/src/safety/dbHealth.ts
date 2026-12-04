@@ -88,7 +88,7 @@ export const RULES: RuleDef[] = [
     keeps: 'Any agent with a record it wrote: it stays as a named record.',
     tables: {
       machines: (a, c) => `${a}.status='retired' AND COALESCE(${a}.bridge_last_seen_at, ${a}.created_at)<${c}`,
-      machine_folders: null, connector_reports: null, connector_update_results: null, connector_usage: null, message_shown: null, agent_context: null, agent_context_history: null,
+      machine_folders: null, connector_reports: null, connector_update_results: null, connector_usage: null, machine_work: null, message_shown: null, agent_context: null, agent_context_history: null,
       pc_actions: (a) => `${a}.state IN ('done','failed','expired','removed')`,
       agents: (a, c) => `${a}.status='archived' AND COALESCE(${a}.archived_at, ${a}.last_seen_at, ${a}.created_at)<${c} AND COALESCE(${a}.last_seen_at, 0)<${c}`,
       agent_notices: null, agent_links: null, directive_acks: null, directive_reads: null, room_memberships: null,
@@ -96,6 +96,25 @@ export const RULES: RuleDef[] = [
     },
     guardOnly: ['pc_actions', 'credentials'] },
 ];
+
+/**
+ * How many days each Auditing stream keeps its records on the hub, from these rules (docs/operations.md, Auditing): the Audit
+ * trail rule for audit events (older ones go to the audit archive), the Activity log rule for tool calls and file access, and
+ * none for file revisions, which no rule removes. null while the rule is off. The hourly counts are trimmed with it, and the
+ * Auditing footer says it.
+ */
+export type StreamHorizons = { audit: number | null; calls: number | null; access: number | null; revisions: null };
+export function streamHorizons(db: Db): StreamHorizons {
+  const days = (key: 'audit' | 'activity') => {
+    const r = RULES.find((x) => x.key === key)!;
+    const row = db.prepare('SELECT value FROM system_settings WHERE key=?').get(`retention.rule.${key}`) as { value: string } | undefined;
+    let s: { enabled?: boolean; days?: number } = {};
+    try { s = row ? JSON.parse(row.value) as typeof s : {}; } catch { /* unreadable: the rule's default, off */ }
+    return s.enabled ? Math.max(r.min, Number(s.days) || r.dflt) : null;
+  };
+  const activity = days('activity');
+  return { audit: days('audit'), calls: activity, access: activity, revisions: null };
+}
 
 /** The rules the hub always ran: their days can be raised, never lowered below the hub's defaults. */
 export const BUILTIN = [

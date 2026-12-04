@@ -111,13 +111,6 @@ describe('each surface', () => {
     expect(s).toContain("${pzNoteH(t, 'assign', assigning ? 'The assignee' : 'The new assignee')}");
     expect(s).toContain('toast(pzToast(');
   });
-  it('the New task form, which redraws the note when the team changes', () => {
-    const s = block('function newTaskSheet', '\n}\n');
-    expect(s).toContain("<div id=\"ntPz\">${pzNoteH(one || L[0], 'task')}</div>");
-    expect(s).toContain("box.innerHTML = pzNoteH(byId(pick.value), 'task')");
-    expect(s).toContain("toast(pzToast('Task created', byId(team)))");
-    expect(s).toContain("(t.status === 'paused' ? ' (paused)' : '')");
-  });
   it('the room composer, which says a post wakes nobody and is waiting after it is sent', () => {
     const h = helpers([paused, running]);
     expect(h.rmPostH(paused)).toContain('data-pz="team_p"');

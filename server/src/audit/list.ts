@@ -8,6 +8,7 @@ import { auditPageAsync, InvalidLogCursor } from './page.js';
 import { auditSubstring, eventField, invocationGroup, revisionGroup, accessGroup, sqlLogSource, type EventRow, type SqlCondition, type SqlStream } from './rows.js';
 import type { Db } from '../db/db.js';
 import { peopleOf } from '../modules/people.js';
+import { streamHorizons } from '../safety/dbHealth.js';
 
 export type Log = 'audit' | 'calls' | 'files';
 export const AUDIT_CSV_COLUMNS = ['id','created_at','actor_kind','actor_id','action','target_kind','target_id','details'] as const;
@@ -21,6 +22,7 @@ export function auditCsvCell(value: unknown, alwaysQuote = false): string {
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
 import { auditCategory, CALL_FAILURES_SQL as FAILURES, fileAccessListed, revisionProblem, securitySql as security } from './problems.js';
+import { actionsIn, isAuditCategory } from './categories.js';
 const schema = z.object({
   from: z.coerce.number().int().nonnegative().optional(), to: z.coerce.number().int().nonnegative().optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(), cursor: z.string().max(4096).optional(),
@@ -31,7 +33,7 @@ const schema = z.object({
   result: z.enum(['ok', 'denied', 'error', 'conflict', 'rate_limited', 'incident', 'failed']).optional(),
   // Files: one kind of change, or who made it.
   change: z.enum(['create', 'edit', 'rename', 'delete', 'outside']).optional(), who: z.enum(['admin', 'outside']).optional(),
-  // Audit: action families ("agent|link|team"), @member for what the other people of the hub did, and the Assistant's own acts.
+  // Audit: categories ("keys|permissions", categories.ts), @member for what the other people of the hub did, and the Assistant's own acts.
   category: z.string().max(100).regex(/^(@member|[a-z_]+(\|[a-z_]+)*)$/).optional(), actor: z.string().max(100).optional(),
   run: z.string().max(300).optional(),
   problems: z.enum(['0', '1']).optional(), fold: z.enum(['0', '1']).optional(),
@@ -63,8 +65,16 @@ function fileChanges(opts: z.infer<typeof schema>, op: string, origin: string): 
     : [op + (opts.change === 'edit' ? " IN ('update','patch')" : "='" + opts.change + "'") + ' AND NOT ' + outside];
   return [...kind, ...(opts.who === 'outside' ? [outside] : [])];
 }
+/**
+ * The Audit category filter: the actions the map puts in those categories (categories.ts). A link from an older console
+ * names action families ("agent|link|team") instead: those still match by name, so the link keeps working.
+ */
 function familySql(category: string, action: string): SqlCondition {
   const families = category.split('|');
+  if (families.every(isAuditCategory)) {
+    const L = actionsIn(families);
+    return L.length ? { sql: action + ' IN (' + L.map(() => '?').join(',') + ')', args: L } : { sql: '0', args: [] };
+  }
   return { sql: '(' + families.map(() => action + ' GLOB ?').join(' OR ') + ')', args: families.map((family) => family + '.*') };
 }
 
@@ -108,7 +118,7 @@ export async function readLog(db: Db, log: Log, query: unknown, scope: LogScope 
         ...(problem ? [condition('r.result IN ('+FAILURES+')')] : []),
       ] }]
     : log === 'audit'
-      ? [{ table: 'audit', decorate: (rows) => rows.map((row) => ({ ...row, category: auditCategory(String(row.action), String(row.details ?? '').includes('\"on_behalf_of\":\"operator\"')) })), conditions: [
+      ? [{ table: 'audit', decorate: (rows) => rows.map((row) => ({ ...row, ...auditCategory(String(row.action), String(row.details ?? '').includes('\"on_behalf_of\":\"operator\"')) })), conditions: [
           ...(scope.audit ?? []), ...eventField('actor_kind',opts.actor_kind), ...eventField('actor_id',opts.actor_id ?? opts.agent), ...eventField('action',opts.action),
           ...(opts.actor === 'assistant' ? [condition("json_extract(r.details,'$.on_behalf_of')='operator'")] : []),
           ...(opts.category === '@member' ? [condition(peopleOf(db).sql.memberEvent('r'))] : opts.category ? [familySql(opts.category,'r.action')] : []),
@@ -139,8 +149,70 @@ export async function readLog(db: Db, log: Log, query: unknown, scope: LogScope 
   }
 }
 
-export function summary(db: Db, log: Log, query: unknown) {
+/**
+ * How long this log's records stay on the hub, from the DB health rules: days, or null while no rule removes them. Audit
+ * events go to the audit archive; calls and file access are deleted; file revisions stay (the Files footer names access).
+ */
+export function keptFor(db: Db, log: Log): { days: number | null; archive: boolean } {
+  const h = streamHorizons(db);
+  return { days: log === 'audit' ? h.audit : log === 'calls' ? h.calls : h.access, archive: log === 'audit' };
+}
+
+/** At most this many denied calls are re-checked for a summary; past it the Failures count is marked estimated. */
+export const ALLOWED_NOW_SCAN = 5_000;
+
+/**
+ * The summary of a log (docs/dashboard-ux.md, Auditing). For calls with enrich (the list's own now_allowed check), the
+ * denied calls in the window that would pass today leave the Failures count and its bars, as they leave the list: the
+ * hourly counts cannot know it, so the window's denied calls are re-checked, at most ALLOWED_NOW_SCAN of them.
+ */
+export function summary(db: Db, log: Log, query: unknown, scope: { enrich?: Enrich } = {}) {
+  // The totals come from SQL rows, so their type is loose: name the fields read here.
+  const counted = countSummary(db, log, query) as ReturnType<typeof countSummary> & { unavailable?: string | null; problems?: unknown; denied?: unknown };
+  if (log !== 'calls' || !scope.enrich || counted.unavailable || !Number(counted.denied)) return counted;
   const opts = request(query);
+  if (opts.result && opts.result !== 'denied') return counted;
+  const where = ["result='denied'", 'created_at BETWEEN ? AND ?'], args: SQLInputValue[] = [counted.from, counted.to];
+  if (opts.agent) { where.push('agent_id=?'); args.push(opts.agent); }
+  if (opts.tool ?? opts.action) { where.push('tool=?'); args.push((opts.tool ?? opts.action)!); }
+  if (opts.credential) { where.push('(credential_id=? OR app_credential_id=?)'); args.push(opts.credential, opts.credential); }
+  const denied = db.prepare('SELECT id, credential_id, app_credential_id, created_at, result FROM tool_invocations WHERE ' + where.join(' AND ') +
+    ' ORDER BY created_at DESC LIMIT ?').all(...args, ALLOWED_NOW_SCAN + 1) as EventRow[];
+  const allowed = scope.enrich(denied.slice(0, ALLOWED_NOW_SCAN)).filter((row) => row.now_allowed === true);
+  if (!allowed.length) return denied.length > ALLOWED_NOW_SCAN ? { ...counted, estimated: true } : counted;
+  const less = new Map<number, number>(), starts = counted.bars.map((bar) => bar.at);
+  for (const row of allowed) {
+    const at = Number(row.created_at), b = starts.findLast((start) => start <= at);
+    if (b !== undefined) less.set(b, (less.get(b) ?? 0) + 1);
+  }
+  return { ...counted, problems: Math.max(0, Number(counted.problems) - allowed.length), allowed_now: allowed.length,
+    bars: counted.bars.map((bar) => ({ ...bar, problems: Math.max(0, bar.problems - (less.get(bar.at) ?? 0)) })),
+    ...(denied.length > ALLOWED_NOW_SCAN ? { estimated: true } : {}) };
+}
+
+type Bar = { at: number; total: number; problems: number };
+
+/**
+ * Bars by hour, or by the viewer's calendar day for windows of 7 days or more: the hourly counts are folded into days
+ * that start at midnight in tz, so a day bar and the Custom window it opens are the viewer's own day (D6.9).
+ */
+export function toBars(hours: Bar[], bucket: number, tz: string, fmt: Intl.DateTimeFormat) {
+  if (bucket !== DAY) return hours.map((b) => ({ ...b, label: fmt.format(b.at) }));
+  const clock = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const days = new Map<number, Bar>();
+  for (const hour of hours) {
+    const [h, m] = clock.format(hour.at).split(':').map(Number);
+    const at = hour.at - ((h ?? 0) * 60 + (m ?? 0)) * 60_000;
+    const day = days.get(at) ?? { at, total: 0, problems: 0 };
+    day.total += Number(hour.total); day.problems += Number(hour.problems);
+    days.set(at, day);
+  }
+  return [...days.values()].sort((a, b) => a.at - b.at).map((b) => ({ ...b, label: fmt.format(b.at) }));
+}
+
+function countSummary(db: Db, log: Log, query: unknown) {
+  const opts = request(query);
+  const kept = keptFor(db, log);
   const now = Date.now(), to = Math.min(now,opts.to ?? now), from = Math.max(now - 365 * DAY,opts.from ?? to - DAY);
   const folder = opts.folder?.replace(/^\/+|\/+$/g,'');
   // The tools the Calls filter offers: those with any call in the window.
@@ -150,7 +222,7 @@ export function summary(db: Db, log: Log, query: unknown) {
     opts.category === '@member' ? 'Hourly counts are unavailable for this category.' :
     log === 'files' && folder?.includes('/') ? 'Hourly counts are available for top-level folders only.' : null;
   if (unavailable) return { total:0, problems:0, denied:0, bars:[], top:[], countedFrom:null,
-    from,to,archiveCutoff:now-365*DAY,estimated:true,unavailable,...options };
+    from,to,archiveCutoff:now-(kept.days ?? 365)*DAY,kept,estimated:true,unavailable,...options };
   const scope = log === 'files' ? (opts.op || opts.change || opts.who ? ['revisions'] : ['revisions','access']) : [log];
   const problem = log === 'audit' ? security('action',"origin='assistant'")
     : log === 'calls' ? 'result IN (' + FAILURES + ')'
@@ -181,23 +253,23 @@ export function summary(db: Db, log: Log, query: unknown) {
   const base = ' FROM audit_hourly WHERE '+where.join(' AND ');
   const bucket = to-from >= 7*DAY ? DAY : HOUR;
   let fmt: Intl.DateTimeFormat;
-  try { fmt = new Intl.DateTimeFormat('en',{ timeZone:bucket === DAY ? 'UTC' : opts.tz ?? 'UTC', month:'short', day:'numeric', ...(bucket === HOUR ? {hour:'numeric',timeZoneName:'short'} : {}) }); }
+  try { fmt = new Intl.DateTimeFormat('en',{ timeZone:opts.tz ?? 'UTC', month:'short', day:'numeric', ...(bucket === HOUR ? {hour:'numeric',timeZoneName:'short'} : {}) }); }
   catch { throw new KeyError('invalid_argument','Unknown time zone.'); }
   const fast = where.length === 2;
   if (fast) {
     const time = ' WHERE stream IN ('+scope.map(()=>'?').join(',')+') AND hour BETWEEN ? AND ?';
-    const bars = (db.prepare('SELECT CAST(hour / ? AS INTEGER) * ? at, SUM(total) total, SUM(problems) problems FROM audit_hourly_totals'+time+' GROUP BY at ORDER BY at')
-      .all(bucket,bucket,...args) as {at:number;total:number;problems:number}[]).map((b)=>({...b,label:fmt.format(b.at)+(bucket===DAY?' UTC':'')}));
+    const bars = toBars(db.prepare('SELECT hour at, SUM(total) total, SUM(problems) problems FROM audit_hourly_totals'+time+' GROUP BY at ORDER BY at')
+      .all(...args) as Bar[],bucket,opts.tz ?? 'UTC',fmt);
     const amount = opts.problems === '1' ? 'problems' : 'total';
     const leader = (kinds: string[]) => db.prepare('SELECT kind,value,SUM('+amount+') count FROM audit_hourly_leaders'+time+
       ' AND kind IN ('+kinds.map(()=>'?').join(',')+') GROUP BY kind,value HAVING count>0 ORDER BY count DESC,value LIMIT 5').all(...args,...kinds)
       .map((row)=>({...row,filter:row.kind === 'action' && log === 'calls' ? 'tool' : row.kind}));
     const totals = db.prepare('SELECT COALESCE(SUM(total),0) total, COALESCE(SUM(problems),0) problems, COALESCE(SUM(denied),0) denied FROM audit_hourly_totals'+time).get(...args);
     const first = db.prepare('SELECT min(hour) at FROM audit_hourly_totals WHERE stream IN ('+scope.map(()=>'?').join(',')+')').get(...scope) as {at:number|null};
-    return {...totals,bars,top:[leader(['action']),leader(['agent','credential'])],countedFrom:first.at,from,to,archiveCutoff:now-365*DAY,estimated:from%HOUR!==0||to%HOUR!==HOUR-1,...options};
+    return {...totals,bars,top:[leader(['action']),leader(['agent','credential'])],countedFrom:first.at,from,to,archiveCutoff:now-(kept.days ?? 365)*DAY,kept,estimated:from%HOUR!==0||to%HOUR!==HOUR-1,...options};
   }
-  const bars = (db.prepare('SELECT CAST(hour / ? AS INTEGER) * ? at, SUM(count) total, SUM(CASE WHEN '+problem+' THEN count ELSE 0 END) problems'+base+' GROUP BY at ORDER BY at')
-    .all(bucket,bucket,...args) as { at:number; total:number; problems:number }[]).map((b) => ({ ...b,label:fmt.format(b.at)+(bucket===DAY?' UTC':'') }));
+  const bars = toBars(db.prepare('SELECT hour at, SUM(count) total, SUM(CASE WHEN '+problem+' THEN count ELSE 0 END) problems'+base+' GROUP BY at ORDER BY at')
+    .all(...args) as Bar[],bucket,opts.tz ?? 'UTC',fmt);
   const selected = opts.problems === '1' ? base + ' AND ('+problem+')' : base;
   const top = (expression: string, filter: string) => db.prepare('SELECT '+expression+' value, SUM(count) count'+selected+
     ' AND ('+expression+")<>'' GROUP BY value ORDER BY count DESC,value LIMIT 5").all(...args).map((r) => ({ ...r,filter }));
@@ -206,26 +278,55 @@ export function summary(db: Db, log: Log, query: unknown) {
   const first = db.prepare('SELECT min(hour) at FROM audit_hourly WHERE stream IN ('+scope.map(()=>'?').join(',')+')').get(...scope) as { at:number|null };
   return { ...totals, bars, top: [top('action',log === 'calls' ? 'tool' : 'action'),
     top(log === 'files' ? 'folder' : "coalesce(nullif(actor_id,''),app_credential,credential)",log === 'files' ? 'folder' : 'agent')],
-    countedFrom:first.at, from,to, archiveCutoff:now-365*DAY,
+    countedFrom:first.at, from,to, archiveCutoff:now-(kept.days ?? 365)*DAY,kept,
     estimated: from%HOUR !== 0 || to%HOUR !== HOUR-1, ...options };
 }
 
-export function sendLogExport(reply: FastifyReply, log: Log, format: unknown, page: Awaited<ReturnType<typeof readLog>>) {
+/** One export walks at most this many records; past it the trailer says capped and gives the cursor to go on from. */
+export const EXPORT_CAP = 50_000;
+export type ExportPage = Awaited<ReturnType<typeof readLog>>;
+export type ExportDone = { rows: number; capped: boolean; next: string | null; complete: boolean };
+/** What audit.export records about an export: its window and the filters it was asked with, not paging or format. */
+export function exportScope(query: Record<string, unknown>) {
+  const { from, to, cursor: _c, limit: _l, format: _f, paged: _p, fold: _o, tz: _t, ...rest } = query;
+  const filters = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && v !== ''));
+  return { from: from === undefined ? null : Number(from), to: to === undefined ? null : Number(to), filters };
+}
+
+/**
+ * The export of a list (docs/operations.md, "Audit browsing"): it walks the list's cursor on the hub, a page at a time,
+ * and streams each page, up to EXPORT_CAP records. It ends with a trailer: whether it stopped at the cap, and the
+ * cursor of the next part. JSON: {"rows":[…],"capped":false,"next":null}. CSV: the rows, then a last line
+ * "# capped: no; next: ". The first page is read before the answer starts, so a bad query is still a 400. done runs
+ * once the stream ends or the download is dropped, with what was sent.
+ */
+export async function sendLogExport(reply: FastifyReply, log: Log, format: unknown, read: (cursor: string | undefined, limit: number) => Promise<ExportPage>,
+  cursor: string | undefined, done: (sent: ExportDone) => void) {
   if (format !== undefined && format !== 'json' && format !== 'csv') throw new KeyError('invalid_argument','Choose JSON or CSV.');
   const csv = format === 'csv';
   const columns = log === 'audit' ? AUDIT_CSV_COLUMNS :
     log === 'calls' ? ['id','created_at','agent_id','credential_id','tool','result','error_code','duration_ms','args_summary'] :
       ['id','created_at','agent_id','admin_id','path','path_at_revision','action','op','origin','decision'];
-  function* chunks() {
-    if (csv) yield columns.join(',')+'\n';
-    else yield '{"rows":[';
-    for (const [index,item] of page.rows.entries()) {
-      const row = redact(item.value) as Record<string,unknown>;
-      if (csv) yield columns.map((c) => auditCsvCell(row[c], true)).join(',')+'\n';
-      else yield (index ? ',' : '')+JSON.stringify(row);
+  const first = await read(cursor, Math.min(100, EXPORT_CAP));
+  async function* chunks() {
+    let rows = 0, page: ExportPage | null = first, next: string | null = null, complete = false;
+    try {
+      yield csv ? columns.join(',')+'\n' : '{"rows":[';
+      while (page) {
+        for (const item of page.rows) {
+          const row = redact(item.value) as Record<string,unknown>;
+          yield csv ? columns.map((c) => auditCsvCell(row[c], true)).join(',')+'\n' : (rows ? ',' : '')+JSON.stringify(row);
+          rows++;
+        }
+        next = page.next ?? null;
+        page = next && rows < EXPORT_CAP ? await read(next, Math.min(100, EXPORT_CAP - rows)) : null;
+      }
+      yield csv ? '# capped: '+(next ? 'yes' : 'no')+'; next: '+(next ?? '')+'\n' : '],"capped":'+(next ? 'true' : 'false')+',"next":'+JSON.stringify(next)+'}';
+      complete = true;
+    } finally {
+      done({ rows, capped: !!next, next, complete });
     }
-    if (!csv) yield '],"next":'+JSON.stringify(page.next)+'}';
   }
   return reply.type(csv ? 'text/csv; charset=utf-8' : 'application/json').header('content-disposition','attachment; filename="'+log+'.'+(csv?'csv':'json')+'"')
-    .header('x-audit-next',page.next ?? '').send(Readable.from(chunks()));
+    .send(Readable.from(chunks()));
 }
