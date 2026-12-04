@@ -190,6 +190,11 @@ svg.i{width:var(--icon);height:var(--icon);fill:none;stroke:currentColor;stroke-
 .lrow-meta{display:block;font:var(--t-meta);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lrow-meta b,.kv-k b{font:var(--t-meta);color:var(--text)}
 .lrow-meta.id{font:var(--t-id);color:var(--faint)}
+/* A row's own line under its title and meta (row({ sub })): the context bar, so it never squeezes the name. */
+.lrow-sub{display:flex;align-items:center;min-width:0;margin-top:var(--s1);overflow:hidden}
+.lrow:has(>.lrow-main>.lrow-sub){height:auto;min-height:56px}
+.lrow-sub .cx-bar{max-width:100%}
+.lrow-sub .cx-t{overflow:hidden;text-overflow:ellipsis}
 .lrow-trail{display:flex;align-items:center;gap:var(--s2);flex:none;font:var(--t-meta);color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .lrow-trail .chev{color:var(--faint)}
 /* Work on this machine (PC page): the time block right of a row, the end on top and the start under it; a phone keeps the end only. */
@@ -1477,32 +1482,14 @@ details.cf summary::-webkit-details-marker{display:none}
 .chk-row{display:flex;align-items:center;gap:var(--s2);font:var(--t-meta);color:var(--muted)}
 .chk-row input{accent-color:var(--accent)}
 .dir-review .row{display:flex;flex-wrap:wrap;gap:var(--s2);justify-content:flex-end;margin-top:var(--s3)}
-/* Directives list (Work → Directives): rows with a tick box, folding scope groups, a bulk bar; side by side with the selected directive from 1024 px */
+/* Work → Directives: the suggestions inbox, the scope tree beside the rules in effect at the chosen scope (docs/directives.md#the-directives-screen) */
 #workspaceView:is([data-view=directives],[data-view=feedback],[data-view=sessions],[data-view=chats])>.db{gap:var(--stack)}
 #workspaceView:is([data-view=directives],[data-view=feedback],[data-view=sessions],[data-view=chats])>.db>.ltb{margin-bottom:0}
-#admRep:empty{display:none}
-#admRep:empty{display:none}
 .dl-chk{width:var(--icon);height:var(--icon);margin:0;accent-color:var(--accent);cursor:pointer}
-.dl-hit{display:grid;place-items:center;flex:none;width:44px;height:44px;margin-inline:-6px;cursor:pointer} /* 44 px tap target in the 32 px leading column */
-/* the list overline: Select all shown (lined up with the rows' tick boxes), the live count, Group by */
-.dl-list .lov{align-items:center;min-height:44px;margin:0}
-.dl-list .lov>.dl-chk{margin-inline:var(--s2)}
 .lov .info-t{color:var(--info)}
-.dl-gh{display:flex;align-items:center;gap:var(--s2);width:100%;height:44px;padding:0;border:0;border-top:1px solid var(--line);background:none;color:var(--faint);font:var(--t-cap);letter-spacing:var(--track-cap);text-transform:uppercase;cursor:pointer;text-align:left}
-.dl-gh .chev{width:var(--icon);height:var(--icon);margin-inline:var(--s2);transform:rotate(90deg);transition:transform .15s}
-.dl-gh[aria-expanded=false] .chev{transform:none}
-.dl-gh:hover{color:var(--text)}
-.dl-row{width:calc(100% + var(--s4));margin-inline:calc(var(--s2) * -1);padding-inline:var(--s2);border-radius:var(--r-md);cursor:pointer}
-.dl-gh+.dl-row{border-top:0}
-.dl-row:hover{background:var(--panel-2)}
-.dl-row.on{background:var(--accent-soft)}
-.dl-row .lrow-title{display:flex;align-items:center;gap:var(--s2)}
-.dl-row .lrow-title .pill{flex:none}
-.dl-t{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .tag.txt{font:var(--t-meta)}
-.dl-scope{max-width:140px;overflow:hidden;text-overflow:ellipsis}
 .dl-n{color:var(--muted)}
-/* category chips over the list: one line that scrolls sideways on its own (never the page) */
+/* category chips over a list: one line that scrolls sideways on its own (never the page) */
 .dl-cats{display:flex;gap:var(--s2);overflow-x:auto;scrollbar-width:none;padding-bottom:var(--s2);margin-bottom:var(--s1)}
 .dl-cats::-webkit-scrollbar{display:none}
 .dl-cats .btn{flex:none}
@@ -1510,9 +1497,140 @@ details.cf summary::-webkit-details-marker{display:none}
 .dl-cats .fcount{color:var(--faint);font-variant-numeric:tabular-nums}
 .dl-cats .btn.on .fcount{color:inherit}
 .dl-cat{color:var(--text)}
+.dir-lede{margin:0;color:var(--muted);font:var(--t-meta)}
+.dir-q{display:inline-flex;align-items:center;gap:var(--s2);height:var(--h-ctl);padding:0 var(--s2);border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--panel-2);color:var(--faint)}
+.dir-q .inp{width:180px;height:100%;padding:0;border:0;background:none;outline:none}
+.dir-q:focus-within{border-color:var(--accent)}
+#dlRetired.on{background:var(--panel-3);border-color:var(--line-2);color:var(--text)}
+.dir-inbox{display:flex;align-items:center;gap:var(--s3);padding:var(--s2) var(--s3);border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));border-radius:var(--r-lg);background:color-mix(in srgb,var(--accent) 12%,var(--panel))}
+.dir-inbox-n{flex:none;padding:2px 7px;border-radius:var(--r-chip);background:var(--accent);color:var(--accent-ink);font:600 11px/16px var(--font-sans);font-variant-numeric:tabular-nums}
+.dir-inbox-t{display:flex;flex-direction:column;flex:1;min-width:0}
+.dir-inbox-t b{font:var(--t-label)}
+.dir-inbox-t .meta,.dir-mh .meta,.dir-sg-top~.meta,.dir-sg-sc{white-space:normal;overflow-wrap:anywhere}
+.dir-grid{display:grid;grid-template-columns:250px minmax(0,1fr);gap:var(--s3);align-items:start}
+.dir-tree{display:flex;flex-direction:column;padding:var(--s2);position:sticky;top:var(--s3)}
+.dir-tl{padding:var(--s2) var(--s2) 6px;color:var(--faint);font:600 11px/16px var(--font-sans);letter-spacing:.05em;text-transform:uppercase}
+.dir-node{display:flex;align-items:center;gap:var(--s2);width:100%;min-height:32px;padding:6px var(--s2);border:0;border-radius:var(--r-sm);background:none;color:var(--muted);font:var(--t-body);text-align:left;cursor:pointer}
+.dir-node.l1{padding-left:22px}
+.dir-node.l2{padding-left:38px}
+/* A project's caret (docs/directives.md, Where rules apply): it sits in the row's indent and only opens or folds; the name selects. */
+.dir-nrow{position:relative}
+.dir-tw{position:absolute;left:2px;top:50%;transform:translateY(-50%);z-index:1;display:grid;place-items:center;width:20px;height:24px;padding:0;border:0;border-radius:var(--r-sm);background:none;color:var(--faint);cursor:pointer}
+.dir-tw:hover{color:var(--text)}
+.dir-tw .i{width:12px;height:12px;transition:transform .15s}
+.dir-tw .i.open{transform:rotate(90deg)}
+.dir-node:hover{background:var(--panel-2);color:var(--text)}
+.dir-node.on{background:var(--panel-3);color:var(--text)}
+.dir-node-l{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dir-node-c{color:var(--faint);font-size:11px;font-variant-numeric:tabular-nums}
+.dir-node-w{color:var(--accent-t);font-size:10px;font-weight:700;font-variant-numeric:tabular-nums}
+.dir-agent{margin:var(--s3) var(--s2) var(--s1);padding:var(--s2) var(--s3);border:1px dashed var(--line-2);border-radius:var(--r-md);color:var(--muted);font:var(--t-meta)}
+.dir-mainw{min-width:0}
+.dir-pick{display:none}
+.dir-main{padding:0;overflow:hidden}
+.dir-mh{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s3);padding:14px 18px;border-bottom:1px solid var(--line)}
+.dir-mh-t{flex:1;min-width:200px}
+.dir-mh h2{margin:0;font:600 15px/22px var(--font-sans)}
+.dir-mh .meta{margin:0}
+.dir-mh .seg{height:32px}
+.dir-mh .seg button{font:var(--t-meta)}
+.dir-cats{display:flex;gap:6px;padding:var(--s2) 18px;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
+.dir-cats::-webkit-scrollbar{display:none}
+.dir-cat{flex:none;padding:3px 9px;border:1px solid var(--line);border-radius:var(--r-chip);background:var(--panel-2);color:var(--muted);font:var(--t-meta);cursor:pointer}
+.dir-cat:hover{color:var(--text)}
+.dir-cat.on{border-color:var(--line-2);background:var(--panel-3);color:var(--text)}
+.dir-cat i{margin-left:var(--s1);color:var(--faint);font-style:normal;font-variant-numeric:tabular-nums}
+.dir-grp{display:flex;padding:9px 18px;border-bottom:1px solid var(--line);background:var(--panel-2);color:var(--muted);font:700 11px/16px var(--font-sans);letter-spacing:.05em;text-transform:uppercase}
+.dir-grp span{margin-left:auto;color:var(--faint);font-weight:500;letter-spacing:0;text-transform:none}
+.dir-r{display:grid;grid-template-columns:22px minmax(0,1fr) 110px 150px 64px;gap:var(--s3);align-items:center;padding:10px 18px;border-bottom:1px solid var(--line);cursor:pointer}
+.dir-r:last-child{border-bottom:0}
+.dir-r:hover{background:var(--panel-2)}
+.dir-r.inh,.dir-r.off{opacity:.62}
+.dir-r.inh:hover,.dir-r.off:hover{opacity:.85}
+.dir-n{color:var(--faint);font-size:11px;text-align:center;font-variant-numeric:tabular-nums}
+.dir-r .dl-chk{justify-self:center}
+.dir-rm{min-width:0}
+.dir-rt{display:block;max-width:100%;padding:0;border:0;background:none;color:var(--text);font:var(--t-label);text-align:left;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dir-rt:hover,.dir-rt:focus-visible{text-decoration:underline}
+.dir-rmeta{margin:1px 0 0;color:var(--faint);font:var(--t-meta);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dir-clash{display:flex;align-items:center;gap:var(--s1);margin:2px 0 0;color:var(--warn-t);font:var(--t-meta)}
+.dir-clash .i{width:12px;height:12px;flex:none}
+.dir-clash.win{color:var(--accent-t)}
+/* See as one agent: the quiet box opens the picker; while an agent is chosen it reads like the current node. */
+.dir-agent{display:flex;align-items:center;justify-content:space-between;gap:var(--s2)}
+.dir-agent .lnk{display:inline-flex;align-items:center;gap:var(--s1)}
+.dir-agent .lnk .i{width:14px;height:14px}
+.dir-agent.on{border-style:solid;border-color:var(--accent);color:var(--text)}
+.dir-rx{display:contents}
+.dir-b{justify-self:start;padding:2px 7px;border-radius:var(--r-chip);font:600 11px/16px var(--font-sans);white-space:nowrap}
+.dir-b.hub{background:color-mix(in srgb,var(--s-tool) 18%,transparent);color:var(--s-tool)}
+.dir-b.prj{background:var(--info-soft);color:var(--info-t)}
+.dir-b.team{background:var(--ok-soft);color:var(--ok-t)}
+.dir-b.role{background:var(--warn-soft);color:var(--warn-t)}
+.dir-b.agt{background:var(--panel-3);color:var(--muted)}
+.dir-reach{display:block;min-width:0;color:var(--muted);font:var(--t-meta)}
+.dir-bar{display:block;height:4px;margin-top:4px;border-radius:2px;background:var(--panel-3);overflow:hidden}
+.dir-bar i{display:block;height:100%;background:var(--ok)}
+.dir-bar i.w{background:var(--warn)}
+.dir-r .switch{justify-self:end}
+.dir-r .switch[aria-checked=true]{background:var(--ok);border-color:var(--ok)}
+.dir-r .switch[aria-checked=true]::after{background:var(--on-ok)}
+.dir-rows>.empty{margin:var(--s4)}
+.dir-main .dl-bulk{margin:var(--s3)}
+/* the review sheet: one suggestion at a time */
+.dir-sg-top{display:flex;align-items:center;gap:var(--s2)}
+.dir-sg-top .sp{flex:1}
+.dir-sg-h{margin:0;font:var(--t-head)}
+.dir-sg-h+.meta,.dir-sg-why,.dir-sg-sc{margin:0}
+.dir-sg-why{font:var(--t-body)}
+.dir-sg-text{padding:var(--s3);border-radius:var(--r-md);background:var(--panel-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.dir-diff{padding:var(--s2) 0;border:1px solid var(--line);border-radius:var(--r-md);font:12px/18px ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.dir-diff>div{padding:0 var(--s3)}
+.dir-diff .add{background:var(--ok-soft);color:var(--ok-t)}
+.dir-diff .add::before{content:'+ '}
+.dir-diff .del{background:var(--bad-soft);color:var(--bad-t);text-decoration:line-through}
+.dir-diff .del::before{content:'− '}
+.dir-vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.dir-sg-acts{display:flex;flex-wrap:wrap;gap:var(--s2);justify-content:flex-end}
+.dir-sg-foot{display:flex;flex-direction:column;align-items:flex-start;gap:var(--s2);padding-top:var(--s2);border-top:1px solid var(--line)}
+.dir-sg-done{align-self:stretch}
+.dl-bulk{position:sticky;bottom:0;z-index:5;display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2);margin-top:var(--s3);padding:var(--s2) var(--s3);background:var(--panel-3);border:1px solid var(--line-2);border-radius:var(--r-lg);box-shadow:var(--shadow-pop)}
+.dl-bn{flex:1;font:var(--t-label)}
+@media (max-width:767.98px){
+  /* the tree becomes a picker over the rules; a row puts its badge and reach under the title */
+  .dir-grid{grid-template-columns:minmax(0,1fr)}
+  .dir-tree{display:none}
+  .dir-pick{display:flex;margin-bottom:var(--s3)}
+  .dir-inbox{flex-wrap:wrap}
+  .dir-inbox .btn{width:100%;height:var(--h-touch)}
+  .dir-q .inp{width:120px}
+  .dir-mh{padding:var(--s3)}
+  .dir-cats{padding:var(--s2) var(--s3)}
+  .dir-grp{padding:9px var(--s3)}
+  .dir-r{grid-template-columns:22px minmax(0,1fr) auto;gap:var(--s1) var(--s3);padding:10px var(--s3)}
+  .dir-r>.dir-n,.dir-r>.dl-chk{grid-row:1/3}
+  .dir-r>.dir-rm{grid-column:2;grid-row:1}
+  .dir-r>.switch,.dir-r>span:last-child{grid-column:3;grid-row:1/3}
+  .dir-rx{display:flex;align-items:center;gap:var(--s2);grid-column:2;grid-row:2;min-width:0}
+  .dir-rx .dir-reach{flex:1}
+  .dir-rmeta{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+  .dl-bulk{display:grid;grid-template-columns:1fr 1fr;bottom:calc(var(--h-nav) + env(safe-area-inset-bottom) + var(--s2))}
+  .dl-bulk .btn{height:var(--h-touch)}
+  .dl-bn{grid-row:1;grid-column:1;align-self:center}
+  #dlClr{grid-row:1;grid-column:2;justify-self:end;width:var(--h-touch)}
+}
 .dir-tags{display:inline-flex;flex-wrap:wrap;gap:var(--s1)}
 /* the directive's one meta line: reach · category · version and date · tags; each part carries its own dot, so a wrapped line never starts with one */
 .dir-meta{display:flex;flex-wrap:wrap;align-items:center;row-gap:var(--s1);margin:0 0 var(--s4);font:var(--t-meta);color:var(--muted)}
+/* Clash hints on a rule's page (docs/directives.md, Clash hints): the rule that wins reads in accent, a hidden link faded. */
+.dir-clash-row.win .lrow-title{color:var(--accent-t)}
+.dir-clash-row.off{opacity:.6}
+.dir-clash-row{height:auto;min-height:56px;padding:var(--s2) 0}
+.dir-clash-row .lrow-title,.dir-clash-row .lrow-meta{white-space:normal;overflow-wrap:anywhere}
+/* See as one agent: the picker's list scrolls inside the sheet, one overline per team. */
+.dag-list{max-height:min(60vh,520px);overflow-y:auto;margin-top:var(--s2)}
+.dag-grp{margin-top:var(--s3)}
+.dag-grp[hidden],.dag-list [data-dag-pick][hidden]{display:none}
 .dir-meta .dms{display:inline-flex;align-items:center;min-width:0}
 .dir-meta .dms:not(:last-child)::after{content:'·';margin:0 var(--s2);color:var(--faint)}
 .dir-meta a,.lnk{color:var(--accent);text-decoration:none}
@@ -1522,30 +1640,7 @@ details.cf summary::-webkit-details-marker{display:none}
 #dirAg:focus-visible,#dirHist:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-md)}
 /* the agent list and History follow the text under a thin divider instead of an uppercase label */
 .dir-sec{border-top:1px solid var(--line);padding-top:var(--s4);margin-top:var(--s4)}
-.dl-det>.dir-sec{margin-top:0}
 .dir-revcat{margin:var(--s3) 0}
-.dl-bulk{position:sticky;bottom:0;z-index:5;display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2);margin-top:var(--s3);padding:var(--s2) var(--s3);background:var(--panel-3);border:1px solid var(--line-2);border-radius:var(--r-lg);box-shadow:var(--shadow-pop)}
-.dl-bn{flex:1;font:var(--t-label)}
-.dl-det{display:none}
-.dl-dh{display:flex;align-items:flex-start;gap:var(--s2)}
-.dl-dh h3{flex:1;min-width:0;margin:0;display:flex;align-items:center;gap:var(--s2);font:var(--t-head)}
-.dl-dh h3 svg{flex:none;color:var(--muted)}
-.dl-dh .dact{display:flex;gap:var(--s2);flex:none}
-@media (min-width:1024px){
-  #workspaceView[data-view=directives] .db{overflow:visible}
-  .dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);align-items:start}
-  .dl-list{min-width:0;padding-right:var(--s5);border-right:1px solid var(--line)}
-  .dl-det{display:flex;flex-direction:column;gap:var(--s4);position:sticky;top:calc(var(--h-bar) + var(--s3));max-height:calc(100dvh - var(--h-bar) - var(--s6));overflow:auto;scrollbar-gutter:stable;min-width:0;padding-left:var(--s5);padding-right:var(--s2)}
-  .dl-row .chev{display:none}
-}
-@media (max-width:767.98px){
-  /* count and clear on the first line, the two actions side by side under them */
-  .dl-bulk{display:grid;grid-template-columns:1fr 1fr;bottom:calc(var(--h-nav) + env(safe-area-inset-bottom) + var(--s2))}
-  .dl-bulk .btn{height:var(--h-touch)}
-  .dl-bn{grid-row:1;grid-column:1;align-self:center}
-  #dlClr{grid-row:1;grid-column:2;justify-self:end;width:var(--h-touch)}
-}
-@media (prefers-reduced-motion: reduce){.dl-gh .chev{transition:none}}
 .rq-list{display:flex;flex-direction:column;gap:var(--s2)}
 .rq{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s2) var(--s4);align-items:center;padding:var(--s3) var(--s3);border:1px solid color-mix(in srgb,var(--warn-t) 40%,var(--line));border-radius:var(--r-lg);background:var(--panel-2)}
 .rq small{display:block;color:var(--muted);font:var(--t-meta);margin-top:var(--s1)}
@@ -2023,6 +2118,17 @@ button.av{cursor:pointer}
 .tm-goal{margin:0 0 var(--s2);font:var(--t-body);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .tm-counts{margin:var(--s2) 0 var(--s3);white-space:normal}
 .tm-grid{display:flex;flex-direction:column;gap:var(--s3)}
+/* Team page (#tpage, docs/design-guidelines.md "Team page"): the tab bar, then Overview's two columns, Members the wider; one column on a phone. */
+.tp-tabs{margin-bottom:var(--s4)}
+.tp-ov{display:grid;grid-template-columns:1.35fr 1fr;gap:var(--gutter);align-items:start}
+@media (max-width:767.98px){.tp-ov{grid-template-columns:1fr}}
+.tp-col{display:flex;flex-direction:column;gap:var(--gutter);min-width:0}
+.tp-note{margin:var(--s2) 0 0}
+.tp-mem .cx-bar{display:flex;margin-top:var(--s1)}
+/* A member's state or task reads on up to two lines, not cut short on a phone. */
+.tp-mem .lrow-meta{white-space:normal}
+.tp-st{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.tp-sw{pointer-events:none}
 .tm-task-acts{display:flex;margin-bottom:var(--s2)}
 .tm-task-acts .btn{min-height:var(--h-touch)}
 .tm-a{display:flex;flex-direction:column;gap:var(--s3)}
@@ -2081,6 +2187,28 @@ button.av{cursor:pointer}
 .tm-pop-b>.meta{margin:0 0 var(--s2)}
 .tm-pop-b .sec{margin-top:var(--s3)}
 .tm-pop-acts{margin-top:var(--s2);padding-top:var(--s2);border-top:1px solid var(--line)}
+/* The Teams popup as a switcher (docs/design-guidelines.md, Team page popups): the current team's card, the other teams, a footer line. */
+.tsw-cur{display:flex;align-items:center;gap:var(--s3);padding:var(--s3);border:1px solid color-mix(in srgb,var(--accent) 35%,var(--line));border-radius:var(--r-md);background:var(--panel-2)}
+.tsw-ic{flex:none;display:grid;place-items:center;width:36px;height:36px;border-radius:var(--r-md);background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent);font:600 13px/1 var(--font-sans)}
+.tsw-ic.sm{width:30px;height:30px;font-size:12px;background:color-mix(in srgb,var(--text) 9%,transparent);color:var(--muted)}
+.tsw-b{flex:1;min-width:0}
+.tsw-nm{display:flex;align-items:center;gap:var(--s2);min-width:0}
+.tsw-nm b{font:var(--t-title);min-width:0}
+.tsw-b>.meta{margin:2px 0 var(--s1)}
+.tsw-cur>.btn{flex:none}
+.tm-pop-b .tsw-cur+.overline,.tm-pop-b .tsw-cur+.meta{margin-top:var(--s4)}
+.tsw-list{padding:0;overflow:hidden}
+.tsw-list .lrow{padding-inline:var(--s3)}
+.tsw-list .lrow-title{display:flex;align-items:center;gap:var(--s2);min-width:0}
+/* The switcher's grey chips (Stopped, Done) take a fill that shows on the popup's panel in both themes. */
+.tsw-cur .pill.idle,.tsw-list .pill.idle{background:color-mix(in srgb,var(--text) 12%,transparent);color:var(--muted)}
+.tsw-sw{color:var(--accent);font:var(--t-label);opacity:0;transition:opacity .12s}
+.tsw-row:hover .tsw-sw,.tsw-row:focus-visible .tsw-sw{opacity:1}
+.tsw-foot{display:flex;align-items:center;gap:var(--s3);margin-top:var(--s3);padding-top:var(--s3);border-top:1px solid var(--line)}
+.tsw-foot .sp{flex:1}
+.tsw-use{display:inline-flex;align-items:center;gap:var(--s1);min-height:var(--h-ctl);font:var(--t-meta);color:var(--muted);background:none;border:0;padding:0}
+button.tsw-use:hover{color:var(--text)}
+@media (max-width:767.98px){.tsw-cur{flex-wrap:wrap}.tsw-cur>.btn{width:100%;justify-content:center}.tm-pop .tsw-cur .t-avs{display:flex}}
 .tmeta{font:var(--t-meta);color:var(--muted)}
 .bl-link{color:var(--accent);text-decoration:none;white-space:nowrap}
 .bl-link:hover{text-decoration:underline}
@@ -3645,6 +3773,12 @@ span.wn-gt{cursor:default}.wn-gt b{overflow:hidden;text-overflow:ellipsis;white-
   .wn-gh{flex-wrap:wrap}.wn-gn{margin-left:0;flex-basis:100%}}
 .bp-strow .bp-stn{color:var(--muted);font-variant-numeric:tabular-nums}
 .bp-strow .bp-chip.on .bp-stn{color:inherit}
+/* The Status select's sheet: one checkbox row per status, square like the filters, its count at the right. */
+.bp-stsel{display:grid;gap:2px;min-width:14rem}
+.bp-stc{display:flex;align-items:center;gap:var(--s2);min-height:var(--h-touch);padding:0 var(--s2);border-radius:3px;cursor:pointer}
+.bp-stc:hover{background:var(--panel-2)}
+.bp-stc input{flex:none;margin:0}
+.bp-stc .bp-stn{margin-inline-start:auto;color:var(--muted);font-variant-numeric:tabular-nums}
 
 /* The Needs you screen (docs/dashboard-ux.md, Needs you screen): each row in full, with what is needed to decide there. */
 .ny-team{max-width:240px;margin-inline-start:auto}
@@ -3766,7 +3900,7 @@ span.vp-tw{cursor:default}
 .tn-b .st{font:var(--t-meta);color:var(--faint);white-space:nowrap;flex:none}
 .tn-b .rb{width:16px;height:16px;border-radius:50%;border:1.5px solid var(--line-2);flex:none}
 .tn-b .rb.ck{border-radius:4px}
-.tn.sel{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
+.tn.sel{background:var(--accent-soft)}
 .tn.sel .rb{border:5px solid var(--accent)}
 .tn.sel .rb.ck{border:1.5px solid var(--accent);background:var(--accent)}
 .tn.dis .tn-b{color:var(--faint);cursor:default}
@@ -3819,14 +3953,7 @@ span.vp-tw{cursor:default}
   .va-pr .lrow-main{flex:1 1 calc(100% - 48px)}
   .va-pr .lrow-trail{flex:1 1 100%;flex-wrap:wrap;padding-left:44px;white-space:normal}
 }
-/* Requirements summary (docs/blueprint.md §9): counts, two lists, then one fold per area. Tokens only. */
-.bp-sk{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:0}
-.bp-sk-c{display:flex;flex-direction:column;gap:var(--s1);min-width:0;padding:var(--s3) var(--card-pad);text-align:left;border-left:1px solid var(--line);color:inherit}
-.bp-sk-c:first-child{border-left:0}
-button.bp-sk-c{cursor:pointer}
-button.bp-sk-c:hover{background:var(--panel-2)}
-button.bp-sk-c:hover .stat-l{color:var(--text)}
-.bp-sk-c .stat-v.warn{color:var(--warn-t)}
+/* Requirements summary (docs/blueprint.md §9): two lists, then one fold per area. Tokens only. */
 .bp-by{margin:var(--s4) 0 var(--s2)}
 .bp-area{padding:0}
 .bp-ah-w{display:flex;align-items:center;gap:var(--s2);padding-right:var(--card-pad)}
@@ -3847,9 +3974,6 @@ button.bp-sk-c:hover .stat-l{color:var(--text)}
 .bp-sh:hover{color:var(--text)}
 .bp-c>.bp-more{padding-top:var(--s3)}
 @media (max-width:767.98px){
-  .bp-sk{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .bp-sk-c:nth-child(odd){border-left:0}
-  .bp-sk-c:nth-child(n+3){border-top:1px solid var(--line)}
   .bp-ah{flex-wrap:wrap;row-gap:var(--s1)}
   .bp-ah .bp-an{flex:1 1 0}
   .bp-ah .bp-aw{order:4;flex-basis:100%;padding-left:calc(var(--icon, 16px) + var(--s3))}
@@ -4292,6 +4416,7 @@ button.bp-sk-c:hover .stat-l{color:var(--text)}
 .dyn-kinds .us-co-h b{margin-right:auto;min-width:0}
 .dyn-kinds .us-co-h svg{flex:none;width:var(--icon);height:var(--icon);color:var(--accent)}
 .dyn-kinds .meta{white-space:normal}
+.dyn-kinds .us-co:disabled{cursor:not-allowed;opacity:.55}
 .dyn-own{display:flex;flex-wrap:wrap;gap:var(--s2)}
 .dyn-own .btn{max-width:100%;height:auto;min-height:var(--h-ctl);white-space:normal;text-align:left}
 .dyn-stays{margin:0;white-space:normal;overflow-wrap:anywhere}
@@ -4442,23 +4567,39 @@ code.as-k{font:var(--t-id)}
 .audit-log-results [data-audit-more]{margin-block-start:var(--s2)}
 .audit-log-results [data-audit-members]{padding-inline-start:var(--s4)}
 
-.prep-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s2);margin-block-end:var(--s3)}
-.prep-tile{display:flex;flex-direction:column;align-items:flex-start;gap:0;min-width:0;padding:var(--s2) var(--s3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel);color:var(--text);font:var(--t-meta);text-align:left;cursor:pointer}
-.prep-tile.on{border-color:var(--accent)}
-.prep-tile:disabled{color:var(--muted);cursor:default;opacity:.6}
-.prep-tile-n{font:var(--t-head)}
-.prep-stage{min-width:0}
-.prep-stage+.prep-stage{margin-block-start:var(--s4)}
+.prep-sec{min-width:0}
+.prep-sec+.prep-sec{margin-block-start:var(--s4)}
+.prep-sec-head{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s1) var(--s2);min-height:var(--h-ctl)}
+.prep-sec-head .prep-sec-t{margin:0;color:var(--text);font:var(--t-label)}
+.prep-dot{width:8px;height:8px;border-radius:var(--r-full);flex:none;background:var(--idle)}
+.prep-dot-acc{background:var(--accent)}
+.prep-dot-info{background:var(--info)}
+.prep-dot-warn{background:var(--warn)}
+.prep-dot-idle{background:var(--idle)}
+.prep-n{min-width:1.5rem;padding:0 var(--s1);border-radius:var(--r-chip);background:var(--panel-3);color:var(--muted);font:var(--t-meta);text-align:center}
+.prep-why{flex:1 1 14rem;min-width:0;color:var(--muted);font:var(--t-meta)}
 .prep-stage-head{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);min-height:var(--h-ctl)}
 .prep-stage-head>.overline{margin:0}
-.prep-card{display:flex;align-items:flex-start;gap:var(--s3);min-width:0;margin-block:var(--s2);padding:var(--s2) var(--s3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel-2)}
-.prep-main{flex:1;min-width:0}
+.prep-chip{display:inline-flex;align-items:center;padding:0 var(--s2);border-radius:var(--r-chip);background:var(--panel-3);color:var(--muted);font:var(--t-meta);white-space:nowrap}
+.prep-chip.work{background:var(--info-soft);color:var(--info-t)}
+.prep-chip.wait{background:var(--panel-3);color:var(--muted)}
+.prep-card{display:flex;align-items:flex-start;flex-wrap:wrap;gap:var(--s2) var(--s3);min-width:0;padding:var(--s2) 0;border-bottom:1px solid var(--line)}
+.prep-card:last-child{border-bottom:0}
+.prep-card .age{align-self:center;color:var(--muted);font:var(--t-meta);white-space:nowrap}
+.prep-grp{border-top:1px solid var(--line)}
+.prep-grp-h{display:flex;align-items:center;gap:var(--s2);width:100%;min-height:var(--h-ctl);padding:0;border:0;background:none;color:var(--text);font:var(--t-label);text-align:start;cursor:pointer}
+.prep-grp-n{flex:1;min-width:0;overflow-wrap:anywhere}
+.prep-tw{width:1em;color:var(--muted);text-align:center}
+.prep-showmore{margin-block:var(--s2);padding:0;border:0;background:none;color:var(--accent);font:var(--t-meta);cursor:pointer}
+.prep-showmore:hover,.prep-showmore:focus-visible{text-decoration:underline}
+.prep-main{flex:1 1 16rem;min-width:0}
 .prep-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;padding:0;border:0;background:none;color:var(--text);font:var(--t-label);text-align:left;cursor:pointer}
 .prep-title:hover,.prep-title:focus-visible{text-decoration:underline}
 .prep-meta{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s1) var(--s2);margin:var(--s1) 0 0;color:var(--muted);font:var(--t-meta)}
 .prep-meta .tag{border-radius:var(--r-chip)}
 .prep-note{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2);margin:0 0 var(--s3)}
 .prep-note svg{width:var(--icon);height:var(--icon);flex:none}
+.prep-sub{margin:0 0 var(--s2)}
 .prep-toolbar,.prep-toolbar form,.prep-acts{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}
 .prep-acts{flex:none}
 .prep-toolbar{margin-block-end:var(--s2)}
@@ -4466,64 +4607,160 @@ code.as-k{font:var(--t-id)}
 .prep-toolbar .inp{width:13rem;min-width:0}
 .prep-toolbar .sel{min-width:0}
 .prep-team+.prep-team{margin-block-start:var(--s3)}
-@media(max-width:600px){.prep-strip{gap:var(--s1)}.prep-tile{padding:var(--s1) var(--s2)}}
 
 .tm-pop .tm-pop-action{padding-inline:var(--s2)}
 .tm-pop .sheet-list .sheet-group:first-child{margin-top:0;border-top:0;padding-top:var(--s2)}
 
-/* Move members: destination and roster stay in view together on wide screens. */
-@media(min-width:768px){.tf-layout{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.tf-layout,.tf-panel{display:grid;align-content:start;min-width:0;gap:var(--s3)}
-.tf-panel{padding:var(--card-pad);border:1px solid var(--line);border-radius:var(--r-lg)}
-.tf-panel h3{margin:0;font:var(--t-title)}
-.tf-panel p,.tf .hint{margin:0;overflow-wrap:anywhere}
+/* The Move dialog (Transfer members), one column: from → to, PC cards, who moves, work not merged yet as two radio cards,
+   the app and account folded, and a summary sentence accented on the left. */
+.tf{gap:var(--s4)}
+.tf .hint{margin:0;overflow-wrap:anywhere}
+.tf-sub{margin:calc(-1 * var(--s2)) 0 0;color:var(--muted);font:var(--t-meta)}
+.tf-sec{display:grid;gap:var(--s2);min-width:0}
+.tf-sec>.overline{margin:0}
+.tf-route{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:var(--s2)}
+.tf-pc{display:grid;gap:2px;align-content:center;min-width:0;padding:var(--s3);border:1px solid var(--line-2);border-radius:var(--r-lg);background:var(--panel-2)}
+.tf-pc b{font:var(--t-title);overflow-wrap:anywhere}
+.tf-pc span{font:var(--t-meta);color:var(--muted)}
+.tf-to{border-style:dashed;background:none}
+.tf-to.on{border-style:solid;border-color:var(--accent);background:var(--accent-soft)}
+.tf-arrow{align-self:center;color:var(--muted)}
+.tf-pcs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s2)}
+@media (max-width:767.98px){.tf-pcs{grid-template-columns:1fr}}
+.tf-opt{position:relative;display:flex;align-items:center;gap:var(--s2);min-width:0;min-height:var(--h-ctl);padding:var(--s2) var(--s3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel-2);cursor:pointer}
+.tf-opt input{position:absolute;inset:0;margin:0;opacity:0;cursor:pointer}
+.tf-opt:has(input:checked){border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.tf-opt:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.tf-opt-n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tf-opt small{margin-inline-start:auto;font:var(--t-meta);color:var(--faint)}
+.tf-opt.off{cursor:not-allowed;opacity:.6}
+.tf-more{margin:0}
+.tf-off{display:grid;gap:var(--s2)}
+.tf-off[hidden]{display:none}
+.tf-link{padding:0;border:0;background:none;color:var(--accent-t);font:inherit;text-decoration:underline;text-underline-offset:2px;cursor:pointer;text-align:start}
+.tf-link[hidden]{display:none}
+.tf-who{display:flex;flex-wrap:wrap;gap:var(--s2)}
+.tf-chip{display:inline-flex;align-items:center;min-height:32px;padding:0 var(--s3);border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--panel-3);color:var(--text);font:var(--t-body)}
+.tf-chip.tf-add{border-style:dashed;background:none;color:var(--muted);cursor:pointer}
+.tf-chip.tf-add:hover{color:var(--text)}
+.tf-work{display:grid;gap:var(--s2)}
+.tf-r{display:flex;align-items:flex-start;gap:var(--s3);padding:var(--s3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel-2);cursor:pointer}
+.tf-r:has(input:checked){border-color:var(--line-2);background:var(--panel-3)}
+.tf-r:has(input:disabled){cursor:not-allowed;opacity:.6}
+.tf-r input{margin:3px 0 0;accent-color:var(--accent);flex:none}
+.tf-r>span{display:grid;gap:2px;min-width:0}
+.tf-r b{font:var(--t-title)}
+.tf-r small{font:var(--t-meta);color:var(--muted);overflow-wrap:anywhere}
+.tf-sec>.co-chk{margin-top:0}
+.tf-adv>summary{cursor:pointer;font:var(--t-meta);color:var(--muted)}
+.tf-adv[open]>summary{margin-bottom:var(--s3)}
+.tf-adv-in{display:grid;gap:var(--s3)}
+.tf-sum{margin:0;padding:var(--s3) var(--s4);border:1px solid var(--line-2);border-radius:var(--r-md);background:var(--panel-2);overflow-wrap:anywhere}
+.tf-sum.on{border-color:var(--accent)}
+.tf-acts{align-items:center;flex-wrap:wrap}
+.tf-acts .tf-link{margin-inline-end:auto;color:var(--muted);font:var(--t-meta)}
+.tf-acts [data-sheet-close]{margin-inline-start:auto}
+.sheet-form .tf-acts .btn.lg{width:auto} /* .sheet-form .btn.lg is 100% wide, which would stack Cancel and Move */
+@media (min-width:768px){.tf-acts .btn{flex:none;min-width:96px}.sheet.tf-sheet{width:min(760px,calc(100vw - 2 * var(--gutter)))}}
+@media (max-width:767.98px){.tf-acts .tf-link{flex-basis:100%}}
 .tf-tools{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}
 .tf-members{max-height:min(20rem,36dvh);overflow-y:auto;overscroll-behavior:contain}
-.tf-m[hidden],.tf-local[hidden],.tf-review[hidden]{display:none}
+.tf-m[hidden],.tf-local[hidden]{display:none}
 .tf-m .co-chk{align-items:flex-start}
 .tf-m .co-chk .meta{display:block;white-space:normal;overflow-wrap:anywhere}
 .tf-local{display:flex;align-items:center;gap:var(--s2);padding-inline-start:var(--s4);font:var(--t-meta)}
 .tf-account-help summary{cursor:pointer;font:var(--t-label)}
 .tf-account-help p,.tf-account-help .tf-tools{margin-top:var(--s2)}
-.tf-review{overflow-wrap:anywhere}
 
 /* Requests (docs/design-guidelines.md, Requests; asks.js). The Ask bar and the list are cards in the flow, never nested; each
    request is a row with a hairline. The line: stops are flex items whose ::after draws the segment out of them to the next stop
    (solid, dashed or dotted: .ql-out-*), under the next stop's dot; a fork fans out and back in with SVG curves. Under 768 px it
    runs top to bottom. */
-.ql{display:grid;gap:var(--s3);min-inline-size:0}
+.ql{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s3);min-inline-size:0}
 .ql-ask{display:grid;gap:var(--s2);padding:var(--s3)}
-.ql-ask-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:var(--s2);align-items:start}
-.ql-to{display:inline-flex;align-items:center;gap:var(--s1);min-block-size:var(--h-ctl);max-inline-size:16rem;padding:0 var(--s2);border-radius:var(--r-chip);border:1px solid var(--line-2);background:var(--panel-2);color:var(--text);font:var(--t-label);cursor:pointer}
+/* One compose box: the text on top, and along its foot the To picker, who answers (muted; amber when the team has no coordinator) and Ask. */
+.ql-comp{display:grid;gap:var(--s2);padding:var(--s3) var(--s3) var(--s2) var(--s4);border:1px solid var(--line-2);background:var(--panel-2);border-radius:var(--r-md)}
+.ql-comp-ft{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2)}
+.ql-comp-ft .btn.pri{margin-inline-start:auto}
+.ql-who{flex:1 1 12rem;min-inline-size:0;color:var(--muted);font:var(--t-meta);overflow-wrap:anywhere}
+.ql-who.warn,.ql-who-r.warn{color:var(--warn-t)}
+.ql-to{display:inline-flex;align-items:center;gap:var(--s1);min-block-size:var(--h-ctl);max-inline-size:16rem;padding:0 var(--s2);border-radius:var(--r-chip);border:1px solid var(--line-2);background:var(--panel-3);color:var(--text);font:var(--t-label);cursor:pointer}
 .ql-to span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ql-to-k{color:var(--muted);font-weight:500}
 .ql-to:hover{border-color:var(--accent)}
-.ql-text-in{min-block-size:var(--h-ctl);max-block-size:200px;resize:none;overflow-y:auto;line-height:1.4}
-.ql-chips{display:flex;flex-wrap:wrap;gap:var(--s2)}
-.ql-chip{display:inline-flex;align-items:center;gap:var(--s2);min-block-size:32px;padding:0 var(--s3);border-radius:var(--r-chip);border:1px solid var(--line);background:var(--panel);color:var(--muted);font:var(--t-label);cursor:pointer}
-.ql-chip.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
-.ql-n{font:var(--t-label);font-weight:600;color:inherit}
-.ql-list{display:grid;gap:var(--s3);padding:0}
+/* To the Assistant (ADR-028): the mode chips (Global, This page), Allow changes and the Assistant's menu in the foot. */
+.ql-modes{display:inline-flex;gap:2px;padding:2px;min-inline-size:0;max-inline-size:100%;border:1px solid var(--line-2);border-radius:var(--r-chip);background:var(--panel-3)}
+.ql-mode{min-block-size:28px;min-inline-size:0;padding:0 var(--s2);border:0;border-radius:var(--r-chip);background:transparent;color:var(--muted);font:var(--t-label);cursor:pointer}
+.ql-mode span{display:block;max-inline-size:14rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ql-mode[aria-pressed="true"]{background:var(--panel);color:var(--text);box-shadow:0 0 0 1px var(--accent)}
+.ql-mode:disabled{opacity:.55;cursor:default}
+.ql-allow{display:inline-flex;align-items:center;gap:var(--s1);font:var(--t-meta);color:var(--muted);cursor:pointer}
+.ql-asst-off{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin:0;padding:var(--s2) var(--s3);border:1px dashed var(--warn);border-radius:var(--r-md);color:var(--warn-t);font:var(--t-meta)}
+.ql-asst-off span{flex:1 1 12rem}
+/* The chips and the Who filter share one row; Who goes to the right end. */
+.ql-filt{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);min-inline-size:0}
+.ql-whof{display:inline-flex;align-items:center;gap:var(--s2);margin-inline-start:auto;min-inline-size:0}
+.ql-whof select{min-block-size:var(--h-ctl);max-inline-size:16rem}
+/* The Assistant's conversation inside its row, and the earlier chats, read only, under the list. */
+.ql-conv{gap:var(--s3);padding-block-start:var(--s2)}
+.ql-earlier{display:grid;gap:var(--s3);padding:var(--s3);border:1px dashed var(--line-2);border-radius:var(--r-md)}
+.ql-earlier .as-me{background:var(--panel-3)}
+.ql-comp .ql-text-in{min-block-size:40px;max-block-size:200px;padding:0;border:0;background:transparent;resize:none;overflow-y:auto;line-height:1.4}
+/* The filter bar: one segmented control; the raised tab carries an accent badge. */
+.ql-chips{display:inline-flex;align-self:flex-start;max-inline-size:100%;gap:2px;padding:3px;overflow-x:auto;background:var(--panel-2);border:1px solid var(--line);border-radius:var(--r-md)}
+.ql-chip{display:inline-flex;align-items:center;gap:var(--s2);flex:none;min-block-size:30px;padding:0 var(--s3);border:0;border-radius:var(--r-chip);background:transparent;color:var(--muted);font:var(--t-label);white-space:nowrap;cursor:pointer}
+.ql-chip.on{background:var(--panel-3);color:var(--text);box-shadow:0 0 0 1px var(--line-2),var(--shadow-pop)}
+.ql-dot-s{inline-size:7px;block-size:7px;border-radius:var(--r-full);flex:none}
+.ql-dot-s.warn{background:var(--warn)}
+.ql-dot-s.info{background:var(--info)}
+.ql-dot-s.idle{background:var(--idle)}
+.ql-dot-s.ok{background:var(--ok)}
+.ql-n{display:inline-grid;place-items:center;min-inline-size:18px;block-size:18px;padding:0 5px;border-radius:var(--r-chip);background:var(--panel-3);color:var(--faint);font:var(--t-cap);font-weight:600}
+.ql-n.has.warn{background:var(--warn-soft);color:var(--warn-t)}
+.ql-n.has.info{background:var(--info-soft);color:var(--info-t)}
+.ql-n.has.idle{background:var(--panel-3);color:var(--muted)}
+.ql-n.has.ok{background:var(--ok-soft);color:var(--ok-t)}
+.ql-chip.on .ql-n{background:var(--accent);color:var(--accent-ink)}
+.ql-list{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s3);padding:0;min-inline-size:0}
 .ql-pick{display:grid;gap:var(--s2)}
 .ql-pick .ql-team{display:grid;gap:2px}
-.ql-pick-item small{margin-inline-start:auto;color:var(--muted)}
-.ql-team-h{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);padding-block-start:var(--s2)}
+.ql-pick-item small{margin-inline-start:auto;color:var(--muted);font:var(--t-meta)}
+.ql-pick-item>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The who-answers hint gives way (ellipsis) before the team name does: the name keeps its width, the hint takes what is left. */
+.ql-pick-item.ql-team-pick>span,.ql-pick-item[data-ql-asst]>span{flex:0 1 auto}
+.ql-pick-item small.ql-who-r{flex:0 1000 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* "Ask whom": one row per team (name in body weight, "N agents ›" quiet on the right); its agents indented under it when open. */
+.ql-team-r{display:flex;align-items:center;gap:var(--s2);min-width:0}
+.ql-team-r .ql-team-pick{flex:1;min-width:0}
+.ql-team-pick>span{font:var(--t-body)}
+.ql-agents{display:inline-flex;align-items:center;gap:var(--s1);flex:none;min-height:var(--h-ctl);padding:0 var(--s2);border-radius:var(--r-md);color:var(--muted);font:var(--t-meta);white-space:nowrap}
+.ql-agents:hover{color:var(--text);background:var(--panel-2)}
+.ql-agents svg{width:14px;height:14px;transition:transform .15s}
+.ql-team.open .ql-agents svg{transform:rotate(90deg)}
+.ql-team-ms{display:grid;gap:2px;padding-inline-start:var(--s6)}
+.ql-pick-ag>span{font:var(--t-body)}
+@media (pointer:coarse){.ql-agents{min-height:var(--h-touch)}}
 /* Each request is its own card (task_2vnkq7kc6hwncja5): the ask, its state and the line stay inside it; a request that waits for the operator has an amber border. */
-.ql-row{display:grid;gap:var(--s2);padding:var(--s3) var(--s4);min-inline-size:0;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-md)}
+.ql-row{display:grid;gap:var(--s2);padding:var(--s3) var(--s4);min-inline-size:0;background:var(--panel-2);border:1px solid var(--line-2);border-radius:var(--r-md)}
 .ql-row.ql-s-needs_you{border-color:var(--warn)}
 .ql-hd{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s3);align-items:center;min-block-size:28px;cursor:pointer;border-radius:var(--r-sm)}
 .ql-hd:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.ql-text{margin:0;font:var(--t-label);color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ql-text{margin:0;font:var(--t-label);font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ql-meta{display:inline-flex;align-items:center;gap:var(--s2);white-space:nowrap}
+.ql-meta .pill{border-radius:var(--r-chip)}
+/* Who has the request, on its card: it gives way (ellipsis) before the state and the time. */
+.ql-meta{min-inline-size:0}
+.ql-sent{min-inline-size:0;overflow:hidden;text-overflow:ellipsis}
 .ql-s-done .ql-text{color:var(--muted)}
 /* The line. */
 .ql-line,.ql-br{display:flex;list-style:none;margin:0;padding:0;min-inline-size:0}
 .ql-line{padding-block:var(--s1);overflow:hidden}
 .ql-stop{position:relative;display:grid;justify-items:start;align-content:start;gap:2px;flex:1 1 0;min-inline-size:0;padding-inline-end:var(--s2)}
 .ql-stop:last-child{flex:0 1 auto;padding-inline-end:0}
-.ql-stop[class*=ql-out-]::after{content:'';position:absolute;inset-block-start:15px;inset-inline-start:16px;inset-inline-end:0;border-top:2px solid var(--accent)}
+.ql-stop[class*=ql-out-]::after{content:'';position:absolute;inset-block-start:15px;inset-inline-start:16px;inset-inline-end:12px;border-top:2px solid var(--accent)}
 .ql-out-dashed::after{border-top-style:dashed !important;border-top-color:var(--muted) !important}
 .ql-out-dotted::after{border-top-style:dotted !important;border-top-color:var(--warn) !important}
-.ql-dot{display:grid;place-items:center;inline-size:32px;block-size:32px;margin-inline-start:-8px;border-radius:var(--r-full);background:var(--panel);border:0;cursor:pointer;color:var(--accent);position:relative;z-index:1}
+.ql-dot{display:grid;place-items:center;inline-size:32px;block-size:32px;margin-inline-start:-8px;border-radius:var(--r-full);background:transparent;border:0;cursor:pointer;color:var(--accent);position:relative;z-index:1}
 .ql-dot:hover{background:var(--panel-3)}
 .ql-dot:focus-visible{outline:2px solid var(--accent)}
 .ql-ahead .ql-dot,.ql-ahead .ql-l1{color:var(--muted)}
@@ -4549,7 +4786,7 @@ code.as-k{font:var(--t-id)}
 .ql-m-done .ql-fan path{stroke:var(--faint);stroke-width:1}
 .ql-brs{display:grid;grid-auto-rows:40px;min-inline-size:0;margin-block-start:-8px}
 .ql-br .ql-stop{grid-template-columns:auto minmax(0,1fr);align-items:start;column-gap:0;flex:1 1 auto;padding-inline-end:0}
-.ql-br .ql-lbl{position:relative;z-index:1;background:var(--panel);padding-inline:var(--s1);margin-inline-start:-4px;padding-block-start:3px}
+.ql-br .ql-lbl{position:relative;z-index:1;background:var(--panel-2);padding-inline:var(--s1);margin-inline-start:-4px;padding-block-start:3px}
 /* Under the line: the inline answer and why it waits. */
 .ql-ans{display:grid;gap:var(--s2);padding:var(--s2) var(--s3);border:1px solid var(--warn);background:var(--warn-soft);border-radius:var(--r-sm)}
 .ql-q{display:flex;align-items:start;gap:var(--s2);margin:0;font:var(--t-label);color:var(--text)}
@@ -4560,14 +4797,28 @@ code.as-k{font:var(--t-id)}
 .ql-free{flex:1 1 14rem;min-inline-size:0}
 .ql-why{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);font:var(--t-meta);color:var(--warn-t)}
 .ql-why > span{flex:1 1 16rem}
+.ql-via{margin:0;font:var(--t-meta);color:var(--muted)}
 .ql-more{display:grid;border-top:1px solid var(--line);padding-block-start:var(--s1)}
 .ql-acts{display:flex;justify-content:flex-end;gap:var(--s2);padding-block-start:var(--s2)}
+/* Dismiss on each card, and the quiet Show dismissed link at the end of the list with the dismissed requests under it. */
+.ql-x{width:32px;height:32px;margin-inline-end:calc(-1 * var(--s2))}
+.ql-dis{display:grid;gap:var(--s2);justify-items:start;padding-block-start:var(--s2)}
+.ql-dis-list{justify-self:stretch}
+.ql-dis-row{background:transparent;border-style:dashed}
+.ql-hd-d{cursor:default}
+.ql-dis-row .ql-text{color:var(--muted)}
 .ql-none{margin:var(--s2) 0}
-@media (pointer:coarse){.ql-dot{inline-size:44px;block-size:44px;margin-inline-start:-14px}.ql-stop[class*=ql-out-]::after{inset-block-start:21px}}
+@media (pointer:coarse){.ql-x{width:44px;height:44px}.ql-dot{inline-size:44px;block-size:44px;margin-inline-start:-14px}.ql-stop[class*=ql-out-]::after{inset-block-start:21px}}
 /* Phone: the line runs top to bottom with labels beside the stops; branches indent under the fork. Nothing scrolls sideways. */
 @media (max-width:767px){
-  .ql-ask-row{grid-template-columns:minmax(0,1fr) auto}
-  .ql-to{grid-column:1 / -1;justify-self:start;max-inline-size:100%}
+  .ql-comp-ft .ql-who{order:3;flex-basis:100%}
+  .ql-to{max-inline-size:100%}
+  .ql-whof{margin-inline-start:0;flex:1 1 100%}
+  /* A long team or agent name must not push the select past the popup's padding. */
+  .ql-whof{max-inline-size:100%}
+  .ql-whof select{flex:1 1 0;min-inline-size:0;inline-size:100%;max-inline-size:none;text-overflow:ellipsis}
+  .ql-mode span{max-inline-size:9rem}
+  .ql-chips{align-self:stretch}
   .ql-row{padding:var(--s3)}
   .ql-hd{grid-template-columns:minmax(0,1fr)}
   .ql-text{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
@@ -4588,11 +4839,14 @@ code.as-k{font:var(--t-id)}
 }
 
 /* Requests as a popup (asks.js; app.js reqPopShow): 90% of the window, the page dimmed behind and kept where it was; full screen on a phone. */
+/* A toast raised over the Requests popup (Undo after a dismiss, close, reopen), never hidden under its scrim. */
+body:has(.reqpop) .toast{z-index:81}
 .reqpop{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:5vh 5vw;background:var(--scrim)}
-.reqpop-box{display:flex;flex-direction:column;gap:var(--s2);width:90vw;height:90vh;min-height:0;padding:var(--s4);background:var(--panel-3);border:1px solid var(--line-2);border-radius:var(--r-lg);box-shadow:var(--shadow-pop);overflow:hidden}
+.reqpop-box{display:flex;flex-direction:column;gap:var(--s2);width:90vw;height:90vh;min-height:0;padding:var(--s4);background:var(--panel);border:1px solid var(--line-2);border-radius:var(--r-lg);box-shadow:var(--shadow-pop);overflow:hidden}
 .reqpop-box:focus{outline:none}
 .reqpop-box .sheet-hd{margin:0;align-items:center}
 .reqpop-box .sheet-hd .meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.reqpop-box .sheet-hd .ql-sub{flex:1;min-width:0;color:var(--muted);text-align:start}
 .reqpop-body{flex:1;min-height:0;overflow:auto}
 @media (max-width: 767px){
   .reqpop{padding:0}

@@ -78,7 +78,7 @@ describe('telemetry spend and context', () => {
   it('the Agents list and an agent page show the client of the agent itself, not the app key it logged in through', () => {
     const js = readFileSync(join(__dirname, '..', 'public', 'app.js'), 'utf8');
     expect(js).toContain("const HUB_CLIENT = { claude: 'claude_code', codex: 'codex', hermes: 'hermes' };");
-    expect(js.split('agentClientName(').length - 1).toBe(4); // the four lines that show a login
+    expect(js.split('agentClientName(').length - 1).toBe(5); // the five lines that show a login, the Team page's Overview among them
     expect(js).not.toContain("(l.app || '—')");
   });
 

@@ -20,7 +20,7 @@ type Row = { title?: string; meta?: string; trail?: string; attrs?: Record<strin
 const viewer = { me: { role: 'admin' } as { role: string } | null };
 const prjSetOf = new Map<string, { pid: string; setup: unknown; project: string }>();
 const built = (() => {
-  const src = `${line('const bpArg = ')}\n${line('const bpFiltStr = ')}\n${line('const teamHasDelivery = ')}\n${line('const teamHasPapers = ')}\n${fn('function prjPopH(')}\n${line('const prjHasOthers = ')}\n${fn('function prjOthersH(')}\nreturn { prjPopH, prjHasOthers, prjOthersH };`;
+  const src = `${line('const bpArg = ')}\n${line('const bpFiltStr = ')}\n${line('const teamHasDelivery = ')}\n${line('const teamHasPapers = ')}\n${fn('function prjPopH(')}\nreturn { prjPopH };`;
   const stubs: Record<string, unknown> = {
     row: (o: Row) => `[${o.title}${o.trail ? ' ' + o.trail : ''}|${Object.entries(o.attrs || {}).map(([k, v]) => `${k}=${v}`).join(' ')}]`,
     bpLine: (label: string, go: string, val: string) => `{${label}|${go}|${val}}`,
@@ -31,7 +31,6 @@ const built = (() => {
   };
   return new Function(...Object.keys(stubs), src)(...Object.values(stubs)) as {
     prjPopH: (t: unknown, id: string, s: unknown, o?: unknown) => string;
-    prjHasOthers: (t: unknown, s: unknown) => boolean; prjOthersH: (id: string, whole: unknown) => string;
   };
 })();
 const popH = built.prjPopH;
@@ -48,7 +47,7 @@ describe('the Project popup', () => {
 
   it('starts with the next milestone, then every section in one list, the most used first, with no More sections fold', () => {
     expect(html.startsWith('<p class="meta">Next milestone · Public beta · 15 Jan · about 7 weeks</p>')).toBe(true);
-    const order = ['{Requirements|', '{Acceptance|', '{Decisions|', '{Risks|', '{Coverage|', '{Proposals|', '{Milestones|', '{Foundation|', '{Designs|', '{Appendix|']
+    const order = ['{Requirements|', '{Acceptance|', '{Decisions|', '{Risks|', '{Coverage|', '{Proposals|', '{Milestones|', '{Foundation|', '{Backlog|', '{Appendix|']
       .filter((x) => x !== '{Coverage|');
     const at = order.map((x) => html.indexOf(x));
     expect(at.every((n) => n > -1), String(at)).toBe(true);
@@ -130,8 +129,8 @@ describe('the Project popup', () => {
     // The card keeps the count the row had: the Requirements button reads the same bpSecN(by_kind, 2).
     expect(js).toContain('const nReq = bpSecN(summary.by_kind, 2)');
     // Design is the Delivery card's button there, so it leaves the popup; without the card it stays a row.
-    expect(impl).not.toContain('{Designs|');
-    expect(html).toContain('{Designs|prj_1|des|tm_a|');
+    expect(impl).not.toContain('{Backlog|');
+    expect(html).toContain('{Backlog|prj_1|des|tm_a|');
     expect(impl).not.toContain('More sections');
     // No Delivery card (a project of another kind): the rows and the milestone stay.
     expect(html).toContain('{Requirements|');
@@ -145,7 +144,7 @@ describe('the Project popup', () => {
     expect(fn('function teamDeliveryCard(')).toContain("if (!teamHasDelivery(summary)) return '';");
   });
 
-  it('leaves the papers to the Papers card in a research project, and its buttons replace the What we know and Designs rows', () => {
+  it('leaves the papers to the Papers card in a research project, and its buttons replace the What we know and Backlog rows', () => {
     const papers = [{ key: 'PAP-1', target_at: 1, supported: 1, total: 3, ready: false }];
     const research = (o: Record<string, unknown>) => popH(T, 'tm_a', summary({ measures: { kind: 'research', bars: {} }, ...o }), { whole });
     const withPapers = research({ papers });
@@ -153,10 +152,10 @@ describe('the Project popup', () => {
     // The Papers card's What we know button opens the workspace, so with papers the popup has no row for it; without the card it keeps one.
     expect(withPapers).not.toContain('{What we know|');
     expect(research({ papers: [] })).toContain('{What we know|prj_1|res|tm_a|');
-    // The Papers card's Backlog button opens the designs, so with papers the popup has no Designs row; with no card it keeps one.
-    expect(withPapers).not.toContain('{Designs|');
-    expect(research({ papers: [], published_papers: 1 })).not.toContain('{Designs|');
-    expect(research({ papers: [] })).toContain('{Designs|prj_1|des|tm_a|');
+    // The Papers card's Backlog button opens the designs, so with papers the popup has no Backlog row; with no card it keeps one.
+    expect(withPapers).not.toContain('{Backlog|');
+    expect(research({ papers: [], published_papers: 1 })).not.toContain('{Backlog|');
+    expect(research({ papers: [] })).toContain('{Backlog|prj_1|des|tm_a|');
     expect(withPapers).not.toContain('Product requirements');
   });
 
@@ -172,26 +171,98 @@ describe('the Project popup', () => {
   });
 });
 
-describe('the Other teams menu', () => {
-  const { prjHasOthers, prjOthersH } = built;
+describe('the Teams popup, a team switcher', () => {
+  /* The switcher's builder, run with plain stubs: a row prints its title, meta, trail and attributes. */
+  const sw = (() => {
+    const src = ['const TM_SW_ORDER = ', 'const tmSwN = ', 'const tmSwMeta = ', 'const TM_SW_TONE = ', 'const tmSwChip = '].map((h) => { const i = js.indexOf(h); return js.slice(i, js.indexOf(';\n', i) + 1); }).join('\n')
+      + `\n${fn('function tmSwitchH(')}\n${(() => { const i = js.indexOf('const tmSwUse = '); return js.slice(i, js.indexOf('};\n', i) + 2); })()}\nreturn { tmSwitchH, tmSwUse, tmSwMeta };`;
+    const stubs: Record<string, unknown> = {
+      row: (o: { title: string; meta: string; trail: string; attrs: Record<string, string> }) => `[${o.title}|${o.meta}|${o.trail}|${Object.entries(o.attrs || {}).map(([k, v]) => `${k}=${v}`).join(' ')}]`,
+      overline: (t: string, n: unknown = '') => `<o>${t}${n !== '' ? ' ' + n : ''}</o>`, pill: (l: string, tone: string) => `(${l}:${tone})`, cap: (s: string) => s[0]!.toUpperCase() + s.slice(1), esc: (s: string) => s, initials: (s: string) => s.slice(0, 2).toUpperCase(), plural: (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`,
+      planDate: (t: number) => (t === 1 ? '28 Nov' : '7 Dec'), raw: (s: string) => s, ic: (n: string) => `<${n}>`, dynKindL: (k: string) => k[0]!.toUpperCase() + k.slice(1), wcHtml: (c?: { line: string }) => c?.line ?? '', info: () => '', wcInfo: () => '',
+    };
+    return new Function(...Object.keys(stubs), src)(...Object.values(stubs)) as {
+      tmSwitchH: (t: unknown, o?: unknown) => string; tmSwUse: (c?: unknown, u?: unknown) => string; tmSwMeta: (x: unknown, kind?: string | null) => string;
+    };
+  })();
+  const me = { id: 'tm_a', name: 'Acme', status: 'running', project_id: 'prj_1', dynamic: { kind: 'research' }, counts: { in_progress: 3, in_review: 0 },
+    members: ['Coordinator', 'Researcher 1', 'Researcher 2', 'Writer', 'Reviewer'].map((l, i) => ({ agent_id: 'a' + i, label: l })) };
+  const others = [{ id: 'tm_x', name: 'Experiments', status: 'stopped', members: 2, updated_at: 1 }, { id: 'tm_d', name: 'Data analysis', status: 'paused', members: 3, paused_until: 2 },
+    { id: 'tm_p', name: 'Paper writing', status: 'running', members: 4, counts: { in_progress: 2, in_review: 1 } }];
 
-  it('is there only while a team other than this one, not stopped, works on the project', () => {
-    expect(prjHasOthers({ status: 'running' }, summary())).toBe(true);
-    expect(prjHasOthers({ status: 'running' }, summary({ contributing: 1 }))).toBe(false);
-    // A stopped team is not counted, so the one team counted is another.
-    expect(prjHasOthers({ status: 'stopped' }, summary({ contributing: 1 }))).toBe(true);
-    expect(prjHasOthers({ status: 'stopped' }, summary({ contributing: 0 }))).toBe(false);
-    expect(prjHasOthers({ status: 'running' }, null)).toBe(false);
+  it('shows the team you are in as a card: initials, name, status, kind, members, work in progress, avatars and Open team page', () => {
+    const h = sw.tmSwitchH(me, { others: [], project: 'Northwind' });
+    expect(h.startsWith('<o>You are in</o><div class="tsw-cur">')).toBe(true);
+    expect(h).toContain('<span class="tsw-ic" aria-hidden="true">AC</span>');
+    expect(h).toContain('<b class="ellip">Acme</b>(Running:ok)');
+    expect(h).toContain('<p class="meta">Research · 5 members · 3 doing, 0 in review</p>');
+    expect(h).toContain('<span class="av">CO</span><span class="av">RE</span><span class="av">RE</span><span class="av">WR</span><span class="av more">+1</span>');
+    expect(h).toContain('<button type="button" class="btn sm pri" data-tm-row data-tpage="tm_a">Open team page<chev></button>');
   });
 
-  it('lists the other teams that are not stopped, each opening its page', () => {
-    const html = prjOthersH('tm_a', { parts: [...whole.parts, { team: { id: 'tm_d', name: 'TM_D', status: 'paused' }, health: { health: 'on_track', at: 1 } }] });
-    expect(html).toBe('[TM_B|data-team=tm_b][TM_D|data-team=tm_d]');
+  it('lists the project\'s other teams, running first and stopped last, each switching to that team', () => {
+    const h = sw.tmSwitchH(me, { others, kinds: { tm_p: 'writing', tm_d: null }, project: 'Northwind' });
+    expect(h).toContain('<o>Other teams in Northwind 3</o><div class="pcard tsw-list">');
+    const rows = [...h.matchAll(/\[([^|\]]*)\|([^|\]]*)\|([^|\]]*)\|([^\]]*)\]/g)].map((m) => [m[1], m[2], m[4]]);
+    expect(rows).toEqual([
+      ['<span class="ellip">Paper writing</span>(Running:ok)', 'Writing · 4 members · 2 doing, 1 in review', 'data-team=tm_p title=Switch to Paper writing'],
+      ['<span class="ellip">Data analysis</span>(Paused:warn)', '3 members · paused until 7 Dec', 'data-team=tm_d title=Switch to Data analysis'],
+      ['<span class="ellip">Experiments</span>(Stopped:idle)', '2 members', 'data-team=tm_x title=Switch to Experiments'],
+    ]);
+    // Switch shows on hover or keyboard focus.
+    expect(h).toContain('<span class="tsw-sw">Switch</span>');
+    expect(css).toContain('.tsw-row:hover .tsw-sw,.tsw-row:focus-visible .tsw-sw{opacity:1}');
+    // The grey Stopped chip has a fill that shows in dark as in light.
+    expect(css).toContain('.tsw-cur .pill.idle,.tsw-list .pill.idle{background:color-mix(in srgb,var(--text) 12%,transparent);color:var(--muted)}');
   });
 
-  it('says when no team is left to list, or the teams cannot be read', () => {
-    expect(prjOthersH('tm_a', { parts: [part('tm_a'), part('tm_c', 'stopped')] })).toBe('No other team works on this project now');
-    expect(prjOthersH('tm_a', null)).toBe('The other teams could not be read');
+  it('says when no other team is in the project, or the teams could not be read, and has no list outside a project', () => {
+    expect(sw.tmSwitchH(me, { others: [], project: 'Northwind' })).toContain('<o>Other teams in Northwind</o><p class="meta">No other team in this project</p>');
+    expect(sw.tmSwitchH(me, { others: null })).toContain('<p class="meta">The other teams could not be read</p>');
+    expect(sw.tmSwitchH({ ...me, project_id: null }, { others: [] })).not.toContain('Other teams');
+  });
+
+  it('ends with this week\'s tokens and Details, and New team for the operator', () => {
+    const use = sw.tmSwUse({ line: '12.6 M tokens this week' }, { reported: true });
+    expect(use).toBe('<button type="button" class="tsw-use" data-tm-row data-tmuse="open">12.6 M tokens this week · Details<chev></button>');
+    const h = sw.tmSwitchH(me, { others: [], use, canNew: true });
+    expect(h).toContain(`<div class="tsw-foot">${use}<span class="sp"></span><button type="button" class="btn sm ghost" data-tm-row data-tm-new><plus>New team</button></div>`);
+    expect(sw.tmSwitchH(me, { others: [] })).not.toContain('tsw-foot');
+    // With the 30 days unread the week line is plain text; with nothing to show there is none.
+    expect(sw.tmSwUse({ line: '5 tokens this week' }, null)).toBe('<span class="tsw-use">5 tokens this week</span>');
+    expect(sw.tmSwUse({ line: '' }, { reported: true })).toContain('No tokens this week · Details');
+    expect(sw.tmSwUse(undefined, { reported: true })).toContain('Last 30 days · Details');
+    expect(sw.tmSwUse({ line: '' }, { reported: false })).toBe('');
+  });
+
+  it('is opened by the team page with the project\'s other teams and their kinds, and routes its buttons', () => {
+    expect(team).toContain("const others = t.project_id ? S.teams.filter((x) => x.project_id === t.project_id && x.id !== id) : [];");
+    // It opens at once, with the kinds read last time; each kind is read after and written into its row.
+    expect(team).toContain('const openTeam = (anchor) => {');
+    expect(team).not.toContain('await Promise.all(others.map');
+    expect(team).toContain("const kinds = Object.fromEntries(others.map((x) => [x.id, TM_SW_KIND.get(x.id) || null]));");
+    expect(team).toContain("for (const x of others) api('/teams/' + encodeURIComponent(x.id) + '/dynamic').then((r) => {");
+    expect(team).toContain('if (m) m.textContent = tmSwMeta(x, r.dynamic?.kind || null);');
+    expect(team).toContain("teamPop(anchor, 'Teams', tmSwitchH(t, { others, kinds, project: bps?.project.name || t.project_name || '', use: tmSwUse(WC?.teams[id], tUse), canNew: adm }), [], (r) => {");
+    expect(team).toContain("if (r.matches('[data-tpage]')) openD('tpage', id);");
+    expect(team).toContain("else if (r.matches('[data-tm-new]')) go('tbuild', bps && prjTakesTeam(bps.project) ? bps.project.id : undefined);");
+    // A row of another team switches through the page's own [data-team] handler, which opens that team's page (its board, Ask and header).
+    expect(js).toContain("const tmm = t.closest('[data-team]'); if (tmm) { openD('team', tmm.dataset.team); return; }");
+    expect(fn('function teamPop(')).toContain("const r = e.target.closest('.lrow:not([data-gtoggle]),[data-bpv],[data-tm-row]');");
+  });
+
+  it('holds no team management: Members, Run members, Settings, Stop team and the Switch team row are gone', () => {
+    for (const x of ["title: 'Members'", "title: 'Run members'", "title: 'Settings'", "title: 'Switch team'", 'data-team-others', 'openOthers', 'teamRows', 'tmUseSec']) expect(team, x).not.toContain(x);
+    expect(team).not.toMatch(/teamActs|stopTeam|Stop \$\{t\.name\}|Change the pause/);
+    expect(js).not.toMatch(/function prjOthersH|const prjHasOthers|function tmUseSec/);
+    expect(js.split('label: `Stop ${t.name}…`').length - 1).toBe(1);
+    expect(fn('VIEWS.tpage = async')).toContain('label: `Stop ${t.name}…`');
+  });
+
+  it('opens as a bottom sheet on a phone with the button full width, and keeps chips square', () => {
+    expect(css).toContain('@media (max-width:767.98px){.tsw-cur{flex-wrap:wrap}.tsw-cur>.btn{width:100%;justify-content:center}.tm-pop .tsw-cur .t-avs{display:flex}}');
+    expect(fn('function teamPop(')).toContain("openSheet({ title, anchor, cls: 'tm-pop', scroll: true,");
+    expect(css).toContain('--r-chip:3px');
   });
 });
 
@@ -265,25 +336,21 @@ describe('the Project button\'s blocking count', () => {
 describe('project actions in the overflow', () => {
   const acts = (role: string, s: unknown, leads: Record<string, string> = {}, accounts = false, secondStatus = 'running') => {
     const S = { me: { role }, teams: ['tm_a', 'tm_b'].map((id) => ({ id, project_id: 'prj_1', status: id === 'tm_a' ? 'running' : secondStatus, lead_id: leads[id] })) };
-    const [briefings, overflow] = new Function('S', 'projectPeople', 'openD', 'prjRefineSheet', 'prjExport', 'prjSettings',`${fn('function prjPopActs(')}\n${fn('function prjBriefingActs(')}\nreturn [prjBriefingActs, prjPopActs];`)(S, () => accounts ? {} : null);
+    const overflow = new Function('S', 'projectPeople', 'prjExport', `${fn('function prjPopActs(')}\nreturn prjPopActs;`)(S, () => accounts ? {} : null);
     const labels = (items: ({ label: string } | null)[]) => items.flatMap((a) => a ? [a.label] : []);
-    return { briefings: labels(briefings('tm_a', s, () => null)), overflow: labels(overflow(s)) };
+    return { overflow: labels(overflow(s)) };
   };
 
-  it('is the administrator\'s: ask, refine, invite, export, settings, and no New team', () => {
-    expect(acts('admin', summary(), { tm_a: 'ag_1', tm_b: 'ag_2' })).toEqual({ briefings: ['Refine requirements'], overflow: ['Export'] });
+  it('is the administrator\'s: invite and export, and no New team', () => {
+    expect(acts('admin', summary(), { tm_a: 'ag_1', tm_b: 'ag_2' })).toEqual({ overflow: ['Export'] });
     expect(acts('admin', summary(), { tm_b: 'ag_1' }, true).overflow).toContain('Invite someone');
-    expect(acts('member', summary(), { tm_b: 'ag_1' })).toEqual({ briefings: [], overflow: [] });
+    expect(acts('member', summary(), { tm_b: 'ag_1' })).toEqual({ overflow: [] });
   });
 
-  it('shows Refine only with a running team that has a coordinator, and never the removed all-team report row', () => {
-    const leads = { tm_a: 'ag_1', tm_b: 'ag_2' };
-    expect(acts('admin', summary(), leads).briefings).not.toContain('Ask all teams for reports');
-    expect(acts('admin', summary(), leads, false, 'paused').briefings).toEqual(['Refine requirements']);
-    expect(acts('admin', summary({ project: { id: 'prj_1', status: 'paused' } }), leads).briefings).toEqual(['Refine requirements']);
-    expect(acts('admin', summary({ contributing: 1 }), { tm_a: 'ag_1' }).briefings).toEqual(['Refine requirements']);
-    expect(acts('admin', summary(), { tm_b: 'ag_2' }, false, 'stopped').briefings).toEqual([]);
-    expect(acts('admin', summary()).briefings).toEqual([]);
+  it('has no Refine requirements row; the Requirements section keeps its own Refine with coordinator', () => {
+    expect(js).not.toContain("label: 'Refine requirements'");
+    expect(js).not.toContain('prjBriefingActs');
+    expect(js).toContain('refineFn = (anchor) => prjRefineSheet({ pid, parts: sum.parts || [], team,');
   });
 });
 
@@ -340,8 +407,6 @@ describe('the team page', () => {
   it('has Project, Teams and Meetings in order in the header and in the phone overflow', () => {
     expect(team).toContain("popBtn('project', 'Project', '', blkN) + popBtn('team', 'Teams', 'team') + popBtn('briefings', 'Meetings', 'note')");
     expect(team).not.toContain("'Briefings'");
-    expect(team).toContain("const switchTeam = prjHasOthers(t, bps) ? row(");
-    expect(team).toContain("if (r.matches('[data-team-others]')) openOthers(anchor);");
     expect(team).toContain('const popOpen = { project: openProject, team: openTeam, briefings: openMeetings };');
     expect(team).toContain('popOpen[b.dataset.tmPop](b)');
     expect(team).toContain('aria-haspopup="dialog"');
@@ -349,23 +414,17 @@ describe('the team page', () => {
     expect(team).toContain("{ label: 'Teams', icon: 'team', phone: true, fn: () => openTeam($('#dbar [data-dbar-more]')) }, { label: 'Meetings', icon: 'note', phone: true, fn: () => openMeetings($('#dbar [data-dbar-more]')) }, ...over");
   });
 
-  it('keeps Project for navigation and project actions in the overflow; Way of working, Directives and Chats are on the Members screen', () => {
+  it('keeps Project for navigation and project actions in the overflow; the team screens are on the Team page', () => {
     expect(team).not.toMatch(/hasProjectSettings|openSettings/);
     expect(team).toContain("prjPopH(t, id, bps, { whole, ov }), [], popRow);");
     expect(team).toContain("const projectActions = prjPopActs(bps);");
     expect(team).toContain("over.unshift(...projectActions,");
-    // The Teams menu keeps Members as the way into the team's own pages.
-    for (const r of ["title: 'Way of working'", "title: 'Directives'", "title: 'Chats'", "'data-tdyn'", "'data-tdirs'", "'data-tchats'"]) expect(team).not.toContain(r);
-    expect(team).toContain("title: 'Members'");
-    const links = fn('function teamLinkRows(');
-    for (const r of ["title: 'Way of working'", "'data-tdyn': id", "title: 'Directives'", "'data-tdirs': id", "title: 'Chats'", "'data-tchats': id"]) expect(links).toContain(r);
-    const members = fn('VIEWS.members = async');
-    expect(members).toContain("const links = teamLinkRows(t, teamId, tdir, cv ? teamChats(t, cv.conversations) : null);");
-    expect(members).toContain('<section class="sec"><h4>Team</h4>${links}${decLink}</section>');
-    // Decisions moved here from the team popup: the same row, opened the same way.
-    expect(members).toContain("title: 'Decisions'");
-    expect(members).toContain("'data-decs': teamId");
-    // Directives and Chats open through the page's own handlers, the same as from the menu.
+    // The Teams popup's Open team page is the way into everything about the team.
+    for (const r of ["title: 'Way of working'", "title: 'Directives'", "title: 'Chats'", "title: 'Members'", "title: 'Settings'", "'data-tdyn'", "'data-tdirs'", "'data-tchats'", "'data-members'", "'data-tsettings'"]) expect(team).not.toContain(r);
+    expect(team).toContain("tmSwitchH(t, {");
+    expect(js).not.toContain('function teamLinkRows(');
+    // Way of working leads How it works; Directives and Chats still open through the page's own handlers (their tabs).
+    expect(fn('VIEWS.tsettings = async')).toContain('<h4 class="overline">Way of working</h4><div class="pcard">${teamWayRow(t, teamId)}</div>');
     expect(js).toContain("const tds = t.closest('[data-tdirs]'); if (tds) { openD('tdirs', tds.dataset.tdirs); return; }");
     expect(js).toContain("const tch = t.closest('[data-tchats]'); if (tch) { openD('tchats', tch.dataset.tchats); return; }");
   });
@@ -374,11 +433,11 @@ describe('the team page', () => {
     const meetings = team.slice(team.indexOf('const openMeetings = '), team.indexOf('const popOpen = '));
     const meeting = { label: 'Meeting brief', group: 'briefings' }, past = { label: 'Past meetings', group: 'briefings', section: 'read' };
     const open = (role: string, items: unknown[], { notesOff = false, pid = 'prj_1' } = {}) => {
-      const run = new Function('projectMenu', 'S', 'hasCoord', 't', 'id', 'bps', 'pid', 'prjBriefingActs', 'teamPop', 'modFeatureOff', 'bpArg', 'openD',
+      const run = new Function('projectMenu', 'S', 'hasCoord', 't', 'id', 'bps', 'pid', 'teamPop', 'modFeatureOff', 'bpArg', 'openD',
         `${meetings}\nopenMeetings(null);`);
       let title = '', result: { heading?: string; label?: string; fn?: () => void }[] = [];
       const opened: string[] = [];
-      run(items, { me: { role } }, true, { status: 'running' }, 'tm_a', {}, pid, () => [null],
+      run(items, { me: { role } }, true, { status: 'running' }, 'tm_a', {}, pid,
         (_: unknown, t: string, _body: string, actions: typeof result) => { title = t; result = actions; },
         (m: string, f: string) => notesOff && m === 'blueprint' && f === 'meetingNotes', (...a: string[]) => a.join('|'), (...a: string[]) => opened.push(a.join(' ')));
       return { title, labels: result.map((a) => a.heading ?? a.label ?? ''), notes: result.find((a) => a.label === 'Meeting notes'), opened };
@@ -403,23 +462,6 @@ describe('the team page', () => {
     expect(team).toContain('class="sec tm-board only-d"');
     expect(css).not.toMatch(/\.tm-(gp|team)\b/);
     expect(css).not.toContain('.tm-grid{display:grid');
-  });
-
-  it('puts Stop team after Settings and above usage in the Teams popup', () => {
-    const rows = team.slice(team.indexOf('const teamRows = '), team.indexOf('const again = async', team.indexOf('const teamRows = ')));
-    for (const l of ['Members', 'Run members', 'Settings']) expect(rows).toContain(`title: '${l}'`);
-    expect(rows).not.toMatch(/title: '(Way of working|Directives|Chats|Decisions)'/);
-    expect(rows).toContain('admTeamHistRow(t, id, rps)');
-    expect(rows).not.toMatch(/title: '(Agents|Start on PCs|Coordinator reports)'/);
-    expect(team).toContain("else if (r.matches('[data-team-runs]')) openRuns(anchor);");
-    expect(js).toContain("tses: navUnder((a) => ['members', navArg0(a)], 'Sessions')");
-    expect(team).toContain("teamPop(anchor, 'Teams', overline(t.name) + teamRows(), teamActs(),");
-    expect(team).toContain('}, tmUseSec(WC?.teams[id], tUse) + switchTeam);');
-    const acts = team.slice(team.indexOf('const teamActs = '), team.indexOf('const boardMenu = '));
-    expect(acts).toContain("S.me?.role === 'admin'");
-    const at = ["label: `Stop ${t.name}…`, detail: 'End the team and remove members’ team access', icon: 'stop', bad: true, confirm: ", "label: 'Change the pause'"].map((x) => acts.indexOf(x));
-    expect(at.every((n) => n > -1), String(at)).toBe(true);
-    expect([...at].sort((a, b) => a - b)).toEqual(at);
   });
 
   it('keeps ⋯ for starting the project over, in red and with a confirm', () => {

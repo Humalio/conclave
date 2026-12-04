@@ -32,7 +32,7 @@ import { registerTeamTools } from './teamTools.js';
 import { registerRequestTools } from './requestTools.js';
 import type { Requests } from '../teams/requests.js';
 import { registerQuestionTools } from './questionTools.js';
-import { TaskAttachments, uploadReason, type AttachRole, type AttachEntry, type Staged } from '../shares/taskAttachments.js';
+import { TaskAttachments, SUBMIT_WAIT, uploadReason, type AttachRole, type AttachEntry, type Staged } from '../shares/taskAttachments.js';
 import { registerCheckoutTools } from './checkoutTools.js';
 import type { Checkouts } from '../checkout/checkout.js';
 import { RECONNECT_HINT } from '../checkout/checkout.js';
@@ -43,7 +43,7 @@ import type { Shares } from '../shares/shares.js';
 import type { Access } from '../access/access.js';
 import type { Lockdown } from '../safety/lockdown.js';
 import type { Alerts } from '../safety/alerts.js';
-import type { Channels } from '../channels/channels.js';
+import type { Channels, ChannelRow } from '../channels/channels.js';
 import type { VaultStore } from '../vault/store.js';
 import type { Messaging, RoomRow } from '../messaging/messaging.js';
 import { MAX_BODY_BYTES, MESSAGE_KINDS, envelope } from '../messaging/messaging.js';
@@ -843,15 +843,44 @@ Known: ${known.id} – operator guidance (L0): ${known.guidance}`; extra = { ...
     deps.attachments!.noteUpload(w, taskId, role, c.id, resolved.length);
     return c.id;
   };
+  /**
+   * task_submit's wait follows the upload (docs/transfers.md): it ends once nothing moved for SUBMIT_WAIT.idleMs (not started, or
+   * no new bytes), and while bytes keep coming it goes on up to SUBMIT_WAIT.maxMs in one call. Ending the wait leaves the upload running.
+   */
+  const waitForUpload = async (id: string, signal?: AbortSignal): Promise<ChannelRow | null> => {
+    const start = Date.now();
+    let c = deps.channels.get(id), seen = c?.received_offset ?? 0, moved = start;
+    while ((c?.status === 'open' || c?.status === 'offered') && !signal?.aborted) {
+      const now = Date.now(), left = Math.min(moved + SUBMIT_WAIT.idleMs, start + SUBMIT_WAIT.maxMs) - now;
+      if (left <= 0) break;
+      c = await deps.channels.waitForEnd(id, Math.min(left, 5_000), signal);
+      if (c && c.received_offset > seen) { seen = c.received_offset; moved = Date.now(); }
+    }
+    return c;
+  };
+  const kb = (n: number) => (n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
   const localFiles = deps.attachments ? {
     resolve: (ctx: any, paths: string[]) => paths.map((p) => deps.channels.resolveLocal(ctx.app?.machine_id ?? null, p, 'The path', 'send', ctx.session?.agent?.id ?? null)),
     open: openTaskUpload,
     submission: async (ctx: Ctx, taskId: string, resolved: string[]): Promise<Staged> => {
-      const id = openTaskUpload(ctx, taskId, 'submission', resolved, true);
-      const c = await deps.channels.waitForEnd(id, 45_000, ctx.signal);
+      // The same paths again continue the upload a call before started, or take its files (docs/transfers.md, "A wait that
+      // ends does not end the upload"), so a retry never sends or submits twice.
+      const s = (ctx as any).session;
+      const w = { agentId: s.agent.id, credId: s.cred.id, machineId: (ctx as any).app?.machine_id ?? null, actor: { kind: 'agent' as const, id: s.agent.id } };
+      const again = deps.attachments!.pendingSubmissionUpload(taskId, w, JSON.stringify(resolved));
+      if (again) {
+        const refused = deps.attachments!.uploadRefusal({ target: TaskAttachments.uploadTarget(taskId, 'submission', true), from_agent_id: w.agentId, from_credential_id: w.credId, from_machine_id: w.machineId });
+        if (refused) throw new KeyError(refused.reason, refused.message);
+      }
+      const id = again ?? openTaskUpload(ctx, taskId, 'submission', resolved, true);
+      const c = await waitForUpload(id, ctx.signal);
       if (c?.status === 'open' || c?.status === 'offered') {
-        deps.channels.fail(id, ctx.signal?.aborted ? 'closed_by_sender' : 'idle');
-        throw new ToolError('invalid_state', 'The task was not submitted. The connector did not finish in time. Check that the connector is running, or publish the files with share_upload first and submit that share.');
+        // The upload goes on: only this call's wait ended. The next call with the same paths picks it up.
+        if (ctx.signal?.aborted) throw new ToolError('invalid_state', 'The task was not submitted yet. The upload goes on: call task_submit again with the same local_paths to continue it.');
+        const got = c.received_offset, of = c.size;
+        throw new ToolError('invalid_state', got > 0
+          ? `The task was not submitted yet: your PC's connector is still uploading (${kb(got)}${of ? ` of ${kb(of)}` : ''} received). Call task_submit again with the same local_paths in a minute. It continues this upload and never starts a second one.`
+          : 'The task was not submitted yet: your PC\'s connector has not started the upload. Check that the connector is running (conclave status), then call task_submit again with the same local_paths. It continues this upload and never starts a second one.');
       }
       if (!c || ctx.signal?.aborted) throw new ToolError('invalid_state', 'The task was not submitted. Start a new submission.');
       const result = JSON.parse(c.result ?? '{}') as { message?: string; staged?: AttachEntry[]; total_bytes?: number };

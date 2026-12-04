@@ -562,7 +562,7 @@ describe('what keeps a turn from starting', () => {
     rmSync(join(w.home, 'wake.json'), { force: true });
     bindFolder(w.home, w.folder, { hubId: 'hub-w', caSha256: SHA, agent: 'dev', agentId: 'agent-dev', pickup: true });
     const hand = await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev2', [item(TASK_A)]), ORDER_REASONS);
-    assert.equal(hand.state, 'reported', 'registered by hand: wakes with no setting'); await w.idle();
+    assert.equal(hand.state, 'reported', 'registered by hand: wakes with no setting'); await w.idle('agent-dev2'); // its own run, not agent-dev's (none yet)
     const woke = await w.wake.onDeliver(w.ctx, w.order(2, 'agent-dev', [item(TASK_B)]), ORDER_REASONS);
     assert.equal(woke.state, 'reported'); await w.idle();
     assert.equal(w.started().length, 2);

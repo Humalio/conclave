@@ -38,7 +38,8 @@ describe('console: refine review ticks', () => {
 describe('console: refine surfaces', () => {
   it('has the accent button just before ⋯ in the header on desktop, in the ⋯ menu on a phone, and the sheet fields', () => {
     expect(line('+ `<button type="button" class="btn sm bp-fbtn" id="bpFilt"')).not.toContain('bpRefine');
-    expect(js).toContain(`a: (tab === '2' && (sum.parts || []).length ? '<button type="button" class="btn sm pri only-d" id="bpRefine" aria-haspopup="dialog">Refine with coordinator</button>' : '') + moreBtn(),`);
+    expect(js).toContain(`a: (tab === '2' && (sum.parts || []).length ? '<button type="button" class="btn sm pri only-d" id="bpRefine" aria-haspopup="dialog">Refine with coordinator</button>' : '')
+      + (chatTeam ? '<button type="button" class="btn sm pri only-d" id="bpChat" aria-haspopup="dialog">Chat with coordinator</button>' : '') + moreBtn(),`);
     expect(js).toContain("!wide && tab === '2' && (sum.parts || []).length ? { label: 'Refine with coordinator'");
     for (const t of ['What should change', 'Which requirements', 'The ones shown', 'Consistency', 'Duplicates', 'Missing acceptance criteria', 'Send to coordinator']) expect(js, t).toContain(t);
     expect(js).toMatch(/data-bprfc="\$\{k\}"\$\{on \? ' checked' : ''\}/);

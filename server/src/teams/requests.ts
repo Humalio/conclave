@@ -7,7 +7,7 @@
 import type { Db } from '../db/db.js';
 import type { Keys } from '../keys/keys.js';
 import type { Audit, Actor } from '../audit/audit.js';
-import type { Teams, Who } from './teams.js';
+import type { Teams, Who, DeliveryVia } from './teams.js';
 import { tx } from '../db/db.js';
 import { randomToken } from '../util/crypto.js';
 import { KeyError } from '../keys/keys.js';
@@ -18,7 +18,11 @@ export const REQUEST_STATES: readonly RequestState[] = ['waiting', 'sent', 'seen
 export interface RequestView {
   id: string; team_id: string; team_name: string | null; project_id: string | null; agent_id: string; agent_label: string | null;
   text: string; author: 'operator'; created_at: number; updated_at: number; closed_at: number | null; closed_by: string | null; reopened_at: number | null;
+  /** The operator took it out of the list (migration 0242); a flag, never a delete. */
+  dismissed_at: number | null;
   state: RequestState; reason: string | null; done_by: 'final_reply' | 'closed' | 'tasks_done' | null; done_at: number | null; last_item_at: number;
+  /** Where its wake went on the agent's PC, while nothing else has happened yet (Teams.requestReach): the console's "where it went" line. */
+  via: DeliveryVia | null;
   needs_you: { decision_id: string; question: string; options: { key: string; label: string }[]; recommended: string | null; status: string; options_version: number; allows_text: boolean;
     /** A relayed question (status relayed): what the coordinator recorded as the operator's answer, for Confirm or Overturn. */
     relayed: { option: string | null; option_label: string | null; text: string | null; source: string | null; by: string | null; by_label: string | null; at: number | null } | null }[];
@@ -28,7 +32,7 @@ export interface RequestItem {
   type: 'task' | 'question' | 'report' | 'reply'; id: string; title: string; status: string; created_at: number; updated_at: number;
   assignee?: string | null; assignee_label?: string | null; phase?: string | null; health?: string | null; text?: string; final?: boolean; agent_id?: string; agent_label?: string | null;
 }
-interface RequestRow { id: string; project_id: string | null; team_id: string; agent_id: string; author: string; text: string; created_at: number; updated_at: number; closed_at: number | null; closed_by: string | null; reopened_at: number | null }
+interface RequestRow { id: string; project_id: string | null; team_id: string; agent_id: string; author: string; text: string; created_at: number; updated_at: number; closed_at: number | null; closed_by: string | null; reopened_at: number | null; dismissed_at?: number | null; dismissed_by?: string | null }
 interface RequestActivity extends Pick<RequestRow, 'id' | 'team_id' | 'agent_id' | 'created_at' | 'updated_at' | 'closed_at' | 'reopened_at'> {
   last_item_at: number | null;
   last_created_at: number | null;
@@ -39,7 +43,7 @@ interface RequestActivity extends Pick<RequestRow, 'id' | 'team_id' | 'agent_id'
   recent_answer_at: number | null;
   final_reply_at: number | null;
 }
-type RequestStatus = Pick<RequestView, 'state' | 'reason' | 'done_by' | 'done_at' | 'last_item_at'>;
+type RequestStatus = Pick<RequestView, 'state' | 'reason' | 'done_by' | 'done_at' | 'last_item_at' | 'via'>;
 
 const MAX_TEXT = 4000;
 /** Items per request in the list (the latest); the request itself carries all of them. */
@@ -85,7 +89,9 @@ export class Requests {
    */
   private mustRun(team: { name: string; status: string }, member: { agent_id: string; credential_id: string }) {
     const who = this.label(member.agent_id) ?? 'This agent';
-    if (team.status !== 'running') throw fail('invalid_state', `${team.name} is paused, so ${who} can't take a request now. Resume the team, or ask the team instead: its coordinator reads it when the team resumes.`);
+    if (team.status === 'paused') throw fail('invalid_state', `${team.name} is paused, so ${who} can't take a request now. Resume the team, or ask the team instead: its coordinator reads it when the team resumes.`);
+    // create() lets only a running or paused team through; any other state is said as it is, never as "paused".
+    if (team.status !== 'running') throw fail('invalid_state', `${team.name} isn't running, so ${who} can't take a request. Start the team first.`);
     const agent = this.keys.agent(member.agent_id), cred = this.keys.credential(member.credential_id);
     if (!agent || agent.status !== 'active' || !cred || this.keys.effectiveStatus(cred, this.now()) !== 'active')
       throw fail('invalid_state', `${who} isn't running in ${team.name}, so it can't take a request. Ask the team instead.`);
@@ -117,13 +123,41 @@ export class Requests {
     return this.view(this.must(id));
   }
 
+  /**
+   * Dismiss: take the request out of the operator's list. A flag, never a delete: the request, its answers and its links stay,
+   * and the audit records it. A request still open is closed first (the close is audited as one), so a dismissed request never
+   * waits on anyone; `closed` says so, and the console's Undo reopens it.
+   */
+  dismiss(id: string, actor: Actor): RequestView & { closed: boolean } {
+    const r = this.must(id);
+    if (r.dismissed_at) return { ...this.view(r), closed: false };
+    const closed = this.view(r).state !== 'done';
+    if (closed) this.close(id, actor);
+    const now = this.now();
+    this.db.prepare('UPDATE requests SET dismissed_at=?, dismissed_by=?, updated_at=? WHERE id=?').run(now, actor.id ?? actor.kind, now, id);
+    this.audit.event(actor, 'request.dismiss', { kind: 'request', id }, { closed });
+    return { ...this.view(this.must(id)), closed };
+  }
+  /** Bring a dismissed request back into the list. With reopen (the console's Undo after a dismiss closed it) it is asked again. */
+  restore(id: string, actor: Actor, o: { reopen?: boolean } = {}): RequestView {
+    const r = this.must(id);
+    if (r.dismissed_at) {
+      this.db.prepare('UPDATE requests SET dismissed_at=NULL, dismissed_by=NULL, updated_at=? WHERE id=?').run(this.now(), id);
+      this.audit.event(actor, 'request.restore', { kind: 'request', id }, { reopen: !!o.reopen });
+    }
+    return o.reopen ? this.reopen(id, actor) : this.view(this.must(id));
+  }
+
   /** The operator's list: newest activity first, with counts per state (the filter does not change the counts). */
-  list(o: { teams?: string[]; team?: string; state?: RequestState | 'done_today'; limit?: number } = {}): { requests: (RequestView & { items: RequestItem[] })[]; counts: Record<string, number>; teams: Record<string, { paused: boolean }> } {
+  list(o: { teams?: string[]; team?: string; state?: RequestState | 'done_today'; limit?: number; dismissed?: boolean } = {}): { requests: (RequestView & { items: RequestItem[] })[]; counts: Record<string, number>; teams: Record<string, { paused: boolean }>; dismissed: number } {
     const counts: Record<string, number> = Object.fromEntries(['all', ...REQUEST_STATES, 'done_today'].map((k) => [k, 0]));
-    if (o.teams && !o.teams.length) return { requests: [], counts, teams: {} };
+    if (o.teams && !o.teams.length) return { requests: [], counts, teams: {}, dismissed: 0 };
     const where: string[] = [], args: string[] = [];
     if (o.teams) { where.push(`team_id IN (${o.teams.map(() => '?').join(',')})`); args.push(...o.teams); }
     if (o.team) { where.push('team_id=?'); args.push(o.team); }
+    // The list and its counts leave dismissed requests out; dismissed: true lists only those (Show dismissed).
+    const dismissed = (this.db.prepare(`SELECT COUNT(*) n FROM requests WHERE ${[...where, 'dismissed_at IS NOT NULL'].join(' AND ')}`).get(...args) as { n: number }).n;
+    where.push(o.dismissed ? 'dismissed_at IS NOT NULL' : 'dismissed_at IS NULL');
     const now = this.now(), today = day(now);
     const matching: { id: string; created_at: number; status: RequestStatus }[] = [];
     for (const row of this.activities(where.join(' AND '), args)) {
@@ -135,7 +169,7 @@ export class Requests {
       if (!o.state || o.state === status.state || (o.state === 'done_today' && doneToday)) matching.push({ id: row.id, created_at: row.created_at, status });
     }
     const shown = matching.sort((a, b) => b.status.last_item_at - a.status.last_item_at || b.created_at - a.created_at).slice(0, o.limit ?? 200);
-    if (!shown.length) return { requests: [], counts, teams: {} };
+    if (!shown.length) return { requests: [], counts, teams: {}, dismissed };
     const rows = this.db.prepare(`SELECT * FROM requests WHERE id IN (${shown.map(() => '?').join(',')})`).all(...shown.map((r) => r.id)) as unknown as RequestRow[];
     const byId = new Map(rows.map((r) => [r.id, r]));
     const requests = shown.map(({ id, status }) => {
@@ -144,7 +178,7 @@ export class Requests {
     });
     // Each row with its latest items (oldest first), so the list draws every line without a fetch per row; the teams shown, paused or not.
     const teams = Object.fromEntries([...new Set(requests.map((v) => v.team_id))].map((t) => [t, { paused: this.teams.team(t)?.status === 'paused' }]));
-    return { requests, counts, teams };
+    return { requests, counts, teams, dismissed };
   }
 
   /** One request with everything that links to it, oldest first. `teams` limits it to those teams (a member's view). */
@@ -207,7 +241,7 @@ export class Requests {
         text: q.relayed_text, source: q.relayed_source, by: q.relayed_by, by_label: q.relayed_by ? this.label(q.relayed_by) : null, at: q.relayed_at } : null }));
     return {
       id: r.id, team_id: r.team_id, team_name: team?.name ?? null, project_id: r.project_id, agent_id: r.agent_id, agent_label: this.label(r.agent_id),
-      text: r.text, author: 'operator', created_at: r.created_at, updated_at: r.updated_at, closed_at: r.closed_at, closed_by: r.closed_by ? 'operator' : null, reopened_at: r.reopened_at,
+      text: r.text, author: 'operator', created_at: r.created_at, updated_at: r.updated_at, closed_at: r.closed_at, closed_by: r.closed_by ? 'operator' : null, reopened_at: r.reopened_at, dismissed_at: r.dismissed_at ?? null,
       ...status, needs_you,
     };
   }
@@ -219,7 +253,7 @@ export class Requests {
    * recipient's last wake failed (reason says why); seen: its wake reached the agent; sent: not yet.
    */
   private status(r: RequestActivity, now: number): RequestStatus {
-    let state: RequestState, reason: string | null = null, done_by: RequestView['done_by'] = null, done_at: number | null = null;
+    let state: RequestState, reason: string | null = null, done_by: RequestView['done_by'] = null, done_at: number | null = null, via: DeliveryVia | null = null;
     if (r.closed_at) { state = 'done'; done_by = 'closed'; done_at = r.closed_at; }
     // A final reply ends it only once no linked task is open: the work it announced is still under way until then.
     else if (r.final_reply_at !== null && !r.open_task) { state = 'done'; done_by = 'final_reply'; done_at = Math.max(r.final_reply_at, r.done_task_at ?? r.final_reply_at); }
@@ -235,8 +269,9 @@ export class Requests {
       if (reach.state === 'held') { state = 'waiting'; reason = 'team_paused'; }
       else if (reach.state === 'not_delivered' && reach.problem) { state = 'waiting'; reason = reach.problem; }
       else state = reach.seen_at || anyAnswer ? 'seen' : 'sent';
+      if (state === 'sent') via = reach.via ?? null;
     }
-    return { state, reason, done_by, done_at, last_item_at: Math.max(r.updated_at, r.last_item_at ?? r.updated_at) };
+    return { state, reason, done_by, done_at, via, last_item_at: Math.max(r.updated_at, r.last_item_at ?? r.updated_at) };
   }
 
   // ───────────── agents ─────────────

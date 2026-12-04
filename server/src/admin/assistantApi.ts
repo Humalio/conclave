@@ -74,12 +74,12 @@ export function registerAssistantApi(api: FastifyInstance, d: AssistantApiDeps, 
     return status(req.admin!.id);
   });
 
-  // scope: current is the operator's open conversation; earlier is every request outside it (cleared conversations and the
-  // chats from before conversations), read-only in the console; without it, every request as before.
+  // scope: current is the operator's open conversation; earlier is the operator's own requests outside it (cleared
+  // conversations and their chats from before conversations), read-only in the console; without it, every request as before.
   api.get('/api/assistant/requests', async (req) => {
     const q = z.object({ before: z.coerce.number().int().optional(), scope: z.enum(['current', 'earlier']).optional() }).parse(req.query ?? {});
     const where: string[] = [], args: (string | number)[] = [];
-    if (q.scope) { where.push(q.scope === 'current' ? 'conversation_id=?' : '(conversation_id IS NULL OR conversation_id<>?)'); args.push(core.conversation(req.admin!.id).id); }
+    if (q.scope) { where.push(q.scope === 'current' ? 'conversation_id=?' : 'admin_id=? AND (conversation_id IS NULL OR conversation_id<>?)'); args.push(...(q.scope === 'earlier' ? [req.admin!.id] : []), core.conversation(req.admin!.id).id); }
     if (q.before !== undefined) { where.push('created_at<?'); args.push(q.before); }
     const rows = db.prepare(`SELECT * FROM assistant_requests ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
       .all(...args, PAGE + 1) as unknown as RequestRow[];
@@ -106,7 +106,7 @@ export function registerAssistantApi(api: FastifyInstance, d: AssistantApiDeps, 
     const state = !last ? null : needs ? 'needs_you' : lastReply.t === null && last.voided_at === null ? 'waiting' : 'done';
     return { id: c.id, started_at: c.started_at, state, last_text: last?.text ?? null, last_at: last ? Math.max(last.created_at, lastReply.t ?? 0) : null,
       done_at: state === 'done' ? lastReply.t ?? last!.created_at : null, requests: rows.length,
-      earlier: (db.prepare('SELECT COUNT(*) n FROM assistant_requests WHERE conversation_id IS NULL OR conversation_id<>?').get(c.id) as { n: number }).n };
+      earlier: (db.prepare('SELECT COUNT(*) n FROM assistant_requests WHERE admin_id=? AND (conversation_id IS NULL OR conversation_id<>?)').get(adminId, c.id) as { n: number }).n };
   };
   api.get('/api/assistant/conversation', async (req) => ({ conversation: conversationView(req.admin!.id) }));
   // Clear: a new conversation for every device; the old one is hidden, never deleted, and requests to teams and agents stay.

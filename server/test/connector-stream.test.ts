@@ -268,6 +268,20 @@ describe('delivery orders', () => {
     expect(row.state).toBe('done');
     expect(JSON.parse(row.result).delivered_at).toBeGreaterThan(0);
   });
+  it('a "turn started" result may say where (a new session or the chat already open), and only those words are kept', async () => {
+    const pc = await newPc('dl-via'), agent = agentOn(pc.id, 'dl-via-a');
+    for (const via of ['open_session', 'new_session']) {
+      app.keys.notify(agent, 'task_assigned', 'x', { task: `task_v_${via}`, state: 'assigned' });
+      const id = (await cn('GET', '/orders', pc.key)).body.orders[0].id as string;
+      expect((await cn('POST', `/orders/${id}/result`, pc.key, { state: 'done', result: { code: via } })).status).toBe(200);
+      const r = JSON.parse((app.db.prepare('SELECT result FROM pc_actions WHERE id=?').get(id) as { result: string }).result);
+      expect(Object.keys(r).sort()).toEqual(['delivered_at', 'via']);
+      expect(r.via).toBe(via);
+    }
+    app.keys.notify(agent, 'task_assigned', 'x', { task: 'task_v_other', state: 'assigned' });
+    const id = (await cn('GET', '/orders', pc.key)).body.orders[0].id as string;
+    expect((await cn('POST', `/orders/${id}/result`, pc.key, { state: 'done', result: { code: 'somewhere_else' } })).status).toBe(400);
+  });
   it('the result reaches the turn: a failed order keeps its reason, a done one stamps delivered_at', async () => {
     const pc = await newPc('dl-turn'), agent = agentOn(pc.id, 'dl-turn-a');
     app.db.exec('PRAGMA foreign_keys = OFF');

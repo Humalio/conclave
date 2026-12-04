@@ -98,7 +98,7 @@ describe('the console shows tokens first and the euro estimate as a tooltip', ()
     expect(js).not.toContain('Cost not shared');
     expect(js).toContain('c.eur > 0.5');
     expect(js).toContain('at list prices`');
-    expect(js).toContain("sec('Usage this week'");
+    expect(js).toContain("(c ? info(wcInfo()) : '')");
     expect(js).not.toContain("sec('Cost this week'");
     expect(js).toContain('Tokens are measured');
   });
@@ -123,22 +123,19 @@ return { wcH, wcTip, wcHtml };`)(kTok, esc);
     expect(wcH({ shared: true, eur: 0.2, unpriced: false, tokens: { total: 0 } })).not.toBe('');
     expect(wcH({ shared: true, eur: 0, unpriced: false, tokens: { total: 5 } })).toBe('5 tokens this week');
   });
-  it('the team page draws the Usage this week card when there is usage to show, as a button once the 30 days are read', () => {
-    expect(js).toContain('tmUseSec(WC?.teams[id], tUse)');
-    const i = js.indexOf('function tmUseSec('), body = js.slice(i, js.indexOf('\n}\n', i) + 3);
-    const sec = new Function('wcHtml', 'wcInfo', 'sec', 'row', 'ic', 'raw', 'info', `${body}return tmUseSec;`)(
-      (c?: { line: string }) => c?.line ?? '', () => 'how', (h: string, b: string, x: string) => `${h}|${b}|${x}`,
-      (r: { title: string; attrs: Record<string, string> }) => `<button ${Object.keys(r.attrs)}>${r.title}</button>`, () => '', (h: string) => h, (t: string) => `(${t})`,
-    ) as (c?: { line: string }, u?: { reported: boolean } | null) => string;
-    expect(sec({ line: '5 tokens this week' }, { reported: true })).toBe('Usage this week|<button data-tmuse>5 tokens this week</button>|(how)');
+  it('the Teams popup ends with this week\'s tokens, a button to the 30 days once they are read', () => {
+    expect(js).toContain('use: tmSwUse(WC?.teams[id], tUse)');
+    const i = js.indexOf('const tmSwUse = '), body = js.slice(i, js.indexOf('};\n', i) + 2);
+    const use = new Function('wcHtml', 'ic', 'info', 'wcInfo', `${body}return tmSwUse;`)((c?: { line: string }) => c?.line ?? '', () => '›', (t: string) => `(${t})`, () => 'how') as (c?: { line: string }, u?: { reported: boolean } | null) => string;
+    expect(use({ line: '5 tokens this week' }, { reported: true })).toBe('<button type="button" class="tsw-use" data-tm-row data-tmuse="open">5 tokens this week · Details›</button>(how)');
     // Nothing this week, or the week not read: the 30 days stay reachable.
-    expect(sec({ line: '' }, { reported: true })).toContain('<button data-tmuse>No tokens this week</button>');
-    expect(sec(undefined, { reported: true })).toBe('Usage this week|<button data-tmuse>Last 30 days</button>|');
+    expect(use({ line: '' }, { reported: true })).toContain('>No tokens this week · Details');
+    expect(use(undefined, { reported: true })).toContain('>Last 30 days · Details');
     // "Usage not shared" opens the dialog that says why; with the 30 days unread the line is plain text.
-    expect(sec({ line: 'Usage not shared' }, { reported: false })).toContain('<button data-tmuse>');
-    expect(sec({ line: '5 tokens this week' }, null)).toBe('Usage this week|<p class="meta">5 tokens this week</p>|(how)');
-    expect(sec({ line: '' }, { reported: false })).toBe('');
-    expect(sec(undefined, null)).toBe('');
+    expect(use({ line: 'Usage not shared' }, { reported: false })).toContain('data-tmuse="open"');
+    expect(use({ line: '5 tokens this week' }, null)).toBe('<span class="tsw-use">5 tokens this week</span>(how)');
+    expect(use({ line: '' }, { reported: false })).toBe('');
+    expect(use(undefined, null)).toBe('');
   });
 });
 

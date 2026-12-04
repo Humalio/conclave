@@ -15,7 +15,7 @@ import { authorize } from '../policy/engine.js';
 import { randomToken, sha256Hex } from '../util/crypto.js';
 import { parse, fmTarget, minhash, jaccard, estTokens, norm, type Parsed } from './parse.js';
 import type { Audit } from '../audit/audit.js';
-import { GraphExt } from './kg2.js';
+import { GraphExt, otherProjects } from './kg2.js';
 import { inMirrorFolder } from '../mirror/folder.js';
 
 export interface GraphOpts { verifyRate: number; editorOfferMs: number; communityMinMs: number; folderMinNotes: number; mergeReviewClaims: number; repMinChecked: number; repMaxRate: number; debounceMs: number; leaseMs: number; wakeGapMs: number; maxInputTokens: number; nearDup: number; impactMin: number; maxAttempts: number; burstFiles: number }
@@ -70,6 +70,33 @@ export class Graph {
   priorityFolders(): string[] { return this.setting<string[]>('kg.priority_folders', []); }
   vpath(path: string): string { return this.vault.virtual(path.split('/')); }
   fileById(idv: string): FileRow | undefined { return this.store.fileById(idv); }
+  /**
+   * The project a note belongs to, from its path: the deepest project folder it lies in (the project's vault roots, and
+   * Projects/<name>/ and Projects/<KEY>/, docs/vault.md), or null outside every one. Duplicate checks never pair two
+   * notes of different projects: "Action 3" in one project is not "Action 3" in another.
+   */
+  projectOf(path: string): string | null {
+    const p = `/${path.replace(/\\/g, '/').split('/').filter(Boolean).join('/')}`.toLowerCase();
+    let best: { id: string; len: number } | null = null;
+    for (const r of this.db.prepare('SELECT id, key, name, vault_roots FROM projects').all() as { id: string; key: string; name: string; vault_roots: string }[]) {
+      let roots: string[] = [];
+      try { const v = JSON.parse(r.vault_roots) as unknown; if (Array.isArray(v)) roots = v.map(String); } catch { /* no roots */ }
+      for (const root of [...roots, `/Projects/${r.name}/`, `/Projects/${r.key}/`]) {
+        const parts = root.replace(/\\/g, '/').split('/').filter(Boolean);
+        if (!parts.length) continue;
+        const f = `/${parts.join('/')}/`.toLowerCase();
+        if (p.startsWith(f) && (!best || f.length > best.len)) best = { id: r.id, len: f.length };
+      }
+    }
+    return best?.id ?? null;
+  }
+  /** The project of a note by file id (projectOf), cached in `memo` for one pass over many notes. */
+  projectOfFile(fileId: string, memo?: Map<string, string | null>): string | null {
+    if (memo?.has(fileId)) return memo.get(fileId)!;
+    const f = this.fileById(fileId), out = f ? this.projectOf(f.path) : null;
+    memo?.set(fileId, out);
+    return out;
+  }
   sections(fileId: string): SectionRow[] { return this.db.prepare('SELECT * FROM kg_sections WHERE file_id=? ORDER BY start').all(fileId) as unknown as SectionRow[]; }
   canRead(s: Pick<Session, 'rules' | 'cap'>, path: string): boolean { return authorize(s.rules, s.cap, 'fs.read', `path:${this.vpath(path)}`).allowed; }
 
@@ -199,12 +226,15 @@ export class Graph {
     const others = (this.db.prepare('SELECT file_id, anchor, minhash FROM kg_sections WHERE file_id<>? AND minhash IS NOT NULL').all(fileId) as { file_id: string; anchor: string; minhash: string }[])
       .map((o) => ({ ...o, mh: JSON.parse(o.minhash) as number[] }));
     const ins = this.db.prepare('INSERT OR REPLACE INTO kg_signals(src_file,src_anchor,dst_file,dst_anchor,kind,weight,evidence,seen_at) VALUES (?,?,?,?,?,?,?,?)');
+    // Only within one project: two projects' notes that share a template are not duplicates of each other.
+    const memo = new Map<string, string | null>(), mine = this.projectOfFile(fileId, memo);
     for (const a of changed) {
       this.db.prepare("DELETE FROM kg_signals WHERE kind='near_dup' AND ((src_file=? AND src_anchor=?) OR (dst_file=? AND dst_anchor=?))").run(fileId, a, fileId, a);
       const s = p.sections.find((x) => x.anchor === a);
       const mh = s ? minhash(s.text) : null;
       if (!mh) continue;
       for (const o of others) {
+        if (otherProjects(mine, this.projectOfFile(o.file_id, memo))) continue;
         const j = jaccard(mh, o.mh);
         if (j < this.opts.nearDup) continue;
         const ev = `near-duplicate text (similarity ${j.toFixed(2)})`;

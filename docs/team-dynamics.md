@@ -15,6 +15,7 @@ The operator picks a **kind of work** and a **pace**, or a copy saved for the pr
 | **Research and develop** | Explore, prototype, then turn what works into tasks | Everyone except the `release_manager` | Prototype branches, then tasks | None until a prototype is picked |
 | **Development** | Build, review and deploy | Everyone | Releases | Batches |
 | **Broker** | You lead; the coordinator relays and reports | The coordinator, the workers, the `release_manager` | As you ask | Batches |
+| **Solo** | One agent plans, builds, checks its own work and reports to you | The team's one member, its coordinator | As you ask | As you ask |
 
 | Pace | Most review rounds | The coordinator may review | Tasks close on approval |
 |---|---|---|---|
@@ -23,7 +24,7 @@ The operator picks a **kind of work** and a **pace**, or a copy saved for the pr
 | **Max quality** | 5 | No | No |
 | **Cost saver** | 2 | Yes | Yes |
 
-Each pace also adds a line about the rhythm of work to the playbooks. A kind's own setting wins over the pace's: in Broker nobody else is kept active to review, so the coordinator reviews at every pace.
+Each pace also adds a line about the rhythm of work to the playbooks. A kind's own setting wins over the pace's: in Broker nobody else is kept active to review, so the coordinator reviews at every pace; in Solo the coordinator never reviews, at any pace.
 
 **Development, Balanced** is how a team works without any of this. A team that never switched shows it, and switching such a team to it changes no setting, right or playbook and sends no notice.
 
@@ -54,6 +55,15 @@ The playbook (`team_info`) gains the dynamic's name, the role's wording and the 
 
 The coordinator keeps `task_create` only with `operator_request`: a request the operator made in chat still becomes a task, recorded as relayed ([relayed requests](workflow-reference.md#task-lifecycle)), and a task of the coordinator's own is refused. The coordinator does not propose: Blueprint proposals are refused (`bp_write`; asking to refine an item the operator requested still works), it does not decide its own part of the Blueprint, it does not recruit, and the idea tools that put forward work are refused. A module says which of its tools propose work (`proposeTools` in its manifest).
 
+### Solo
+
+For a team of one. The team's one member is its coordinator and works as the whole team: it turns the work into tasks, assigns each to itself, builds, checks and submits it, and reports and asks the operator directly. It gets no new right: a coordinator may already create tasks, assign them to itself, start and submit them. Its playbook says to state in each submit summary how it checked the work, and never to approve or close its own work.
+
+- **Review is the project's.** With no review, a task closes when it is submitted. Where review is set per task, a new task of a Solo team starts **without** review (the one default Solo changes; the switch preview says so), and the operator switches it on for a single task. Where the project requires review, every task is reviewed.
+- **The operator reviews.** The coordinator does not review in Solo, so a task submitted with review on waits with no reviewer agent for a person: the team's active Decider, else the operator, from Needs you (Approve or Request changes; [No agent can review](workflow-reference.md#task-lifecycle)). This counts the operator as the reviewer only while the team's way of working is Solo. A task that already waits for the operator keeps waiting there after the team leaves Solo.
+- **Only the operator turns review off.** In a Solo team the agent may switch a task's review on, but not off (`task_update {review: "none"}` is refused): it would undo the operator's choice on its own work.
+- **A team of one.** A switch to Solo is blocked unless the team has exactly one member and that member is its coordinator; the Solo card is greyed with "For a team of one" while the team has another number of members. A Solo team refuses a second member (adding one, recruiting, approving an onboarding into it), and a member who is not its coordinator, with "<team> works Solo, for a team of one. Switch its way of working first." A member's team role does not change in place (it is removed and added again), so the one member stays the coordinator. The operator switches the team to another kind first.
+
 ## Standby
 
 A member the dynamic does not keep active goes on standby: away with no end. It stays a member, keeps its key, its history and its memory.
@@ -81,7 +91,7 @@ The operator sees a **preview** first, then applies the same choice.
 - **Preview:** who goes on standby, who comes back and who is active; the rights, settings, review policy and models that change; the open tasks of members who will be on standby; the settings changed by hand that the switch resets; the wording the playbooks gain; and what blocks the switch.
 - **Which members:** the hub picks them from the dynamic. Where it keeps "one", it takes a member with the preferred role, else the most recently active member. The operator can choose the active members instead.
 - **Out of date:** the preview carries a `stamp`. A switch sent with it is refused when it would no longer do what the preview showed.
-- **Blocked** while the team or one of its members has an open checkout or transfer, while a member who would go on standby runs for another person (contributor mode), when no coordinator would stay active, when a team that can review now would keep nobody active who may (an active Decider counts), or when the team is done or stopped.
+- **Blocked** while the team or one of its members has an open checkout or transfer, while a member who would go on standby runs for another person (contributor mode), when no coordinator would stay active, when a team that can review now would keep nobody active who may (an active Decider counts; in Solo the operator does), when a switch to Solo finds a team without exactly one member or with a member who is not its coordinator, or when the team is done or stopped.
 - **Applied in one step:** settings, rights, standby, models and notices change together, or nothing does.
 - **Notices:** a member going on standby gets `standby_stop` (or `standby_note` when the team is not running); one coming back gets one notice (`standby_resumed` when it has work waiting in a running team, else `standby_ended`); when the way of working itself changes, the other active members get `dynamic_changed`; members whose rights change get the usual `permissions_changed`. A draft team gets no standby or way-of-working notice.
 - **New members** of a draft team start as the dynamic says. Where it keeps one member of a role, the hub picks again, so a newcomer with the preferred role takes the place and the one it replaces goes on standby. A member added to a running or paused team is active.

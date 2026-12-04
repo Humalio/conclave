@@ -78,7 +78,8 @@ export type NoticeRef = { kind: NoticeRefKind; id: string; state?: string | numb
  * One SQL condition per ref kind, on agent_notices n: "this notice still describes the current state". A notice whose
  * condition no longer holds is settled: skipped, never acked, so the cumulative cursor clears nothing else.
  * - task: the task is still in the state the notice describes. The state 'released' (the task went to another worker)
- *   holds while the task is not its reader's again, however far the new worker has taken it.
+ *   holds while the task is not its reader's again, however far the new worker has taken it. A task_overdue notice
+ *   also needs the task still flagged overdue since it was made: a renewed check-in settles it.
  * - feedback: the report's status_rev is still the one the notice describes.
  * - directive: the directive is still in force for the agent (the same rule as Directives.applies(), reachSql.ts) and the
  *   agent has not confirmed this version or a later one (ref_state is the version, as TEXT).
@@ -91,7 +92,10 @@ const directiveSettler = (ownerGrant?: OwnerReach) =>
   `EXISTS (SELECT 1 FROM directives d JOIN agents ag ON ag.id=n.agent_id WHERE d.id=n.ref_id AND ${inForceSql('d', 'ag', ownerGrant)})
     AND NOT EXISTS (SELECT 1 FROM directive_acks a WHERE a.directive_id=n.ref_id AND a.agent_id=n.agent_id AND a.version>=CAST(n.ref_state AS INTEGER))`;
 export const NOTICE_SETTLERS: Record<NoticeRefKind, string> = {
-  task: "EXISTS (SELECT 1 FROM tasks k WHERE k.id=n.ref_id AND (k.status=n.ref_state OR (n.ref_state='released' AND k.assignee_agent_id IS NOT n.agent_id)))",
+  // An overdue notice also needs the task still overdue from that flag (overdue_at is set just before the notice, in
+  // one transaction): a renewed check-in clears the flag, and a later flag makes its own notice, so an old one never returns.
+  task: `EXISTS (SELECT 1 FROM tasks k WHERE k.id=n.ref_id AND (k.status=n.ref_state OR (n.ref_state='released' AND k.assignee_agent_id IS NOT n.agent_id))
+    AND (n.kind<>'task_overdue' OR (k.overdue_at IS NOT NULL AND k.overdue_at<=n.created_at)))`,
   feedback: 'EXISTS (SELECT 1 FROM feedback_reports f WHERE f.id=n.ref_id AND CAST(f.status_rev AS TEXT)=n.ref_state)',
   directive: directiveSettler(),
   directive_stop: 'NOT EXISTS (SELECT 1 FROM directive_reads r WHERE r.agent_id=n.agent_id AND r.read_at>n.created_at)',

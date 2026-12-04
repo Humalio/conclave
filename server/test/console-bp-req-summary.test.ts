@@ -39,13 +39,11 @@ describe('console: the Requirements summary view', () => {
   const rl = list([{ ...it_('FR-REC-03', 'fr', 'built'), why: [{ code: 'failing', text: '1 criterion failing', tone: 'bad' }] }]);
   const html = bpSummary('P', L, 'delivery', dl, rl, '', go);
 
-  it('puts the counts first, each equal to its list, and links the two lists', () => {
+  it('opens on the decision list with no count tiles above it, and links the two lists', () => {
+    expect(html.startsWith('<div class="bp-c"><div class="overline">Waiting on a decision')).toBe(true);
     expect(html.indexOf('Waiting on a decision')).toBeLessThan(html.indexOf('By area'));
-    expect(html).toContain('data-bpv="P|2|||sel=decide"');
-    expect(html).toContain('data-bpv="P|2|||sel=risk"');
-    expect(html).toMatch(/Waiting on a decision<\/span><span class="stat-v warn">2</);
-    expect(html).toMatch(/At risk<\/span><span class="stat-v warn">1</);
-    expect(html).toMatch(/Verified<\/span><span class="stat-v">1<small>of 3<\/small>/); // the dropped requirement is not counted
+    expect(html).not.toContain('bp-sk');
+    expect(html).not.toContain('stat-v');
   });
   it('words each row from the hub: who it waits on, the question asker, what it blocks and Overdue', () => {
     expect(html).toContain('Waiting on you');
@@ -70,7 +68,7 @@ describe('console: the Requirements summary view', () => {
     const R = [it_('L1', 'line', 'active', { fields: { mode: 'validate', question: 'Does it sync?' } }), it_('H1', 'hypothesis', 'testing', { parent: 'L1' }), it_('H2', 'hypothesis', 'confirmed', { parent: 'L1' })];
     const r = bpSummary('P', R, 'research', list([]), list([]), '', go);
     expect(r).toContain('By research line');
-    expect(r).toMatch(/Confirmed<\/span><span class="stat-v">1<small>of 2<\/small>/);
+    expect(r).not.toContain('stat-v');
     expect(r).not.toContain('Verified');
     expect(r).toContain('1 of 2 decided');
   });

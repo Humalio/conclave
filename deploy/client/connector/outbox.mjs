@@ -30,10 +30,17 @@ export function dropResult(home, hubKey, id) {
 const settled = (status) => status === 200 || (status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status));
 
 /** Sends one result: kept first, dropped once the hub answers. ctx: {home, hubKey, hub, auth, request?, log?}. Returns true when settled. */
+/** Where a delivered item went (docs/connector.md, Delivery orders): a hub older than these codes refuses them, and then hears the plain `done`. */
+export const NEWER_CODES = new Set(['new_session', 'open_session']);
+
 export async function sendResult(ctx, id, state, result) {
   const { home, hubKey, hub, auth } = ctx, req = ctx.request ?? defaultRequest;
   queueResult(home, hubKey, id, state, result);
-  const r = await req(hub, 'POST', `/connector/v1/orders/${id}/result`, { body: { state, result: result ?? null }, headers: auth }).catch((e) => ({ status: 0, reason: e?.reason }));
+  let r = await req(hub, 'POST', `/connector/v1/orders/${id}/result`, { body: { state, result: result ?? null }, headers: auth }).catch((e) => ({ status: 0, reason: e?.reason }));
+  if (r.status === 400 && state === 'done' && NEWER_CODES.has(result?.code)) {
+    queueResult(home, hubKey, id, state, null);
+    r = await req(hub, 'POST', `/connector/v1/orders/${id}/result`, { body: { state, result: null }, headers: auth }).catch((e) => ({ status: 0, reason: e?.reason }));
+  }
   if (settled(r.status)) { dropResult(home, hubKey, id); return true; }
   ctx.log?.(`order ${id}: the result could not be sent (${r.status || r.reason || 'no answer'}); it is kept and sent again`);
   return false;
@@ -44,7 +51,8 @@ export async function flushOutbox(ctx) {
   let sent = 0;
   for (const r of pendingResults(ctx.home, ctx.hubKey)) {
     const req = ctx.request ?? defaultRequest;
-    const a = await req(ctx.hub, 'POST', `/connector/v1/orders/${r.id}/result`, { body: { state: r.state, result: r.result ?? null }, headers: ctx.auth }).catch((e) => ({ status: 0, reason: e?.reason }));
+    let a = await req(ctx.hub, 'POST', `/connector/v1/orders/${r.id}/result`, { body: { state: r.state, result: r.result ?? null }, headers: ctx.auth }).catch((e) => ({ status: 0, reason: e?.reason }));
+    if (a.status === 400 && r.state === 'done' && NEWER_CODES.has(r.result?.code)) a = await req(ctx.hub, 'POST', `/connector/v1/orders/${r.id}/result`, { body: { state: r.state, result: null }, headers: ctx.auth }).catch((e) => ({ status: 0, reason: e?.reason }));
     if (!settled(a.status)) { ctx.log?.(`results: ${r.id} could not be sent (${a.status || a.reason || 'no answer'}); the rest wait`); break; }
     dropResult(ctx.home, ctx.hubKey, r.id); sent++;
   }

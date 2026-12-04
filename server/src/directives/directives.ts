@@ -603,12 +603,13 @@ export class Directives {
   private exemptionRows(directiveId?: string, active = true): (ExemptionRow & { label: string; created_by_label: string | null; removed_by_label: string | null })[] {
     const rows = this.db.prepare(`SELECT * FROM directive_exemptions WHERE ${active ? 'removed_at IS NULL' : 'removed_at IS NOT NULL'} ${directiveId ? 'AND directive_id=?' : ''} ORDER BY created_at, id`)
       .all(...(directiveId ? [directiveId] : [])) as unknown as ExemptionRow[];
-    const who = (id: string | null): string | null => {
-      if (!id) return null;
-      const u = this.db.prepare('SELECT COALESCE(display_name, username) AS n FROM admin_users WHERE id=?').get(id) as { n: string } | undefined;
-      return u?.n ?? null;
-    };
-    return rows.map((r) => ({ ...r, label: this.targetLabel(r.target_kind, r.target_ref), created_by_label: who(r.created_by), removed_by_label: who(r.removed_by) }));
+    return rows.map((r) => ({ ...r, label: this.targetLabel(r.target_kind, r.target_ref), created_by_label: this.adminName(r.created_by), removed_by_label: this.adminName(r.removed_by) }));
+  }
+  /** A console user's display name, or null. */
+  private adminName(id: string | null): string | null {
+    if (!id) return null;
+    const u = this.db.prepare('SELECT COALESCE(display_name, username) AS n FROM admin_users WHERE id=?').get(id) as { n: string } | undefined;
+    return u?.n ?? null;
   }
   /** "team ECHO Research", "agent scribe", "project APPS": how an exemption target reads. */
   targetLabel(kind: ExemptionKind, ref: string): string {
@@ -727,7 +728,10 @@ export class Directives {
 
   // ───── views for the console ─────
   /** Each directive with how many covered agents read the current version. */
-  list(status: 'active' | 'retired' | 'all' = 'active', f: DirectiveFilter = {}) { return this.listed(status, f).map(({ row }) => row); }
+  list(status: 'active' | 'retired' | 'all' = 'active', f: DirectiveFilter = {}) {
+    const R = this.resolver(), clash = this.clashes(R);
+    return this.listed(status, f, R).map(({ row }) => ({ ...row, ...clashOf(clash, row.id) }));
+  }
   /** list()'s rows with the coverage each was counted from, so callers that need it do not resolve reach again. */
   private listed(status: 'active' | 'retired' | 'all', f: DirectiveFilter = {}, R: Reach = this.resolver()) {
     const rows = this.rows(`SELECT * FROM directives ${status === 'all' ? '' : 'WHERE status=?'} ORDER BY status, updated_at DESC`, ...(status === 'all' ? [] : [status])).filter((d) => filterMatch(d, f));
@@ -757,7 +761,14 @@ export class Directives {
     const keptOff = d.status === 'active' && exemptions.length ? this.keys.agents().filter((a) => R.covers(scope, a) && !R.applies(d, a)).length : 0;
     // Each covered agent's live teams and its role there, so the console can filter the agent list by team and search by role.
     const cov = d.status === 'active' ? this.coverage(d, R) : [], tm = cov.length ? this.memberTeams() : new Map();
-    return { same, directive: { ...d, scope_label: this.scopeLabel(d), reach_label: this.reachLabel(d, exemptions), except_label: this.exceptLabel(exemptions), reported_by_label: d.reported_by ? this.keys.agent(d.reported_by)?.label ?? d.reported_by : null },
+    // Clash hints, and the links this rule sets, each saying whether its hint shows now (it stays hidden while false).
+    const hints = d.status === 'active' ? clashOf(this.clashes(R), id) : clashOf(new Map(), id);
+    const override_links = this.overrideLinks(id).map((l) => {
+      const o = this.row(l.overrides_id);
+      return { overrides_id: l.overrides_id, title: o?.title ?? l.overrides_id, scope_label: o ? this.scopeLabel(o) : null, note: l.note, created_by: l.created_by, created_by_label: this.adminName(l.created_by), created_at: l.created_at,
+        shown: hints.overrides.some((x) => x.id === l.overrides_id && x.how === 'link') };
+    });
+    return { same, ...hints, override_links, directive: { ...d, scope_label: this.scopeLabel(d), reach_label: this.reachLabel(d, exemptions), except_label: this.exceptLabel(exemptions), reported_by_label: d.reported_by ? this.keys.agent(d.reported_by)?.label ?? d.reported_by : null },
       coverage: cov.map((c) => ({ ...c, teams: tm.get(c.agent_id) ?? [] })),
       exemptions, exemptions_removed: removed, exempt_count: exemptions.length, kept_off: keptOff,
       versions: this.db.prepare('SELECT version, title, change_note, created_at, category, tags FROM directive_versions WHERE directive_id=? ORDER BY version DESC').all(id).map((v: any) => ({ ...v, tags: (() => { try { return JSON.parse(v.tags || '[]'); } catch { return []; } })() })),
@@ -773,9 +784,13 @@ export class Directives {
     const a = this.keys.agent(agentId), R = this.resolver(), ex = this.exemptionRows();
     const exempted = !a ? [] : this.rows("SELECT * FROM directives WHERE status='active' ORDER BY created_at").filter((d) => R.covers({ kind: d.scope_kind, ref: d.scope_ref }, a) && !R.applies(d, a)).map((d) => {
       const x = ex.find((e) => e.directive_id === d.id && R.covers({ kind: e.target_kind, ref: e.target_ref }, a))!;
-      return { id: d.id, title: d.title, scope_label: this.scopeLabel(d), exemption: { id: x.id, kind: x.target_kind, ref: x.target_ref, label: x.label, note: x.note, created_by: x.created_by, created_at: x.created_at } };
+      return { id: d.id, title: d.title, scope_kind: d.scope_kind, scope_ref: d.scope_ref, category: d.category, scope_label: this.scopeLabel(d), exemption: { id: x.id, kind: x.target_kind, ref: x.target_ref, label: x.label, note: x.note, created_by: x.created_by, created_at: x.created_at } };
     });
-    return { exempted, directives: this.forAgent(agentId).map((d) => ({ id: d.id, title: d.title, version: d.version, scope_label: this.scopeLabel(d), acked_version: d.acked_version, acked_at: d.acked_at, reported_by: d.reported_by ?? null, reviewed: !!d.reviewed_at, category: d.category, tags: d.tags })),
+    // See as one agent (docs/directives.md): the agent's own order and precedence numbers, as directives_read gives them,
+    // its read state, and the clash hints between rules both in force for it.
+    const clash = a ? this.clashes(R, [a]) : new Map<string, ClashHints>();
+    return { exempted, directives: this.forAgent(agentId).map((d, i) => ({ id: d.id, title: d.title, version: d.version, precedence: i + 1, scope_kind: d.scope_kind, scope_ref: d.scope_ref, created_at: d.created_at, scope_label: this.scopeLabel(d), read: readState(d), acked_version: d.acked_version, acked_at: d.acked_at, reported_by: d.reported_by ?? null, reviewed: !!d.reviewed_at, category: d.category, tags: d.tags,
+      ...clashOf(clash, d.id) })),
       reports: this.db.prepare('SELECT * FROM directive_reports WHERE agent_id=? ORDER BY created_at DESC LIMIT 50').all(agentId) };
   }
   /**
@@ -795,7 +810,7 @@ export class Directives {
   teamView(teamId: string) {
     const R = this.resolver();
     const members = this.teams.members(teamId).map((m) => this.keys.agent(m.agent_id)).filter((a): a is Agent => !!a);
-    const ids = new Set(members.map((a) => a.id));
+    const ids = new Set(members.map((a) => a.id)), clash = this.clashes(R, members); // hints among this team's members only
     const group = (d: DirectiveRow): 'team' | 'role' | 'member' | 'project' | 'hub' | null =>
       d.scope_kind === 'hub' ? 'hub' : d.scope_kind === 'team' ? (d.scope_ref === teamId ? 'team' : null)
         : d.scope_kind === 'role' ? (String(d.scope_ref).split('|')[0] === teamId ? 'role' : null)
@@ -839,8 +854,141 @@ export class Directives {
       hub_exempt: rows.filter((x) => x.g === 'hub' && x.exempt_here).length, copies: rows.filter((x) => x.copy_of).length,
       // Rules members registered before suggestions (not reviewed), plus the suggestions this team's members filed.
       open_reports: own.filter((x) => x.d.reported_by && !x.d.reviewed_at).length + (this.db.prepare("SELECT COUNT(*) n FROM directive_reports WHERE status='open' AND team_id=?").get(teamId) as { n: number }).n,
-      directives: rows.map(({ d, g, cov, exempt_here, copy_of }) => ({ id: d.id, title: d.title, body: d.body, version: d.version, scope_kind: d.scope_kind, scope_label: d.scope_label, reach_label: d.reach_label, group: g, tab: tabOf(g), exempt_here, copy_of, category: d.category, tags: d.tags,
-        reported_by: d.reported_by, reported_by_label: d.reported_by_label, reviewed_at: d.reviewed_at ?? null, agents: cov.length, current: cov.filter((c) => c.read === 'current').length, updated_at: d.updated_at })),
+      directives: rows.map(({ d, g, cov, exempt_here, copy_of }) => ({ id: d.id, title: d.title, body: d.body, version: d.version, scope_kind: d.scope_kind, scope_ref: d.scope_ref, created_at: d.created_at, scope_label: d.scope_label, reach_label: d.reach_label, group: g, tab: tabOf(g), exempt_here, copy_of, category: d.category, tags: d.tags,
+        reported_by: d.reported_by, reported_by_label: d.reported_by_label, reviewed_at: d.reviewed_at ?? null, agents: cov.length, current: cov.filter((c) => c.read === 'current').length, outdated: cov.filter((c) => c.read === 'outdated').length, updated_at: d.updated_at,
+        ...clashOf(clash, d.id) })),
     };
   }
+
+  /**
+   * For the Directives screen's project node: the directives whose scope takes in one of the project's agents (the members
+   * of its live teams), as teamView does for a team. `group` is project (this project's own), team and role (its teams'),
+   * member (one of its agents) or hub; another project's rules are left out. A row whose scope takes in its agents but that
+   * exemptions keep off all of them comes back with `exempt_here` (this project's own exemption first, `own`). count,
+   * behind and open_reports count the project's in-force rows set at the project or inside it (hub-wide left out); hub,
+   * hub_behind and hub_exempt the hub-wide rows; agents the project's agents.
+   */
+  projectView(projectId: string) {
+    const p = this.mustProject(projectId), R = this.resolver();
+    const ids = new Set(this.projects().find((x) => x.id === p.id)?.agent_ids ?? []);
+    const members = this.keys.agents().filter((a) => ids.has(a.id)), clash = this.clashes(R, members); // hints among the project's agents only
+    const inProj = (teamId: string | null | undefined) => !!teamId && this.teams.team(teamId)?.project_id === p.id;
+    const group = (d: DirectiveRow): 'project' | 'team' | 'role' | 'member' | 'hub' | null =>
+      d.scope_kind === 'hub' ? 'hub' : d.scope_kind === 'project' ? (d.scope_ref === p.id ? 'project' : null)
+        : d.scope_kind === 'team' ? (inProj(d.scope_ref) ? 'team' : null)
+          : d.scope_kind === 'role' ? (inProj(String(d.scope_ref).split('|')[0]) ? 'role' : null)
+            : ids.has(d.scope_ref ?? '') ? 'member' : null;
+    const pref = (e: ExemptionRow) => e.target_kind === 'project' && e.target_ref === p.id ? 0 : ({ team: 1, agent: 2, project: 3 } as const)[e.target_kind];
+    const rows = this.listed('active', {}, R).flatMap(({ row: d, cov, exemptions }) => {
+      const g = group(d);
+      if (!g) return [];
+      const scoped = members.filter((a) => R.covers({ kind: d.scope_kind, ref: d.scope_ref }, a));
+      if (!scoped.length) return [];
+      const here = cov.filter((c) => ids.has(c.agent_id));
+      let exempt_here: { id: string; kind: ExemptionKind; label: string; own: boolean } | null = null;
+      if (!here.length) {
+        const x = exemptions.filter((e) => scoped.some((a) => R.matches({ kind: e.target_kind, ref: e.target_ref }, a))).sort((a, b) => pref(a) - pref(b))[0];
+        if (!x) return [];
+        exempt_here = { id: x.id, kind: x.target_kind, label: x.label, own: pref(x) === 0 };
+      }
+      return [{ d, g, cov: here, exempt_here }];
+    });
+    const lag = (x: (typeof rows)[number]) => x.cov.filter((c) => c.read !== 'current').length;
+    const live = rows.filter((x) => !x.exempt_here), own = live.filter((x) => x.g !== 'hub'), hub = live.filter((x) => x.g === 'hub');
+    const teamIds = this.teams.teams().filter((t) => t.project_id === p.id).map((t) => t.id);
+    const openReports = teamIds.length ? (this.db.prepare(`SELECT COUNT(*) n FROM directive_reports WHERE status='open' AND team_id IN (${teamIds.map(() => '?').join(',')})`).get(...teamIds) as { n: number }).n : 0;
+    return {
+      project: { id: p.id, key: p.key, name: p.name }, agents: members.length,
+      count: own.length, behind: own.reduce((n, x) => n + lag(x), 0), hub: hub.length, hub_behind: hub.reduce((n, x) => n + lag(x), 0),
+      hub_exempt: rows.filter((x) => x.g === 'hub' && x.exempt_here).length,
+      open_reports: own.filter((x) => x.d.reported_by && !x.d.reviewed_at).length + openReports,
+      directives: rows.map(({ d, g, cov, exempt_here }) => ({ id: d.id, title: d.title, body: d.body, version: d.version, scope_kind: d.scope_kind, scope_ref: d.scope_ref, scope_label: d.scope_label, reach_label: d.reach_label, group: g, exempt_here, category: d.category, tags: d.tags,
+        reported_by: d.reported_by, reported_by_label: d.reported_by_label, reviewed_at: d.reviewed_at ?? null, agents: cov.length, current: cov.filter((c) => c.read === 'current').length, outdated: cov.filter((c) => c.read === 'outdated').length, updated_at: d.updated_at, created_at: d.created_at,
+        ...clashOf(clash, d.id) })),
+    };
+  }
+
+  // ───── clash hints: which rule overrides which (docs/directives.md, Clash hints) ─────
+  /** The active Overrides links, oldest first; with `directiveId`, only those that rule sets. */
+  private overrideLinks(directiveId?: string): OverrideRow[] {
+    return this.db.prepare(`SELECT * FROM directive_overrides WHERE removed_at IS NULL ${directiveId ? 'AND directive_id=?' : ''} ORDER BY created_at, id`)
+      .all(...(directiveId ? [directiveId] : [])) as unknown as OverrideRow[];
+  }
+  /**
+   * The pairs of active rules that may disagree for at least one of `agents` (default: every agent), by rule id. Two
+   * signals count: the same normalised title (normTitle, as "Already a rule"), and an Overrides link whose rule is still
+   * strictly more specific than the one it names. The winner is the rule the agents apply first: SCOPE_RANK, then the
+   * older one, as forAgent orders them. A link that no longer qualifies is kept and shows nothing. No model calls; reach
+   * comes from the resolver the caller already holds.
+   */
+  clashes(R: Reach = this.resolver(), agents?: Agent[]): Map<string, ClashHints> {
+    const act = this.rows("SELECT * FROM directives WHERE status='active' ORDER BY created_at");
+    const by = new Map(act.map((d) => [d.id, d])), pool = agents ?? this.keys.agents();
+    const first = (x: DirectiveRow, y: DirectiveRow) => SCOPE_RANK[x.scope_kind] - SCOPE_RANK[y.scope_kind] || x.created_at - y.created_at || (x.id < y.id ? -1 : 1);
+    const shared = (x: DirectiveRow, y: DirectiveRow) => pool.some((a) => R.applies(x, a) && R.applies(y, a));
+    const pairs = new Map<string, { win: DirectiveRow; lose: DirectiveRow; how: 'link' | 'title' }>();
+    const key = (x: DirectiveRow, y: DirectiveRow) => (x.id < y.id ? `${x.id}|${y.id}` : `${y.id}|${x.id}`);
+    for (const l of this.overrideLinks()) {
+      const w = by.get(l.directive_id), o = by.get(l.overrides_id);
+      if (w && o && SCOPE_RANK[w.scope_kind] < SCOPE_RANK[o.scope_kind] && !pairs.has(key(w, o)) && shared(w, o)) pairs.set(key(w, o), { win: w, lose: o, how: 'link' });
+    }
+    const titles = new Map<string, DirectiveRow[]>();
+    for (const d of act) { const t = normTitle(d.title); if (t) titles.set(t, [...(titles.get(t) ?? []), d]); }
+    for (const g of titles.values()) {
+      for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) {
+        const x = g[i]!, y = g[j]!, [w, o] = first(x, y) < 0 ? [x, y] : [y, x];
+        if (!pairs.has(key(w, o)) && shared(w, o)) pairs.set(key(w, o), { win: w, lose: o, how: 'title' });
+      }
+    }
+    const out = new Map<string, ClashHints>();
+    const at = (id: string) => { let h = out.get(id); if (!h) { h = { overrides: [], overridden_by: [] }; out.set(id, h); } return h; };
+    const ref = (d: DirectiveRow, how: 'link' | 'title'): ClashRef => ({ id: d.id, title: d.title, scope_kind: d.scope_kind, scope_label: this.scopeLabel(d), how });
+    for (const p of [...pairs.values()].sort((x, y) => first(x.win, y.win) || first(x.lose, y.lose))) {
+      at(p.win.id).overrides.push(ref(p.lose, p.how));
+      at(p.lose.id).overridden_by.push(ref(p.win, p.how));
+    }
+    return out;
+  }
+  /**
+   * Set an Overrides link (docs/directives.md, Clash hints): `id` replaces `overridesId` where both apply. A hint only: no
+   * new version, no notice, agents still get both. Refused unless both are active, `id` is strictly more specific and
+   * the two share an agent; the same active link again answers conflict.
+   */
+  override(id: string, overridesId: string, note: string | null, actor: Actor): { link: OverrideRow; directive: DirectiveRow } {
+    const d = this.must(id), o = this.must(overridesId);
+    if (d.status !== 'active' || o.status !== 'active') throw err('invalid_state', 'A retired rule overrides nothing and is overridden by nothing.');
+    if (d.id === o.id) throw err('invalid_argument', 'A rule cannot override itself.');
+    if (SCOPE_RANK[d.scope_kind] >= SCOPE_RANK[o.scope_kind]) {
+      throw err('invalid_argument', `Only a more specific rule can override another: "${d.title}" is for ${this.scopeLabel(d)} and "${o.title}" is for ${this.scopeLabel(o)}. Agents apply the more specific one first.`);
+    }
+    const R = this.resolver();
+    if (!this.keys.agents().some((a) => R.applies(d, a) && R.applies(o, a))) throw err('invalid_argument', 'These two rules share no agent, so neither overrides the other anywhere.');
+    if (this.db.prepare('SELECT 1 FROM directive_overrides WHERE directive_id=? AND overrides_id=? AND removed_at IS NULL').get(id, overridesId)) {
+      throw err('conflict', `"${d.title}" already overrides "${o.title}".`);
+    }
+    const lid = `dov_${randomToken(10)}`, n = note?.trim() || null;
+    tx(this.db, () => {
+      this.db.prepare('INSERT INTO directive_overrides(id,directive_id,overrides_id,note,created_by,created_at) VALUES (?,?,?,?,?,?)').run(lid, id, overridesId, n, actor.id, Date.now());
+      this.audit.event(actor, 'directive.override', { kind: 'directive', id }, { overrides_id: overridesId, note: n });
+    });
+    return { link: this.overrideLinks(id).find((l) => l.id === lid)!, directive: this.must(id) };
+  }
+  /** Remove an Overrides link: the row is soft-removed and audited. Works on a retired rule too, to tidy its history. */
+  unoverride(id: string, overridesId: string, actor: Actor): { directive: DirectiveRow } {
+    this.must(id);
+    const l = this.db.prepare('SELECT * FROM directive_overrides WHERE directive_id=? AND overrides_id=? AND removed_at IS NULL').get(id, overridesId) as unknown as OverrideRow | undefined;
+    if (!l) throw err('not_found', 'This rule has no such Overrides link.');
+    tx(this.db, () => {
+      this.db.prepare('UPDATE directive_overrides SET removed_at=?, removed_by=? WHERE id=?').run(Date.now(), actor.id, l.id);
+      this.audit.event(actor, 'directive.unoverride', { kind: 'directive', id }, { overrides_id: overridesId, note: l.note });
+    });
+    return { directive: this.must(id) };
+  }
 }
+
+export interface OverrideRow { id: string; directive_id: string; overrides_id: string; note: string | null; created_by: string | null; created_at: number; removed_by: string | null; removed_at: number | null }
+/** One side of a clash: the other rule, and what made it one (an Overrides link, or the same title). */
+export interface ClashRef { id: string; title: string; scope_kind: ScopeKind; scope_label: string; how: 'link' | 'title' }
+export interface ClashHints { overrides: ClashRef[]; overridden_by: ClashRef[] }
+/** A row's clash hints, empty lists when it has none. */
+const clashOf = (m: Map<string, ClashHints>, id: string): ClashHints => m.get(id) ?? { overrides: [], overridden_by: [] };

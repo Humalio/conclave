@@ -45,6 +45,10 @@ const TOKEN_MS = 10_000;
 /** An answer that says nothing about the key: a hub that is starting, restarting, overloaded or behind a proxy that cannot reach it. */
 const passing = (status) => status >= 500 || status === 408 || status === 429;
 const MAX_ROLE_TEXT = 128 * 1024; // the longest role text taken from the hub for `conclave repair`
+/** Into the open chat (openchat.mjs): a relay's `listen` is answered within this; a nudge waits this long for the relay's answer. */
+export const LISTEN_MS = 25_000;
+export const NUDGE_MS = 30_000;
+const NUDGE_OUTCOMES = new Set(['turn_started', 'not_confirmed', 'failed']);
 
 /**
  * Starts the broker. `deps` replaces the renewal interval (`renewMs`), the clock-free pieces tests need (`alive`, `lineFor`, `program`),
@@ -62,6 +66,11 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
   const launcherRuns = deps.launcherRuns ?? new Set();
   const auth = (run) => ({ Authorization: `Bearer ${run.appKey}` });
   const fresh = () => `r-${randomBytes(6).toString('hex')}`;
+  // Into the open chat: the one open `listen` of each signed-in relay (pid -> answer), and each nudge waiting for its relay (id -> settle).
+  const listeners = new Map();
+  const nudges = new Map();
+  const listenMs = deps.listenMs ?? LISTEN_MS, nudgeMs = deps.nudgeMs ?? NUDGE_MS;
+  const release = (pid, a = { ok: true }) => { const l = listeners.get(pid); if (l) { listeners.delete(pid); clearTimeout(l.timer); l.answer(a); } };
 
   /** The end-of-turn scan. At the hardened level the exact keys are only in the key service, so it is asked (a yes or no); the key-shaped text is looked for here. */
   async function scan(run) {
@@ -77,6 +86,7 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
   async function endRun(run, why = 'turn_ended', { revoke = true, timeoutMs } = {}) {
     if (!runs.delete(run.pid)) return;
     run.unmark?.();
+    release(run.pid);
     let reason = why;
     if (run.transcript) {
       const r = await scan(run);
@@ -106,6 +116,18 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
     }
   }
 
+  /**
+   * The program and script of the relay that asked, as it says (`conclave mcp` sends its own): never the broker's, which is another
+   * program on an installed PC (the connector's own executable, while a chat's relay runs under node). A relay that does not say
+   * (one started before this update) is marked by its process id alone, as older marks were. A wrong claim only makes the mark
+   * read as ended, the safe side: the wake then starts a run as before.
+   */
+  const relayProgram = (q) => {
+    const word = (v) => (typeof v === 'string' && v && v.length <= 1000 ? v : null);
+    const program = word(q.program);
+    return program ? [program, word(q.script)] : [null, null];
+  };
+
   async function turn(q) {
     if (typeof q.folder !== 'string' || !Number.isSafeInteger(q.pid) || q.pid <= 0) return { ok: false, reason: 'bad_request' };
     // `ms` in the answer: how long opening the keys and the hub's answer took, for the session's line in connector.log.
@@ -133,7 +155,7 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
       ms.token = Date.now() - asked;
       if (r.status === 200 && typeof r.json?.token === 'string') {
         const run = { pid: q.pid, folder: ctx.folder, folderKey: pathKey(ctx.folder), label: bound.agent, hubKey: ctx.hubKey, hub: ctx.hub, caPem: ctx.caPem, appKey: ctx.appKey, sessionKey: ctx.sessionKey, token: r.json.token, agentId: r.json.agent_id ?? null, agentLabel: r.json.label ?? null, expires_at: r.json.expires_at ?? null, transcript: null, startedAt: Date.now() };
-        run.unmark = markRunning(home, ctx.hubKey, bound.agent, run.agentId, q.pid);
+        run.unmark = markRunning(home, ctx.hubKey, bound.agent, run.agentId, q.pid, process.env, ...relayProgram(q));
         runs.set(q.pid, run);
         return { ...answer(run), ms };
       }
@@ -192,6 +214,18 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
         return { ok: true, instructions: typeof text === 'string' && text.length <= MAX_ROLE_TEXT ? text : null };
       }
       case 'end': { const r = runs.get(q.pid); if (r) await endRun(r); return { ok: true }; }
+      case 'listen': {
+        // A signed-in chat's relay waits here for a nudge (openchat.mjs). It names no address and no token: those stay in the chat.
+        if (!Number.isSafeInteger(q.pid) || !runs.has(q.pid)) return { ok: false, reason: 'not_signed_in' };
+        release(q.pid);
+        return new Promise((answer) => { const timer = setTimeout(() => release(q.pid), listenMs); timer.unref?.(); listeners.set(q.pid, { answer, timer }); });
+      }
+      case 'nudged': {
+        // The relay's answer to a nudge: only the relay it was handed to settles it.
+        const n = typeof q.id === 'string' ? nudges.get(q.id) : null;
+        if (n && n.pid === q.pid && NUDGE_OUTCOMES.has(q.outcome)) n.settle(q.outcome);
+        return { ok: true };
+      }
       case 'transcript': {
         // The hook reports where a chat's transcript is: the run of that folder keeps it for the end-of-turn scan.
         if (typeof q.folder !== 'string' || typeof q.path !== 'string' || q.path.length > 1024) return { ok: false, reason: 'bad_request' };
@@ -247,8 +281,26 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
   // `onRefused(run)` is set by the worker: it stops the wake's run in that folder and answers true when there was one.
   const api = {
     address, runs, endRun, renewAll, launcherRuns, onRefused: deps.onRefused ?? null,
+    /**
+     * Asks the open chat of that agent to post `line` into its own session. Resolves `turn_started`, `not_confirmed`, `failed`,
+     * `no_listener` (no signed-in relay of the agent is listening: an older connector or Claude Code, another client, or none) or
+     * `no_answer` (the relay did not answer within NUDGE_MS). The line is fixed words; nothing else is handed over.
+     */
+    nudge(hubKey, agentId, line) {
+      const run = [...runs.values()].find((r) => r.hubKey === hubKey && r.agentId === agentId && listeners.has(r.pid));
+      if (!run) return Promise.resolve('no_listener');
+      const id = randomBytes(8).toString('hex');
+      return new Promise((resolve) => {
+        const settle = (outcome) => { if (!nudges.delete(id)) return; clearTimeout(timer); resolve(outcome); };
+        const timer = setTimeout(() => settle('no_answer'), nudgeMs); timer.unref?.();
+        nudges.set(id, { pid: run.pid, settle });
+        release(run.pid, { ok: true, nudge: { id, line } });
+      });
+    },
+    hasListener: (hubKey, agentId) => [...runs.values()].some((r) => r.hubKey === hubKey && r.agentId === agentId && listeners.has(r.pid)),
     async close() {
       clearInterval(timer);
+      for (const n of [...nudges.values()]) n.settle('no_answer');
       for (const r of [...runs.values()]) await endRun(r, 'turn_ended');
       await new Promise((ok) => server.close(() => ok()));
       if (!WIN) rmSync(address, { force: true });

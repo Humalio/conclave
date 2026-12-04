@@ -2,7 +2,7 @@
  * Directive screen, list and agent card (docs/proposals/console-systems.md §6.5 items 2-4, DIRECTIVES-5, 6.A4, 6.A7):
  * `#directive/<id>` shows reach_label, a "Kept off · n" section with Apply again (the exemption DELETE route), Keep off…
  * (an agent, team or project sheet that leaves out the directive's own target) and exemption events in History; the
- * Work → Directives list reads reach_label; the agent page's Directives card has a muted "Kept off k rules" line from
+ * agent page's Directives card has a muted "Kept off k rules" line from
  * `exempted`. The screen's one-line header and its agent list (one toolbar row: the search box with the team and state chips, then Filters; filters in the route) follow
  * the approved directive screen. Static, like console-tdirs.test.ts: it reads public/app.js, checks the source, and renders the pieces with
  * their own helpers and stubs.
@@ -26,10 +26,10 @@ const block = (start: string, end: string) => {
 };
 const detail = decl('async function dirDetail(arg, agf = null) {');
 const helpers = ['const esc = ', 'const ic = ', 'const plural = ', 'const raw = ', 'const txt = ', 'const safeHref = ', 'function row(', 'const overline = ',
-  'const pill = ', 'function listOverline(', 'function csChipsHtml(', 'function chipSearch(', 'const none = ', 'const cap = ', 'const kv = ', 'const sec = ', 'const dirFirstLine = ', 'const dirReadPill = ', 'const dirTarget = ', 'const dirExcept = ',
-  'const DIR_KIND_LABEL = ', 'const DIR_CATS = ', 'const DIR_CAT_LABEL = ', 'const dirCatText = ', 'const DIR_UI = ', 'const RID = ', 'const emptyAct = ', 'const filterBtn = ',
+  'const pill = ', 'function listOverline(', 'function csChipsHtml(', 'function chipSearch(', 'const none = ', 'const cap = ', 'const kv = ', 'const sec = ', 'const dirFirstLine = ', 'const dirReadPill = ', 'const dirTarget = ',
+  'const DIR_CATS = ', 'const DIR_CAT_LABEL = ', 'const RID = ', 'const emptyAct = ', 'const filterBtn = ',
   'const DIR_AG = ', 'const DIR_AG_CHIPS = ', 'const DIR_AG_RANK = ', 'const dirAgArgs = ', 'const dirAgOk = ', 'const dirAgStr = ', 'const dirAgSplit = ', 'const dirAgMatch = ',
-  'const dirAgTeams = ', 'const dirAgTeamLabel = ', 'const dirAgChips = ', 'const DAG_MORE = ', 'function dirAgRow(', 'function dirAgBody(', 'function dirAgSection(', 'function dirMetaLine('].map(decl).join('\n');
+  'const dirAgTeams = ', 'const dirAgTeamLabel = ', 'const dirAgChips = ', 'const DAG_MORE = ', 'function dirAgRow(', 'function dirAgBody(', 'function dirAgSection(', 'function dirMetaLine(', 'function dirClashSection('].map(decl).join('\n');
 
 /* GET /api/directives/:id for a hub-wide rule kept off one team (still in force) and one project (lifted). */
 const DETAIL = {
@@ -243,35 +243,6 @@ describe('keep-off sheet', () => {
   });
 });
 
-describe('Work → Directives list', () => {
-  const dirRow = decl('function dirRow(d, f) {');
-  const render = (d: Record<string, unknown>) => {
-    // eslint-disable-next-line @typescript-eslint/no-implied-eval
-    return new Function(`${helpers}\n${dirRow}\nreturn dirRow;`)()({ id: 'dir_hub', title: 'Log every call', body: 'Log it.', status: 'active', reviewed_at: 1, scope_kind: 'hub', scope_label: 'all agents', agents: 3, current: 3, ...d }, { d: '', g: '' }) as string;
-  };
-  it('row meta uses reach_label when a rule is kept off somewhere', () => {
-    expect(dirRow).toContain('d.reach_label');
-    const h = render({ reach_label: 'All agents except team ECHO Research', except_label: 'Except team ECHO Research', exempt_count: 1 });
-    expect(h).toContain('<span class="only-d">Except team ECHO Research · </span>');
-    expect(h).toContain('<span class="only-m">All agents except team ECHO Research · </span>');
-    expect(h).toContain('title="All agents except team ECHO Research"');
-  });
-  it('the except part comes from except_label, not from parsing reach_label', () => {
-    // A team named "All except ops": its scope label holds the word, the except part is still only the exemptions.
-    const h = render({ scope_kind: 'team', scope_label: 'team All except ops', reach_label: 'Team All except ops except agent scribe', except_label: 'Except agent scribe', exempt_count: 1 });
-    expect(h).toContain('<span class="only-d">Except agent scribe · </span>');
-    expect(h).not.toContain('Except ops');
-  });
-  it('a rule kept off nowhere reads as before', () => {
-    const h = render({ reach_label: 'All agents', exempt_count: 0 });
-    expect(h).not.toContain('Except');
-    expect(h).toContain('<span class="only-m">All agents · </span>');
-  });
-  it('search matches the reach', () => {
-    expect(decl('const dirMatch = ')).toContain('d.reach_label || d.scope_label');
-  });
-});
-
 describe('agent page Directives card', () => {
   it('reads exempted into a muted "Kept off k rules" line that opens a short list', () => {
     const card = block("{ key: 'directives', col: 2, narrow: 4,", "{ key: 'tasks',");
@@ -382,25 +353,15 @@ describe('directive agent list', () => {
     expect(H.dirAgSplit('team_a|dir_x|members')).toEqual(['team_a|dir_x|members', '']);
   });
 
-  it('routes carry the filters: #directive and #tdir after the id, #directives beside the list keys while a directive is open', () => {
+  it('routes carry the filters: #directive and #tdir after the id; the Directives screen opens a rule on its own page', () => {
     expect(js).toContain('directive: (a) => { const [i, k] = dirAgSplit(a); return RID.test(i) && dirAgOk(k); }');
     expect(js).toContain("tdir: (a) => { const [b, k] = dirAgSplit(a), p = b.split('|'); return dirAgOk(k) &&");
     // The route region is self-contained (console-nav.test.ts runs it alone), so its tdir parent strips the keys itself.
     expect(js).toContain("tdir: { parent: (a) => { const [t, , k] = String(a).split('&')[0].split('|');");
     expect(js).toContain("const [b, k] = dirAgSplit(arg), [, id] = b.split('|'), r = await dirDetail(id + (k ? '&' + k : ''));");
-    // Side by side, #directive/<id>&… opens in the list's pane with the same filters.
-    expect(js).toContain("arg = dirArgStr({ ...f, d: i, aq: g.q, at: g.at.join(','), as: g.as });");
-    expect(js).toContain("r = await dirDetail(id, dirAgArgs(DR.type === 'directives' ? DR.arg : ''));");
-    // Choosing another directive in the list starts its agent list unfiltered.
-    expect(js).toContain("dirSet({ d: id, aq: '', at: '', as: '' });");
-    const args = ['const DIR_KINDS = ', 'const DIR_READS = ', 'const DIR_GROUPS = ', 'function dirArgs(', 'function dirArgStr('].map(decl).join('\n');
-    // eslint-disable-next-line @typescript-eslint/no-implied-eval
-    const L = new Function(`${helpers}\n${args}\nreturn { dirArgs, dirArgStr };`)();
-    expect(L.dirArgs('d=dir_x&as=unread&at=team_a')).toMatchObject({ d: 'dir_x', as: 'unread', at: 'team_a' });
-    expect(L.dirArgs('as=unread')).toBeNull();
-    expect(L.dirArgs('d=dir_x&as=nope')).toBeNull();
-    expect(L.dirArgStr({ ...L.dirArgs(''), d: 'dir_x', aq: 'ops', as: 'unread' })).toBe('d=dir_x&aq=ops&as=unread');
-    expect(L.dirArgStr({ ...L.dirArgs(''), aq: 'ops' })).toBe('');
+    // The Directives screen no longer shows a rule beside it: #directive/<id>&… is the rule's page on every width.
+    expect(js).not.toContain("type = 'directives'; arg = dirArgStr(");
+    expect(decl('function dirAgRoute(')).toContain("if (DR.type === 'directive' || DR.type === 'tdir') DR.arg = dirAgSplit(DR.arg)[0] + (s ? '&' + s : '');");
   });
 
   it('the meta line links each part', () => {
