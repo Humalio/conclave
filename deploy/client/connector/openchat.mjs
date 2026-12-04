@@ -13,7 +13,7 @@
  * - **Only an idle chat counts.** A chat that called a Conclave tool in the `QUIET_MS` before the post is busy: it would call
  *   its tools anyway, so a call after the post proves nothing. Its post is answered `not_confirmed`, which keeps the item for the
  *   next prompt rather than dropping that reminder.
- * - **Fixed words only.** The line is the prompt hook's (deliveries.mjs): kinds and counts, never an id or any text of an item.
+ * - **Fixed words only.** The line is the prompt hook's (deliveries.mjs): kinds, counts and a validated id for a single task. It carries no item text.
  */
 import net from 'node:net';
 import { askBroker } from './brokerclient.mjs';

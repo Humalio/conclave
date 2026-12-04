@@ -306,7 +306,7 @@ function profilesBody(home, hubs) {
 /** Items the hub delivered to this PC for its agents, by agent id: `{line, count}`, fixed words and counts, never an id or any text of the item. */
 function deliveredNotes(home, hubKey) {
   const out = new Map();
-  for (const [id, items] of Object.entries(waiting(home, hubKey) ?? {})) { const l = deliveryLine(items); if (l) out.set(id, { line: l.replace(/^Conclave: /, ''), count: items.length }); }
+  for (const [id, items] of Object.entries(waiting(home, hubKey) ?? {})) { const l = deliveryLine(items, { exactTask: false }); if (l) out.set(id, { line: l.replace(/^Conclave: /, ''), count: items.length }); }
   return out;
 }
 

@@ -24,7 +24,7 @@ after(() => { for (const d of tmp) rmSync(d, { recursive: true, force: true }); 
 const SHA = 'c'.repeat(64);
 const pipeAt = (name) => (WIN ? `\\\\.\\pipe\\conclave-test-${name}-${process.pid}` : join(mk(), `${name}.sock`));
 const FAKE_TOKEN = 'inbox-token-for-tests';
-const LINE = 'Conclave: waiting for you: 1 request from the operator. Check `task_list` and `message_read`.';
+const LINE = 'Conclave: waiting for you: 1 request from the operator. Check `request_list`.';
 
 /** A stand-in inbox: keeps what each connection wrote, then closes. */
 async function fakeInbox() {
@@ -179,11 +179,28 @@ describe('the wake asks the open chat first, and says where the work went', () =
     await withChat(w, async () => {
       assert.equal((await w.wake.onDeliver(w.ctx, w.order, ORDER_REASONS)).state, 'reported');
       assert.deepEqual(await w.settled(), { state: 'done', result: { code: 'open_session' } });
-      assert.deepEqual(w.nudges, [{ hubKey: 'hk', agentId: 'agent-northwind', line: 'Conclave: waiting for you: 1 request from the operator. Check `task_list` and `message_read`.' }], 'fixed words only');
+      assert.deepEqual(w.nudges, [{ hubKey: 'hk', agentId: 'agent-northwind', line: LINE }], 'a request only checks requests');
       assert.equal(waiting(w.home, 'hk')['agent-northwind'], undefined, 'nothing waits for the next prompt');
       assert.equal(w.wake.state('hk').agents['agent-northwind']?.retry, undefined, 'and nothing is offered again later');
     });
   });
+  for (const [label, items, calls] of [
+    ['one task', [{ notice: 'task_assigned', task: 'task_fixture1' }], '`task_list {task_id: "task_fixture1"}`'],
+    ['messages', [{ notice: 'message' }, { notice: 'message' }], '`message_read`'],
+    ['a review', [{ notice: 'review_requested', task: 'task_fixture2' }], '`task_list {task_id: "task_fixture2"}`'],
+    ['mixed work', [{ notice: 'request' }, { notice: 'message' }, { notice: 'request' }, { notice: 'task_assigned', task: 'task_fixture1' }], '`task_list {task_id: "task_fixture1"}` and `message_read` and `request_list`'],
+    ['a task with no id', [{ notice: 'task_assigned' }], '`task_list` and `message_read`'],
+  ]) {
+    test(`an open chat reads the right tools for ${label}`, async () => {
+      const w = world('turn_started');
+      w.order.payload.items = items;
+      await withChat(w, async () => {
+        await w.wake.onDeliver(w.ctx, w.order, ORDER_REASONS);
+        assert.deepEqual(await w.settled(), { state: 'done', result: { code: 'open_session' } });
+        assert.equal(w.nudges[0].line.split('. Check ')[1], calls + '.');
+      });
+    });
+  }
   for (const outcome of ['not_confirmed', 'failed', 'no_answer', 'no_listener']) {
     test(`the open chat did not start a turn (${outcome}): held for its next message, as chat_in_use`, async () => {
       const w = world(outcome);

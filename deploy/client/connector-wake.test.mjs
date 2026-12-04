@@ -242,8 +242,12 @@ describe('a turn starts for the agent', () => {
     assert.doesNotMatch(p([{ notice: 'limit' }], null), /message arrived/);
     assert.match(p([{ notice: 'retry' }], TASK_A), /still waits on you/);
     // A request from the operator (1.0.11): named as such, and read with request_list, not in general words.
-    assert.match(p([item(null, 'request')], null), /Conclave woke you: the operator sent you a request\. Call request_list \(each request says what the operator asked and how to answer\) for the details/);
+    assert.match(p([item(null, 'request')], null), /Conclave woke you: the operator sent you a request\. Call request_list for the details/);
     assert.doesNotMatch(p([item(null, 'request')], null), /other work waits|session_whoami/);
+    // Falling back to broad reads keeps the order's own task by id, and the request's hint.
+    assert.match(p([item(null, 'task_question')], TASK_A), /Call task_list \{task_id: "task_aaaa1111"\} and task_question_read/);
+    assert.match(p([{ notice: 'task_assigned' }], TASK_A), /Call task_list \{task_id: "task_aaaa1111"\} for the details/);
+    assert.match(p([item(TASK_A), item(null, 'request'), item(null, 'decision')], null), /request_list \(each request says what the operator asked and how to answer\) and team_decisions/);
   });
 
 
