@@ -119,7 +119,8 @@ export const GRAPH = defineModule({
   migrations: ['0211_curator_wakes.sql'],
   jobs: [
     { id: 'curator-wakes', title: 'Wake curators when knowledge jobs wait', stage: 'upkeep', run: (hub) => hub.curatorWakes.run() },
-    { id: 'flag-tasks', title: 'Give open knowledge flags a task again', stage: 'upkeep', run: (hub) => hub.graph.ext.retaskFlags() },
+    // Also closes merge reviews that were decided or have nothing left to decide, and untouched flag tasks whose flags all closed.
+    { id: 'flag-tasks', title: 'Give open knowledge flags a task again, and close settled knowledge reviews', stage: 'upkeep', run: (hub) => { hub.graph.ext.settleMergeReviews(); hub.graph.ext.settleFlagTasks(); hub.graph.ext.retaskFlags(); } },
   ],
   // The wake of a curator (graph/curatorWake.ts): a connector older than this refuses an order that carries it.
   contributes: { notices: { knowledge_jobs: { wake: true, minConnector: '1.0.8' } } },

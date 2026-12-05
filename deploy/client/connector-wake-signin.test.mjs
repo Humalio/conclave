@@ -97,6 +97,7 @@ process.exitCode = ok ? 0 : 1;`);
         if (order) answered.push([order, o.body.state]);
         if (path === '/connector/v1/turn-tokens') return { status: 200, json: { token: 'ah_turn_x', agent_id: `agent-${o.body.session_key.slice(2)}` } };
         if (path.endsWith('/wake/check')) return { status: 200, json: existsSync(flag) ? { held: [], task_open: true, paused: false, pending: 0 } : check };
+        if (path.endsWith('/wake/validate')) return { status: 200, json: { state: 'ready' } };
         if (path.endsWith('/wake/report')) { reports.push(o.body); return { status: olderHub && o.body.problem === 'claude_signed_out' ? 400 : 200, json: {} }; }
         return { status: 200, json: {} };
       },
@@ -134,7 +135,9 @@ process.exitCode = ok ? 0 : 1;`);
     assert.ok(p.logs.some((l) => l === `wake: dev: the turn ended with an error (exit code 1): ${SAID}`), p.logs.join('\n'));
     assert.ok(p.logs.some((l) => /Claude Code is not signed in on this PC.*auth login/.test(l)), p.logs.join('\n'));
     assert.ok(!p.logs.some((l) => /still waits on it/.test(l)), 'not counted against the task');
-    assert.deepEqual(p.reports.at(-1), { agent_id: 'agent-dev', state: 'ended', problem: 'claude_signed_out' });
+    const first = p.reports.find((report) => report.state === 'running');
+    assert.ok(first?.run);
+    assert.deepEqual(p.reports.at(-1), { agent_id: 'agent-dev', state: 'ended', run: first.run, problem: 'claude_signed_out' });
     const a = p.agent('dev');
     assert.equal(a.queue.length, 1);
     assert.equal(a.queue[0].task, task);
@@ -208,6 +211,9 @@ process.exitCode = ok ? 0 : 1;`);
   test('a hub that does not know the problem still hears that the run ended', () => inHome(async () => {
     const p = pc({ olderHub: true });
     await p.deliver('dev'); await p.settle(1);
-    assert.deepEqual(p.reports.slice(-2), [{ agent_id: 'agent-dev', state: 'ended', problem: 'claude_signed_out' }, { agent_id: 'agent-dev', state: 'ended' }]);
+    const first = p.reports.find((report) => report.state === 'running');
+    assert.ok(first?.run);
+    assert.deepEqual(p.reports.slice(-2), [{ agent_id: 'agent-dev', state: 'ended', run: first.run, problem: 'claude_signed_out' },
+      { agent_id: 'agent-dev', state: 'ended', run: first.run }]);
   }));
 });

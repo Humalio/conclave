@@ -10,6 +10,7 @@
     "start": "node dist/main.js",
     "dev": "tsx src/main.ts",
     "test": "vitest run && npm run test:helper",
+    "test:release-build": "vitest run --silent=false test/release-build.test.ts",
     "test:helper": "node scripts/test-helper.mjs --all",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev:hub": "node scripts/dev-hub.mjs",

@@ -68,6 +68,7 @@ function world({ relayExitMs = 300 } = {}) {
     request: async (_h, _m, path, o = {}) => {
       if (path === '/connector/v1/turn-tokens') return { status: 200, json: { token: 'ah_turn_x', agent_id: 'agent-dev' } };
       if (path.endsWith('/wake/check')) return { status: 200, json: check };
+      if (path.endsWith('/wake/validate')) return { status: 200, json: { state: 'ready' } };
       if (path.endsWith('/wake/report')) reports.push(o.body);
       if (path === '/connector/v1/agent-model' && chosen.model) return { status: 200, json: { chosen: true, model: chosen.model } };
       return { status: 200, json: {} };

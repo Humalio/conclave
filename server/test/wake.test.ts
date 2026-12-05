@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
 import type { Config } from '../src/config.js';
-import { WAKE_QUIET_MS } from '../src/connector/connector.js';
+import { TURN_NOTICES, WAKE_QUIET_MS } from '../src/connector/connector.js';
 import { testConfig, adminLogin } from './hub.js';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -59,6 +59,44 @@ describe('a run the connector started', () => {
     const run = app.connector.wakeRuns(w.pc)[0]!;
     expect(run).toMatchObject({ agent_id: a, state: 'paused_usage', task: 'task_abc', session_id: 'sess-1', no_activity: false });
     expect(run.resumes_at).toBeGreaterThan(Date.now());
+  });
+  it('audits the denied tool and path on the matching task and session', async () => {
+    const w = await world('wake-denied'), a = w.agent('worker');
+    const run = { agent_id: a, task: 'task_build', session_id: 'session-latest' };
+    await cn('POST', '/wake/report', w.appKey, { ...run, state: 'running' });
+    const denied = { ...run, state: 'needs_approval', denial: { tool: 'Write', path: 'work/todo.js' } };
+    await cn('POST', '/wake/report', w.appKey, { ...denied, session_id: 'session-old' });
+    expect(audits(a, 'connector.wake_needs_approval')).toBe(0);
+    expect((await cn('POST', '/wake/report', w.appKey, denied)).status).toBe(200);
+    const event = app.db.prepare("SELECT details FROM audit_events WHERE target_id=? AND action='connector.wake_needs_approval'").get(a) as { details: string };
+    expect(JSON.parse(event.details)).toMatchObject({ task: run.task, session: run.session_id, denial: denied.denial });
+  });
+  it('a refused step shows on Needs you with what was refused and where it is allowed, until the next run reports', async () => {
+    const w = await world('wake-refused-pc'), a = w.agent('refused worker');
+    const rows = async () => ((await api('GET', '/needs-you?limit=200')).body.items as any[]).filter((r) => r.kind === 'run_refused' && r.source.id === a);
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_r', session_id: 's-r' });
+    expect(await rows()).toEqual([]);
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'needs_approval', task: 'task_r', session_id: 's-r', denial: { tool: 'Write', path: 'C:/Elsewhere/notes.md' } });
+    const [row] = await rows();
+    expect(row).toMatchObject({ kind: 'run_refused', reason: 'It tried to change C:/Elsewhere/notes.md', open: { kind: 'agent', id: a } });
+    expect(row.summary).toContain("wake-refused-pc's connector screen, under Work folders");
+    // A shell command says so, and points at Files and commands.
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_r', session_id: 's-r' });
+    expect(await rows()).toEqual([]);
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'needs_approval', task: 'task_r', session_id: 's-r', denial: { tool: 'Bash' } });
+    const [cmd] = await rows();
+    expect(cmd.reason).toBe('It tried to run a shell command');
+    expect(cmd.summary).toContain('Files and commands');
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'ended', task: 'task_r', session_id: 's-r' });
+    expect(await rows()).toEqual([]);
+    // A wake the connector held because the folder's settings changed (no run, no task): it names what changed and where to allow it.
+    const changed = 'a hook on `SessionStart` in .claude/settings.json was added since you allowed this folder.';
+    expect((await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'needs_approval', denial: { tool: 'FolderSettings', path: changed } })).status).toBe(200);
+    const [held] = await rows();
+    expect(held).toMatchObject({ title: "refused worker's runs wait for its folder to be allowed again", reason: changed });
+    expect(held.summary).toContain("wake-refused-pc's connector screen");
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_r2', session_id: 's-r2' });
+    expect(await rows()).toEqual([]);
   });
   it('keeps a run problem (Hermes: credentials, rate limit) in fixed words until a report without one clears it', async () => {
     const w = await world('wake-problem'), a = w.agent('hermes agent');
@@ -171,6 +209,66 @@ describe('one clean record per run', () => {
     expect(app.connector.wakeRuns(w.pc)[0]!.state).toBe('ended');
     expect(audits(a, 'connector.wake_ended')).toBe(1);
   });
+
+  it('does not replace the current run with a delayed heartbeat or wait from a superseded attempt', async () => {
+    const w = await world('wake-delayed-heartbeat'), a = w.agent('heartbeat agent');
+    const report = (body: Record<string, unknown>) => cn('POST', '/wake/report', w.appKey, { agent_id: a, ...body });
+    const first = { run: 'run-before', task: 'task_before', session_id: 'session-before' };
+    const second = { run: 'run-current', task: 'task_current', session_id: 'session-current' };
+    const now = Date.now();
+    expect((await report({ ...first, state: 'running', last_activity: now })).status).toBe(200);
+    expect((await report({ ...second, state: 'running', last_activity: now + 5 })).status).toBe(200);
+    expect((await report({ ...first, state: 'waiting', waiting_on: first.task })).status).toBe(200);
+    expect((await report({ ...first, state: 'running', last_activity: now + 1 })).status).toBe(200);
+    expect(app.connector.wakeRuns(w.pc)[0]).toMatchObject({
+      state: 'running', run_id: second.run, task: second.task, waiting_on: null, last_activity_at: now + 5,
+    });
+    expect(audits(a, 'connector.wake_running')).toBe(2);
+  });
+
+  it('does not resurrect a stopped run when a heartbeat arrives before its replacement starts', async () => {
+    const w = await world('wake-stopped-heartbeat'), a = w.agent('stopped agent');
+    const data = { agent_id: a, run: 'run-stopped', task: 'task_current', session_id: 'session-current' };
+    await cn('POST', '/wake/report', w.appKey, { ...data, state: 'running' });
+    await cn('POST', '/wake/report', w.appKey, { ...data, state: 'stopped' });
+    expect((await cn('POST', '/wake/report', w.appKey, { ...data, state: 'running' })).status).toBe(200);
+    expect(app.connector.wakeRuns(w.pc)[0]).toMatchObject({ state: 'stopped', run_id: data.run });
+    expect(audits(a, 'connector.wake_running')).toBe(1);
+  });
+
+  it('keeps the existing pause deadline and most recent activity when another item queues', async () => {
+    const w = await world('wake-paused-wait'), a = w.agent('paused agent');
+    const data = { agent_id: a, run: 'run-paused', task: 'task_current', session_id: 'session-current' };
+    const now = Date.now(), deadline = now + 60_000;
+    await cn('POST', '/wake/report', w.appKey, { ...data, state: 'paused_usage', problem: 'rate_limited', last_activity: now, resumes_at: deadline });
+    await cn('POST', '/wake/report', w.appKey, { ...data, state: 'waiting', waiting_on: 'task_next', last_activity: now - 20 });
+    expect(app.connector.wakeRuns(w.pc)[0]).toMatchObject({
+      state: 'paused_usage', run_id: data.run, problem: 'rate_limited', last_activity_at: now, resumes_at: deadline, waiting_on: 'task_next',
+    });
+  });
+
+  it('keeps a usage pause when an older heartbeat arrives for the same run', async () => {
+    const w = await world('wake-paused-heartbeat'), a = w.agent('paused agent');
+    const data = { agent_id: a, run: 'run-paused', task: 'task_current' };
+    const now = Date.now(), deadline = now + 60_000;
+    await cn('POST', '/wake/report', w.appKey, { ...data, state: 'running', last_activity: now - 20 });
+    await cn('POST', '/wake/report', w.appKey, { ...data, state: 'paused_usage', problem: 'rate_limited', resumes_at: deadline });
+    await cn('POST', '/wake/report', w.appKey, { ...data, state: 'running', last_activity: now - 30 });
+    expect(app.connector.wakeRuns(w.pc)[0]).toMatchObject({ state: 'paused_usage', problem: 'rate_limited', resumes_at: deadline });
+    await cn('POST', '/wake/report', w.appKey, { ...data, state: 'running', last_activity: now });
+    expect(app.connector.wakeRuns(w.pc)[0]).toMatchObject({ state: 'running', problem: null, resumes_at: null });
+  });
+
+  it('keeps a bounded durable history of superseded attempt IDs per agent', async () => {
+    const w = await world('wake-attempt-history'), a = w.agent('history agent');
+    for (let i = 0; i < 68; i++) app.connector.wakeReport(w.pc, { agent_id: a, state: 'running', run: 'wake-history-' + i });
+    const retired = app.db.prepare('SELECT run_id FROM retired_wake_attempts WHERE agent_id=? ORDER BY sequence DESC')
+      .all(a).map((row) => row.run_id);
+    expect(retired).toHaveLength(64);
+    expect(retired[0]).toBe('wake-history-66');
+    app.connector.wakeReport(w.pc, { agent_id: a, state: 'paused_usage', run: 'wake-history-66', resumes_at: Date.now() + 60_000 });
+    expect(app.connector.wakeRuns(w.pc)[0]).toMatchObject({ run_id: 'wake-history-67', state: 'running' });
+  });
   it('without run ids, the task and session tell the runs apart', async () => {
     const w = await world('wake-late-old'), a = w.agent('old late agent');
     await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_a', session_id: 'sess-a' });
@@ -228,6 +326,99 @@ describe("the operator's Stop", () => {
     expect((await api('POST', `/agents/${a}/wake/stop`, {})).status).toBe(409);
     expect((await api('POST', '/agents/agent_nobody/wake/stop', {})).status).toBe(404);
   });
+
+  it('lets the operator retry the held assignment after a tool denial, without stopping an exited process', async () => {
+    const w = await world('wake-denied-retry'), a = w.agent('permission retry agent');
+    const saved = app.connector.turns;
+    app.connector.turns = { held: () => [{ task_id: 'task_other', phase: 'queued' }, { task_id: 'task_denied', phase: 'queued' }], open: () => true };
+    try {
+      await cn('POST', '/check-in', w.appKey, { version: '1.0.16' });
+      await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_denied' });
+      await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'needs_approval', task: 'task_denied', denial: { tool: 'Write' } });
+      expect(app.connector.runOf(a).live).toBe(false);
+      expect((await api('POST', `/agents/${a}/wake/stop`, {})).status).toBe(409);
+      const again = await api('POST', `/agents/${a}/wake/again`, {});
+      expect(again.status).toBe(200);
+      expect(again.body.task).toBe('task_denied');
+      expect((await api('POST', `/agents/${a}/wake/again`, {})).body.order).toBe(again.body.order);
+      expect((await cn('GET', '/orders', w.appKey)).body.orders).toMatchObject([
+        { id: again.body.order, payload: { agent_id: a, items: [{ notice: 'task_assigned', task: 'task_denied' }] } },
+      ]);
+    } finally { app.connector.turns = saved; }
+  });
+
+  it('rejects a stale console Stop and keeps queued Stops scoped to the run the operator saw', async () => {
+    const w = await world('wake-scoped-stop'), a = w.agent('stop attempt agent');
+    await cn('POST', '/check-in', w.appKey, { version: '1.0.19' });
+    const route = `/agents/${a}/wake`;
+    const report = (run: string) => cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_scope', run });
+    await report('run-first');
+    expect((await api('GET', route)).body.run.run_id).toBe('run-first');
+    expect((await api('POST', route + '/stop', { run_id: 'run-first' })).status).toBe(200);
+    await report('run-second');
+    expect((await api('POST', route + '/stop', { run_id: 'run-first' })).status).toBe(409);
+    expect((await api('POST', route + '/stop', { run_id: 'run-second' })).status).toBe(200);
+    const orders = (await cn('GET', '/orders', w.appKey)).body.orders;
+    expect(orders.map((order: { payload: { run: string } }) => order.payload.run)).toEqual(['run-first', 'run-second']);
+  });
+});
+
+describe('the delivery queue and pending operator requests', () => {
+  it('does not fold a new notice into an expired order', async () => {
+    const w = await world('wake-expired-fold'), a = w.agent('delivery expiry agent');
+    await cn('POST', '/check-in', w.appKey, { version: '1.0.16' });
+    const old = app.connector.deliver(a, { notice: 'request' })!;
+    app.db.prepare('UPDATE pc_actions SET expires_at=? WHERE id=?').run(Date.now() - 1_000, old.order);
+    const fresh = app.connector.deliver(a, { notice: 'request' })!;
+    expect(fresh.folded).toBe(false);
+    expect(fresh.order).not.toBe(old.order);
+    const orders = (await cn('GET', '/orders', w.appKey)).body.orders;
+    expect(orders.map((order: { id: string }) => order.id)).toEqual([fresh.order]);
+  });
+
+  it('spills a full batch, deduplicates retries, and keeps distinct task grants in separate orders', async () => {
+    const w = await world('wake-spill'), a = w.agent('delivery burst agent');
+    await cn('POST', '/check-in', w.appKey, { version: '1.0.16' });
+    const previous = app.connector.contrib;
+    app.connector.contrib = { ...previous, notices: new Map([...previous.notices,
+      ['fixture_module_first', { wake: true }], ['fixture_module_second', { wake: true }]]) };
+    try {
+      const kinds = [...TURN_NOTICES, 'message', 'fixture_module_first', 'fixture_module_second'];
+      for (const notice of kinds) expect(app.connector.deliver(a, { notice, from: 'operator' })).toBeTruthy();
+      expect(app.connector.deliver(a, { notice: kinds[0]!, from: 'operator' })?.folded).toBe(true);
+      const tasks = Array.from({ length: 22 }, (_, i) => 'task_' + i);
+      for (const task of tasks) expect(app.connector.deliver(a, { notice: 'task_assigned', task })?.folded).toBe(false);
+      const orders = (await cn('GET', '/orders', w.appKey)).body.orders;
+      const batches = orders.map((o: { payload: { items: { notice: string; task?: string }[] } }) => o.payload.items) as { notice: string; task?: string }[][];
+      const inbox = batches.filter((batch) => !batch[0]?.task);
+      expect(inbox.map((batch) => batch.length)).toEqual([20, 1]);
+      expect(inbox.flat().map((item) => item.notice)).toEqual(kinds);
+      expect(batches.filter((batch) => batch[0]?.task)).toEqual(tasks.map((task) => [{ notice: 'task_assigned', task }]));
+    } finally { app.connector.contrib = previous; }
+  });
+
+  it('retries an accepted request before any task exists and keeps another team’s pause out of its delivery', async () => {
+    const w = await world('wake-first-request'), a = w.agent('shared request agent');
+    const credential = app.db.prepare("SELECT id FROM credentials WHERE agent_id=? AND kind='session_key'").get(a) as { id: string };
+    const make = (name: string) => {
+      const id = app.teams.create({ name, goal: 'Check the sample', members: [{ agent_id: a, role: 'coordinator', credential_id: credential.id }] }, sys).id;
+      app.teams.start(id, sys);
+      return id;
+    };
+    await cn('POST', '/check-in', w.appKey, { version: '1.0.16' });
+    const paused = make('Paused request team'), active = make('Active request team');
+    app.teams.pause(paused, 'admin', sys);
+    expect((await api('POST', '/asks', { team_id: active, text: 'Check the next receipt.' })).status).toBe(200);
+    const first = (await cn('GET', '/orders', w.appKey)).body.orders[0];
+    expect(first.payload.items).toEqual([{ notice: 'request' }]);
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'ended', problem: 'claude_signed_out' });
+    expect((await cn('POST', '/wake/check', w.appKey, { agent_id: a })).body).toMatchObject({ pending_requests: 1, paused: false });
+    expect((await api('POST', `/agents/${a}/wake/again`, { team_id: paused })).status).toBe(409);
+    const retry = await api('POST', `/agents/${a}/wake/again`, { team_id: active });
+    expect(retry.status).toBe(200);
+    expect(retry.body).toMatchObject({ pc: w.pc, task: null });
+    expect(retry.body.order).not.toBe(first.id);
+  });
 });
 
 describe('the completion check after a run', () => {
@@ -237,7 +428,7 @@ describe('the completion check after a run', () => {
     const saved = app.connector.turns;
     app.connector.turns = { held: () => [{ task_id: 'task_open', phase: 'queued' }], open: (t) => t === 'task_open' };
     try {
-      expect((await cn('POST', '/wake/check', w.appKey, { agent_id: a, task: 'task_open' })).body).toEqual({ held: [{ task: 'task_open', phase: 'queued' }], pending: 0, task_open: true, paused: false });
+      expect((await cn('POST', '/wake/check', w.appKey, { agent_id: a, task: 'task_open' })).body).toEqual({ held: [{ task: 'task_open', phase: 'queued' }], pending: 0, pending_requests: 0, task_open: true, paused: false });
       expect((await cn('POST', '/wake/check', w.appKey, { agent_id: a, task: 'task_done' })).body.task_open).toBe(false);
       expect((await cn('POST', '/wake/check', w.appKey, { agent_id: a })).body.task_open).toBeNull();
     } finally { app.connector.turns = saved; }
@@ -246,7 +437,7 @@ describe('the completion check after a run', () => {
   });
   it('reads the real turns: a task nobody holds is not open, and an agent with none holds nothing', async () => {
     const w = await world('wake-real'), a = w.agent('real agent');
-    expect((await cn('POST', '/wake/check', w.appKey, { agent_id: a, task: 'task_nonexistent' })).body).toEqual({ held: [], pending: 0, task_open: false, paused: false });
+    expect((await cn('POST', '/wake/check', w.appKey, { agent_id: a, task: 'task_nonexistent' })).body).toEqual({ held: [], pending: 0, pending_requests: 0, task_open: false, paused: false });
   });
   it('counts the work the agent was sent and has not confirmed, so a turn that ended early is followed by one more', async () => {
     const w = await world('wake-pending'), a = w.agent('pending agent');

@@ -29,6 +29,8 @@ export const CHAT_FAULTS = {
   trust_withdrawn: E('run'), old_layout: E('run'), folder_changed: E('run'), role_file_missing: E('run'), hermes_env_linked: E('run'), hermes_env_chat_bindings: E('run'),
   hermes_entry_changed: E('run'), hermes_not_set_up: E('person'), hermes_credentials_missing: E('run'), hermes_credentials_drift: E('person'), hermes_config_unreadable: E('run'),
   codex_tools_broken: E('person'), claude_not_found: E('person'), program_not_found: E('person'), role_file_edited: E('run'), role_file_unmarked: E('run'),
+  // Refusals the hub explains: a paused team passes when it is resumed; the others need the operator on the hub.
+  paused_team: E('self', true), lockdown: E('person', true), key_suspended: E('person', true), agent_removed: E('person'),
 };
 
 /** Wake side: an item or a run that was refused or cut off. */

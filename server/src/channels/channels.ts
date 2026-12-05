@@ -320,7 +320,9 @@ export class Channels {
     const connector = !bridge && this.connectorPc(machineId);
     if (!bridge && !connector) throw err('bridge_required', NO_PC);
     const b = this.bridges.get(machineId);
-    const os = osKind(b?.os ?? info.os);
+    const report = connector ? this.db.prepare('SELECT platform FROM connector_reports WHERE machine_id=?')
+      .get(machineId) as { platform: string | null } | undefined : undefined;
+    const os = osKind(report?.platform ?? b?.os ?? info.os);
     let path = p;
     if (path === '~' || path.startsWith('~/') || path.startsWith('~\\')) {
       if (!b?.home) throw err('bridge_offline', 'The bridge of this PC has not reported its home folder yet. Wait for it to connect and retry.');

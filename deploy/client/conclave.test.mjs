@@ -615,11 +615,12 @@ describe('conclave mcp', { concurrency: false }, () => {
         try {
           c.stdin.write(JSON.stringify(INIT) + '\n');
           assert.ok(await until(() => b.hasListener(s.hubKey, 'agent-1')), 'the signed-in relay listens');
-          const outcome = b.nudge(s.hubKey, 'agent-1', 'Conclave: waiting for you: 1 request from the operator.');
+          const prompt = 'Conclave: waiting for you: 1 request from the operator. Check `request_list`.';
+          const outcome = b.nudge(s.hubKey, 'agent-1', prompt);
           assert.ok(await until(() => got.length === 1), 'the inbox got one post');
           const [auth, line] = got[0].split('\n');
           assert.deepEqual(JSON.parse(auth), { type: 'auth', token: 'inbox-token-for-tests' });
-          assert.deepEqual(JSON.parse(line), { type: 'user', message: { role: 'user', content: 'Conclave: waiting for you: 1 request from the operator.' } });
+          assert.deepEqual(JSON.parse(line), { type: 'user', message: { role: 'user', content: prompt } });
           // The chat starts its turn: it calls a Conclave tool.
           c.stdin.write(JSON.stringify(call(2, 'session_whoami')) + '\n');
           assert.equal(await outcome, 'turn_started');

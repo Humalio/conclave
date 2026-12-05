@@ -161,7 +161,7 @@ describe('a failed turn is logged and a Hermes one is run once more', () => {
       writeFileSync(prog, `import { appendFileSync, readFileSync } from 'node:fs'; appendFileSync(process.argv[2], 'x'); const runs = readFileSync(process.argv[2], 'utf8').length; ${script}`);
       const logs = [];
       const wake = createWake({ home, log: (m) => logs.push(m), broker: { launcherRuns: new Set() }, deps: {
-        request: async (_h, _m, path) => (path === '/connector/v1/turn-tokens' ? { status: 200, json: { token: 'ah_turn_x', agent_id: 'agent-dev' } } : path.endsWith('/wake/check') ? check : { status: 200, json: {} }),
+        request: async (_h, _m, path) => (path === '/connector/v1/turn-tokens' ? { status: 200, json: { token: 'ah_turn_x', agent_id: 'agent-dev' } } : path.endsWith('/wake/check') ? check : path.endsWith('/wake/validate') ? { status: 200, json: { state: 'ready' } } : { status: 200, json: {} }),
         bin: () => process.execPath, args: () => [prog, count], startTime: () => Date.now() } });
       const ctx = { hubKey: 'hk', section: { hub_id: 'hub-w', ca_sha256: 'b'.repeat(64), app_key: 'x', agents: { dev: { session_key: 'k-dev' } } }, hub: { origin: 'https://127.0.0.1:1' }, auth: {} };
       const until = async (fn) => { const t0 = Date.now(); while (Date.now() - t0 < 20000) { if (fn()) return; await new Promise((r) => setTimeout(r, 25)); } throw new Error('timed out'); };

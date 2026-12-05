@@ -25,7 +25,8 @@ The core and module repositories share one shape. `main` is the public line and 
 
 ## Each release
 
-1. Set the version in `deploy/client/connector/version.mjs` and ship it to `dev` in a batch.
+1. Set the version in `deploy/client/connector/version.mjs` and ship it to `dev` in a batch. On the test server, run `npm run test:release-build` in `server/` on the release candidate with Node 26 or later. Require a passing [one-request build check](workflow-reference.md#one-request-build-check) before signing. Keep its JSON result with the release checks.
+   The 1.0.19 wake checks require a matching hub for task-turn validation and attempt-specific Stop. Exercise an update from 1.0.18 while a delivery is queued and restart the 1.0.19 connector while a task has project file access. Verify that pending work survives and a stopped worker can receive a new file grant.
 2. On your PC, in a clean checkout of that commit:
    ```
    node deploy/release/connector-release.mjs sign --key "../private-release-keys/conclave-release-key.pem" --out "../connector-release-output"

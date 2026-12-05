@@ -15,7 +15,27 @@ import { shellQuote } from '../request.mjs';
 import { SERVER_NAME, raw, isObj, trim, MODEL_NAME } from './shared.mjs';
 
 /** The `.mcp.json` entry for a registered folder (Claude Code, structured arguments). */
-export const mcpEntry = ({ node, connector, folder }) => ({ command: node, args: [connector, 'mcp', folder] });
+/**
+ * The edit and write rules that keep a woken run out of the settings its folders hand to the next run (wakeArgs): `.claude/` (settings,
+ * hooks, agents, skills, commands), `.mcp.json` and `.codex/`, at any depth of each folder in `dirs`. Claude Code matches an absolute
+ * rule path written with a leading `//`, and on Windows in its POSIX form (`C:\a` is `/c/a`). Edit covers every built-in tool that
+ * changes a file; Write is named as well, so a rule is never read more narrowly than meant.
+ */
+export const rulePath = (dir) => {
+  const p = String(dir).replace(/\\/g, '/').replace(/\/+$/, '');
+  const m = /^([A-Za-z]):(\/.*)?$/.exec(p);
+  return `/${m ? `/${m[1].toLowerCase()}${m[2] ?? ''}` : p}`;
+};
+export function settingsDenyRules(dirs) {
+  const out = [];
+  for (const d of dirs) {
+    const root = rulePath(d);
+    for (const tool of ['Edit', 'Write']) for (const p of ['**/.claude/**', '**/.mcp.json', '**/.codex/**']) out.push(`${tool}(${root}/${p})`);
+  }
+  return out;
+}
+
+export const mcpEntry =({ node, connector, folder }) => ({ command: node, args: [connector, 'mcp', folder] });
 
 
 
@@ -283,12 +303,27 @@ export const claude = {
   newSessionId: () => randomUUID(),
   /**
    * `claude -p` cannot ask, so a tool no rule allows is refused. The folder's settings approve the server (enabledMcpjsonServers:
-   * it may load) but allow none of its tools, so every mcp__conclave__ call of a woken run was refused. The run is given
-   * exactly one allowance on its command line: this connector's own server (`mcp__conclave`, all of its hub tools). Nothing
-   * else (no shell, no file tool, no other server) and nothing written into the folder, so the guard hash is unchanged.
-   * It goes last: --allowedTools takes a list and would swallow a prompt after it.
+   * it may load) but allow none of its tools. A woken run is given, on its command line only (nothing is written into the folder,
+   * so the guard hash is unchanged):
+   * - `--permission-mode acceptEdits` with `--add-dir` for each folder in `dirs` (the agent's own folder and the work folders the PC
+   *   user approved for it, workaccess.mjs): Claude Code's own read, edit and write tools work there, and a file anywhere else is
+   *   refused, which ends the turn as needing approval;
+   * - `--disallowedTools` with `Bash` unless `commands` (Files and commands), since acceptEdits would otherwise let simple file commands
+   *   run, and always with edit and write rules for the settings a run in those folders would obey (settingsDenyRules): a run must not
+   *   give itself a hook, a server or a permission that its next run would follow before any tool check;
+   * - `--allowedTools mcp__conclave` (all of this connector's hub tools), plus `Bash` with `commands`.
+   * Lists go last, each behind its own flag: --add-dir and --allowedTools take several values and would swallow a word after them.
+   * Without `dirs` (an older caller) the run gets the hub tools alone, as before.
    */
-  wakeArgs: ({ prompt, session, resume }) => ['-p', prompt, '--output-format', 'stream-json', '--verbose', resume ? '--resume' : '--session-id', session, '--allowedTools', `mcp__${SERVER_NAME}`],
+  wakeArgs: ({ prompt, session, resume, dirs = null, commands = false }) => {
+    const deny = [...(commands ? [] : ['Bash']), ...(dirs?.length ? settingsDenyRules(dirs) : [])];
+    return [
+      '-p', prompt, '--output-format', 'stream-json', '--verbose', resume ? '--resume' : '--session-id', session,
+      ...(dirs?.length ? ['--permission-mode', 'acceptEdits', '--add-dir', ...dirs] : []),
+      ...(deny.length ? ['--disallowedTools', ...deny] : []),
+      '--allowedTools', `mcp__${SERVER_NAME}`, ...(commands ? ['Bash'] : []),
+    ];
+  },
   /**
    * The model the hub says this agent uses, applied before a wake (wake.mjs): `model` in the folder's .claude/settings.local.json, set to the name
    * or removed for PC default (null). True when the file changed; nothing else in it is touched. Never throws.

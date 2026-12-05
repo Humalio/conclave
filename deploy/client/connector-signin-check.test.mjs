@@ -135,6 +135,7 @@ process.exitCode = ok ? 0 : 1;`);
       request: async (_h, _m, path, o) => {
         if (path === '/connector/v1/turn-tokens') return { status: 200, json: { token: 'ah_turn_x', agent_id: `agent-${o.body.session_key.slice(2)}` } };
         if (path.endsWith('/wake/check')) return { status: 200, json: { held: [], task_open: true, paused: false, pending: 0 } };
+        if (path.endsWith('/wake/validate')) return { status: 200, json: { state: 'ready' } };
         if (path.endsWith('/wake/report')) { s.reports.push(o.body); return { status: 200, json: {} }; }
         return { status: 200, json: {} };
       },

@@ -526,10 +526,14 @@ export class GraphExt {
     if (!r) throw err('not_found', 'No such flag.');
     if (r.status !== 'open') throw err('invalid_state', `The flag is already ${r.status}.`);
     if (status === 'fixed' && !opts.admin && !this.flagChanged(r)) throw err('invalid_state', 'A flag is fixed only after its flagged section changes. Update that section, or dismiss the flag with a reviewer.');
-    this.db.prepare('UPDATE kg_flags SET status=?, decided_by=?, resolved_at=? WHERE id=?').run(status, by, Date.now(), id);
-    if (r.kind === 'contradiction') for (const cid of JSON.parse(r.evidence_claims) as string[]) {
-      if (status === 'dismissed') this.db.prepare("UPDATE kg_claims SET status='accepted' WHERE id=? AND status='disputed'").run(cid);
-    }
+    tx(this.db, () => {
+      this.db.prepare('UPDATE kg_flags SET status=?, decided_by=?, resolved_at=? WHERE id=?').run(status, by, Date.now(), id);
+      if (r.kind === 'contradiction') for (const cid of JSON.parse(r.evidence_claims) as string[]) {
+        if (status === 'dismissed') this.db.prepare("UPDATE kg_claims SET status='accepted' WHERE id=? AND status='disputed'").run(cid);
+      }
+      // The operator's console path discards an untouched task itself (resolveConsoleFlags).
+      if (!opts.admin) this.settleFlagTask(r.task_id);
+    });
     return this.flagView(this.db.prepare('SELECT * FROM kg_flags WHERE id=?').get(id) as Row);
   }
 
@@ -755,9 +759,8 @@ export class GraphExt {
     if (lookAlike(ek, ed)) { out.rejected.push({ item: 'decision', error: 'look-alike protection: the names differ in numbers or the types differ, so they are not merged; answer keep_apart' }); return out; }
     if (Math.max(this.claimCount(keep), this.claimCount(drop)) > this.g.opts.mergeReviewClaims) {
       const pid = nid('kmp');
-      const team = this.knowledgeTeam(agentId);
-      const t = team ? this.g.teams.hubTask(team, { title: `Review entity merge ${pid}`, description: `Merge proposal ${pid} needs an authorized reviewer. Decide with graph_decide {id: "${pid}", decision: "approve"|"reject"} after inspecting permitted evidence.` }) : null;
-      this.db.prepare('INSERT INTO kg_merge_proposals(id,keep_id,drop_id,state,reason,job_id,task_id,proposed_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)').run(pid, keep, drop, 'pending', reason, j.id, t?.id ?? null, agentId, Date.now());
+      this.db.prepare('INSERT INTO kg_merge_proposals(id,keep_id,drop_id,state,reason,job_id,task_id,proposed_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)').run(pid, keep, drop, 'pending', reason, j.id, null, agentId, Date.now());
+      this.raiseMergeReview(pid, agentId);
     } else this.applyMerge(keep, drop);
     out.accepted = 1;
     return out;
@@ -778,17 +781,25 @@ export class GraphExt {
   /** graph_decide (reviewers): a merge proposal, a disputed claim or a flag. Whoever decides is never the proposer/producer. */
   decide(agentId: string, id: string, decision: string): Row {
     if (id.startsWith('kmp_')) {
-      const m = this.db.prepare("SELECT * FROM kg_merge_proposals WHERE id=? AND state='pending'").get(id) as Row | undefined;
-      if (!m) throw err('not_found', 'No such pending proposal.');
-      if (m.proposed_by === agentId) throw err('denied', 'The reviewer cannot be the curator who proposed the merge.');
-      if (decision === 'approve') {
-        const ek = this.db.prepare("SELECT * FROM kg_entities WHERE id=? AND status='active'").get(m.keep_id) as Row | undefined, ed = this.db.prepare("SELECT * FROM kg_entities WHERE id=? AND status='active'").get(m.drop_id) as Row | undefined;
-        if (!ek || !ed) throw err('invalid_state', 'One of the entities is no longer active.');
-        if (lookAlike(ek, ed)) throw err('invalid_state', 'look-alike protection: these entities differ in numbers or type and cannot be merged.');
-        this.applyMerge(m.keep_id, m.drop_id);
-      } else { const [x, y] = [m.keep_id, m.drop_id].sort() as [string, string]; this.db.prepare('INSERT OR IGNORE INTO kg_keepapart(a,b) VALUES (?,?)').run(x, y); }
-      this.db.prepare('UPDATE kg_merge_proposals SET state=?, decided_by=?, decided_at=? WHERE id=?').run(decision === 'approve' ? 'merged' : 'rejected', agentId, Date.now(), id);
-      return { id, state: decision === 'approve' ? 'merged' : 'rejected' };
+      if (decision !== 'approve' && decision !== 'reject') throw err('invalid_argument', 'A merge proposal is decided with approve or reject.');
+      return tx(this.db, () => {
+        const m = this.db.prepare("SELECT * FROM kg_merge_proposals WHERE id=? AND state='pending'").get(id) as Row | undefined;
+        if (!m) throw err('not_found', 'No such pending proposal.');
+        if (m.proposed_by === agentId) throw err('denied', 'The reviewer cannot be the curator who proposed the merge.');
+        const ek = this.activeEntity(m.keep_id), ed = this.activeEntity(m.drop_id);
+        // Nothing left to decide: the proposal closes as obsolete, and its task with it.
+        if (!ek || !ed) return { id, state: 'rejected', obsolete: true, reason: this.closeObsoleteMerge(m) };
+        if (decision === 'approve') {
+          if (lookAlike(ek, ed)) throw err('invalid_state', 'look-alike protection: these entities differ in numbers or type and cannot be merged. Reject the proposal instead.');
+          this.applyMerge(m.keep_id, m.drop_id);
+        } else { const [x, y] = [m.keep_id, m.drop_id].sort() as [string, string]; this.db.prepare('INSERT OR IGNORE INTO kg_keepapart(a,b) VALUES (?,?)').run(x, y); }
+        const state = decision === 'approve' ? 'merged' : 'rejected';
+        this.db.prepare('UPDATE kg_merge_proposals SET state=?, decided_by=?, decided_at=? WHERE id=?').run(state, agentId, Date.now(), id);
+        if (m.task_id) this.g.teams.settleHubFinding(m.task_id, 'done', decision === 'approve'
+          ? `Merge ${id} approved: entity ${m.drop_id} was merged into ${m.keep_id}.`
+          : `Merge ${id} rejected: entities ${m.keep_id} and ${m.drop_id} stay apart.`);
+        return { id, state };
+      });
     }
     if (id.startsWith('clm_')) {
       const c = this.db.prepare('SELECT * FROM kg_claims WHERE id=?').get(id) as Row | undefined;
@@ -796,15 +807,118 @@ export class GraphExt {
       const proposed = this.db.prepare('SELECT 1 FROM kg_invalidation_proposers WHERE claim_id=? AND agent_id=?').get(id, agentId)
         || (this.db.prepare("SELECT evidence_claims FROM kg_flags WHERE status='open' AND raised_by=?").all(agentId) as Row[]).some((f) => (JSON.parse(f.evidence_claims) as string[]).includes(id));
       if (proposed || c.extracted_by_agent === agentId) throw err('denied', 'The reviewer cannot be the session that produced or disputed the claim.');
-      if (decision === 'invalidate') this.db.prepare("UPDATE kg_claims SET status='invalidated', invalidated_at=? WHERE id=?").run(Date.now(), id);
-      else this.db.prepare("UPDATE kg_claims SET status='accepted' WHERE id=?").run(id);
-      for (const f of this.db.prepare("SELECT id, evidence_claims e FROM kg_flags WHERE status='open' AND kind='contradiction'").all() as { id: string; e: string }[]) {
-        if ((JSON.parse(f.e) as string[]).includes(id)) this.db.prepare("UPDATE kg_flags SET status='dismissed', decided_by=?, resolved_at=? WHERE id=?").run(agentId, Date.now(), f.id);
-      }
+      tx(this.db, () => {
+        if (decision === 'invalidate') this.db.prepare("UPDATE kg_claims SET status='invalidated', invalidated_at=? WHERE id=?").run(Date.now(), id);
+        else this.db.prepare("UPDATE kg_claims SET status='accepted' WHERE id=?").run(id);
+        const tasks = new Set<string>();
+        for (const f of this.db.prepare("SELECT id, evidence_claims e, task_id FROM kg_flags WHERE status='open' AND kind='contradiction'").all() as { id: string; e: string; task_id: string | null }[]) {
+          if (!(JSON.parse(f.e) as string[]).includes(id)) continue;
+          this.db.prepare("UPDATE kg_flags SET status='dismissed', decided_by=?, resolved_at=? WHERE id=?").run(agentId, Date.now(), f.id);
+          if (f.task_id) tasks.add(f.task_id);
+        }
+        for (const task of tasks) this.settleFlagTask(task);
+      });
       this.markDirty();
       return { id, status: decision === 'invalidate' ? 'invalidated' : 'accepted' };
     }
     throw err('invalid_argument', 'id must be a merge proposal (kmp_...) or a disputed claim (clm_...). Close flags with graph_resolve.');
+  }
+
+  /**
+   * Who decides a merge in a team (graph_decide needs graph.review, which only the reviewer role holds): a reviewer who is
+   * not the proposer and not on standby, and as the task's own reviewer a coordinator (never the same agent). Null when no one can.
+   */
+  private mergeJudge(teamId: string, proposer: string | null): { assignee: string; reviewer: string | null } | null {
+    const members = this.g.teams.members(teamId).filter((m) => m.away_reason !== 'standby' && !this.g.teams.isAway(teamId, m.agent_id));
+    const judge = members.find((m) => m.role === 'reviewer' && m.agent_id !== proposer);
+    if (!judge) return null;
+    return { assignee: judge.agent_id, reviewer: members.find((m) => m.role === 'coordinator' && m.agent_id !== judge.agent_id)?.agent_id ?? null };
+  }
+  /**
+   * The review task of a pending merge, raised only in the proposer's knowledge team when someone there can decide it,
+   * and assigned to that agent. Otherwise no task: the merge waits in the operator's Needs you and in Knowledge → Merges.
+   */
+  private raiseMergeReview(pid: string, proposer: string | null): string | null {
+    const team = this.knowledgeTeam(proposer ?? undefined);
+    const who = team ? this.mergeJudge(team, proposer) : null;
+    if (!team || !who) return null;
+    const t = this.g.teams.hubTask(team, { title: `Review entity merge ${pid}`, description: `Merge proposal ${pid} needs an independent reviewer. Decide with graph_decide {id: "${pid}", decision: "approve"|"reject"} after inspecting permitted evidence. Deciding it closes this task.`,
+      assignee: who.assignee, reviewer: who.reviewer, decision: true });
+    if (t) this.db.prepare('UPDATE kg_merge_proposals SET task_id=? WHERE id=?').run(t.id, pid);
+    return t?.id ?? null;
+  }
+  private activeEntity(id: string): Row | undefined {
+    return this.db.prepare("SELECT * FROM kg_entities WHERE id=? AND status='active'").get(id) as Row | undefined;
+  }
+  /**
+   * A pending merge whose entities are not both active any more (one was merged elsewhere, or is gone) can never be
+   * decided: it is recorded as rejected by nobody, adds no keep-apart pair, and its review task is cancelled. Returns the reason.
+   */
+  private closeObsoleteMerge(m: Row): string {
+    const reason = 'One entity was already merged or is gone, so there is nothing left to decide.';
+    this.db.prepare("UPDATE kg_merge_proposals SET state='rejected', decided_by=NULL, decided_at=? WHERE id=? AND state='pending'").run(Date.now(), m.id);
+    if (m.task_id) this.g.teams.settleHubFinding(m.task_id, 'cancelled', `Merge ${m.id} closed: ${reason}`);
+    return reason;
+  }
+  /**
+   * Upkeep (docs/vault.md, "Entity merges"): no merge review is left open for nothing. A pending proposal that can no longer
+   * be decided closes as obsolete; a review task whose proposal was decided is closed (done, or cancelled when it closed as
+   * obsolete); a pending one still waiting at Ready in Preparation goes to the team's queue, since only agents decide it.
+   * Tasks are closed, never deleted. One proposal's failure never holds back the others.
+   */
+  settleMergeReviews(): void {
+    const stuck = this.db.prepare(`SELECT m.* FROM kg_merge_proposals m WHERE m.state='pending' AND (
+      NOT EXISTS (SELECT 1 FROM kg_entities e WHERE e.id=m.keep_id AND e.status='active') OR NOT EXISTS (SELECT 1 FROM kg_entities e WHERE e.id=m.drop_id AND e.status='active'))
+      ORDER BY m.created_at, m.id`).all() as Row[];
+    for (const m of stuck) {
+      try { tx(this.db, () => this.closeObsoleteMerge(m)); } catch (e) { console.error('knowledge merge settle failed', m.id, e); }
+    }
+    const open = this.db.prepare(`SELECT m.* FROM kg_merge_proposals m JOIN tasks tk ON tk.id=m.task_id
+      WHERE tk.status NOT IN ('done','cancelled','discarded') AND (m.state<>'pending' OR (tk.assignee_agent_id IS NULL AND tk.status IN ('backlog','open'))) ORDER BY m.created_at, m.id`).all() as Row[];
+    for (const m of open) {
+      try {
+        tx(this.db, () => {
+          const now = this.db.prepare('SELECT state, decided_by FROM kg_merge_proposals WHERE id=?').get(m.id) as { state: string; decided_by: string | null };
+          if (now.state === 'pending') {
+            const task = this.g.teams.task(m.task_id);
+            const who = task?.team_id ? this.mergeJudge(task.team_id, m.proposed_by) : null;
+            if (who && this.g.teams.assignHubDecision(m.task_id, who.assignee, who.reviewer)) return;
+            if (!who && task && this.g.teams.unstartedFinding(task)) this.g.teams.settleHubFinding(m.task_id, 'cancelled', `No one in this team can decide merge ${m.id}: it waits for the operator in Needs you.`);
+            return;
+          }
+          const obsolete = now.state === 'rejected' && !now.decided_by;
+          this.g.teams.settleHubFinding(m.task_id, obsolete ? 'cancelled' : 'done', obsolete
+            ? `Merge ${m.id} closed: one entity was already merged or is gone, so there is nothing left to decide.`
+            : `Merge ${m.id} was already decided (${now.state}).`);
+        });
+      } catch (e) { console.error('knowledge merge settle failed', m.id, e); }
+    }
+    // A pending merge with no live task (none could decide it when raised) gets one as soon as someone can.
+    const waiting = this.db.prepare(`SELECT m.* FROM kg_merge_proposals m LEFT JOIN tasks tk ON tk.id=m.task_id
+      WHERE m.state='pending' AND (tk.id IS NULL OR tk.status IN ('done','cancelled','discarded')) ORDER BY m.created_at, m.id`).all() as Row[];
+    for (const m of waiting) {
+      try { tx(this.db, () => this.raiseMergeReview(m.id, m.proposed_by)); } catch (e) { console.error('knowledge merge settle failed', m.id, e); }
+    }
+  }
+
+  /**
+   * A Vault inconsistency task nobody has started yet, whose flags were all closed some other way (graph_resolve, or a
+   * reviewer deciding the disputed claim), has nothing left to do: it is cancelled. A started one is left to its assignee,
+   * who submits it as usual (approval finds no open flag to check).
+   */
+  private settleFlagTask(taskId: string | null): void {
+    if (!taskId || this.db.prepare("SELECT 1 FROM kg_flags WHERE task_id=? AND status='open'").get(taskId)) return;
+    const t = this.g.teams.task(taskId);
+    if (!t || !this.g.teams.unstartedFinding(t)) return;
+    this.g.teams.settleHubFinding(taskId, 'cancelled', 'Its Vault inconsistencies were closed before anyone started it.');
+  }
+  /** Upkeep: the same for tasks whose flags closed before this rule existed. */
+  settleFlagTasks(): void {
+    const ids = this.db.prepare(`SELECT DISTINCT f.task_id id FROM kg_flags f JOIN tasks tk ON tk.id=f.task_id
+      WHERE tk.status IN ('open','backlog') AND NOT EXISTS (SELECT 1 FROM kg_flags o WHERE o.task_id=f.task_id AND o.status='open')`).all() as { id: string }[];
+    for (const { id } of ids) {
+      try { tx(this.db, () => this.settleFlagTask(id)); } catch (e) { console.error('knowledge flag settle failed', id, e); }
+    }
   }
 
   /** graph_invalidate: a proposed claim is invalidated at once; an accepted one becomes disputed and goes to a reviewer. */
@@ -1051,7 +1165,7 @@ export class GraphExt {
       ...base,
       coverage_pct: notes ? Math.round((cur / notes) * 1000) / 10 : 0, notes_current: cur, coverage_by_folder: byFolder,
       stale_flags_open: openFlags.length - contradictions.length, contradictions_open: contradictions.length,
-      open_inconsistency_groups: openFlags.length - contradictions.length + openGroups.size,
+      open_inconsistency_groups: openFlags.length - contradictions.length + openGroups.size, pending_merges: this.pendingMerges(),
       pending_jobs_by_type: group("SELECT type k, COUNT(*) n FROM kg_jobs WHERE state IN ('queued','leased') GROUP BY type"), parked_jobs: one("SELECT COUNT(*) n FROM kg_jobs WHERE state='parked'"),
       oldest_queued_age_ms: ((): number | null => { const o = (this.db.prepare("SELECT MIN(created_at) m FROM kg_jobs WHERE state='queued'").get() as { m: number | null }).m; return o ? now - o : null; })(),
       curator_spend_today: { used_tokens: used, cap_tokens: v?.tokens_cap ?? null, pct: v?.tokens_cap ? Math.round((used / v.tokens_cap) * 1000) / 10 : null, over_budget_blocks: this.g.budgetBlocked },
@@ -1091,6 +1205,32 @@ export class GraphExt {
       LEFT JOIN files f ON f.id=c.src_file AND f.deleted_at IS NULL
       WHERE ${where} ORDER BY c.recorded_at DESC, c.id LIMIT ?`).all(...args, limit) as Row[])
       .map((claim) => ({ ...claim, path: claim.path ? this.g.vpath(claim.path) : null }));
+  }
+
+  /**
+   * Admin console only (Knowledge → Merges): the pending entity merges, each with both entities, their live claims as
+   * evidence, the curator's reason and the review task if one is live. Claims and names come from notes: L2 data.
+   */
+  consoleMerges(limit = 100): Row[] {
+    const rows = this.db.prepare("SELECT * FROM kg_merge_proposals WHERE state='pending' ORDER BY created_at, id LIMIT ?").all(Math.min(limit, 200)) as Row[];
+    const side = (id: string) => {
+      const e = this.db.prepare('SELECT id, name, type, status FROM kg_entities WHERE id=?').get(id) as Row | undefined;
+      return { id, name: e?.name ?? null, type: e?.type ?? null, active: e?.status === 'active',
+        claims: this.consoleClaims("(c.subject_id=? OR c.object_id=?) AND c.status<>'invalidated'", [id, id], 8) };
+    };
+    return rows.map((m) => {
+      const task = m.task_id ? this.reviewTask(m.task_id) : null;
+      return { id: m.id, keep: side(m.keep_id), drop: side(m.drop_id), reason: m.reason, proposed_by: m.proposed_by, created_at: m.created_at,
+        task: task && !['done', 'cancelled', 'discarded'].includes(String(task.status)) ? task : null, trust: 'L2' };
+    });
+  }
+  /** The operator decides a pending merge from the console: the same rules as graph_decide, recorded as decided by admin. */
+  decideConsoleMerge(id: string, decision: 'approve' | 'reject'): Row {
+    if (!id.startsWith('kmp_')) throw err('not_found', 'No such pending proposal.');
+    return this.decide('admin', id, decision);
+  }
+  pendingMerges(): number {
+    return (this.db.prepare("SELECT COUNT(*) n FROM kg_merge_proposals WHERE state='pending'").get() as { n: number }).n;
   }
 
   /** Admin console only: a bounded neighborhood, with the claims that explain each connection. */

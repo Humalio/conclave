@@ -1,0 +1,61 @@
+import { execFile } from 'node:child_process';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+const schema = {
+  type: 'object', additionalProperties: false, required: ['kind', 'answer'],
+  properties: { kind: { enum: ['answer', 'needs_tools', 'needs_clarification'] }, answer: { type: ['string', 'null'] } },
+};
+
+export function typedAnswer(stdout, client) {
+  try {
+    let value;
+    if (client === 'claude') {
+      const event = JSON.parse(stdout);
+      if (event.is_error) return null;
+      value = event.structured_output;
+    } else {
+      const rows = stdout.split(/\r?\n/).flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
+      if (!rows.some(row => row?.type === 'turn.completed')) return null;
+      if (rows.some(row => /^item\./.test(row?.type ?? '') && /tool_call|command_execution|web_search|file_change/.test(row?.item?.type ?? ''))) return null;
+      const reply = rows.findLast(row => row?.type === 'item.completed' && row.item?.type === 'agent_message');
+      value = JSON.parse(reply?.item?.text ?? 'null');
+    }
+    if (!value || value.kind !== 'answer' || typeof value.answer !== 'string' || Object.keys(value).length !== 2) return null;
+    const text = value.answer.trim();
+    return text && text.length <= 4000 ? text : null;
+  } catch { return null; }
+}
+
+export async function answerOnly({ home, client, program, model, text, env, observe }) {
+  if (!['claude', 'codex'].includes(client)) return null;
+  const base = join(home, 'answer-only');
+  await mkdir(base, { recursive: true });
+  const folder = await mkdtemp(join(base, 'run-'));
+  const prompt = 'Return an answer only when the operator’s request can be answered from the facts it gives, without tools, external changes, or clarification. Otherwise return needs_tools or needs_clarification with answer null.\n\n' + text;
+  try {
+    let args;
+    if (client === 'codex') {
+      const file = join(folder, 'answer.json');
+      await writeFile(file, JSON.stringify(schema));
+      args = ['exec', '--json', '--ephemeral', '--ignore-user-config', '--skip-git-repo-check', '--sandbox', 'read-only',
+        '--disable', 'shell_tool', '--disable', 'memories', '-c', 'mcp_servers={}', '-c', 'approval_policy="never"',
+        '--output-schema', file, ...(model ? ['-m', model] : []), prompt];
+    } else {
+      args = ['-p', prompt, '--output-format', 'json', '--json-schema', JSON.stringify(schema), '--tools', '',
+        '--strict-mcp-config', '--setting-sources', 'project', '--no-session-persistence', ...(model ? ['--model', model] : [])];
+    }
+    const processResult = exec(program.file, [...program.prefix, ...args], { cwd: folder,
+      env: { ...env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }, timeout: 45_000, maxBuffer: 1024 * 1024, windowsHide: true });
+    processResult.child.stdin?.end();
+    const result = await processResult;
+    await observe?.(result.stdout);
+    return typedAnswer(result.stdout, client);
+  } catch (error) {
+    if (typeof error?.stdout === 'string') await observe?.(error.stdout);
+    return null;
+  }
+  finally { await rm(folder, { recursive: true, force: true }).catch(() => {}); }
+}

@@ -6,7 +6,7 @@ export const TOOLS = [
   'session_login', 'session_help', 'session_logout', 'session_whoami', 'session_describe', 'session_ack', 'setup_pc', 'setup_status',
   'access_list', 'access_request', 'access_status', 'access_check', 'file_list', 'file_read', 'file_stat', 'file_search', 'agent_list',
   'message_send', 'message_read', 'message_ack', 'message_history', 'room_list', 'room_create', 'room_join', 'room_leave', 'room_invite',
-  'team_info', 'team_recruit', 'team_complete', 'team_pause', 'team_resume', 'agent_reset', 'work_next', 'work_ack',
+  'team_info', 'team_check_work_access', 'team_recruit', 'team_complete', 'team_pause', 'team_resume', 'agent_reset', 'work_next', 'work_ack',
   'task_create', 'task_update', 'task_list', 'task_assign', 'task_claim', 'task_start', 'task_progress', 'task_submit', 'task_withdraw', 'task_review',
   'task_reopen', 'task_complete', 'task_block', 'task_unblock', 'task_cancel', 'team_ask', 'team_ask_update', 'team_decisions', 'file_create', 'file_update', 'file_patch',
   'file_rename', 'file_delete', 'file_history', 'file_diff', 'file_restore', 'file_conflicts', 'share_create', 'share_upload', 'share_list',

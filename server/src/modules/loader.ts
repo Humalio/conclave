@@ -29,7 +29,7 @@ export interface PathStat { uid: number; mode: number; symlink: boolean; dir: bo
 export const CORE_NOTICES: readonly string[] = [...new Set([...TURN_NOTICES,
   'access_decision', 'author_left', 'bp_proposal', 'checkout_ended', 'checkout_leftovers', 'checkout_requested', 'decision_asked', 'decision_needs_info',
   'decision_update', 'directive', 'directive_changed', 'dynamic_changed', 'feedback_assigned', 'feedback_unassigned', 'feedback_update', 'key_rotated', 'knowledge_flag', 'link_added', 'link_removed',
-  'logins_ended', 'message', 'module_changed', 'permissions_changed', 'project_changed', 'project_paused', 'recruit_decision', 'replan_requested',
+  'logins_ended', 'message', 'module_changed', 'permissions_changed', 'project_changed', 'project_paused', 'recruit_decision', 'replan_requested', 'request_completion',
   'review_cancelled', 'reviewer_missing', 'role_changed', 'room_invite', 'setup_source', 'share_revoked', 'standby_ended', 'standby_note', 'status_report', 'status_request',
   'submission_updated', 'submission_withdrawn', 'task_auto_reassigned', 'task_awaiting_approval', 'task_cancelled', 'task_demoted', 'task_discarded',
   'task_done', 'task_open', 'task_preparation', 'task_overdue', 'task_refs_dropped', 'task_undelivered', 'team_ended', 'team_joined', 'team_left', 'team_paused', 'team_renamed',

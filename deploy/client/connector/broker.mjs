@@ -44,7 +44,27 @@ const REPLACE_REVOKE_MS = 3_000;
 const TOKEN_MS = 10_000;
 /** An answer that says nothing about the key: a hub that is starting, restarting, overloaded or behind a proxy that cannot reach it. */
 const passing = (status) => status >= 500 || status === 408 || status === 429;
-const MAX_ROLE_TEXT = 128 * 1024; // the longest role text taken from the hub for `conclave repair`
+const MAX_ROLE_TEXT = 128 * 1024;
+
+/**
+ * Why the hub refused a turn token, as a reason code (reasons.mjs), from the code in its answer: a paused team (with the team's name
+ * and when it was paused, kept for the chat's sentence), a lockdown, a suspended key or PC, a removed agent. Anything else is a refused
+ * key, as before. A hub older than these codes answers `paused` without the team, which still reads as a paused team.
+ */
+export function refusal(r) {
+  const j = r?.json && typeof r.json === 'object' ? r.json : {};
+  switch (j.error) {
+    case 'paused': {
+      const team = typeof j.team === 'string' && j.team.length <= 200 ? j.team : null;
+      const since = Number.isSafeInteger(j.paused_at) && j.paused_at > 0 ? j.paused_at : null;
+      return { reason: 'paused_team', ...(team || since ? { detail: { ...(team ? { team } : {}), ...(since ? { since } : {}) } } : {}) };
+    }
+    case 'lockdown': return { reason: 'lockdown' };
+    case 'suspended': return { reason: 'key_suspended' };
+    case 'revoked': return { reason: j.removed === true ? 'agent_removed' : 'login_refused' };
+    default: return { reason: 'login_refused' };
+  }
+} // the longest role text taken from the hub for `conclave repair`
 /** Into the open chat (openchat.mjs): a relay's `listen` is answered within this; a nudge waits this long for the relay's answer. */
 export const LISTEN_MS = 25_000;
 export const NUDGE_MS = 30_000;
@@ -106,7 +126,7 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
       if (r.status === 200) run.expires_at = r.json?.expires_at ?? run.expires_at;
       else if (r.status >= 400 && r.status < 500) {
         // A pause, a lockdown or a suspended key: a run the wake started is ended (its process tree, after the tool it is in), and its transcript is scanned either way.
-        log(`broker: the hub refused to renew the turn token of ${run.label} (${r.status}); the run ends`);
+        log(`broker: the hub refused to renew the turn token of ${run.label} (${r.status}, ${refusal(r).reason}); the run ends`);
         let ended = false;
         try { ended = (await api.onRefused?.(run)) === true; } catch (e) { log(`broker: ${oneLine(e.message)}`); }
         if (ended) log(`broker: the woken run of ${run.label} was stopped`);
@@ -161,6 +181,9 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
       }
       if (r.status === 0) return { ok: false, reason: r.reason ?? 'hub_unreachable', ms };
       if (passing(r.status)) return { ok: false, reason: 'hub_unreachable', ms };
+      // A refusal the hub explains (a paused team, a lockdown, a suspension, a removed agent) is said as it is: no key to read again.
+      const why = refusal(r);
+      if (why.reason !== 'login_refused') return { ok: false, ...why, ms };
       // The hub refused the key: the key file may have been rotated since this context was read; read it once more.
       const again = resolveContext(home, q.folder);
       if (attempt === 0 && again.ok && again.sessionKey !== ctx.sessionKey) { ctx = again; continue; }
@@ -180,7 +203,7 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
         if (!ctx.ok) return { ok: false, reason: ctx.reason };
         const r = await request(ctx.hub, 'POST', '/connector/v1/turn-tokens', { body: { session_key: ctx.sessionKey, run: fresh() }, headers: { Authorization: `Bearer ${ctx.appKey}` } }).catch((e) => ({ status: 0, reason: e.reason }));
         if (r.status === 0) return { ok: false, reason: r.reason ?? 'hub_unreachable' };
-        if (r.status !== 200 || typeof r.json?.token !== 'string') return { ok: false, reason: passing(r.status) ? 'hub_unreachable' : 'login_refused' };
+        if (r.status !== 200 || typeof r.json?.token !== 'string') return passing(r.status) ? { ok: false, reason: 'hub_unreachable' } : { ok: false, ...refusal(r) };
         await request(ctx.hub, 'POST', '/connector/v1/turn-tokens/revoke', { body: { token: r.json.token, reason: 'turn_ended' }, headers: { Authorization: `Bearer ${ctx.appKey}` } }).catch(() => {});
         return { ok: true };
       }

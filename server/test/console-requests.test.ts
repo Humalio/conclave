@@ -341,7 +341,7 @@ describe('who answers a request', () => {
     expect(gx.b).toContain('title="Nobody can answer: this team has no agents yet." disabled>');
     const src = createAsksViewSrc();
     expect(src).toContain("const canSend = (to) => (to?.asst ? !asstWhy() : !!to?.agent);");
-    expect(src).toContain("b.disabled = !txt.value.trim() || !canSend(st.to); };");
+    expect(src).toContain("b.disabled = sending || !txt.value.trim() || !canSend(st.to); };");
     // Each choice draws the foot again: who answers, Ask's title and the paused note follow it.
     expect(src).toContain("const drawFoot = () => { $('#rqFt').innerHTML = footH(st.to, team); $('#rqPz').innerHTML = st.to?.asst ? '' : pzH(st.to); grow(); };");
   });
@@ -392,8 +392,10 @@ describe('who answers a request', () => {
 function mounted(over: Record<string, unknown> = {}) {
   const on: Record<string, ((e: unknown) => void)[]> = {}, posts: [string, unknown][] = [], sheets: Record<string, any>[] = [], list = { innerHTML: '' };
   const mk = (id: string): Record<string, any> => ({ id, style: {}, value: '', innerHTML: '', disabled: false, checked: false, focus: () => {}, setAttribute: () => {},
+    isConnected: true, dispatchEvent: (e: Event) => fire(id, e.type, els[id]),
     addEventListener: (t: string, h: (e: unknown) => void) => { (on[id + ':' + t] ||= []).push(h); }, requestSubmit: () => {} });
   const els: Record<string, Record<string, any>> = Object.fromEntries(['.ql', '#rqAsk', '#rqText', '#rqGo', '#rqTo', '#rqFt', '#rqPz', '#rqList', '#rqDis', '#rqAMenu'].map((k) => [k, mk(k)]));
+  els['#rqAsk'].querySelector = (q: string) => els[q] || null;
   const ui: Record<string, any> = {
     ...stubUi(), $: (q: string) => els[q] || null, post: async (u: string, b: unknown) => { posts.push([u, b]); return {}; },
     openSheet: (o: Record<string, unknown>) => { const sh: Record<string, any> = { ...o, querySelector: (q: string) => (q === '[data-ql-list]' ? list : null), addEventListener: (t: string, h: (e: unknown) => void) => { sh[t] = h; } }; sheets.push(sh); return sh; },
@@ -402,7 +404,15 @@ function mounted(over: Record<string, unknown> = {}) {
   const view = createAsksView(ui);
   const target = (hits: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ closest: (q: string) => hits[q] ?? null, ...extra });
   const fire = (id: string, type: string, t: unknown) => (on[id + ':' + type] || []).forEach((h) => h({ target: t, preventDefault: () => {}, stopPropagation: () => {} }));
-  return { view, els, posts, sheets, list, target, fire, ui };
+  const reopenComposer = () => {
+    for (const id of ['.ql', '#rqAsk', '#rqText']) {
+      els[id].isConnected = false;
+      els[id] = mk(id);
+      for (const key of Object.keys(on).filter(k => k.startsWith(id + ':'))) delete on[key];
+    }
+    els['#rqAsk'].querySelector = (q: string) => els[q] || null;
+  };
+  return { view, els, posts, sheets, list, target, fire, ui, reopenComposer };
 }
 /* The hub as the popup reads it: the Requests list and, for the Assistant, its role, conversation and messages. */
 const apiFor = ({ L = [] as unknown[], role = { agent_label: 'Acme · Helper', yours: true, granted_by_name: 'the operator' } as unknown, conv = null as unknown, reqs = [] as unknown[], earlier = [] as unknown[] } = {}) => {
@@ -422,6 +432,110 @@ const asstReq = (id: string, text: string, at: number) => ({ id, text, sent_at: 
 
 describe('Requests as the one place to ask anyone (ADR-028)', () => {
   const asksSrc = readFileSync(join(process.cwd(), 'public', 'asks.js'), 'utf8').replace(/\r\n/g, '\n');
+
+  it('restores a team draft on reload and retries its original key after a lost response', async () => {
+    const sent: { submission_key: string; text: string }[] = [];
+    const drafts = new Map<string, string>();
+    let operatorId = 'admin-one';
+    let pending: Promise<unknown> = Promise.resolve();
+    const options = {
+      draftOwner: () => operatorId,
+      draftStore: {
+        get: (key: string) => drafts.get(key) ?? null,
+        set: (key: string, value: string | null) => { if (value) drafts.set(key, value); else drafts.delete(key); },
+      },
+      post: async (_url: string, body: { submission_key: string; text: string }) => {
+        sent.push(body);
+        if (sent.length === 1) throw new Error('The successful response never arrived');
+        return {};
+      },
+      run: (fn: () => Promise<unknown>) => { pending = fn().catch((error: unknown) => error); },
+    };
+    const first = mounted(options);
+    const reloaded = mounted(options);
+    const differentOperator = mounted(options);
+    try {
+      (await first.view.treqs('team_a')).after();
+      first.els['#rqText'].value = 'Check the totals.';
+      first.fire('#rqText', 'input', first.els['#rqText']);
+      first.els['#rqAsk'].onsubmit({ preventDefault: () => {} });
+      expect(await pending).toBeInstanceOf(Error);
+
+      operatorId = 'admin-two';
+      (await differentOperator.view.treqs('team_a')).after();
+      expect(differentOperator.els['#rqText'].value).toBe('');
+
+      operatorId = 'admin-one';
+      (await reloaded.view.treqs('team_a')).after();
+      expect(reloaded.els['#rqText'].value).toBe('Check the totals.');
+      reloaded.els['#rqAsk'].onsubmit({ preventDefault: () => {} });
+      await pending;
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toEqual(sent[0]);
+      expect(drafts.size).toBe(0);
+    } finally {
+      for (const screen of [first, reloaded, differentOperator]) clearInterval(screen.view.state.timer);
+    }
+  });
+
+  it.each(['', 'Check the following week too.'])('reconciles delayed Send after reopening the composer while preserving edits (%s)', async (nextDraft) => {
+    const response = Promise.withResolvers<unknown>();
+    let send: Promise<unknown> | undefined;
+    const p = mounted({ post: () => response.promise, run: (fn: () => Promise<unknown>) => { send = fn(); } });
+    try {
+      (await p.view.treqs('team_a')).after();
+      p.els['#rqText'].value = 'Check the totals.';
+      p.fire('#rqText', 'input', p.els['#rqText']);
+      p.els['#rqAsk'].onsubmit({ preventDefault: () => {} });
+      p.reopenComposer();
+      (await p.view.treqs('team_a')).after();
+      expect(p.els['#rqText'].value).toBe('Check the totals.');
+      if (nextDraft) {
+        p.els['#rqText'].value = nextDraft;
+        p.fire('#rqText', 'input', p.els['#rqText']);
+      }
+      response.resolve({});
+      await send;
+      expect(p.els['#rqText'].value).toBe(nextDraft);
+      expect(p.els['#rqGo'].disabled).toBe(!nextDraft);
+    } finally { clearInterval(p.view.state.timer); }
+  });
+
+  it('does not reload an old team after Send returns to a different team popup', async () => {
+    const response = Promise.withResolvers<unknown>();
+    const api = apiFor();
+    let send: Promise<unknown> | undefined;
+    const p = mounted({ api, post: () => response.promise, run: (fn: () => Promise<unknown>) => { send = fn(); } });
+    try {
+      (await p.view.treqs('team_a')).after();
+      p.els['#rqText'].value = 'Check the totals.';
+      p.els['#rqAsk'].onsubmit({ preventDefault: () => {} });
+      p.reopenComposer();
+      (await p.view.treqs('team_p')).after();
+      api.calls.length = 0;
+      response.resolve({});
+      await send;
+      expect(api.calls).toEqual([]);
+    } finally { clearInterval(p.view.state.timer); }
+  });
+
+  it('keeps new words typed while the previous Assistant request is sending', async () => {
+    const response = Promise.withResolvers<unknown>();
+    let send: Promise<unknown> | undefined;
+    const p = mounted({ api: apiFor({ conv: convOf() }), asstOn: () => true, openedFrom: () => 'asst',
+      post: () => response.promise, run: (fn: () => Promise<unknown>) => { send = fn(); } });
+    try {
+      (await p.view.asks('')).after();
+      p.els['#rqText'].value = 'Check the totals.';
+      p.els['#rqAsk'].onsubmit({ preventDefault: () => {} });
+      p.els['#rqText'].value = 'Check the next week too.';
+      p.fire('#rqText', 'input', p.els['#rqText']);
+      response.resolve({});
+      await send;
+      expect(p.els['#rqText'].value).toBe('Check the next week too.');
+      expect(p.els['#rqGo'].disabled).toBe(false);
+    } finally { clearInterval(p.view.state.timer); }
+  });
 
   it('This page puts the page in front of the words, so each message and answer can name its mode', () => {
     const t = rqCtxText('Which tasks are blocked?', { kind: 'team', id: 'team_acme', label: 'Acme' });
@@ -633,8 +747,8 @@ describe('dismiss', () => {
     expect(asksSrc).toContain("'Dismiss this request? It is still open, so dismissing it also closes it.'");
     expect(asksSrc).toContain("if (q && q.state !== 'done' && !(ui.confirm || globalThis.confirm)(");
     expect(asksSrc).toContain("st.L = st.L.filter((x) => x.id !== id); st.dn += 1; st.key = ''; redraw(f, team);");
-    expect(asksSrc).toContain("toast(r.closed ? 'Request closed and dismissed' : 'Request dismissed', false, { label: 'Undo', fn: () => restore(null, id, !!r.closed, f, team) });");
-    expect(asksSrc).toContain("await post(`/asks/${encodeURIComponent(id)}/restore`, reopen ? { reopen: true } : {});");
+    expect(asksSrc).toContain("fn: () => restore(null, id, !!r.closed, f, team, r.dismissed_at)");
+    expect(asksSrc).toContain("...(dismissedAt ? { dismissed_at: dismissedAt } : {})");
   });
   it('styles the button, the link and the dismissed cards, with a full touch target on touch screens', () => {
     for (const k of ['.ql-x{', '.ql-dis{', '.ql-dis-list{', '.ql-dis-row{', '.ql-hd-d{']) expect(css).toContain(k);
@@ -722,7 +836,8 @@ describe('the Backlog screen: its title and Chat with coordinator', () => {
       p.els['#rqText'].value += 'the tide chart first, please.';
       p.els['#rqAsk'].onsubmit({ preventDefault: () => {} });
       await new Promise((r) => setTimeout(r, 0));
-      expect(p.posts[0]).toEqual(['/asks', { team_id: 'team_a', agent_id: 'agt_lead', text: 'About the backlog: the tide chart first, please.' }]);
+      expect(p.posts[0]).toEqual(['/asks', { team_id: 'team_a', agent_id: 'agt_lead', text: 'About the backlog: the tide chart first, please.',
+        submission_key: expect.stringMatching(/^[0-9a-f]{32}$/) }]);
       // The words are used once: opening Requests again starts empty.
       p.els['#rqText'].value = '';
       (await p.view.treqs('team_a')).after();

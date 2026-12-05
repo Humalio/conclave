@@ -73,10 +73,10 @@ export function hello(msg) {
 }
 
 /** The local answers of a chat that is not connected: initialize, tools/list, the one status tool, ping. */
-export function speakUp(msg, reason, blocked = null) {
+export function speakUp(msg, reason, blocked = null, detail = null) {
   const id = msg?.id;
   if (id === undefined || id === null) return null; // a notification: nothing to answer
-  const text = plain(reason);
+  const text = plain(reason, detail);
   const ok = (result) => ({ jsonrpc: '2.0', id, result });
   switch (msg.method) {
     case 'initialize': return hello(msg);
@@ -110,6 +110,8 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
   let reg = resolveFolder(home, folderArg);
   let folder = reg.ok ? reg.folder : folderArg;
   let token = null, hub = null, mode = 'speak', reason = null, agentLabel = null, agentId = null, blocked = null;
+  // What the hub said with a paused team (its name and when), kept for this agent's sentence until the next sign-in works.
+  let detail = null;
   let codexFolder = reg.ok && clientFor(reg.binding.provider).hasCommitTool;
   let protocolVersion = null, sessionId = null, relogin = null, clientParams = null, relayEpoch = 0;
   // The sign-in in progress, when the last one began, how many failed in a row, the next try, and what the log last said.
@@ -124,7 +126,7 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
     const r = await askBroker(home, { op: 'turn', folder, pid: process.pid, program: process.execPath, script: process.argv[1] ?? null, ...(fresh ? { fresh: true } : {}) });
     ms.broker = Date.now() - asked;
     ms.keys = r.ms?.keys; ms.token = r.ms?.token;
-    if (!r.ok) return { ok: false, reason: typeof r.reason === 'string' ? r.reason : 'connector_not_running', blocked: typeof r.blocked === 'string' ? r.blocked : null };
+    if (!r.ok) return { ok: false, reason: typeof r.reason === 'string' ? r.reason : 'connector_not_running', blocked: typeof r.blocked === 'string' ? r.blocked : null, detail: r.detail && typeof r.detail === 'object' ? r.detail : null };
     issued = true;
     // The hub is pinned by what the registry recorded when the folder was bound: its CA (the broker's certificate must be
     // exactly that one) and its origin. A binding from an older connector has no origin yet; the verified broker's is used.
@@ -194,8 +196,8 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
   const phases = (ms) => ` process=${startedAfter}ms${['broker', 'keys', 'token', 'hub'].filter((k) => Number.isFinite(ms[k])).map((k) => ` ${k}=${ms[k]}ms`).join('')} after=${sinceStart()}ms`;
 
   /** Marks the chat as not connected, says why in the log when that changes, and books the next try. */
-  function lose(why, ms = {}) {
-    mode = 'speak'; reason = why; failures++; askedAt = Date.now();
+  function lose(why, ms = {}, d = null) {
+    mode = 'speak'; reason = why; detail = d; failures++; askedAt = Date.now();
     if (said !== why) { said = why; logLine(`speaking-up ${why} folder=${folder}${phases(ms)}`); }
     clearTimeout(timer);
     if (closed || !BY_ITSELF.has(why)) return;
@@ -209,8 +211,8 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
       askedAt = Date.now(); clearTimeout(timer);
       const ms = {}, before = reason;
       const r = await signIn(ms).catch((e) => ({ ok: false, reason: e.reason ?? 'broker_error' }));
-      if (!r.ok) { blocked = r.blocked ?? null; return lose(r.reason, ms); }
-      mode = 'relay'; relayEpoch++; reason = null; blocked = null; said = null;
+      if (!r.ok) { blocked = r.blocked ?? null; return lose(r.reason, ms, r.detail ?? null); }
+      mode = 'relay'; relayEpoch++; reason = null; blocked = null; detail = null; said = null;
       logLine(`${WAITING.has(before) ? 'allowed' : 'ok'} folder=${folder}${phases(ms)}`);
       if (told && !closed) { told = false; toolsChanged(); }
     })().finally(() => { connecting = null; });
@@ -235,11 +237,12 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
   function unanswered(msg, why, { hubSaid, mayHaveRun = false } = {}) {
     if (Array.isArray(msg)) return msg.forEach((m) => unanswered(m, why, { hubSaid, mayHaveRun }));
     if (!asks(msg) || !msg.method) return;
-    if (msg.method === 'tools/list') return write(speakUp(msg, why));
-    if (msg.method !== 'tools/call') return rpcError(msg.id, plain(why));
-    if (msg.params?.name === STATUS_TOOL) return write(speakUp(msg, why));
+    const d = why === reason ? detail : null;
+    if (msg.method === 'tools/list') return write(speakUp(msg, why, null, d));
+    if (msg.method !== 'tools/call') return rpcError(msg.id, plain(why, d));
+    if (msg.params?.name === STATUS_TOOL) return write(speakUp(msg, why, null, d));
     if (mayHaveRun) why = 'lost';
-    const text = plain(why);
+    const text = plain(why, d);
     write({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text }], structuredContent: { reason: why, message: text, ...(hubSaid ? { hub: hubSaid } : {}) }, isError: true } });
   }
 
@@ -261,9 +264,9 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
     // The status tool stays local, but checks a read-only tool list before reporting a live connection.
     const body = JSON.stringify(status ? { jsonrpc: '2.0', id, method: 'tools/list' } : withRequestId(msg));
     const send = () => post(hub, body, headers(), (call && !status) || !one ? CALL_TIMEOUT_MS : HUB_MS, { connectMs: CONNECT_MS });
-    const interrupted = (why, options) => {
+    const interrupted = (why, options, d = null) => {
       const current = isCurrent();
-      if (current) lose(why);
+      if (current) lose(why, {}, d);
       unanswered(msg, why, options);
       if (current) { told = true; if (!closed) toolsChanged(); }
       else if (listing && mode === 'relay' && !closed) toolsChanged(); // The old listing got the fallback after recovery.
@@ -274,7 +277,7 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
       if (r.status === 401) {
         if (!isCurrent()) return interrupted(reason ?? 'hub_unreachable');
         const f = await refresh(sent);
-        if (f.ok === false) return interrupted(f.reason);
+        if (f.ok === false) return interrupted(f.reason, undefined, f.detail ?? null);
         if (!isCurrent()) return interrupted(reason ?? 'hub_unreachable');
         // The hub rejects this token before dispatch, so this is the one response that is safe to send again.
         r = await send();
@@ -343,7 +346,7 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
     if (one && !asks(msg)) return mode === 'relay' ? relay(msg) : undefined; // a notification: passed on when connected
     await ensure();
     if (mode === 'relay') return relay(msg);
-    const a = one ? speakUp(msg, reason, blocked) : msg.map((m) => speakUp(m, reason, blocked)).filter(Boolean);
+    const a = one ? speakUp(msg, reason, blocked, detail) : msg.map((m) => speakUp(m, reason, blocked, detail)).filter(Boolean);
     if (a && (!Array.isArray(a) || a.length)) { told = true; write(a); }
   }
 

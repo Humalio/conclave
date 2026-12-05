@@ -204,7 +204,8 @@ export function registerGraphTools(reg: Reg, d: GraphToolDeps): void {
     if (a.id.startsWith('clm_')) claimNote(ctx, a.id);
     if (a.id.startsWith('kmp_') && !graph.ext.canReviewMerge(sess(ctx), a.id)) throw new ToolError('not_found', DENIED);
     const r = await run(() => graph.ext.decide(ctx.session.agent.id, a.id, a.decision));
-    return out(`Decided ${a.id}.`, { ...r });
+    if (r.obsolete) return out(`Closed ${a.id} without a decision: ${r.reason} Its review task is cancelled.`, { ...r });
+    return out(a.id.startsWith('kmp_') ? `Decided ${a.id}. Its review task is done.` : `Decided ${a.id}.`, { ...r });
   });
 
   reg('graph_editor_optin', 'Opt in (or out) to be offered the impact check of your own writes for 5 minutes, while you still have the context.', {

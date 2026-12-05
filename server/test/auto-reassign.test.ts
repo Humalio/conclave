@@ -173,6 +173,27 @@ describe('the hub moves work whose holder cannot be reached', () => {
 });
 
 describe('the coordinator hears first, the operator later', () => {
+  it('escalates delivered work after the pickup deadline, distinguishing unread from read but not started', async () => {
+    for (const read of [false, true]) {
+      const X = await team();
+      const id = await assigned(X);
+      app.teams.turns.delivered(id, X.w.id);
+      if (read) ok(await X.w.call('task_list', { task_id: id }));
+      const agePickup = () => app.db.prepare('UPDATE task_turns SET seen_at=seen_at-?, delivered_at=delivered_at-? WHERE task_id=? AND closed_at IS NULL')
+        .run(pickup(X), pickup(X), id);
+      agePickup();
+      app.teams.tick(); app.teams.tick();
+      expect(app.teams.task(id)!.assignee_agent_id).toBe(X.w.id);
+      const messages = notices(X.c.id, 'task_undelivered').filter((m) => m.body.includes(id));
+      expect(messages).toHaveLength(1);
+      expect(messages[0]!.body).toContain(read ? 'but has not started' : 'but has not been read');
+      expect(await rowsFor(id)).toHaveLength(0);
+      agePickup();
+      const rows = await rowsFor(id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].reason).toContain(read ? 'Read, waiting to start' : 'Delivered, unread');
+    }
+  });
   it('tells the coordinator once at the pickup time, and the operator sees nothing until one more pickup period has passed', async () => {
     const X = await team();
     const id = await assigned(X);

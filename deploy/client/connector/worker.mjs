@@ -222,15 +222,18 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       const post = async (path, body) => {
         const r = await request(c.hub, 'POST', path, { body, headers: auth });
         if (r.status !== 200) throw new Error(`the hub answered ${r.status}`);
+        const rejected = Array.isArray(r.json?.rejected) ? r.json.rejected.length : 0;
+        if (rejected) log(`hub ${h.hub_id}: kept valid usage for ${body.day}; the hub rejected ${rejected} row(s)`);
       };
       try { const sent = await sendUsage(home, h, post); if (sent.length) log(`hub ${h.hub_id}: usage sent for ${sent.length} day(s)`); }
-      catch (e) { log(`hub ${h.hub_id}: usage not sent (${e.reason ?? e.message})`); failed = true; } // the next hubs still get theirs
+      catch (e) { log(`hub ${h.hub_id}: ${e.reason ?? e.message}`); failed = true; } // the next hubs still get theirs
     }
     if (!failed) backfilled = true; // a hub that missed its 30 days gets them on the next pass
     return !failed;
   }
   const interval = deps.intervalMs ?? CHECK_IN_MS;
   const bridges = new Map();
+  const budgetHubs = new Set();
   // Vault sync (docs/vault-sync.md): the mirrors of this PC, one loop each, nudged by the stream's `vault_changed`.
   const syncHost = createSyncHost({ home, log: (m) => log(m), ...(deps.syncHost ?? {}) });
   // The context reader's state per session the connector started, kept in memory: each check-in reads only what was added.
@@ -307,6 +310,10 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         const outcome=measured.has(hubKey) ? {state:'failed',result:{status:'refused'}} : await containers.work(hubKey,payload,section.hub_id);
         await result(hubKey,hub,auth,raw.id,outcome.state,outcome.result);
       } else if (kind !== 'update' && measured.has(hubKey)) await result(hubKey, hub, auth, raw.id, 'failed', { reason: ORDER_REASONS.measure_only });
+      else if (kind === 'check' && payload.operation === 'work_access') {
+        const code = await wake.checkWorkAccess({ hubKey, section, hub, auth }, payload);
+        await result(hubKey, hub, auth, raw.id, 'done', { code: !payload.detailed_reasons && code.startsWith('work_') ? 'unmanaged_permissions' : code });
+      }
       else if (kind === 'check' && payload.operation === 'open_console') {
         const now = Date.now(), expires = Number(payload.expires_at);
         let opened = { ok: false, reason: 'The request to open the console expired.' };
@@ -340,11 +347,11 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         if (r.state === 'failed') await result(hubKey, hub, auth, raw.id, 'failed', { reason: r.reason, code: r.code });
       } else if (kind === 'deliver' && payload.reason === 'stop') {
         // The operator's Stop (audited by the hub): the run ends, its session is kept.
-        const stopped = await wake.stop({ hubKey, section, hub, auth }, payload.agent_id).catch(() => false);
+        const stopped = await wake.stop({ hubKey, section, hub, auth }, payload.agent_id, payload.run).catch(() => false);
         await result(hubKey, hub, auth, raw.id, stopped ? 'done' : 'failed', stopped ? null : { reason: ORDER_REASONS.no_run });
       } else if (kind === 'deliver') {
         // The wake (wake.mjs): a turn starts, the running turn takes the item as a notice, or the order says why not.
-        const r = await wake.onDeliver({ hubKey, section, hub, auth }, v.order, ORDER_REASONS);
+        const r = await wake.onDeliver({ hubKey, section, hub, auth, wakeBudget: budgetHubs.has(hubKey) }, v.order, ORDER_REASONS);
         if (r.state === 'done') await result(hubKey, hub, auth, raw.id, 'done', null);
         else if (r.state === 'failed') await result(hubKey, hub, auth, raw.id, 'failed', { reason: r.reason, code: r.code });
       } else if (kind === 'release') {
@@ -628,7 +635,8 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     // Skills (skillsync.mjs) come before the wake, so an agent's next turn sees what the console turned on. An older hub sends no `skills`.
     if (!measured.has(hubKey) && r.json?.skills) await skills(section, hub, auth, r.json.skills);
     if (!measured.has(hubKey)) {
-      const wctx = { hubKey, section, hub, auth };
+      if (r.json?.token_wake_budget === true) budgetHubs.add(hubKey); else budgetHubs.delete(hubKey);
+      const wctx = { hubKey, section, hub, auth, wakeBudget: budgetHubs.has(hubKey) };
       if (!adopted.has(hubKey)) { adopted.add(hubKey); await wake.adopt(wctx).catch((e) => log(`wake: ${e.message}`)); }
       await wake.tick(wctx).catch((e) => log(`wake: ${e.message}`));
     }

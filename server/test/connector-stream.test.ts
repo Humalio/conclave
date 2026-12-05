@@ -155,14 +155,16 @@ describe('the long poll', () => {
 });
 
 describe('delivery orders', () => {
-  it('a task assigned makes one order with ids only; more items for the agent fold into it', async () => {
+  it('delivery orders contain ids only, stay separate across tasks and fold duplicate items', async () => {
     const pc = await newPc('dl-fold'), agent = agentOn(pc.id, 'dl-fold-a');
     app.keys.notify(agent, 'task_assigned', 'Task "secret title" was assigned', { task: 'task_one', state: 'assigned' });
     app.keys.notify(agent, 'review_requested', 'Please review', { task: 'task_two', state: 'in_review' });
     app.keys.notify(agent, 'review_requested', 'Please review', { task: 'task_two', state: 'in_review' }); // the same item twice: once
     const r = await cn('GET', '/orders', pc.key);
-    expect(r.body.orders).toHaveLength(1);
-    expect(r.body.orders[0]).toMatchObject({ kind: 'deliver', payload: { agent_id: agent, items: [{ notice: 'task_assigned', task: 'task_one' }, { notice: 'review_requested', task: 'task_two' }] } });
+    expect(r.body.orders).toMatchObject([
+      { kind: 'deliver', payload: { agent_id: agent, items: [{ notice: 'task_assigned', task: 'task_one' }] } },
+      { kind: 'deliver', payload: { agent_id: agent, items: [{ notice: 'review_requested', task: 'task_two' }] } },
+    ]);
     expect(JSON.stringify(r.body)).not.toContain('secret title');
   });
   it('a directive change, a pause and other notices start no turn and make no order', async () => {
@@ -537,8 +539,9 @@ describe('delivery reliability (docs/connector.md, "Delivery orders")', () => {
     for (const [n, k] of ['task_blocked', 'task_approved', 'plan_request', 'task_unblocked'].entries()) {
       app.keys.notify(agent, k, 'x', { task: `task_dc${n}`, state: 'x' });
     }
-    const [o] = await orders(pc);
-    expect(o!.payload.items.map((i: { notice: string }) => i.notice)).toEqual(['task_blocked', 'task_approved', 'plan_request', 'task_unblocked']);
+    const sent = await orders(pc);
+    expect(sent.map((o) => o.payload.items.map((i: { notice: string }) => i.notice)))
+      .toEqual([['task_blocked'], ['task_approved'], ['plan_request'], ['task_unblocked']]);
     app.keys.notify(agent, 'replan_requested', 'x', {});
     expect(await orders(pc)).toHaveLength(0); // still no order for the others
   });

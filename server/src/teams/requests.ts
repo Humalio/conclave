@@ -11,6 +11,7 @@ import type { Teams, Who, DeliveryVia } from './teams.js';
 import { tx } from '../db/db.js';
 import { randomToken } from '../util/crypto.js';
 import { KeyError } from '../keys/keys.js';
+import { REQUEST_NOTICE_ATTEMPT_SQL } from '../notices/operatorRequest.js';
 
 export type RequestState = 'waiting' | 'sent' | 'seen' | 'working' | 'needs_you' | 'done';
 export const REQUEST_STATES: readonly RequestState[] = ['waiting', 'sent', 'seen', 'working', 'needs_you', 'done'];
@@ -32,12 +33,18 @@ export interface RequestItem {
   type: 'task' | 'question' | 'report' | 'reply'; id: string; title: string; status: string; created_at: number; updated_at: number;
   assignee?: string | null; assignee_label?: string | null; phase?: string | null; health?: string | null; text?: string; final?: boolean; agent_id?: string; agent_label?: string | null;
 }
-interface RequestRow { id: string; project_id: string | null; team_id: string; agent_id: string; author: string; text: string; created_at: number; updated_at: number; closed_at: number | null; closed_by: string | null; reopened_at: number | null; dismissed_at?: number | null; dismissed_by?: string | null }
+interface RequestRow { id: string; project_id: string | null; team_id: string; agent_id: string; author: string; text: string; created_at: number; updated_at: number; closed_at: number | null; closed_by: string | null; reopened_at: number | null; dismissed_at?: number | null; dismissed_by?: string | null; dismissed_closed?: number }
 interface RequestActivity extends Pick<RequestRow, 'id' | 'team_id' | 'agent_id' | 'created_at' | 'updated_at' | 'closed_at' | 'reopened_at'> {
   last_item_at: number | null;
   last_created_at: number | null;
   open_task: number | null;
+  blocked_task: number | null;
+  oldest_task_overdue_at: number | null;
   open_question: number | null;
+  question_needs_info: number | null;
+  last_cancellation_at: number | null;
+  last_correction_at: number | null;
+  last_decision_at: number | null;
   done_task_at: number | null;
   recent_done_task_at: number | null;
   recent_answer_at: number | null;
@@ -51,21 +58,50 @@ const LIST_ITEMS = 12;
 const fail = (code: string, msg: string) => new KeyError(code as never, msg);
 const day = (t: number) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
 
+/** A settlement must cover answers already recorded, including replies ahead of the wall clock. */
+export function requestSettlementTime(db: Db, requestId: string | null | undefined): number {
+  const now = Date.now();
+  if (!requestId) return now;
+  const row = db.prepare(`SELECT MAX(created_at) AS latest FROM (
+    SELECT created_at FROM request_replies WHERE request_id=?
+    UNION ALL
+    SELECT created_at FROM bp_items WHERE request_id=? AND kind='report' AND deleted_at IS NULL
+  )`).get(requestId, requestId) as { latest: number | null };
+  return Math.max(now, row.latest ?? 0);
+}
+
 export class Requests {
-  constructor(private db: Db, private keys: Keys, private teams: Teams, private audit: Audit, private now: () => number = Date.now) {}
+  constructor(private db: Db, private keys: Keys, private teams: Teams, private audit: Audit, private now: () => number = () => Date.now()) {}
 
   private row(id: string): RequestRow | undefined { return this.db.prepare('SELECT * FROM requests WHERE id=?').get(id) as unknown as RequestRow | undefined; }
   private must(id: string): RequestRow { const r = this.row(id); if (!r) throw fail('not_found', 'request not found'); return r; }
   private label(agentId: string): string | null { return this.keys.agent(agentId)?.label ?? null; }
 
   /** The operator asks: the recipient (the team's coordinator unless another member is named) is woken at once with the words. */
-  create(a: { team_id: string; agent_id?: string; text: string }, actor: Actor): RequestView {
-    const team = this.teams.team(a.team_id);
-    if (!team) throw fail('not_found', 'team not found');
-    if (team.status !== 'running' && team.status !== 'paused') throw fail('invalid_state', 'A request goes to a running or paused team: start this team first.');
+  create(a: { team_id: string; agent_id?: string; text: string; submission_key?: string; answer_only?: boolean }, actor: Actor): RequestView {
     const text = a.text.trim();
     if (!text) throw fail('invalid_argument', 'Write what you ask.');
     if (text.length > MAX_TEXT) throw fail('invalid_argument', `A request holds at most ${MAX_TEXT} characters.`);
+    const author = actor.id ?? actor.kind;
+    return tx(this.db, () => {
+      if (a.submission_key) {
+        const receipt = this.db.prepare('SELECT * FROM requests WHERE author=? AND submission_key=?')
+          .get(author, a.submission_key) as unknown as RequestRow | undefined;
+        if (receipt) {
+          if (receipt.team_id !== a.team_id || receipt.text !== text || (a.agent_id && receipt.agent_id !== a.agent_id) ||
+              !!(receipt as RequestRow & { answer_only?: number }).answer_only !== !!a.answer_only)
+            throw fail('conflict', 'This submission key already belongs to a different request.');
+          return this.view(receipt);
+        }
+      }
+      return this.createRequest(a, actor, author, text);
+    });
+  }
+
+  private createRequest(a: { team_id: string; agent_id?: string; submission_key?: string; answer_only?: boolean }, actor: Actor, author: string, text: string): RequestView {
+    const team = this.teams.team(a.team_id);
+    if (!team) throw fail('not_found', 'team not found');
+    if (team.status !== 'running' && team.status !== 'paused') throw fail('invalid_state', 'A request goes to a running or paused team: start this team first.');
     const members = this.teams.members(team.id);
     const agent = a.agent_id ?? members.find((m) => m.role === 'coordinator')?.agent_id;
     if (!agent) throw fail('invalid_argument', 'This team has no coordinator: name the member to ask (agent_id).');
@@ -73,13 +109,46 @@ export class Requests {
     if (!member) throw fail('invalid_argument', 'Ask a member of this team.');
     if (member.role !== 'coordinator') this.mustRun(team, member);
     const id = `req_${randomToken(10)}`, now = this.now();
-    tx(this.db, () => {
-      this.db.prepare('INSERT INTO requests(id,project_id,team_id,agent_id,author,text,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)')
-        .run(id, team.project_id ?? null, team.id, agent, actor.id ?? actor.kind, text, now, now);
-    });
+    this.db.prepare('INSERT INTO requests(id,project_id,team_id,agent_id,author,text,created_at,updated_at,submission_key,answer_only) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(id, team.project_id ?? null, team.id, agent, author, text, now, now, a.submission_key ?? null, a.answer_only ? 1 : 0);
     this.audit.event(actor, 'request.create', { kind: 'request', id }, { team: team.id, agent });
     this.wake(id);
     return this.view(this.must(id));
+  }
+
+  setAnswerOnly(team: string, enabled: boolean, actor: Actor): void {
+    if (!this.teams.team(team)) throw fail('not_found', 'Team not found.');
+    tx(this.db, () => {
+      if (enabled) this.db.prepare('INSERT OR IGNORE INTO team_answer_only(team_id) VALUES(?)').run(team);
+      else this.db.prepare('DELETE FROM team_answer_only WHERE team_id=?').run(team);
+      this.audit.event(actor, 'team.answer_only', { kind: 'team', id: team }, { enabled });
+    });
+  }
+
+  answerPlan(id: string, agent: string, attempt: number): { id: string; attempt: number; text: string } | null {
+    const r = this.row(id) as (RequestRow & { answer_only?: number }) | undefined;
+    if (!r?.answer_only || r.agent_id !== agent || (r.reopened_at ?? 0) !== attempt || r.closed_at !== null || r.dismissed_at !== null ||
+        !this.db.prepare("SELECT 1 FROM team_answer_only a JOIN teams t ON t.id=a.team_id WHERE a.team_id=? AND t.status='running'").get(r.team_id)) return null;
+    const view = this.view(r);
+    return view.state === 'sent' || view.state === 'seen' ? { id, attempt, text: r.text } : null;
+  }
+
+  finishAnswer(id: string, agent: string, attempt: number, answer: string) {
+    return tx(this.db, () => {
+      const current = this.row(id);
+      if (!current || current.agent_id !== agent || (current.reopened_at ?? 0) !== attempt || current.closed_at !== null || current.dismissed_at !== null)
+        throw fail('conflict', 'This answer belongs to an earlier request attempt.');
+      const saved = this.db.prepare(`SELECT r.text FROM answer_only_receipts a JOIN request_replies r ON r.id=a.reply_id
+        WHERE a.request_id=? AND a.attempt=?`).get(id, attempt) as { text: string } | undefined;
+      if (saved?.text === answer) return { ok: true, replayed: true };
+      if (saved || !this.answerPlan(id, agent, attempt)) throw fail('conflict', 'This request no longer accepts an automatic answer.');
+      const at = Math.max(this.now(), this.view(current).last_item_at + 1), reply = `rqr_${randomToken(10)}`;
+      this.db.prepare('INSERT INTO request_replies(id,request_id,agent_id,text,final,created_at) VALUES (?,?,?,?,1,?)').run(reply, id, agent, answer, at);
+      this.db.prepare('UPDATE requests SET updated_at=? WHERE id=?').run(at, id);
+      this.db.prepare('INSERT INTO answer_only_receipts(request_id,attempt,reply_id) VALUES (?,?,?)').run(id, attempt, reply);
+      this.audit.event({ kind: 'agent', id: agent }, 'request.answer_only', { kind: 'request', id }, { attempt, reply });
+      return { ok: true, replayed: false };
+    });
   }
 
   /**
@@ -102,25 +171,46 @@ export class Requests {
     const r = this.must(id), team = this.teams.team(r.team_id);
     this.keys.notify(r.agent_id, 'request', `The operator asks you (request ${r.id}, team "${team?.name ?? r.team_id}"): "${r.text}" `
       + 'Answer with the real thing, giving request_id: a task for work (task_create), a question when you need a decision (team_ask), a report for status (bp_report). '
-      + `Use request_reply {request_id: "${r.id}", text} only for a short answer, with final: true once the ask is answered.`);
+      + `Use request_reply {request_id: "${r.id}", text${r.reopened_at ? `, reopened_at: ${r.reopened_at}` : ''}} only for a short answer, with final: true once the ask is answered.`,
+    { kind: 'request', id: r.id, state: r.reopened_at ?? 0 }, r.team_id);
+  }
+
+  /** The last completed task can need a final reply even when no agent was asked to close it. */
+  notifyTaskCompletion(taskId: string, activeFinisher?: string): void {
+    const r = this.db.prepare(`SELECT r.* FROM requests r JOIN tasks k ON k.request_id=r.id
+      WHERE k.id=? AND k.status='done' AND k.created_at>=COALESCE(r.reopened_at,0)
+        AND r.closed_at IS NULL AND r.dismissed_at IS NULL`).get(taskId) as RequestRow | undefined;
+    if (!r) return;
+    const view = this.view(r);
+    if (['done', 'working', 'needs_you'].includes(view.state)) return;
+    this.keys.notify(r.agent_id, 'request_completion',
+      `Task ${taskId} finished for operator request ${r.id}. Check task_list {task_id: "${taskId}"} for the result, then use request_reply {request_id: "${r.id}", text${r.reopened_at ? `, reopened_at: ${r.reopened_at}` : ''}, final: true} once the request is answered. Include where the operator can obtain the result.`,
+      { task: taskId, state: 'done' }, r.team_id, activeFinisher !== r.agent_id);
   }
 
   /** Close (the operator is done with it) or reopen it: a reopen asks again, so what came before no longer makes it done. */
-  close(id: string, actor: Actor): RequestView {
+  close(id: string, actor: Actor, expectedAttempt?: number | null): RequestView {
     const r = this.must(id), now = this.now();
+    if (expectedAttempt !== undefined && r.reopened_at !== expectedAttempt)
+      throw fail('conflict', 'This request was reopened since you last saw it. Refresh before closing it.');
     if (r.closed_at) return this.view(r);
     this.db.prepare('UPDATE requests SET closed_at=?, closed_by=?, updated_at=? WHERE id=?').run(now, actor.id ?? actor.kind, now, id);
     this.audit.event(actor, 'request.close', { kind: 'request', id }, {});
     return this.view(this.must(id));
   }
-  reopen(id: string, actor: Actor): RequestView {
-    const r = this.must(id), now = this.now();
+  reopen(id: string, actor: Actor, expectedDoneAt?: number): RequestView {
+    const r = this.must(id);
     const current = this.view(r);
     if (current.state !== 'done') return current;
-    this.db.prepare('UPDATE requests SET closed_at=NULL, closed_by=NULL, reopened_at=?, updated_at=? WHERE id=?').run(now, now, id);
-    this.audit.event(actor, 'request.reopen', { kind: 'request', id }, {});
-    this.wake(id);
-    return this.view(this.must(id));
+    if (expectedDoneAt !== undefined && current.done_at !== expectedDoneAt)
+      throw fail('conflict', 'This request finished again since you last saw it. Refresh before reopening it.');
+    const now = Math.max(this.now(), current.last_item_at + 1);
+    return tx(this.db, () => {
+      this.db.prepare('UPDATE requests SET closed_at=NULL, closed_by=NULL, dismissed_at=NULL, dismissed_by=NULL, dismissed_closed=0, reopened_at=?, updated_at=? WHERE id=?').run(now, now, id);
+      this.audit.event(actor, 'request.reopen', { kind: 'request', id }, {});
+      this.wake(id);
+      return this.view(this.must(id));
+    });
   }
 
   /**
@@ -128,24 +218,35 @@ export class Requests {
    * and the audit records it. A request still open is closed first (the close is audited as one), so a dismissed request never
    * waits on anyone; `closed` says so, and the console's Undo reopens it.
    */
-  dismiss(id: string, actor: Actor): RequestView & { closed: boolean } {
-    const r = this.must(id);
-    if (r.dismissed_at) return { ...this.view(r), closed: false };
-    const closed = this.view(r).state !== 'done';
-    if (closed) this.close(id, actor);
-    const now = this.now();
-    this.db.prepare('UPDATE requests SET dismissed_at=?, dismissed_by=?, updated_at=? WHERE id=?').run(now, actor.id ?? actor.kind, now, id);
-    this.audit.event(actor, 'request.dismiss', { kind: 'request', id }, { closed });
-    return { ...this.view(this.must(id)), closed };
+  dismiss(id: string, actor: Actor, expectedAttempt?: number | null): RequestView & { closed: boolean } {
+    return tx(this.db, () => {
+      const r = this.must(id);
+      if (expectedAttempt !== undefined && r.reopened_at !== expectedAttempt)
+        throw fail('conflict', 'This request was reopened since you last saw it. Refresh before dismissing it.');
+      if (r.dismissed_at) return { ...this.view(r), closed: !!r.dismissed_closed };
+      const closed = this.view(r).state !== 'done';
+      if (closed) this.close(id, actor);
+      // The dismissal comes after the close it may have just made: read the row again, so dismissed_at is never equal to closed_at.
+      const cur = this.must(id);
+      const now = Math.max(this.now(), cur.updated_at + 1, (cur.closed_at ?? 0) + 1);
+      this.db.prepare('UPDATE requests SET dismissed_at=?, dismissed_by=?, dismissed_closed=?, updated_at=? WHERE id=?')
+        .run(now, actor.id ?? actor.kind, closed ? 1 : 0, now, id);
+      this.audit.event(actor, 'request.dismiss', { kind: 'request', id }, { closed });
+      return { ...this.view(this.must(id)), closed };
+    });
   }
   /** Bring a dismissed request back into the list. With reopen (the console's Undo after a dismiss closed it) it is asked again. */
-  restore(id: string, actor: Actor, o: { reopen?: boolean } = {}): RequestView {
-    const r = this.must(id);
-    if (r.dismissed_at) {
-      this.db.prepare('UPDATE requests SET dismissed_at=NULL, dismissed_by=NULL, updated_at=? WHERE id=?').run(this.now(), id);
+  restore(id: string, actor: Actor, o: { reopen?: boolean; dismissed_at?: number } = {}): RequestView {
+    return tx(this.db, () => {
+      const r = this.must(id);
+      if (!r.dismissed_at) return this.view(r);
+      if (o.dismissed_at !== undefined && r.dismissed_at !== o.dismissed_at)
+        throw fail('conflict', 'This request was dismissed again. Refresh before restoring it.');
+      this.db.prepare('UPDATE requests SET dismissed_at=NULL, dismissed_by=NULL, dismissed_closed=0, updated_at=? WHERE id=?')
+        .run(Math.max(this.now(), r.updated_at + 1), id);
       this.audit.event(actor, 'request.restore', { kind: 'request', id }, { reopen: !!o.reopen });
-    }
-    return o.reopen ? this.reopen(id, actor) : this.view(this.must(id));
+      return o.reopen ? this.reopen(id, actor) : this.view(this.must(id));
+    });
   }
 
   /** The operator's list: newest activity first, with counts per state (the filter does not change the counts). */
@@ -193,28 +294,37 @@ export class Requests {
     return this.db.prepare(`WITH matching AS (
       SELECT id, team_id, agent_id, created_at, updated_at, closed_at, reopened_at FROM requests ${where ? `WHERE ${where}` : ''}
     ), items AS (
-      SELECT m.id, m.reopened_at, 'task' kind, t.status, t.created_at, t.updated_at
+      SELECT m.id, m.reopened_at, 'task' kind, t.status, t.created_at, t.updated_at, t.overdue_at overdue_at
       FROM matching m JOIN tasks t ON t.request_id=m.id
       UNION ALL
-      SELECT m.id, m.reopened_at, 'question', CASE WHEN d.relay_state='pending' THEN 'open' ELSE d.status END, d.created_at, d.updated_at
+      SELECT m.id, m.reopened_at, 'question', CASE WHEN d.relay_state='pending' THEN 'open' WHEN d.relay_state='overturned' THEN 'corrected' ELSE d.status END,
+        d.created_at, CASE WHEN d.relay_state IN ('confirmed','overturned') THEN COALESCE(d.relay_settled_at,d.updated_at)
+          WHEN d.status IN ('answered','declined') THEN COALESCE(d.answered_at,d.updated_at) ELSE d.updated_at END, NULL
       FROM matching m JOIN decisions d ON d.request_id=m.id
       UNION ALL
-      SELECT m.id, m.reopened_at, 'report', NULL, b.created_at, b.updated_at
+      SELECT m.id, m.reopened_at, 'report', NULL, b.created_at, b.updated_at, NULL
       FROM matching m JOIN bp_items b ON b.request_id=m.id WHERE b.kind='report' AND b.deleted_at IS NULL
       UNION ALL
-      SELECT m.id, m.reopened_at, 'reply', CASE WHEN r.final=1 THEN 'final' END, r.created_at, r.created_at
+      SELECT m.id, m.reopened_at, 'reply', CASE WHEN r.final=1 THEN 'final' END, r.created_at, r.created_at, NULL
       FROM matching m JOIN request_replies r ON r.request_id=m.id
     ), activity AS (
       SELECT id, MAX(updated_at) last_item_at, MAX(created_at) last_created_at,
         MAX(kind='task' AND status NOT IN ('done','cancelled','discarded')) open_task,
+        MAX(kind='task' AND status='blocked') blocked_task,
+        MIN(CASE WHEN kind='task' AND status NOT IN ('done','cancelled','discarded') THEN overdue_at END) oldest_task_overdue_at,
         MAX(kind='question' AND status='open') open_question,
+        MAX(kind='question' AND status='needs_info') question_needs_info,
+        MAX(CASE WHEN kind='task' AND status IN ('cancelled','discarded') AND created_at>=COALESCE(reopened_at,0) THEN updated_at END) last_cancellation_at,
+        MAX(CASE WHEN kind='question' AND status='corrected' AND updated_at>=COALESCE(reopened_at,0) THEN updated_at END) last_correction_at,
+        MAX(CASE WHEN kind='question' AND status IN ('answered','declined') AND updated_at>=COALESCE(reopened_at,0) THEN updated_at END) last_decision_at,
         MAX(CASE WHEN kind='task' AND status='done' THEN updated_at END) done_task_at,
         MAX(CASE WHEN kind='task' AND status='done' AND created_at>=COALESCE(reopened_at,0) THEN updated_at END) recent_done_task_at,
         MAX(CASE WHEN kind IN ('reply','report') AND created_at>=COALESCE(reopened_at,0) THEN created_at END) recent_answer_at,
-        MIN(CASE WHEN kind='reply' AND status='final' AND created_at>=COALESCE(reopened_at,0) THEN created_at END) final_reply_at
+        MAX(CASE WHEN kind='reply' AND status='final' AND created_at>=COALESCE(reopened_at,0) THEN created_at END) final_reply_at
       FROM items GROUP BY id
     )
-    SELECT m.*, a.last_item_at, a.last_created_at, a.open_task, a.open_question, a.done_task_at,
+    SELECT m.*, a.last_item_at, a.last_created_at, a.open_task, a.blocked_task, a.oldest_task_overdue_at, a.open_question,
+      a.question_needs_info, a.last_cancellation_at, a.last_correction_at, a.last_decision_at, a.done_task_at,
       a.recent_done_task_at, a.recent_answer_at, a.final_reply_at
     FROM matching m LEFT JOIN activity a ON a.id=m.id`).all(...args) as unknown as RequestActivity[];
   }
@@ -254,14 +364,26 @@ export class Requests {
    */
   private status(r: RequestActivity, now: number): RequestStatus {
     let state: RequestState, reason: string | null = null, done_by: RequestView['done_by'] = null, done_at: number | null = null, via: DeliveryVia | null = null;
+    const after = Math.max(r.last_cancellation_at ?? 0, r.last_correction_at ?? 0);
+    const answerAfter = Math.max(after, r.last_decision_at ?? 0);
+    // Cancelling obsolete work requires a fresh answer but preserves successful replacement work.
+    const completed = r.recent_done_task_at !== null && r.recent_done_task_at > (r.last_correction_at ?? 0);
+    const final = r.final_reply_at !== null && r.final_reply_at > answerAfter;
     if (r.closed_at) { state = 'done'; done_by = 'closed'; done_at = r.closed_at; }
-    // A final reply ends it only once no linked task is open: the work it announced is still under way until then.
-    else if (r.final_reply_at !== null && !r.open_task) { state = 'done'; done_by = 'final_reply'; done_at = Math.max(r.final_reply_at, r.done_task_at ?? r.final_reply_at); }
-    // After a reopen, only tasks and answers made since count toward done.
-    else if (!r.open_task && r.recent_done_task_at !== null && r.recent_answer_at !== null) {
-      state = 'done'; done_by = 'tasks_done'; done_at = Math.max(r.recent_done_task_at, r.recent_answer_at);
-    } else if (r.open_question) state = 'needs_you';
+    else if (r.open_question) state = 'needs_you';
+    else if (r.question_needs_info) { state = 'waiting'; reason = 'decision_needs_info'; }
+    else if (r.blocked_task) { state = 'waiting'; reason = 'task_blocked'; }
+    else if (r.oldest_task_overdue_at !== null && r.oldest_task_overdue_at <= now) { state = 'waiting'; reason = 'task_overdue'; }
     else if (r.open_task) state = 'working';
+    else if (final && (!after || completed || (r.last_correction_at && !r.last_cancellation_at && r.done_task_at === null))) {
+      state = 'done'; done_by = 'final_reply'; done_at = Math.max(r.final_reply_at!, r.done_task_at ?? 0);
+    }
+    // After a reopen, only tasks and answers made since count toward done.
+    else if (completed && r.recent_answer_at !== null && r.recent_answer_at > answerAfter) {
+      state = 'done'; done_by = 'tasks_done'; done_at = Math.max(r.recent_done_task_at!, r.recent_answer_at);
+    } else if (after) {
+      state = 'waiting'; reason = after === r.last_correction_at ? 'decision_corrected' : 'task_cancelled';
+    }
     else {
       const since = r.reopened_at ?? 0;
       const reach = this.teams.requestReach(r.team_id, [r.agent_id], 'request', Math.max(r.created_at, since), r.id, now);
@@ -282,13 +404,16 @@ export class Requests {
   }
 
   /** A short answer from the agent the request was sent to; final: true says the ask is answered (the request is done). */
-  reply(w: Who, a: { request_id: string; text: string; final?: boolean }): RequestView {
+  reply(w: Who, a: { request_id: string; text: string; final?: boolean; reopened_at?: number }): RequestView {
     const r = this.row(a.request_id);
     if (!r || r.agent_id !== w.agentId) throw fail('not_found', 'No request with this id was sent to you: request_list lists yours.');
-    if (this.view(r).state === 'done') throw fail('invalid_state', 'This request is done: the operator reopens it if they need more.');
+    const current = this.view(r);
+    if (current.state === 'done') throw fail('invalid_state', 'This request is done: the operator reopens it if they need more.');
+    if (r.reopened_at !== null && a.final && a.reopened_at !== r.reopened_at)
+      throw fail('conflict', 'This request was reopened. Read it with request_list and include its current reopened_at in the final reply.');
     const text = a.text.trim();
     if (!text) throw fail('invalid_argument', 'Write the answer.');
-    const now = this.now();
+    const now = Math.max(this.now(), current.last_item_at + 1);
     tx(this.db, () => {
       this.db.prepare('INSERT INTO request_replies(id,request_id,agent_id,text,final,created_at) VALUES (?,?,?,?,?,?)').run(`rqr_${randomToken(10)}`, r.id, w.agentId, text, a.final ? 1 : 0, now);
       this.db.prepare('UPDATE requests SET updated_at=? WHERE id=?').run(now, r.id);
@@ -312,29 +437,48 @@ export class Requests {
     }
     const t = this.db.prepare("SELECT created_at, scope FROM session_tokens WHERE token_hash=?").get(w.tokenHash) as { created_at: number; scope: string } | undefined;
     if (!t || t.scope !== 'turn') return null;
-    const open = (this.db.prepare('SELECT * FROM requests WHERE agent_id=? AND team_id=? AND closed_at IS NULL AND MAX(created_at, COALESCE(reopened_at,0))<=?').all(w.agentId, teamId, t.created_at) as unknown as RequestRow[])
+    // reopened_at is a logical attempt ID: a rapid reopen can advance it past the wall clock used for turn tokens.
+    const open = (this.db.prepare(`SELECT r.* FROM requests r WHERE r.agent_id=? AND r.team_id=? AND r.closed_at IS NULL AND r.created_at<=?
+      AND (r.reopened_at IS NULL OR EXISTS (SELECT 1 FROM agent_notices n WHERE n.created_at<=? AND ${REQUEST_NOTICE_ATTEMPT_SQL}))`)
+      .all(w.agentId, teamId, t.created_at, t.created_at) as unknown as RequestRow[])
       .filter((r) => this.view(r).state !== 'done');
-    if (open.length !== 1) return null;
+    if (open.length > 1) throw fail('conflict', 'More than one request is open for this team. Include the intended request_id, or use an ordinary session for unrelated work.');
+    if (open.length === 0) return null;
     // Only a turn the request woke: its own wake (since it was last opened) reached the agent in this turn, or has not reached
     // it yet. A request the agent already saw in an earlier turn is not what a turn for a review or a message is about.
     const r = open[0]!;
-    const wake = this.db.prepare("SELECT 1 FROM agent_notices WHERE agent_id=? AND kind='request' AND created_at>=? AND instr(body, ?)>0 AND (delivered_at IS NULL OR delivered_at>=?) LIMIT 1")
-      .get(w.agentId, Math.max(r.created_at, r.reopened_at ?? 0), r.id, t.created_at);
+    const wake = this.db.prepare(`SELECT 1 FROM requests r JOIN agent_notices n ON ${REQUEST_NOTICE_ATTEMPT_SQL}
+      WHERE r.id=? AND n.created_at<=? AND (n.delivered_at IS NULL OR n.delivered_at>=?) LIMIT 1`)
+      .get(r.id, t.created_at, t.created_at);
     return wake ? r.id : null;
   }
 
   /** Links a task, question or report to a request (after it was made; resolve() checked the request first). */
   link(kind: 'task' | 'question' | 'report', id: string, requestId: string | null, projectId?: string | null): void {
     if (!requestId) return;
-    if (kind === 'task') this.db.prepare('UPDATE tasks SET request_id=? WHERE id=?').run(requestId, id);
+    if (kind === 'task') this.db.prepare(`UPDATE tasks SET request_id=?,
+      operator_brief=(SELECT text FROM requests WHERE id=? AND team_id=tasks.team_id)
+      WHERE id=?`).run(requestId, requestId, id);
     else if (kind === 'question') this.db.prepare('UPDATE decisions SET request_id=? WHERE id=?').run(requestId, id);
     else this.db.prepare("UPDATE bp_items SET request_id=? WHERE project_id=? AND key=? AND kind='report'").run(requestId, projectId ?? null, id);
     this.db.prepare('UPDATE requests SET updated_at=? WHERE id=?').run(this.now(), requestId);
   }
 
-  /** Open requests of the agent in this team made while it was paused: the resume wakes for them (teams.waitingWork). */
-  waitingSince(teamId: string, agentId: string, since: number): number {
-    return (this.db.prepare('SELECT * FROM requests WHERE team_id=? AND agent_id=? AND closed_at IS NULL AND MAX(created_at, COALESCE(reopened_at,0))>=?').all(teamId, agentId, since) as unknown as RequestRow[])
-      .filter((r) => this.view(r).state !== 'done').length;
+  /** Unread requests still eligible for delivery to an active team. */
+  awaitingWake(agentId: string): RequestView[] {
+    const rows = this.db.prepare(`SELECT r.*, MAX(n.kind='request_completion') AS completion_pending
+      FROM requests r JOIN teams t ON t.id=r.team_id
+      JOIN agent_notices n ON n.agent_id=r.agent_id AND (n.delivered_at IS NULL OR n.kind='request_completion')
+      LEFT JOIN tasks k ON n.kind='request_completion' AND k.id=n.ref_task_id
+      WHERE r.agent_id=? AND r.closed_at IS NULL AND r.dismissed_at IS NULL AND t.status='running'
+        AND (${REQUEST_NOTICE_ATTEMPT_SQL}
+          OR (k.request_id=r.id AND k.status='done' AND k.created_at>=COALESCE(r.reopened_at,0)))
+      GROUP BY r.id ORDER BY r.created_at, r.id`).all(agentId) as unknown as (RequestRow & { completion_pending: number })[];
+    return rows.flatMap((row) => {
+      const request = this.view(row);
+      if (this.teams.wakePaused(agentId, undefined, request.team_id)) return [];
+      if (request.state === 'sent' || (row.completion_pending && request.state === 'seen')) return [request];
+      return request.state === 'waiting' && !['decision_needs_info', 'decision_corrected', 'task_cancelled', 'task_blocked', 'task_overdue'].includes(request.reason ?? '') ? [request] : [];
+    });
   }
 }

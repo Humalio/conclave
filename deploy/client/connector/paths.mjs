@@ -9,7 +9,7 @@ import { homedir, platform } from 'node:os';
 import { join, resolve } from 'node:path';
 import { realpathSync, statSync, lstatSync, writeFileSync, mkdirSync, renameSync, chmodSync, readFileSync, openSync, writeSync, fsyncSync, closeSync, rmSync, readdirSync } from 'node:fs';
 import { randomBytes, createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 
 export const WIN = platform() === 'win32';
 
@@ -203,19 +203,34 @@ export const oneLine = (s) => String(s).replace(/[\x00-\x1f\x7f]+/g, ' ').split(
  * command line (Windows PowerShell 5 emits a JSON array as one object, so it is enumerated as such). Returns a Set of the paths that are reparse points (missing paths are not), or null when the check
  * could not run: the caller then treats every path as unsafe. Elsewhere there are no reparse points: an empty Set.
  */
-export function reparsePoints(paths) {
-  if (!WIN || !paths.length) return new Set();
+function reparseInvocation(paths, timeout) {
   const ps = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ErrorActionPreference='Stop';"
     + " foreach ($x in ($env:CONCLAVE_REPARSE_PATHS | ConvertFrom-Json)) {"
     + " if (-not [IO.File]::Exists($x) -and -not [IO.Directory]::Exists($x)) { continue };"
     + " if ([IO.File]::GetAttributes($x) -band [IO.FileAttributes]::ReparsePoint) { 'R:' + $x } }; 'DONE'";
-  let r;
-  try {
-    r = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-      { env: { ...process.env, CONCLAVE_REPARSE_PATHS: JSON.stringify(paths) }, encoding: 'utf8', windowsHide: true, shell: false, timeout: 30_000 });
-  } catch { return null; }
-  const lines = String(r.stdout || '').split(/\r?\n/);
-  if (r.status !== 0 || !lines.includes('DONE')) return null;
+  return [ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+    { env: { ...process.env, CONCLAVE_REPARSE_PATHS: JSON.stringify(paths) }, encoding: 'utf8', windowsHide: true, shell: false, timeout }];
+}
+
+function parseReparsePoints(stdout) {
+  const lines = String(stdout || '').split(/\r?\n/);
+  if (!lines.includes('DONE')) return null;
   return new Set(lines.filter((l) => l.startsWith('R:')).map((l) => l.slice(2)));
+}
+
+export function reparsePoints(paths) {
+  if (!WIN || !paths.length) return new Set();
+  try {
+    const r = spawnSync(...reparseInvocation(paths, 30_000));
+    return r.status === 0 ? parseReparsePoints(r.stdout) : null;
+  } catch { return null; }
+}
+
+/** Used by the broker so one slow Windows path check cannot block unrelated sessions. */
+export async function reparsePointsAsync(paths) {
+  if (!WIN || !paths.length) return new Set();
+  return new Promise((resolve) => {
+    execFile(...reparseInvocation(paths, 6_000), (error, stdout) => resolve(error ? null : parseReparsePoints(stdout)));
+  });
 }
