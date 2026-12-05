@@ -694,6 +694,8 @@ describe('a developer hub on loopback (CONCLAVE_MODULES_UNSAFE_DEV)', () => {
 
   it('a hub on 127.0.0.1 with the opt-in shows the module; on 0.0.0.0 the opt-in is ignored and the folder is refused', async () => {
     const root = folder({ probe: PROBE });
+    // Keep the rejection case independent of whether the test runner uses a private TMPDIR.
+    if (process.platform !== 'win32') chmodSync(root, 0o770);
     const warned: string[] = [];
     const warn = console.warn;
     console.warn = (...a: unknown[]) => { warned.push(a.join(' ')); };
@@ -706,7 +708,7 @@ describe('a developer hub on loopback (CONCLAVE_MODULES_UNSAFE_DEV)', () => {
       expect(off.modules.some((m: any) => m.id === 'probe')).toBe(false);
       expect(off.refused).toHaveLength(1);
       expect(warned.some((l) => l.includes('CONCLAVE_MODULES_UNSAFE_DEV is ignored'))).toBe(true);
-      // No opt-in: refused as before (Windows: no owners; Linux: the temporary folder anyone can write).
+      // No opt-in: refused as before (Windows has no ownership check, POSIX sees a group-writable mode).
       expect((await (await hub(undefined, root)).get('/modules')).body.refused).toHaveLength(1);
     } finally { console.warn = warn; }
   });

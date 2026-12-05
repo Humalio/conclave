@@ -3,7 +3,7 @@
  * It replaces codex-wake.mjs.
  *
  * - **One session per task.** A new task's first item starts a fresh `claude -p` (or `codex exec`) in the agent's folder: the role
- *   file, a fixed prompt and ids, nothing else. Later items on the same task resume that session. When the task ends the session
+ *   file, fixed wake instructions and the original operator brief when the hub confirms a linked task. Later items resume that session. When the task ends the session
  *   is forgotten and never resumed. An item with no task resumes the agent's one inbox session (under 12 h, same client, no chat open), else starts fresh and remembers it.
  * - **One turn at a time per agent folder.** An item for the running task (or with no task) reaches the turn as the hub's own
  *   inline notice, so it is answered at once. An item for another task waits here, its order open, and starts when the turn ends.
@@ -20,23 +20,27 @@
 import { join, dirname, delimiter } from 'node:path';
 import { shimTarget, isOurShim } from './shim.mjs';
 import { spawn as spawnDefault } from 'node:child_process';
-import { openSync, closeSync, readFileSync, statSync, mkdirSync, existsSync, rmSync } from 'node:fs';
+import { openSync, closeSync, readFileSync, readdirSync, statSync, mkdirSync, existsSync, rmSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readJson, atomicWrite, pathKey, canonicalFolder, folderIdentity } from './paths.mjs';
+import { runFolders, commandsOn, folderForDigest, probeWrite, wakeBaseline, setWakeBaseline } from './workaccess.mjs';
 import { foldersOfHub, resolveFolder, allBindings, markPickup } from './registry.mjs';
 import { programFor } from './entries.mjs';
 import { runEnv as profileEnv, profileOf as profileOfBinding } from './profiles.mjs';
 import { killTree, startTimeOf, recordStarted, forgetStarted } from './processes.mjs';
 import { runningAgents, alive } from './run.mjs';
-import { recordDelivery, deliveryLine } from './deliveries.mjs';
+import { recordDelivery, deliveryLine, inboxReads, deliveryMayBeTruncated } from './deliveries.mjs';
 import { sweepSkills, changedSkills } from './skills.mjs';
+import { folderApproved, allowanceChanges, requestFolder } from './approvals.mjs';
+import { guardHash, guardItems, guardChanges, changesLine } from './guard.mjs';
 import { request } from './hubclient.mjs';
 import { sendResult } from './outbox.mjs';
 import { setWakeOwnsSession, resetIfIdle } from './reset.mjs';
 import { ORDER_REASONS } from './orders.mjs';
 import { clientFor } from './clients/index.mjs';
 import { failureOf } from './clients/hermes.mjs';
-import { usageOptIn, registerSession, recordUsageEvent } from './usage.mjs';
+import { usageOptIn, registerSession, recordUsageEvent, codexCheckpoint } from './usage.mjs';
+import { answerOnly } from './answerOnly.mjs';
 import { checkSignIn as signInOf, saveSignIn, SIGNIN_CHECK_MS } from './signin.mjs';
 import { readPathSetting } from './settings.mjs';
 
@@ -55,7 +59,7 @@ const PERSON_ONLY = ['provider', 'credentials', 'model_unavailable'];
 const profileRunEnv = (home, folder) => { try { return profileEnv(home, folder); } catch { return {}; } };
 export let runEnv = profileRunEnv;
 export function setRunEnv(fn) { runEnv = typeof fn === 'function' ? fn : profileRunEnv; } // null puts the profiles back
-/** The profile's name for a folder, or null (the pause is per profile). */
+/** The profile's name for a folder, or null (usage pauses also distinguish providers). */
 const profileNameOf = (home, folder) => { try { const f = resolveFolder(home, folder); return f.ok ? profileOfBinding(home, f.binding)?.name ?? null : null; } catch { return null; } };
 export let profileOf = profileNameOf;
 export function setProfileOf(fn) { profileOf = typeof fn === 'function' ? fn : profileNameOf; }
@@ -197,20 +201,41 @@ const REASON_PROMPTS = {
 const TASK_NOTICES = new Set(['task_assigned', 'changes_requested', 'review_requested', 'task_accepted', 'task_opened', 'task_approved', 'task_blocked', 'task_unblocked', 'task_released', 'standby_stop', 'standby_resumed', 'retry']);
 /** Whether a turn is for knowledge jobs alone: the hub woke a curator for its backlog (docs/connector.md, "The wake"). */
 const knowledgeOnly = (items) => !!items?.length && items.every((i) => i.notice === 'knowledge_jobs');
+const requestItem = (item) => item.notice === 'request' || item.notice === 'request_completion';
+const taskWorkNotices = new Set(['task_assigned', 'changes_requested', 'review_requested', 'task_unblocked', 'retry', 'limit']);
+const distinctItems = (items) => [...new Map(items.map((item) => [JSON.stringify([item.notice, item.task ?? null]), item])).values()];
+function byTask(items) {
+  const scopes = new Map();
+  for (const item of items) {
+    const task = item.task ?? null;
+    if (!scopes.has(task)) scopes.set(task, []);
+    scopes.get(task).push(item);
+  }
+  return [...scopes].map(([task, scopedItems]) => ({ task, items: scopedItems }));
+}
 /** The prompt of such a turn: the playbook as the hub holds it now (the folder's role file may be older), then the jobs. */
 const KNOWLEDGE_PROMPT = 'Conclave woke you: knowledge jobs wait for you. Call team_info for your playbook, then call work_next and do each knowledge job it hands you until it says idle, then end your turn.';
 /** What the prompt says to read: only what waits (a task item its task, a message the messages, a decision the decision log), never a read nothing waits on. */
 const readsFor = (items, task) => {
+  const readItems = items.map(i => i.notice === 'retry' && !i.task && task ? { ...i, task } : i);
+  const targeted = inboxReads(readItems);
+  if (targeted) return targeted;
   const kinds = new Set(items.map((i) => i.notice)), reads = [];
-  if (task || [...kinds].some((k) => TASK_NOTICES.has(k))) reads.push(task ? `task_list {task_id: "${task}"}` : 'task_list');
-  if (kinds.has('message')) reads.push('message_read');
+  const partial = deliveryMayBeTruncated(items);
+  const taskItems = readItems.filter(i => TASK_NOTICES.has(i.notice));
+  if (task || taskItems.length || partial) {
+    const taskReads = inboxReads(taskItems);
+    // The order's own task still names it when its items carry no id (a question's notice, an item without its task).
+    reads.push(partial ? 'task_list' : taskReads?.[0] ?? (task ? `task_list {task_id: "${task}"}` : 'task_list'));
+  }
+  if (kinds.has('message') || partial) reads.push('message_read');
+  // A request is answered with the real thing (a task, a question, a report) carrying its request_id: request_list names it.
+  if (kinds.has('request') || partial) reads.push('request_list (each request says what the operator asked and how to answer)');
   // A question's notice carries no task id: the notice text names the task.
   if (kinds.has('task_question')) reads.push('task_question_read (session_whoami lists the notice that names the task)');
   if (kinds.has('decision') || kinds.has('decision_asked') || kinds.has('decision_needs_info')) reads.push('team_decisions');
   // An update request is answered with a report: its notice says what the operator asked.
   if (kinds.has('status_request')) reads.push('session_whoami (the notice says what the operator asked; answer with bp_report)');
-  // A request is answered with the real thing (a task, a question, a report) carrying its request_id: request_list names it.
-  if (kinds.has('request')) reads.push('request_list (each request says what the operator asked and how to answer)');
   if (kinds.has('knowledge_jobs')) reads.push('work_next (until it says idle)');
   // A kind this connector does not know yet (a newer hub's): the agent's notices say what it is.
   if ([...kinds].some((k) => !Object.hasOwn(WORDS, k))) reads.push('session_whoami (its notices say what else waits)');
@@ -260,9 +285,19 @@ export function usageOf(e) {
   if (input === null || output === null) return null;
   const claudeStyle = u.cache_read_input_tokens !== undefined || u.cache_creation_input_tokens !== undefined;
   const read = count(u.cache_read_input_tokens ?? u.cached_input_tokens ?? u.cache_read_tokens ?? u.cached_tokens ?? 0) ?? 0;
-  const write = count(u.cache_creation_input_tokens ?? u.cache_write_tokens ?? 0) ?? 0;
+  const write = count(u.cache_creation_input_tokens ?? u.cache_write_input_tokens ?? u.cache_write_tokens ?? 0) ?? 0;
   const model = e.modelUsage && typeof e.modelUsage === 'object' ? Object.keys(e.modelUsage)[0] : e.model;
   return { model: typeof model === 'string' ? model : 'unknown', input: claudeStyle ? input : Math.max(0, input - read - write), output, cache_read: read, cache_write: write };
+}
+
+/** A resumed Codex turn reports cumulative counters over the thread. */
+export function turnUsage(cumulative, before, resumed = false) {
+  if (!cumulative || (resumed && !before)) return null;
+  const fields = ['input', 'cache_read', 'cache_write', 'output'];
+  const delta = Object.fromEntries(fields.map(field => [field, cumulative[field] - (before?.[field] ?? 0)]));
+  if (Object.values(delta).some(value => !Number.isSafeInteger(value) || value < 0)) return null;
+  const reasoning = count(cumulative.reasoning), prior = count(before?.reasoning ?? (before ? null : 0));
+  return { ...delta, reasoning: reasoning !== null && prior !== null && reasoning >= prior ? reasoning - prior : null };
 }
 
 /** How Claude Code words a turn it could not make because nobody is signed in (matched against a failed result only). */
@@ -283,6 +318,10 @@ function firstLine(t) {
 export function readRun(file, nowMs = Date.now()) {
   let text = '';
   try { text = readFileSync(file, 'utf8'); } catch { return { session: null, result: false, error: false, denials: 0, limit: null, last: null }; }
+  return readRunOutput(text, nowMs);
+}
+
+function readRunOutput(text, nowMs) {
   const out = { session: null, result: false, error: false, denials: 0, limit: null, last: null, usage: null };
   let plain = '', signIn = false;
   for (const l of text.split('\n')) {
@@ -294,8 +333,17 @@ export function readRun(file, nowMs = Date.now()) {
     }
     let e; try { e = JSON.parse(l); } catch { continue; }
     if (typeof e.session_id === 'string') out.session = e.session_id;
-    if (e.type === 'result' || e.type === 'turn.completed') { const u = usageOf(e); if (u) out.usage = out.usage ? { model: out.usage.model === 'unknown' ? u.model : out.usage.model, input: out.usage.input + u.input, output: out.usage.output + u.output, cache_read: out.usage.cache_read + u.cache_read, cache_write: out.usage.cache_write + u.cache_write } : u; }
+    if (e.type === 'turn.completed') out.reasoning = count(e.usage?.reasoning_output_tokens);
+    if (e.type === 'result' || e.type === 'turn.completed') {
+      const u = usageOf(e);
+      if (u) out.usage = e.type === 'result' && out.usage ? {
+        model: out.usage.model === 'unknown' ? u.model : out.usage.model,
+        input: out.usage.input + u.input, output: out.usage.output + u.output,
+        cache_read: out.usage.cache_read + u.cache_read, cache_write: out.usage.cache_write + u.cache_write,
+      } : u;
+    }
     if (e.type === 'thread.started' && typeof e.thread_id === 'string') out.session = e.thread_id;
+    if (e.type === 'turn.started' || e.type === 'item.started' || e.type === 'item.completed') out.turnStarted = true;
     // Hermes' result line: exit_code 1 with the reason in its text (429 rate limited, 401 credentials); a rate limit pauses like a usage limit.
     if (e.type === 'result' && typeof e.exit_code === 'number') {
       out.result = true; out.error = e.exit_code !== 0;
@@ -304,7 +352,16 @@ export function readRun(file, nowMs = Date.now()) {
     }
     if (e.type === 'assistant' && e.error === 'authentication_failed' && !e.parent_tool_use_id) signIn = true;
     if (e.type === 'result') {
-      out.result = true; out.error = e.is_error === true; if (Array.isArray(e.permission_denials)) out.denials = e.permission_denials.length;
+      out.result = true; out.error = e.is_error === true;
+      if (Array.isArray(e.permission_denials)) {
+        out.denials = e.permission_denials.length;
+        const entry = e.permission_denials.find(d => typeof d?.tool_name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(d.tool_name));
+        if (entry) {
+          const path = /^(?:Read|Write|Edit|MultiEdit|NotebookEdit)$/.test(entry.tool_name)
+            ? entry.tool_input?.file_path ?? entry.tool_input?.notebook_path : null;
+          out.denial = { tool: entry.tool_name, ...(typeof path === 'string' && path.trim() ? { path: firstLine(path) } : {}) };
+        }
+      }
       // Claude Code puts the reason of a failed turn in the result's text ("Not logged in · Please run /login") or its `errors`,
       // else only the kind of failure is known. The text of a turn that worked is not read.
       if (out.error) {
@@ -351,6 +408,71 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
   const startTime = deps.startTime ?? startTimeOf;
   const isAlive = deps.isAlive ?? alive;
   const kill = deps.kill ?? killTree;
+  const runAnswer = deps.answerOnly ?? answerOnly;
+  const checkpoint = deps.codexCheckpoint ?? codexCheckpoint;
+  const liveTimers = new Map();
+  const settlementDir = (ctx) => join(home, 'wake-budget', createHash('sha256').update(ctx.hubKey).digest('hex'));
+  async function sendSettlement(ctx, path, body) {
+    const r = await req(ctx.hub, 'POST', '/connector/v1/wake/settle', { headers: ctx.auth, body }).catch(() => null);
+    if (r?.status === 200) rmSync(path, { force: true });
+  }
+  function settleSoon(ctx, agentId, run, counters, cancelled = false, budgetStop = false) {
+    const path = join(settlementDir(ctx), run + '.json');
+    const body = { agent_id: agentId, run, counters, ...(cancelled ? { cancelled: true } : {}), ...(budgetStop ? { budget_stop: true } : {}) };
+    try { atomicWrite(path, JSON.stringify(body)); }
+    catch { log('wake: could not keep a token settlement'); return; }
+    return sendSettlement(ctx, path, body).catch(() => {});
+  }
+  function cancelReservation(ctx, agentId, run) {
+    const d = load(home, ctx.hubKey), head = d.agents[agentId]?.queue[0];
+    if (head?.budget_attempt === run) { delete head.budget_attempt; save(home, ctx.hubKey, d); }
+    settleSoon(ctx, agentId, run, null, true);
+  }
+  async function flushSettlements(ctx) {
+    const dir = settlementDir(ctx);
+    let names;
+    try { names = readdirSync(dir); } catch { return; }
+    const pending = names.filter(name => /^[\da-f-]{36}\.json$/.test(name)).slice(0, 50);
+    for (const name of pending) {
+      const path = join(dir, name);
+      const record = readJson(path, null);
+      if (record) await sendSettlement(ctx, path, record).catch(() => {});
+    }
+  }
+  function unwatch(run) {
+    clearTimeout(liveTimers.get(run.id));
+    liveTimers.delete(run.id);
+  }
+  function watchBudget(ctx, agentId, run) {
+    if (!run.budget || (run.budget.input_cap === null && run.budget.deadline === null)) return;
+    const tick = async () => {
+      let a = load(home, ctx.hubKey).agents[agentId];
+      if (a?.run?.id !== run.id) { unwatch(run); return; }
+      let counters = null;
+      if (run.provider === 'codex' && run.budget.input_cap !== null && usageOptIn(home)) {
+        const id = run.session ?? readRun(run.out).session;
+        if (typeof id === 'string' && /^[\da-f-]{36}$/i.test(id)) {
+          const sample = await checkpoint(id, run.folder, run.token_home ? { ...process.env, CODEX_HOME: run.token_home } : process.env).catch(() => null);
+          counters = turnUsage(sample, run.token_start, run.resumed);
+        }
+      }
+      const d = load(home, ctx.hubKey);
+      a = d.agents[agentId];
+      if (a?.run?.id !== run.id) { unwatch(run); return; }
+      if (counters) { a.run.budget_usage = counters; save(home, ctx.hubKey, d); }
+      const hitInput = counters && counters.input + counters.cache_read + counters.cache_write >= run.budget.input_cap;
+      const hitDeadline = run.budget.deadline !== null && now() >= run.budget.deadline;
+      if (hitInput || hitDeadline) {
+        await api.stop(ctx, agentId, run.id, 'team_budget');
+      } else schedule();
+    };
+    const schedule = () => {
+      const t = setTimeout(() => { void tick().catch(() => unwatch(run)); }, deps.budgetPollMs ?? 3000);
+      t.unref?.();
+      liveTimers.set(run.id, t);
+    };
+    schedule();
+  }
   const children = new Map(); // `${hubKey}|${agentId}` -> exit code, once the child ended
   const hubs = new Map();     // hubKey -> ctx, kept so a child's exit can finish its turn at once
   const starting = new Set(); // the queued head stays on disk until its child has actually spawned
@@ -359,13 +481,15 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
 
   // The program is found by absolute path, never from the agent's folder (entries.mjs, clientProgram); `deps.bin` is for tests.
   const program = (provider, folder) => { const b = deps.bin?.(provider); return b ? { file: b, prefix: [] } : (deps.program ? deps.program(provider, { folder }) : programFor(home, provider, folder)); };
-  const argsFor = (provider, { prompt, session, resume, title }) => deps.args?.(provider, { prompt, session, resume, title }) ?? clientFor(provider).wakeArgs({ prompt, session, resume, title });
+  // A Claude Code run edits with its own tools, confined to the agent's folder and its approved work folders (workaccess.mjs).
+  const argsFor = (provider, o) => deps.args?.(provider, o) ?? clientFor(provider).wakeArgs(o);
 
   // The reset seam (reset.mjs): the wake holds an agent's session when it is on and has run, so a reset waits for the turn to end.
   setWakeOwnsSession((h, k, agentId) => { const a = load(h, k).agents[agentId], ctx = hubs.get(k), b = a && ctx ? folderOf(ctx, a.label) : null; return !!b && wakeEnabled(h, b); });
 
   /** What waiting work has already used up: its continuation count, a fresh start and its one retry. */
-  const used = (w) => ({ tries: w.tries ?? 0, ...(w.fresh ? { fresh: true } : {}), ...(w.again ? { again: true } : {}) });
+  const used = (w) => ({ tries: w.tries ?? 0, ...(w.fresh ? { fresh: true } : {}), ...(w.again ? { again: true } : {}),
+    ...(w.turn ? { turn: w.turn } : {}), ...((w.receipt ?? w.order) ? { receipt: w.receipt ?? w.order } : {}) });
 
   /**
    * An item the agent could not take now because its chat was in use: kept here (the order still fails with the reason, so the hub shows it)
@@ -382,11 +506,15 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     const run = a.run;
     try {
       const body = { agent_id: agentId, state,
-        ...(run?.task ? { task: run.task } : extra.task ? { task: extra.task } : {}), ...(run?.session ? { session_id: run.session } : {}),
-        ...(run ? { last_activity: Math.floor(run.activity ?? run.began) } : {}), ...(extra.resumes_at ? { resumes_at: extra.resumes_at } : {}), ...(extra.waiting_on ? { waiting_on: extra.waiting_on } : {}), ...(extra.problem ? { problem: extra.problem } : {}) };
+        ...((run?.id ?? extra.run) ? { run: run?.id ?? extra.run } : {}), ...(run?.turn ? { turn: run.turn } : {}),
+        ...(run?.task ? { task: run.task } : extra.task ? { task: extra.task } : {}), ...((run?.session ?? extra.session) ? { session_id: run?.session ?? extra.session } : {}),
+        ...(run ? { last_activity: Math.floor(run.activity ?? run.began) } : {}), ...(extra.resumes_at ? { resumes_at: extra.resumes_at } : {}), ...(extra.waiting_on ? { waiting_on: extra.waiting_on } : {}), ...(extra.problem ? { problem: extra.problem } : {}), ...(extra.denial ? { denial: extra.denial } : {}) };
       const send = (b) => req(ctx.hub, 'POST', '/connector/v1/wake/report', { headers: ctx.auth, body: b });
       // A hub older than this problem refuses the whole report: it is sent again without it, so the run still ends there.
-      if ((await send(body))?.status === 400 && body.problem === 'claude_signed_out') { const { problem, ...rest } = body; await send(rest); }
+      if ((await send(body))?.status === 400 && (body.problem === 'claude_signed_out' || body.problem === 'work_scope_lost' || body.denial || body.turn)) {
+        const { problem, denial, turn, ...rest } = body;
+        await send(rest);
+      }
     } catch (e) { log(`wake: report to ${ctx.section.hub_id} failed (${e.reason ?? e.message})`); }
   }
 
@@ -414,8 +542,12 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
 
   const folderOf = (ctx, label) => foldersOfHub(home, ctx.section.hub_id, ctx.section.ca_sha256).find((b) => b.agent === label) ?? null;
 
-  /** The usage pause now in force for a profile, or null. */
-  const pausedUntil = (d, profile) => { const p = d.pause[profile ?? '-']; return p && p.until > now() ? p.until : null; };
+  const pauseKey = (provider, profile) => JSON.stringify([provider, profile ?? null]);
+  /** The usage pause now in force for a provider and profile, or null. */
+  const pausedUntil = (d, bind) => {
+    const p = d.pause[pauseKey(clientFor(bind.provider).kind, profileOf(home, bind.path))];
+    return p && p.until > now() ? p.until : null;
+  };
 
   /**
    * The model the operator chose for this agent (the console's Model row), applied to the folder before the run starts: the hub is asked at every
@@ -446,6 +578,28 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
   /** What a kept session is compared by before it is resumed: its client, model and settings. */
   const sessionFacts = (run) => ({ provider: run.provider, ...('model' in run ? { model: run.model } : {}), ...(run.stamp ? { stamp: run.stamp } : {}) });
 
+  /**
+   * Why a Claude Code wake in this folder must wait for the PC user, or null (what changed is named, as a chat's refusal names it, in at
+   * most 200 characters). A folder the PC user allowed is held to that allowance; one never allowed is held to what it was at the wake's
+   * last run there (workaccess.mjs wakeBaseline), so a folder as it was set up needs no click (Add PC is enough).
+   */
+  const settingsHeld = (provider, folder, bind) => {
+    if (provider !== 'claude' || folderApproved(home, folder, bind)) return null;
+    const changes = allowanceChanges(home, folder, bind);
+    if (changes) return { why: "its folder's settings changed since the PC's user allowed it", what: changesLine(changes, { limit: 200 }) };
+    const base = wakeBaseline(home, folder);
+    if (base && base.guard_sha256 !== guardHash(folder, home)) {
+      const named = base.guard_items && typeof base.guard_items === 'object' ? changesLine(guardChanges(base.guard_items, guardItems(folder, home)), { limit: 200 }) : null;
+      return { why: "its folder's settings changed since its last woken run", what: named };
+    }
+    return null;
+  };
+
+  const clearLaunch = (folder) => {
+    const key = pathKey(folder);
+    broker?.launcherRuns.delete(key);
+  };
+
   /** Starts one turn. Returns the new state, or false if it could not start. */
   async function startTurn(ctx, agentId, a, work) {
     const bind = folderOf(ctx, a.label);
@@ -456,6 +610,18 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     sweepSkills(home, folder);
     const changed = changedSkills(home, folder);
     if (changed.length) return cannotStart(ctx, agentId, `wake: the turn for ${a.label} waits: the skill ${changed.join(', ')} was changed on this PC and could not be moved aside`);
+    // What a run there obeys before any tool check (hooks, MCP servers, settings: guard.mjs) is held to the PC user's word. A woken run cannot
+    // change it (wakeArgs); if it changed anyway, or the folder holds more than the connector's own entries and nobody allowed that, the turn
+    // waits for the PC user to allow the folder on the connector screen, and the hub shows it under Needs you (said once, as the log line is).
+    const held = settingsHeld(provider, folder, bind);
+    if (held) {
+      const line = `wake: the turn for ${a.label} waits: ${held.why}; it starts once the folder is allowed again on the connector screen`;
+      if (load(home, ctx.hubKey).agents[agentId]?.blocked !== line) {
+        requestFolder(home, folder, bind);
+        await report(ctx, agentId, a, 'needs_approval', { denial: { tool: 'FolderSettings', ...(held.what ? { path: held.what } : {}) } });
+      }
+      return cannotStart(ctx, agentId, line);
+    }
     // Looked for first: with no program, nothing else is asked of the hub or written for this attempt.
     const prog = program(provider, folder);
     if (!prog) return cannotStart(ctx, agentId, `wake: the turn for ${a.label} could not start (${client.label} was not found on this PC); it stays waiting`);
@@ -470,6 +636,22 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     // The chosen model is applied before the session is picked: a client that keeps the model in its session state (Hermes) cannot resume a session
     // begun on another model, so that run starts a new session and says so (the record of the run, and the log).
     const chosen = await applyChosenModel(ctx, agentId, client, folder, a.label);
+    const taskWork = work.task && (work.turn || work.items.some((item) => taskWorkNotices.has(item.notice)));
+    let operatorBrief = '';
+    if (taskWork) {
+      const path = '/connector/v1/wake/validate';
+      const receipt = work.order ?? work.receipt;
+      const check = await req(ctx.hub, 'POST', path, { headers: ctx.auth, body: { agent_id: agentId, task: work.task,
+        ...(receipt ? { order: receipt } : {}), ...(work.turn ? { turn: work.turn } : {}) } }).catch(() => null);
+      if (check?.status === 200 && check.json?.state === 'stale') return 'stale_work';
+      if (check?.status === 200 && check.json?.state === 'held') return check.json.reason === 'wake_held' ? 'wake_held' : 'team_paused';
+      const priorHub = check?.status === 404 && check.json?.message === `Route POST:${path} not found`;
+      if (check?.status === 200 && check.json?.state === 'ready') {
+        work.turn = check.json.turn;
+        if (typeof check.json.operator_brief === 'string') operatorBrief = check.json.operator_brief;
+      }
+      else if (!priorHub) return cannotStart(ctx, agentId, 'wake: the hub could not confirm the next task turn; it stays waiting');
+    }
     // A relay can sign in while the hub is answering the model lookup. Keep the order queued so drain can hold it for that chat.
     if (!wakeEnabled(home, bind) || runningAgents(home, ctx.hubKey).some((r) => r.agent_id === agentId)) return false;
     // It also keeps the providers and the rest of those settings, so a session that ran under other ones is not resumed either.
@@ -479,9 +661,28 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     else if (known && stamp && known.stamp !== stamp) newSettings = true;
     if (newModel || newSettings) known = null;
     const resume = !!known, session = known?.id ?? client.newSessionId();
+    const clientEnv = runEnvironment(process.env, { ...runEnv(home, folder), ...(clientFor(provider).runEnv?.(folder) ?? {}) }, deps.env);
+    const before = provider === 'codex' && resume && usageOptIn(home) ? await checkpoint(session, folder, clientEnv).catch(() => null) : null;
     // A client that finds a session by its title (Hermes) gets a title of its own for each new one. A session stopped before the client
     // gave it an id is known by that title alone.
     const title = known?.title ?? `conclave-${a.label}-${randomUUID().slice(0, 8)}`;
+    const runId = work.budget_attempt ?? randomUUID();
+    let budget = null;
+    if (ctx.wakeBudget) {
+      if (!work.budget_attempt) {
+        const fresh = load(home, ctx.hubKey), head = fresh.agents[agentId]?.queue[0];
+        if (!head) return false;
+        head.budget_attempt = runId;
+        save(home, ctx.hubKey, fresh);
+      }
+      const order = work.order ?? work.receipt;
+      const reply = await req(ctx.hub, 'POST', '/connector/v1/wake/admit', { headers: ctx.auth,
+        body: { agent_id: agentId, run: runId, ...(work.task ? { task: work.task } : {}), ...(order ? { order } : {}) } }).catch(() => null);
+      if (reply?.status === 200 && reply.json?.state === 'stale') return 'stale_work';
+      if (reply?.status === 200 && reply.json?.state === 'admitted') budget = reply.json;
+      else if (reply?.status !== 200 || reply.json?.state !== 'unmetered')
+        return cannotStart(ctx, agentId, 'wake: the hub has not admitted this wake under its team token budget; it stays waiting');
+    }
     mkdirSync(dirOf(home), { recursive: true });
     const out = join(dirOf(home), `run-${createHash('sha256').update(ctx.hubKey + agentId).digest('hex').slice(0, 12)}-${now()}-${++runSeq}.jsonl`);
     const fd = openSync(out, 'a');
@@ -492,8 +693,20 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       // person opens by hand afterwards waits for its click again. Nothing is written to approvals.json for it.
       broker?.launcherRuns.add(pathKey(folder));
       client.beforeRun?.(folder); // a Hermes agent home's .env is derived again from the user's own before every start
-      child = spawnFn(prog.file, [...prog.prefix, ...argsFor(provider, { prompt: promptFor(work.items, work.task, work.reason), session, resume, title })], { cwd: folder, env: withShimOnPath(runEnvironment(process.env, { ...runEnv(home, folder), ...(clientFor(provider).runEnv?.(folder) ?? {}) }, deps.env), deps.shim), stdio: ['ignore', fd, fd], detached: true, windowsHide: true, shell: false });
-    } catch (e) { closeSync(fd); dropOutput(out); broker?.launcherRuns.delete(pathKey(folder)); return cannotStart(ctx, agentId, `wake: the turn for ${a.label} could not start (${e.message})`); }
+      const base = promptFor(work.items, work.task, work.reason);
+      const prompt = operatorBrief
+        ? base + '\n\nThe operator’s original brief (L1) follows verbatim. Use it as the acceptance contract. The task description contains the coordinator’s notes.\n\n' + operatorBrief
+        : base;
+      const access = provider === 'claude' ? { dirs: runFolders(home, bind), commands: commandsOn(home, bind) } : {};
+      // What the run starts with is what the next one is held to (settingsHeld).
+      if (provider === 'claude') setWakeBaseline(home, folder, { guard_sha256: guardHash(folder, home), guard_items: guardItems(folder, home) });
+      const env = withShimOnPath(clientEnv, deps.shim);
+      child = spawnFn(prog.file, [...prog.prefix, ...argsFor(provider, { prompt, session, resume, title, ...access })], { cwd: folder, env, stdio: ['ignore', fd, fd], detached: true, windowsHide: true, shell: false });
+    } catch (e) {
+      closeSync(fd); dropOutput(out); clearLaunch(folder);
+      if (budget) cancelReservation(ctx, agentId, runId);
+      return cannotStart(ctx, agentId, `wake: the turn for ${a.label} could not start (${e.message})`);
+    }
     closeSync(fd);
     // A launch is delivered only after the `spawn` event: a program that cannot start (not found, not allowed) emits `error` instead, and a
     // turn that never began must not be reported as delivered.
@@ -503,7 +716,11 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       child.once('spawn', () => { clearTimeout(t); resolve({ ok: true }); });
       child.once('error', (e) => { clearTimeout(t); resolve({ ok: false, error: e }); });
     });
-    if (!launched.ok) { dropOutput(out); broker?.launcherRuns.delete(pathKey(folder)); return cannotStart(ctx, agentId, `wake: the turn for ${a.label} could not start (${launched.error?.code ?? launched.error?.message ?? 'no process'})`); }
+    if (!launched.ok) {
+      dropOutput(out); clearLaunch(folder);
+      if (budget) cancelReservation(ctx, agentId, runId);
+      return cannotStart(ctx, agentId, `wake: the turn for ${a.label} could not start (${launched.error?.code ?? launched.error?.message ?? 'no process'})`);
+    }
     child.on?.('error', (e) => { log(`wake: ${a.label}: ${e.message}`); children.set(`${ctx.hubKey}|${agentId}`, { pid: child.pid, code: -1 }); finishSoon(ctx.hubKey, agentId, child.pid); });
     child.on?.('exit', (code) => { children.set(`${ctx.hubKey}|${agentId}`, { pid: child.pid, code: code ?? 0 }); finishSoon(ctx.hubKey, agentId, child.pid); });
     child.unref?.();
@@ -513,9 +730,13 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     a = d.agents[agentId];
     a.queue.shift();
     if (noResume || newModel || newSettings) { if (work.task) delete a.sessions[work.task]; else delete a.inbox; }
-    a.run = { pid: child.pid, started: startTime(child.pid) ?? now(), began: now(), out, task: work.task ?? null, session, ...(session ? {} : { title }), provider, tries: work.tries ?? 0, items: work.items.length, work: work.items.slice(0, 20), ...(work.reason ? { reason: work.reason } : {}), ...(work.again ? { again: true } : {}), inbox: work.task || work.reason || solo ? null : (resume ? 'resumed' : 'fresh'), ...(resume ? { resumed: true } : {}), ...(chosen ? { model: chosen.model } : {}), ...(newModel ? { new_session: 'model_changed' } : newSettings ? { new_session: 'settings_changed' } : {}), ...(stamp ? { stamp } : {}), profile: profileOf(home, folder), folder };
+    a.run = { pid: child.pid, id: runId, ...(work.turn ? { turn: work.turn } : {}),
+      ...(budget ? { budget } : {}), ...(before ? { token_start: before } : {}),
+      ...(clientEnv.CODEX_HOME && provider === 'codex' ? { token_home: clientEnv.CODEX_HOME } : {}),
+      started: startTime(child.pid) ?? now(), began: now(), out, task: work.task ?? null, session, ...(session ? {} : { title }), provider, tries: work.tries ?? 0, items: work.items.length, work: work.items.slice(0, 20), ...(work.reason ? { reason: work.reason } : {}), ...(work.again ? { again: true } : {}), inbox: work.task || work.reason || solo ? null : (resume ? 'resumed' : 'fresh'), ...(resume ? { resumed: true } : {}), ...(chosen ? { model: chosen.model } : {}), ...(newModel ? { new_session: 'model_changed' } : newSettings ? { new_session: 'settings_changed' } : {}), ...(stamp ? { stamp } : {}), profile: profileOf(home, folder), folder };
     delete a.blocked;
     save(home, ctx.hubKey, d);
+    watchBudget(ctx, agentId, a.run);
     log(`wake: a turn started for ${a.label}${work.task ? ` on task ${work.task}` : ''} (${resume ? 'resumed' : 'fresh'} ${provider} session${newModel ? `, new because the model changed to ${chosen.model ?? 'the PC default'}` : newSettings ? ', new because the agent\'s settings are not the ones the earlier session ran with' : ''})`);
     return a;
   }
@@ -525,13 +746,18 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
   const finishSoon = (hubKey, agentId, pid) => { finishing = finishing.then(() => { const ctx = hubs.get(hubKey); return ctx && load(home, hubKey).agents[agentId]?.run?.pid === pid ? finish(ctx, agentId) : null; }).catch((e) => log(`wake: ${e.message}`)); };
 
   /** The tokens of a finished turn go to the usage record (numbers only), under the agent's hub id, while the PC's user has usage reports on; the session is registered so the hub attributes them. */
-  function countRun(ctx, agentId, run, seen) {
+  function countRun(ctx, agentId, run, seen, budgetStop = false) {
     const sessionId = seen.session ?? run.session;
-    if (!seen.usage || !sessionId || !usageOptIn(home)) return;
+    const optedIn = usageOptIn(home);
+    const total = seen.usage ? { ...seen.usage, reasoning: seen.reasoning ?? null } : null;
+    const delta = run.provider === 'codex' ? turnUsage(total, run.token_start, run.resumed) ?? run.budget_usage
+      : turnUsage(total, null);
+    if (run.budget) settleSoon(ctx, agentId, run.id, optedIn ? delta ?? null : null, false, budgetStop);
+    if (!delta || !sessionId || !optedIn) return;
     try {
       const client = clientFor(run.provider).id;
       registerSession(home, { client, sessionId, agentId, hubId: ctx.section.hub_id, caSha256: ctx.section.ca_sha256, folder: run.folder });
-      recordUsageEvent(home, { client, sessionId, model: seen.usage.model, at: new Date(now()).toISOString(), input: seen.usage.input, output: seen.usage.output, cacheRead: seen.usage.cache_read, cacheWrite: seen.usage.cache_write });
+      recordUsageEvent(home, { client, sessionId, model: seen.usage?.model ?? run.model ?? 'unknown', at: new Date(now()).toISOString(), input: delta.input, output: delta.output, cacheRead: delta.cache_read, cacheWrite: delta.cache_write });
     } catch (e) { log(`wake: usage of a turn for ${run.folder ? 'an agent' : 'a run'} not kept (${e.message})`); }
   }
 
@@ -554,29 +780,32 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     let d = load(home, ctx.hubKey), a = d.agents[agentId];
     if (!a?.run) return;
     const run = a.run, seen = readRun(run.out, now());
+    unwatch(run);
     // Claude Code that is not signed in is this PC's problem, not the work's: the work waits, and nothing tries it again by itself.
     const signedOut = run.provider === 'claude' && seen.failure === 'signed_out' && !seen.limit;
     countRun(ctx, agentId, run, seen);
     const key = run.task ?? null;
-    const unused = signedOut && !run.resumed && !(seen.usage?.output > 0); // a new session in which nothing happened is not kept
+    // Codex can announce a fresh thread and then exit before it has a rollout to resume.
+    const unused = !run.resumed && ((signedOut && !(seen.usage?.output > 0)) ||
+      (run.provider === 'codex' && !seen.turnStarted && !seen.result && !seen.limit));
     if (seen.session && key && !unused) a.sessions[key] = { id: seen.session, at: now(), ...sessionFacts(run) };
     const failedResume = run.inbox === 'resumed' && !seen.result && !seen.limit && !signedOut;
     const inboxId = seen.session ?? (seen.result ? run.session : null);
     if (run.inbox && inboxId && !failedResume && !unused) a.inbox = { id: inboxId, at: now(), ...sessionFacts(run) };
     a.run = null;
     forgetStarted(home, run.pid);
-    broker?.launcherRuns.delete(pathKey(run.folder));
+    clearLaunch(run.folder);
     // The client's one-shot helpers go with the run (Hermes: its auto-started gateway, whose relay would keep the agent "in use" for ten minutes).
     let gatewayEnded = false;
     try { gatewayEnded = !!clientFor(run.provider).afterRun?.(run.folder, process.env, deps.gateway); if (gatewayEnded) log(`wake: ${a.label}: the run's gateway was ended`); } catch { /* the run is over either way */ }
     // A usage limit pauses every run on this profile until the reset; the work waits and the same session resumes (never paid extra usage).
     if (seen.limit) {
       const spread = Math.floor(parseInt(createHash('sha256').update(agentId).digest('hex').slice(0, 6), 16) / 0xffffff * RESUME_SPREAD_MS);
-      d.pause[run.profile ?? '-'] = { until: seen.limit + spread };
-      a.queue.unshift({ order: null, task: run.task, items: !run.task && knowledgeOnly(run.work) ? run.work : [{ notice: 'limit' }], tries: run.tries, ...(run.again ? { again: true } : {}) });
+      d.pause[pauseKey(run.provider, run.profile)] = { until: seen.limit + spread };
+      a.queue.unshift({ order: null, task: run.task, turn: run.turn, items: !run.task && knowledgeOnly(run.work) ? run.work : [{ notice: 'limit' }], tries: run.tries, ...(run.again ? { again: true } : {}) });
       save(home, ctx.hubKey, d);
       log(`wake: ${a.label}: usage limit, resumes at ${clock(seen.limit + spread)}`);
-      await report(ctx, agentId, a, 'paused_usage', { resumes_at: seen.limit + spread, ...(seen.failure === 'rate_limited' ? { problem: 'rate_limited' } : {}) });
+      await report(ctx, agentId, a, 'paused_usage', { run: run.id, task: run.task, resumes_at: seen.limit + spread, ...(seen.failure === 'rate_limited' ? { problem: 'rate_limited' } : {}) });
       return;
     }
     // A turn that ended on a refused tool is not continued by itself (a person acts first). Work waiting behind it for another task
@@ -584,7 +813,12 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     if (seen.failure === 'provider') log(`wake: ${a.label}: Hermes cannot use the model's provider, so the turn is not tried again (check hermes model, then run conclave repair)`);
     if (seen.failure === 'credentials') log(`wake: ${a.label}: the model credentials are missing or invalid (run hermes model once)`);
     if (seen.failure === 'model_unavailable') log(`wake: ${a.label}: the model is not served by its endpoint (the run failed); choose another model on the agent's page`);
-    if (seen.denials > 0) { save(home, ctx.hubKey, d); log(`wake: ${a.label}: a tool needed approval; the turn ended`); await report(ctx, agentId, a, 'needs_approval'); return; }
+    if (seen.denials > 0) {
+      save(home, ctx.hubKey, d);
+      log(`wake: ${a.label}: ${seen.denial?.tool ?? 'a tool'} needed approval; the turn ended`);
+      await report(ctx, agentId, a, 'needs_approval', { run: run.id, task: run.task, session: run.session, denial: seen.denial });
+      return;
+    }
     const failed = seen.error || !seen.result;
     if (failed) { const code = children.get(`${ctx.hubKey}|${agentId}`)?.code; log(`wake: ${a.label}: the turn ended with an error${typeof code === 'number' ? ` (exit code ${code})` : ''}${seen.errorLine ? `: ${seen.errorLine}` : seen.result ? '' : ' and no result'}`); }
     // A turn that worked shows this profile is signed in again: the other agents held on it carry on.
@@ -613,7 +847,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       a.signed_out = { profile: run.profile ?? '-', at: now() };
       const items = [...(run.work?.length ? run.work : [{ notice: 'retry' }]), ...(run.late ?? [])].slice(0, 20);
       const over = !!(run.task && check && check.task_open === false);
-      if (!over) a.queue.unshift({ order: null, held: true, task: run.task, items, ...(run.reason ? { reason: run.reason } : {}), tries: run.tries, ...(run.again ? { again: true } : {}) });
+      if (!over) a.queue.unshift({ order: null, held: true, task: run.task, turn: run.turn, items, ...(run.reason ? { reason: run.reason } : {}), tries: run.tries, ...(run.again ? { again: true } : {}) });
       const next = check?.paused ? 'the team is paused, so nothing waits' : over ? 'the task has ended, so nothing of it waits' : 'the work waits, and is tried again when new work arrives or the connector restarts';
       log(`wake: ${a.label}: Claude Code is not signed in on this PC. As the user the connector runs as, run: ${signInFor(run)} (${next})`);
     }
@@ -623,7 +857,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       save(home, ctx.hubKey, d);
       for (const w of paused) if (w.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, w.order, 'failed', { reason: ORDER_REASONS.team_paused, code: 'team_paused' });
       log(`wake: ${a.label}: the team is paused; the turn ended and nothing more starts`);
-      await report(ctx, agentId, a, 'ended', signedOut ? { problem: 'claude_signed_out' } : {});
+      await report(ctx, agentId, a, 'ended', { run: run.id, ...(signedOut ? { problem: 'claude_signed_out' } : {}) });
       return;
     }
     // A Hermes turn that failed is run once more, in a new session (that start ends any live gateway of the home first). Not when only a
@@ -634,18 +868,28 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       if (run.task) delete a.sessions[run.task];
       if (run.inbox) delete a.inbox;
       const items = [...(run.work?.length ? run.work : [{ notice: 'retry' }]), ...(run.late ?? [])].slice(0, 20);
-      a.queue.unshift({ order: null, task: run.task, items, ...(run.reason ? { reason: run.reason } : {}), tries: run.tries, fresh: true, again: true });
+      a.queue.unshift({ order: null, task: run.task, turn: run.turn, items, ...(run.reason ? { reason: run.reason } : {}), tries: run.tries, fresh: true, again: true });
       log(`wake: ${a.label}: the turn is run once more`);
     }
     // An item that reached the hub while the turn was ending was told "delivered" (the running turn takes it inline) but the turn may never have read it: when the hub still holds unconfirmed work, one more turn carries those items.
-    const lateLeft = !signedOut && !again && !spent && !forAPerson && run.late?.length && check && check.pending > 0 && !unacted;
-    if (lateLeft) { a.queue.push({ order: null, task: run.task && check.task_open !== false ? run.task : null, items: run.late, tries: MAX_RETRIES, ...mark }); log(`wake: ${a.label}: ${run.late.length} item${run.late.length === 1 ? '' : 's'} arrived as the turn ended; one more turn carries ${run.late.length === 1 ? 'it' : 'them'}`); }
-    if (unacted && !signedOut && !again && !spent && run.tries < MAX_RETRIES && !seen.error) a.queue.unshift({ order: null, task: run.task, items: [{ notice: 'retry' }], tries: run.tries + 1, ...mark });
+    const canFollowUp = !signedOut && !again && !spent && !forAPerson && !!check;
+    const lateRequest = run.late?.some(requestItem);
+    const hasRequest = lateRequest || run.work?.some((item) => requestItem(item) || item.notice === 'task_approved');
+    const waitingRequest = check && (check.pending_requests ?? (lateRequest ? check.pending : 0)) > 0;
+    if (canFollowUp && hasRequest && waitingRequest && (lateRequest || run.tries < MAX_RETRIES) &&
+        !a.queue.some((w) => !w.task && w.items.some(requestItem))) {
+      a.queue.push({ order: null, task: null, items: [{ notice: 'request' }], tries: MAX_RETRIES, ...mark });
+      log(`wake: ${a.label}: an unread request remains; one more turn checks the request inbox`);
+    }
+    const lateWork = (run.late ?? []).filter((item) => !requestItem(item));
+    const lateLeft = canFollowUp && lateWork.length && check.pending > (check.pending_requests ?? 0) && !unacted;
+    if (lateLeft) { a.queue.push({ order: null, task: run.task && check.task_open !== false ? run.task : null, turn: run.turn, items: lateWork, tries: MAX_RETRIES, ...mark }); log(`wake: ${a.label}: ${lateWork.length} item${lateWork.length === 1 ? '' : 's'} arrived as the turn ended; one more turn carries ${lateWork.length === 1 ? 'it' : 'them'}`); }
+    if (unacted && !signedOut && !again && !spent && run.tries < MAX_RETRIES && !seen.error) a.queue.unshift({ order: null, task: run.task, turn: run.turn, items: [{ notice: 'retry' }], tries: run.tries + 1, ...mark });
     else if (unacted && !signedOut && !again) log(`wake: ${a.label}: the turn ended and task ${run.task} still waits on it; the hub's deadline flags it`);
     save(home, ctx.hubKey, d);
     // The hub has no word of its own for the provider: it asks for the same step as refused credentials (run hermes model).
     const problem = signedOut ? 'claude_signed_out' : seen.failure === 'credentials' || seen.failure === 'provider' ? 'model_credentials' : seen.failure === 'model_unavailable' ? 'model_unavailable' : null;
-    await report(ctx, agentId, a, 'ended', problem ? { problem } : {});
+    await report(ctx, agentId, a, 'ended', { run: run.id, ...(problem ? { problem } : {}) });
     if (gatewayEnded) await relayGone(ctx.hubKey, agentId);
     for (const id of back) {
       const x = load(home, ctx.hubKey).agents[id];
@@ -744,6 +988,58 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     while (load(home, hubKey).agents[agentId]?.queue.length && Date.now() < end && runningAgents(home, hubKey).some((r) => r.agent_id === agentId)) await new Promise((resolve) => setTimeout(resolve, 200));
   }
 
+  /** One explicitly authorized quick answer. Persist it before a possibly lost hub reply. */
+  async function tryAnswer(ctx, agentId, a, work) {
+    const receipt = work.order ?? work.receipt;
+    if (!receipt || work.task || work.items.length !== 1 || !['request', 'plan_request'].includes(work.items[0].notice)) return 'fallback';
+    let result = work.answer_pending;
+    if (!result) {
+      const bind = folderOf(ctx, a.label), folder = bind && canonicalFolder(bind.path);
+      const client = bind && clientFor(bind.provider);
+      if (!folder || !client || !['codex', 'claude'].includes(client.kind)) return 'fallback';
+      const reply = await req(ctx.hub, 'POST', '/connector/v1/wake/answer-plan',
+        { headers: ctx.auth, body: { agent_id: agentId, order: receipt } }).catch(() => null);
+      const plan = reply?.status === 200 ? reply.json?.plan : null;
+      if (typeof plan?.text !== 'string' || typeof plan.id !== 'string' || !Number.isSafeInteger(plan.attempt)) return 'fallback';
+      const prog = program(client.kind, folder);
+      if (!prog) return 'fallback';
+      const chosen = await applyChosenModel(ctx, agentId, client, folder, a.label);
+      if (runningAgents(home, ctx.hubKey).some(r => r.agent_id === agentId)) return 'wait';
+      const state = load(home, ctx.hubKey), queued = state.agents[agentId]?.queue[0];
+      if (!queued || (queued.order ?? queued.receipt) !== receipt) return 'wait';
+      if (queued.answer_fallback) return 'fallback';
+      const run = queued.answer_attempt ?? randomUUID();
+      queued.answer_attempt = run;
+      save(home, ctx.hubKey, state);
+      const admission = await req(ctx.hub, 'POST', '/connector/v1/wake/admit', {
+        headers: ctx.auth, body: { agent_id: agentId, order: receipt, run, answer_only: true },
+      }).catch(() => null);
+      if (admission?.status !== 200) return 'wait';
+      if (admission.json?.state === 'stale') return 'stale_work';
+      if (admission.json?.state === 'standard_wake') return 'fallback';
+      if (!['admitted', 'unmetered'].includes(admission.json?.state)) return 'wait';
+      const env = runEnvironment(process.env, { ...runEnv(home, folder), ...(client.runEnv?.(folder) ?? {}) }, deps.env);
+      let seen = {};
+      const observe = text => { seen = readRunOutput(text, now()); };
+      const answer = await runAnswer({ home, client: client.kind, program: prog, model: chosen?.model ?? null, text: plan.text, env, observe }).catch(() => null);
+      const d = load(home, ctx.hubKey), head = d.agents[agentId]?.queue[0];
+      const current = head && (head.order ?? head.receipt) === receipt;
+      if (current) {
+        if (answer) {
+          result = { agent_id: agentId, order: receipt, request_id: plan.id, attempt: plan.attempt, answer };
+          head.answer_pending = result;
+        } else head.answer_fallback = true;
+        save(home, ctx.hubKey, d);
+      }
+      countRun(ctx, agentId, { id: run, provider: client.kind, folder, model: chosen?.model, budget: admission.json.state === 'admitted' }, seen);
+      if (!current) return 'wait';
+      if (!answer) return 'fallback';
+    }
+    const saved = await req(ctx.hub, 'POST', '/connector/v1/wake/answer-result', { headers: ctx.auth, body: result }).catch(() => null);
+    if (saved?.status === 200 && saved.json?.ok === true) return 'answered';
+    return [404, 409].includes(saved?.status) ? 'stale_work' : 'wait';
+  }
+
   /** Starts the next waiting work of an agent, if it may run now. Reads the state itself. */
   async function drain(ctx, agentId) {
     const key = `${ctx.hubKey}|${agentId}`;
@@ -751,7 +1047,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     if (!a || a.run || a.signed_out || starting.has(key) || ending.has(key) || !a.queue.length) return;
     const bind = folderOf(ctx, a.label);
     if (!bind || !wakeEnabled(home, bind)) return;
-    const until = pausedUntil(d, profileOf(home, bind.path));
+    const until = pausedUntil(d, bind);
     if (until) { await report(ctx, agentId, a, 'paused_usage', { resumes_at: until }); return; }
     // A person opened this agent's chat while the item waited behind a turn: a chat they have open is never taken over (connector.md, "The wake"). Every waiting item is held as chat_in_use: kept for the prompt hook and the screen, its order reported failed.
     if (runningAgents(home, ctx.hubKey).some((r) => r.agent_id === agentId)) {
@@ -765,10 +1061,39 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       log(`wake: ${a.label}: a chat is open, so ${held.length} waiting item${held.length === 1 ? '' : 's'} were held and no run started`);
       return;
     }
-    const next = a.queue[0];
+    let next = a.queue[0];
+    const scopes = byTask(next.items);
+    if (scopes.length > 1) {
+      // Older hubs and connector state can hold a mixed batch. Persist each continuation before acknowledging
+      // the original order, and start each scoped task under its own file grant.
+      a.queue.splice(0, 1, ...scopes.map((scope, index) => ({ ...next, ...scope, order: index ? null : next.order,
+        receipt: next.receipt ?? next.order })));
+      save(home, ctx.hubKey, d);
+      next = a.queue[0];
+    }
     let started;
     starting.add(key);
-    try { started = await startTurn(ctx, agentId, a, next); } finally { starting.delete(key); }
+    try {
+      const fast = await tryAnswer(ctx, agentId, a, next);
+      if (fast === 'wait') return;
+      if (fast === 'answered') {
+        const current = load(home, ctx.hubKey), agent = current.agents[agentId];
+        agent.queue.shift();
+        save(home, ctx.hubKey, current);
+        if (next.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, next.order, 'done', null);
+        return;
+      }
+      started = fast === 'stale_work' ? fast : await startTurn(ctx, agentId, a, next);
+    } finally { starting.delete(key); }
+    if (typeof started === 'string') {
+      const current = load(home, ctx.hubKey), agent = current.agents[agentId];
+      agent.queue.shift(); // the reserved head was not started
+      save(home, ctx.hubKey, current);
+      const code = started;
+      if (next.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log },
+        next.order, 'failed', { reason: code === 'stale_work' ? 'The task turn changed before launch.' : ORDER_REASONS[code], code });
+      return;
+    }
     if (!started) return;
     await report(ctx, agentId, started, 'running');
     if (next.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, next.order, 'done', { code: 'new_session' });
@@ -794,14 +1119,14 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
    * (`open_session`); anything else holds the items for the chat's next prompt and answers `chat_in_use`, as without it.
    */
   async function openChat(ctx, order, reasons, agentId, label, work) {
-    const line = deliveryLine(work.items) ?? deliveryLine([{ notice: 'message' }]);
+    const line = deliveryLine(work.items) ?? deliveryLine([{ notice: 'unknown' }]);
     let outcome = 'failed';
     try { outcome = await broker.nudge(ctx.hubKey, agentId, line); } catch { /* held below */ }
     const out = { home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log };
     log(`wake: ${label}: open chat ${outcome === 'turn_started' ? 'started a turn for the waiting work' : `did not start a turn (${outcome}); the work shows at its next message`}`);
     if (outcome === 'turn_started') { await sendResult(out, order.id, 'done', { code: 'open_session' }); return; }
     const d = load(home, ctx.hubKey), a = agentOf(d, agentId, label);
-    keepForRetry(a, { task: work.task, items: work.items });
+    keepForRetry(a, { task: work.task, items: work.items, receipt: order.id });
     save(home, ctx.hubKey, d);
     recordDelivery(home, ctx.hubKey, order);
     await sendResult(out, order.id, 'failed', { reason: reasons.chat_in_use, code: 'chat_in_use' });
@@ -835,6 +1160,8 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       }
       const task = p.items.find((i) => i.task)?.task ?? null;
       const reason = p.reason && p.reason !== 'item' ? p.reason : undefined;
+      const requestInTaskRun = !!a.run?.task && p.items.some((i) => i.notice === 'request' && !i.task);
+      const scopes = byTask(p.items);
       if (a.run && reason) {
         // A reason order is a turn of its own (one check-in, the handout, the resume): it waits for the running turn to end.
         a.queue.push({ order: order.id, task: null, items: [], reason, tries: 0 });
@@ -844,9 +1171,9 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       }
       if (a.run) {
         // The running turn gets the item as the hub's inline notice; an item for another task waits behind it.
-        if (!task || task === a.run.task || p.items.every((i) => !i.task || i.task === a.run.task)) {
+        if (!requestInTaskRun && scopes.length < 2 && (!task || task === a.run.task)) {
           // Taken inline by the running turn, if it still reads: remembered, so the end of the turn checks that the hub's work was seen.
-          a.run.late = [...(a.run.late ?? []), ...p.items].slice(-20);
+          a.run.late = distinctItems([...(a.run.late ?? []), ...p.items]).slice(-20);
           save(home, ctx.hubKey, d);
           return { state: 'done' };
         }
@@ -862,17 +1189,23 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
           openChat(ctx, order, reasons, agentId, label, { task, items: p.items });
           return { state: 'reported' };
         }
-        keepForRetry(a, { task, items: p.items, reason });
+        keepForRetry(a, { task, items: p.items, reason, receipt: order.id });
         save(home, ctx.hubKey, d);
         return held(ctx.hubKey, order, 'chat_in_use', reasons.chat_in_use);
       }
       const bind = folderOf(ctx, label);
-      const until = pausedUntil(d, profileOf(home, bind.path));
+      const until = bind ? pausedUntil(d, bind) : null;
       // New work is the one new try of an agent held because Claude Code was signed out; it joins the held work of the same task,
       // unless that already answers an order (a try that could not start): each order is reported once.
       delete a.signed_out;
       const first = a.queue[0];
-      if (!starting.has(key) && first?.held && !first.order && !first.reason && !reason && first.task === task) Object.assign(first, { order: order.id, items: [...first.items, ...p.items].slice(-20) });
+      if (!starting.has(key) && first?.held && !first.order && !first.reason && !reason && first.task === task && scopes.length === 1) {
+        const merged = distinctItems([...first.items, ...p.items]);
+        delete first.turn; // The new explicit order is validated against its own current task turn.
+        delete first.receipt;
+        Object.assign(first, { order: order.id, items: merged.slice(0, 20) });
+        if (merged.length > 20) a.queue.splice(1, 0, { order: null, task, items: merged.slice(20), tries: first.tries });
+      }
       else a.queue.push({ order: order.id, task, items: p.items, ...(reason ? { reason } : {}), tries: 0 });
       if (p.agent_msg) a.cap_at = now();
       save(home, ctx.hubKey, d);
@@ -882,9 +1215,25 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       return { state: load(home, ctx.hubKey).agents[agentId]?.run ? 'reported' : 'open' };
     },
 
+    async checkWorkAccess(ctx, { agent_id, folder_digest }) {
+      const label = await labelOf(ctx, agent_id, load(home, ctx.hubKey));
+      const binding = label && folderOf(ctx, label);
+      const folder = binding && canonicalFolder(binding.path);
+      if (!folder) return 'folder_missing';
+      if (!wakeEnabled(home, binding)) return 'wake_disabled';
+      // The folder the hub means: the agent's own or one the PC user approved for it on the connector screen (workaccess.mjs).
+      const target = folderForDigest(home, binding, folder_digest);
+      if (!target) return 'folder_mismatch';
+      if (clientFor(binding.provider).kind !== 'claude') return 'work_provider_unsupported';
+      try { if (!program('claude', folder)) return 'work_runtime_unavailable'; } catch { return 'work_runtime_unavailable'; }
+      const written = await probeWrite(target);
+      return written === 'files_allowed' && commandsOn(home, binding) ? 'files_and_commands_allowed' : written;
+    },
+
     /** Each check-in: finds runs that ended (including ones this process did not start), heartbeats, resumes paused work. */
     async tick(ctx) {
       hubs.set(ctx.hubKey, ctx);
+      if (ctx.wakeBudget) await flushSettlements(ctx);
       scheduleSignIn(ctx);
       for (const agentId of Object.keys(load(home, ctx.hubKey).agents)) {
         // Each agent is read fresh: what an earlier agent's finish or drain saved (or a delivery during its awaits) is on disk.
@@ -912,7 +1261,12 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       for (const [agentId, a] of Object.entries(d.agents)) {
         if (!a.run) continue;
         const same = isAlive(a.run.pid) && Math.abs((startTime(a.run.pid) ?? 0) - a.run.started) < 2000;
-        if (same) { broker?.launcherRuns.add(pathKey(a.run.folder)); log(`wake: ${a.label}: a running turn was taken up again`); await report(ctx, agentId, a, 'running'); } else children.set(`${ctx.hubKey}|${agentId}`, { pid: a.run.pid, code: null }); // its exit code is unknown
+        if (same) {
+          broker?.launcherRuns.add(pathKey(a.run.folder));
+          watchBudget(ctx, agentId, a.run);
+          log(`wake: ${a.label}: a running turn was taken up again`);
+          await report(ctx, agentId, a, 'running');
+        } else children.set(`${ctx.hubKey}|${agentId}`, { pid: a.run.pid, code: null }); // its exit code is unknown
       }
       // A released agent with nothing to try would show "not signed in" on the hub until new work: it is cleared, and the next run says so again if it still is.
       for (const id of released) {
@@ -924,21 +1278,27 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     },
 
     /** The operator's Stop: ends the run (whole process tree) and records it as stopped; the session is kept. */
-    async stop(ctx, agentId) {
+    async stop(ctx, agentId, expectedRun, problem) {
       const d = load(home, ctx.hubKey), a = d.agents[agentId];
-      if (!a?.run) return false;
+      if (!a?.run || (expectedRun && expectedRun !== a.run.id)) return false;
       const run = a.run;
+      unwatch(run);
       kill(run.pid);
       children.delete(`${ctx.hubKey}|${agentId}`);
-      broker?.launcherRuns.delete(pathKey(run.folder));
+      clearLaunch(run.folder);
       // A new session is recorded with what it was started with, only if the next turn can resume it: by its id, which Codex names in
       // the run's output as it starts, or by its title where the client finds a session by that (Hermes).
-      const id = run.session ?? readRun(run.out, now()).session;
+      const seen = readRun(run.out, now());
+      if (run.budget) countRun(ctx, agentId, run, seen, problem === 'team_budget');
+      const id = run.session ?? seen.session;
       if (run.task && (id || clientFor(run.provider).resumesByTitle)) a.sessions[run.task] ??= { id, at: now(), ...sessionFacts(run), ...(run.title ? { title: run.title } : {}) };
+      // A Stop keeps a thread the client already named, also for an inbox run (no task): endRun's rule for a fresh Codex thread that never
+      // started a turn does not apply, since a stopped run is not finished there (a.run is cleared here first).
+      else if (!run.task && run.inbox && id) a.inbox = { id, at: now(), ...sessionFacts(run) };
       a.run = null;
       save(home, ctx.hubKey, d);
-      log(`wake: ${a.label}: the run was stopped by the operator`);
-      await report(ctx, agentId, a, 'stopped', { task: run.task });
+      log(`wake: ${a.label}: ${problem === 'team_budget' ? 'the run reached its team budget' : problem ? 'the run ended after a connector restart without its work file grant' : 'the run was stopped by the operator'}`);
+      await report(ctx, agentId, a, 'stopped', { run: run.id, task: run.task, ...(problem ? { problem } : {}) });
       return true;
     },
 

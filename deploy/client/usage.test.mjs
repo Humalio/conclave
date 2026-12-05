@@ -293,6 +293,19 @@ describe('what leaves the PC', () => {
     }
   });
 
+  test('an oversized day and a refused day do not stop the next valid day', async () => {
+    const t = setup(); setUsageOptIn(t.home, true);
+    const row = { agent_id: 'usage-worker', model: 'example-model' };
+    const day = (day, rows = [row]) => ({ day, rows });
+    const days = [day('2026-01-01', Array.from({ length: 501 }, () => row)), day('2026-01-02'), day('2026-01-03')];
+    const calls = [];
+    await assert.rejects(sendUsage(t.home, { days }, async (_path, payload) => {
+      calls.push(payload.day);
+      if (payload.day === '2026-01-02') throw new Error('the hub answered 400');
+    }), /usage not sent for 2 day\(s\).*more than 500 usage rows/);
+    assert.deepEqual(calls, ['2026-01-02', '2026-01-03']);
+  });
+
   test('a model name that is not a plain name goes out as unknown', async () => {
     const t = setup(); setUsageOptIn(t.home, true);
     const p = join(t.claude, 'projects', 'C--agent-one', 'sess-M.jsonl');

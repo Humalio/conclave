@@ -286,10 +286,14 @@ function countSummary(db: Db, log: Log, query: unknown) {
 export const EXPORT_CAP = 50_000;
 export type ExportPage = Awaited<ReturnType<typeof readLog>>;
 export type ExportDone = { rows: number; capped: boolean; next: string | null; complete: boolean };
+const CALL_EXPORT_METADATA = ['id','created_at','agent_id','credential_id','tool','result','error_code','duration_ms',
+  'app_credential_id','machine_id','result_bytes','now_allowed','denied_action','access_changed_at'] as const;
+const CALL_EXPORT_CONTENT = ['args_summary','denied_path'] as const;
 /** What audit.export records about an export: its window and the filters it was asked with, not paging or format. */
 export function exportScope(query: Record<string, unknown>) {
-  const { from, to, cursor: _c, limit: _l, format: _f, paged: _p, fold: _o, tz: _t, ...rest } = query;
+  const { from, to, cursor: _c, limit: _l, format: _f, paged: _p, fold: _o, tz: _t, include: _i, q, ...rest } = query;
   const filters = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined && v !== ''));
+  if (typeof q === 'string' && q.trim()) filters.search_used = true;
   return { from: from === undefined ? null : Number(from), to: to === undefined ? null : Number(to), filters };
 }
 
@@ -301,11 +305,12 @@ export function exportScope(query: Record<string, unknown>) {
  * once the stream ends or the download is dropped, with what was sent.
  */
 export async function sendLogExport(reply: FastifyReply, log: Log, format: unknown, read: (cursor: string | undefined, limit: number) => Promise<ExportPage>,
-  cursor: string | undefined, done: (sent: ExportDone) => void) {
+  cursor: string | undefined, done: (sent: ExportDone) => void, includeCallContent = false) {
   if (format !== undefined && format !== 'json' && format !== 'csv') throw new KeyError('invalid_argument','Choose JSON or CSV.');
   const csv = format === 'csv';
+  const callColumns = includeCallContent ? [...CALL_EXPORT_METADATA, ...CALL_EXPORT_CONTENT] : CALL_EXPORT_METADATA;
   const columns = log === 'audit' ? AUDIT_CSV_COLUMNS :
-    log === 'calls' ? ['id','created_at','agent_id','credential_id','tool','result','error_code','duration_ms','args_summary'] :
+    log === 'calls' ? callColumns :
       ['id','created_at','agent_id','admin_id','path','path_at_revision','action','op','origin','decision'];
   const first = await read(cursor, Math.min(100, EXPORT_CAP));
   async function* chunks() {
@@ -314,7 +319,8 @@ export async function sendLogExport(reply: FastifyReply, log: Log, format: unkno
       yield csv ? columns.join(',')+'\n' : '{"rows":[';
       while (page) {
         for (const item of page.rows) {
-          const row = redact(item.value) as Record<string,unknown>;
+          const value = log === 'calls' ? Object.fromEntries(callColumns.map((column) => [column, item.value[column]])) : item.value;
+          const row = redact(value) as Record<string,unknown>;
           yield csv ? columns.map((c) => auditCsvCell(row[c], true)).join(',')+'\n' : (rows ? ',' : '')+JSON.stringify(row);
           rows++;
         }

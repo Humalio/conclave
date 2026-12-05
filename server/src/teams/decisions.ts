@@ -17,6 +17,7 @@ import type { Vault } from '../vault/vault.js';
 import { VaultError } from '../vault/vault.js';
 import { randomToken, sha256Hex } from '../util/crypto.js';
 import { NO_BLUEPRINT_FOR_DECISIONS, type DecisionsBlueprint } from '../modules/fallbacks.js';
+import { requestSettlementTime } from './requests.js';
 
 export type DecisionStatus = 'open' | 'needs_info' | 'answered' | 'declined' | 'withdrawn';
 /** A relayed answer: recorded by the coordinator (L1) until the operator confirms it (L0) or overturns it. */
@@ -30,6 +31,7 @@ export interface DecisionRow {
   status: DecisionStatus; info_note: string | null; answer_option: string | null; answer_text: string | null;
   answered_by: string | null; answered_at: number | null; log_revision: string | null; created_at: number; updated_at: number;
   make_decision: number; bp_key: string | null;
+  request_id?: string | null;
   relayed_by: string | null; relayed_source: string | null; relayed_option: string | null; relayed_text: string | null; relayed_at: number | null;
   relay_state: RelayState | null; relay_settled_at: number | null;
   /** Migration 0153: when the answer reached the asker's session (the connector reports it); NULL again on every new answer. */
@@ -133,6 +135,36 @@ export class Decisions {
     return !!this.db.prepare("SELECT 1 FROM decisions WHERE task_id=? AND status IN ('open','needs_info') LIMIT 1").get(taskId);
   }
 
+  /**
+   * A question about a task closes with it (docs/decisions.md, "When the task ends"): once the task is done, cancelled or
+   * discarded, its open questions are withdrawn by the hub with a reason the operator sees, and each asker is told once.
+   * Runs in the transaction that ends the task (Teams.onTaskEnded), and from upkeep for questions left open before.
+   * Questions with no task are never touched. Returns how many closed.
+   */
+  closeForTask(taskId: string, ended: string, now = Date.now()): number {
+    const open = this.db.prepare("SELECT * FROM decisions WHERE task_id=? AND status IN ('open','needs_info')").all(taskId) as unknown as DecisionRow[];
+    if (!open.length) return 0;
+    const how = ended === 'done' ? 'finished' : ended === 'discarded' ? 'discarded' : 'cancelled';
+    let closed = 0;
+    const reason = `Closed: its task was ${how}.`, title = this.teams.task(taskId)?.title ?? taskId, sys = { kind: 'system' as const, id: null };
+    for (const d of open) {
+      // The status guard keeps it to one close (and one notice) if the question settled meanwhile.
+      if (!this.db.prepare("UPDATE decisions SET status='withdrawn', blocks_task=0, answer_text=?, updated_at=? WHERE id=? AND status IN ('open','needs_info')").run(reason, now, d.id).changes) continue;
+      closed++;
+      this.audit.event(sys, 'decision.withdraw', { kind: 'decision', id: d.id }, { task: taskId, task_status: ended, reason });
+      this.keys.notify(d.agent_id, 'decision', `Your question ${d.id} (${l2(d.question)}) was closed by the hub: its task ${l2(title)} (${taskId}) was ${how}, so it no longer waits for the operator. Ask again with team_ask if it still needs a decision.`);
+    }
+    return closed;
+  }
+  /** Upkeep: open questions whose task already ended (raised before questions closed with their task). */
+  settleEnded(): number {
+    const rows = this.db.prepare(`SELECT DISTINCT d.task_id, t.status FROM decisions d JOIN tasks t ON t.id=d.task_id
+      WHERE d.status IN ('open','needs_info') AND t.status IN ('done','cancelled','discarded')`).all() as { task_id: string; status: string }[];
+    let n = 0;
+    for (const r of rows) n += tx(this.db, () => this.closeForTask(r.task_id, r.status));
+    return n;
+  }
+
   // ───── the agent side ─────
   ask(w: Who, a: { team_id: string; question: string; context?: string; options?: DecisionOption[]; recommended?: string; task_id?: string; refs?: string[]; needed_by?: number; decision?: boolean; project?: string }): DecisionView {
     const team = this.teams.checkAsk(w, a.team_id);
@@ -201,30 +233,49 @@ export class Decisions {
     this.audit.event({ kind: 'agent', id: agentId }, 'decision.ask', { kind: 'decision', id }, { team: team.name, task: taskId });
     try { this.onAsked?.(id, team.id); } catch { /* routing records must never fail a question */ }
   }
-  /** The asker adds information (also the reply to "needs info") or withdraws the question. */
-  update(w: Who, a: { decision_id: string; context?: string; withdraw?: boolean; relayed_answer?: string; chosen?: string; source?: string; options?: DecisionOption[]; recommended?: string }): DecisionView {
+  /**
+   * The asker adds information (also the reply to "needs info") or withdraws the question. A coordinator of the asking
+   * team may withdraw a teammate's question too (one that went stale), with a reason the asker and the operator see.
+   */
+  update(w: Who, a: { decision_id: string; context?: string; withdraw?: boolean; reason?: string; relayed_answer?: string; chosen?: string; source?: string; options?: DecisionOption[]; recommended?: string }): DecisionView {
     const d = this.must(a.decision_id);
     if (a.relayed_answer !== undefined || a.chosen !== undefined || a.source !== undefined) return this.relay(w, d, a);
     if (a.options !== undefined || a.recommended !== undefined) return this.correct(w, d, a);
-    if (d.agent_id !== w.agentId) throw err('denied', NOT_ALLOWED);
+    const asker = d.agent_id === w.agentId;
+    if (!asker && !(a.withdraw && this.teams.roleOf(d.team_id, w.agentId) === 'coordinator')) {
+      throw err('denied', a.withdraw ? 'Only the agent who asked, or a coordinator of its team, can withdraw the question.' : NOT_ALLOWED);
+    }
+    if (!asker) this.teams.checkAsk(w, d.team_id);
     if (!OPEN.includes(d.status)) throw err('invalid_state', `The question is ${d.status}.`);
+    const reason = a.reason?.trim() || null;
+    if (a.reason !== undefined && !a.withdraw) throw err('invalid_argument', 'reason goes with withdraw: true.');
     const now = Date.now(), me = { kind: 'agent' as const, id: w.agentId };
     if (a.withdraw) {
+      if (!asker && !reason) throw err('invalid_argument', 'Say why you withdraw a teammate\'s question: reason is required.');
+      if (a.context !== undefined) throw err('invalid_argument', 'Withdraw on its own: no context in the same call.');
       tx(this.db, () => {
-        this.db.prepare("UPDATE decisions SET status='withdrawn', blocks_task=0, updated_at=? WHERE id=?").run(now, d.id);
+        this.db.prepare("UPDATE decisions SET status='withdrawn', blocks_task=0, answer_text=?, updated_at=? WHERE id=?").run(reason, now, d.id);
         if (d.task_id && d.blocks_task) this.teams.unblockAfterDecision(d.task_id, d.id, 'question withdrawn', me);
-        this.audit.event(me, 'decision.withdraw', { kind: 'decision', id: d.id }, { task: d.task_id, unblocked: !!(d.task_id && d.blocks_task) });
+        this.audit.event(me, 'decision.withdraw', { kind: 'decision', id: d.id }, { task: d.task_id, unblocked: !!(d.task_id && d.blocks_task), ...(asker ? {} : { asker: d.agent_id, by: 'coordinator' }), ...(reason ? { reason: reason.slice(0, 500) } : {}) });
       });
+      if (!asker) {
+        const by = this.keys.agent(w.agentId)?.label ?? w.agentId;
+        this.keys.notify(d.agent_id, 'decision', `${by}, your team's coordinator, withdrew your question ${d.id} (${l2(d.question)}). Reason: ${l2(reason!)}. Read it with team_decisions {decision_id: "${d.id}"}.`);
+      }
       return this.get(d.id);
     }
     const add = a.context?.trim();
     if (!add) throw err('invalid_argument', 'Give context to add, or withdraw: true.');
-    const context = [d.context, `${new Date(now).toISOString().slice(0, 16).replace('T', ' ')}: ${add}`].filter(Boolean).join('\n\n').slice(0, 20_000);
+    const context = this.addContext(d.context, add, now);
     tx(this.db, () => {
       this.db.prepare("UPDATE decisions SET context=?, status='open', info_note=NULL, updated_at=? WHERE id=?").run(context, now, d.id);
       this.audit.event(me, 'decision.context', { kind: 'decision', id: d.id }, { added: add.length, reply_to_needs_info: d.status === 'needs_info' });
     });
     return this.get(d.id);
+  }
+
+  private addContext(before: string | null, add: string, now: number): string {
+    return [before, `${new Date(now).toISOString().slice(0, 16).replace('T', ' ')}: ${add}`].filter(Boolean).join('\n\n').slice(0, 20_000);
   }
   /**
    * Correct an open question's options or recommendation (docs/decisions.md, "Correcting the options"): its asker or the
@@ -236,12 +287,17 @@ export class Decisions {
     const coordinator = this.teams.roleOf(d.team_id, w.agentId) === 'coordinator';
     if (d.agent_id !== w.agentId && !coordinator) throw err('denied', 'Only the agent who asked, or its team\'s coordinator, can change the options.');
     if (d.agent_id !== w.agentId) this.teams.checkAsk(w, d.team_id);
-    if (a.withdraw || a.context !== undefined) throw err('invalid_argument', 'Change the options on their own: no context or withdraw in the same call.');
+    if (a.withdraw) throw err('invalid_argument', 'Withdraw separately from changing the options.');
+    if (a.context !== undefined && d.agent_id !== w.agentId) throw err('denied', 'Only the agent who asked can add context to its question.');
+    const add = a.context?.trim();
+    if (a.context !== undefined && !add) throw err('invalid_argument', 'Give the context you want to add.');
     if (!OPEN.includes(d.status)) throw err('invalid_state', `The question is already ${d.status}; its options can no longer change.`);
     const before = JSON.parse(d.options) as DecisionOption[];
     const { options } = this.checkQuestion({ question: d.question, options: a.options ?? before, recommended: a.recommended });
     const recommended = a.recommended !== undefined ? a.recommended : a.options !== undefined && d.recommended && !options.some((o) => o.key === d.recommended) ? null : d.recommended;
-    if (JSON.stringify(options) === JSON.stringify(before.map((o) => ({ key: o.key, label: o.label, effect: o.effect ?? null }))) && recommended === d.recommended) {
+    const changed = JSON.stringify(options) !== JSON.stringify(before.map((o) => ({ key: o.key, label: o.label, effect: o.effect ?? null }))) || recommended !== d.recommended;
+    if (!changed && add) return this.update(w, { decision_id: d.id, context: add });
+    if (!changed) {
       throw err('invalid_argument', 'Nothing changed: give the corrected options or recommendation.');
     }
     const now = Date.now(), me = { kind: 'agent' as const, id: w.agentId };
@@ -253,6 +309,10 @@ export class Decisions {
       this.db.prepare('INSERT INTO decision_versions(decision_id,version,options,recommended,changed_by,changed_at) VALUES (?,?,?,?,?,?)').run(d.id, version, JSON.stringify(options), recommended, w.agentId, now);
       this.db.prepare('UPDATE decisions SET options=?, recommended=?, updated_at=? WHERE id=?').run(JSON.stringify(options), recommended, now, d.id);
       this.audit.event(me, 'decision.options', { kind: 'decision', id: d.id }, { version, from: { options: before.map((o) => o.key), recommended: d.recommended }, to: { options: options.map((o) => o.key), recommended } });
+      if (add) {
+        this.db.prepare("UPDATE decisions SET context=?, status='open', info_note=NULL WHERE id=?").run(this.addContext(d.context, add, now), d.id);
+        this.audit.event(me, 'decision.context', { kind: 'decision', id: d.id }, { added: add.length, reply_to_needs_info: d.status === 'needs_info' });
+      }
     });
     const by = this.keys.agent(w.agentId)?.label ?? w.agentId;
     const msg = `${by} changed the options of question ${d.id} (${l2(d.question)}): options changed, now version ${version}. Read it with team_decisions {decision_id: "${d.id}"}.`;
@@ -320,7 +380,7 @@ export class Decisions {
     // Reject (a design the operator turns down): no option, a reason, and a proposed decision item the question names.
     if (a.reject && (option || !text)) throw err('invalid_argument', 'Reject a design with a reason and no option.');
     if (a.reject && !this.blueprint.designOf(d.team_id, JSON.parse(d.refs) as string[])) throw err('invalid_argument', 'Only a design (a question that names a decision item) can be rejected.');
-    const now = Date.now(), label = option ? options.find((o) => o.key === option)!.label : null;
+    const now = requestSettlementTime(this.db, d.request_id), label = option ? options.find((o) => o.key === option)!.label : null;
     const answerLine = a.reject ? `Rejected: ${text}` : [label, text].filter(Boolean).join(' — ');
     let cleared: string | null = null;
     tx(this.db, () => {
@@ -368,7 +428,7 @@ export class Decisions {
   async confirmRelay(id: string, actor: Actor & { kind: 'admin' }): Promise<DecisionView> {
     const d = this.must(id);
     if (d.relay_state !== 'pending') throw err('invalid_state', d.relay_state ? `The relayed answer was already ${d.relay_state}.` : 'This answer was not relayed.');
-    const now = Date.now(), shown = this.get(d.id), said = [shown.answer_label, shown.answer_text].filter(Boolean).join(' — ');
+    const now = requestSettlementTime(this.db, d.request_id), shown = this.get(d.id), said = [shown.answer_label, shown.answer_text].filter(Boolean).join(' — ');
     let cleared: string | null = null;
     tx(this.db, () => {
       this.db.prepare("UPDATE decisions SET relay_state='confirmed', relay_settled_at=?, answered_by=?, updated_at=? WHERE id=?").run(now, actor.id, now, d.id);
@@ -391,7 +451,7 @@ export class Decisions {
     const options = JSON.parse(d.options) as DecisionOption[], text = a.text?.trim() || null, option = a.option || null;
     if (option && !options.some((o) => o.key === option)) throw err('invalid_argument', 'Unknown option.');
     if (!option && !text) throw err('invalid_argument', 'Choose an option or write an answer.');
-    const now = Date.now(), answerLine = [option ? options.find((o) => o.key === option)!.label : null, text].filter(Boolean).join(' — ');
+    const now = requestSettlementTime(this.db, d.request_id), answerLine = [option ? options.find((o) => o.key === option)!.label : null, text].filter(Boolean).join(' — ');
     let cleared: string | null = null;
     tx(this.db, () => {
       this.db.prepare("UPDATE decisions SET answer_option=?, answer_text=?, answered_by=?, answered_at=?, delivered_at=NULL, relay_state='overturned', relay_settled_at=?, updated_at=? WHERE id=?").run(option, text, actor.id, now, now, now, d.id);
@@ -417,16 +477,18 @@ export class Decisions {
     this.audit.event(actor, 'decision.needs_info', { kind: 'decision', id: d.id }, { note: note.slice(0, 500) });
     return this.get(d.id);
   }
-  /** The operator will not decide this: the question closes and its task goes back to the assignee. */
+  /** Decline closes the question. A task waiting for the decision remains blocked until its team resolves the prerequisite. */
   async decline(id: string, note: string | null, actor: Actor): Promise<DecisionView> {
     const d = this.must(id);
     if (!OPEN.includes(d.status)) throw err('invalid_state', `The question is already ${d.status}.`);
-    const now = Date.now();
-    tx(this.db, () => {
-      this.db.prepare("UPDATE decisions SET status='declined', answer_text=?, answered_by=?, answered_at=?, blocks_task=0, updated_at=? WHERE id=?").run(note?.trim() || null, actor.id, now, now, d.id);
-      if (d.task_id && d.blocks_task) this.teams.unblockAfterDecision(d.task_id, d.id, 'question declined', actor);
-    });
-    this.keys.notify(d.agent_id, 'decision', `The operator declined to decide your question ${d.id} (${l2(d.question)})${note?.trim() ? `: ${note.trim()}` : '.'} Decide within your role, or ask the coordinator.`);
+    const now = requestSettlementTime(this.db, d.request_id);
+    this.db.prepare("UPDATE decisions SET status='declined', answer_text=?, answered_by=?, answered_at=?, blocks_task=0, updated_at=? WHERE id=?").run(note?.trim() || null, actor.id, now, now, d.id);
+    const task = d.task_id && d.blocks_task ? this.teams.task(d.task_id) : null;
+    const stillBlocked = task && task.status === 'blocked' && task.blocked_by_decision === d.id;
+    const message = `The operator declined to decide your question ${d.id} (${l2(d.question)})${note?.trim() ? `: ${note.trim()}` : '.'} `
+      + (stillBlocked ? `Task ${task.id} stays blocked. Resolve the prerequisite before unblocking it, or cancel the task.` : 'Decide within your role, or ask the coordinator.');
+    this.keys.notify(d.agent_id, 'decision', message);
+    if (stillBlocked) this.teams.notifyCoordinators(d.team_id, 'decision', message, d.agent_id);
     this.audit.event(actor, 'decision.decline', { kind: 'decision', id: d.id }, { note: note?.slice(0, 500) ?? null });
     await this.mirror(d.id);
     return this.get(d.id);

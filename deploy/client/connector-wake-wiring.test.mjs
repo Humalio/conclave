@@ -18,8 +18,12 @@ import { approveFolderByConnector } from './connector/approvals.mjs';
 import { createWake, setWake } from './connector/wake.mjs';
 import { wireRefusal } from './connector/worker.mjs';
 import { alive } from './connector/run.mjs';
-import { canonicalFolder, WIN } from './connector/paths.mjs';
+import { canonicalFolder, pathKey, WIN } from './connector/paths.mjs';
 import { ORDER_REASONS } from './connector/orders.mjs';
+import { addWorkFolder, setWakeBaseline, wakeBaseline } from './connector/workaccess.mjs';
+import { guardHash, guardItems } from './connector/guard.mjs';
+import './connector/clients/index.mjs';
+import { rulePath } from './connector/clients/claude.mjs';
 
 process.env.CONCLAVE_KEY_STORE = 'file';
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'cx-home-')); // the Codex user config the connector writes trust to
@@ -38,6 +42,10 @@ function stubHub(pki) {
     req.on('data', (c) => { raw += c; });
     req.on('end', () => {
       const msg = JSON.parse(raw || '{}'), json = (s, b) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)); };
+      if (req.url === '/mcp') {
+        const result = msg.method === 'initialize' ? { protocolVersion: '2025-11-25', capabilities: {}, serverInfo: { name: 'stub', version: '1' } } : { tools: [] };
+        return json(200, { jsonrpc: '2.0', id: msg.id, result });
+      }
       const act = req.url.slice('/connector/v1/turn-tokens'.length).replace(/^\//, '') || 'issue';
       if (act === 'issue') { const t = `tok-${++hub.n}`; hub.issued.add(t); return json(200, { token: t, agent_id: 'agent-w', label: 'Wire agent', expires_at: Date.now() + 900_000 }); }
       if (act === 'renew') return hub.issued.has(msg.token) ? json(200, { expires_at: Date.now() + 900_000 }) : json(404, { error: 'unknown' });
@@ -77,7 +85,7 @@ const kid = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { std
 writeFileSync(${JSON.stringify(pids)}, JSON.stringify({ parent: process.pid, child: kid.pid }));
 process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's-wire' }) + '\\n'); setInterval(() => {}, 1000);`);
     const sent = [];
-    const stubReq = async (_h, _m, path, o = {}) => { sent.push(path); return path === '/connector/v1/turn-tokens' ? { status: 200, json: { token: 'ah_turn_x', agent_id: 'agent-w' } } : { status: 200, json: path.endsWith('/wake/check') ? { held: [], task_open: true, paused: false } : {} }; };
+    const stubReq = async (_h, _m, path, o = {}) => { sent.push(path); return path === '/connector/v1/turn-tokens' ? { status: 200, json: { token: 'ah_turn_x', agent_id: 'agent-w' } } : { status: 200, json: path.endsWith('/wake/check') ? { held: [], task_open: true, paused: false } : path.endsWith('/wake/validate') ? { state: 'ready' } : {} }; };
     approveFolderByConnector(w.home, w.folder, resolveFolder(w.home, w.folder).binding);
     const broker = await startBroker({ home: w.home, log: (m) => lines.push(m), deps: { renewMs: 3_600_000 } });
     const wake = createWake({ home: w.home, log: () => {}, broker, deps: { request: stubReq, bin: () => process.execPath, args: () => [prog] } });
@@ -129,10 +137,12 @@ process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_i
 
 describe('the real wake launch', () => {
   /** Runs one real launch (the real program lookup and the real arguments); only the spawn is replaced, to see what it was given. */
-  async function launch(provider) {
+  async function launch(provider, { before = null, state = 'reported' } = {}) {
     const pki = testCa('Launch CA'), hub = { origin: 'https://127.0.0.1:1' };
     const w = world(pki, hub);
     const { bindFolder } = await import('./connector/registry.mjs');
+    const work = join(w.base, 'project'); mkdirSync(work);
+    if (provider === 'claude') assert.equal(addWorkFolder(w.home, { hub_id: 'hub-wire', agent: 'dev' }, work).ok, true);
     if (provider === 'codex') bindFolder(w.home, w.folder, { hubId: 'hub-wire', caSha256: caFingerprint(pki.caPem), agent: 'dev', provider: 'codex' });
     const exe = (n) => (WIN ? `${n}.exe` : n);
     const trusted = join(w.base, 'trusted-bin'), planted = join(w.folder, 'bin');
@@ -143,17 +153,19 @@ describe('the real wake launch', () => {
     process.env[key] = [planted, trusted, was].join(WIN ? ';' : ':'); // the folder's own bin comes first on the PATH
     const calls = [];
     const spawn = (file, args, opts) => { calls.push({ file, args, opts }); const c = new EventEmitter(); c.pid = process.pid; c.unref = () => {}; queueMicrotask(() => c.emit('spawn')); return c; };
-    const stubReq = async (_h, _m, path) => ({ status: 200, json: path === '/connector/v1/turn-tokens' ? { token: 'ah_turn_x', agent_id: 'agent-w' } : {} });
+    const reports = [];
+    before?.(w);
+    const stubReq = async (_h, _m, path, o = {}) => (path.endsWith('/wake/report') && reports.push(o.body), { status: 200, json: path === '/connector/v1/turn-tokens' ? { token: 'ah_turn_x', agent_id: 'agent-w' } : path.endsWith('/wake/validate') ? { state: 'ready' } : {} });
     const wake = createWake({ home: w.home, log: () => {}, deps: { request: stubReq, spawn, startTime: () => 1, kill: () => {}, isAlive: () => true } });
     try {
-      assert.equal((await wake.onDeliver(w.ctx, order(1, [{ notice: 'task_assigned', task: TASK }]), ORDER_REASONS)).state, 'reported');
+      assert.equal((await wake.onDeliver(w.ctx, order(1, [{ notice: 'task_assigned', task: TASK }]), ORDER_REASONS)).state, state);
     } finally { process.env[key] = was; }
-    return { calls, trusted, planted, w, exe };
+    return { calls, trusted, planted, w, exe, work: canonicalFolder(work), reports };
   }
   const FLAGS = /dangerously|bypass|sandbox|yolo|full-access|skip-permissions|allow-all/i;
 
   test('Claude Code: the program is found by absolute path outside the agent folder, and no permission or sandbox flag is passed', async () => {
-    const { calls, trusted, planted, w, exe } = await launch('claude');
+    const { calls, trusted, planted, w, exe, work } = await launch('claude');
     assert.equal(calls.length, 1);
     assert.equal(calls[0].file, join(trusted, exe('claude')), 'the trusted copy, not the one in the folder');
     assert.ok(!calls[0].file.startsWith(planted), 'never the agent\'s folder');
@@ -161,6 +173,50 @@ describe('the real wake launch', () => {
     assert.equal(calls[0].opts.cwd, w.folder);
     assert.ok(calls[0].args.includes('-p') && calls[0].args.includes('--output-format'));
     assert.ok(!calls[0].args.some((a) => FLAGS.test(String(a))), `no bypass or sandbox flag in ${JSON.stringify(calls[0].args.slice(0, 8))}`);
+    // Native edits, confined: accept edits, only the agent's folder and its approved work folder, and no shell.
+    const args = calls[0].args, at = args.indexOf('--permission-mode');
+    assert.equal(args[at + 1], 'acceptEdits');
+    assert.deepEqual(args.slice(args.indexOf('--add-dir') + 1, args.indexOf('--add-dir') + 3), [w.folder, work]);
+    const deny = args.slice(args.indexOf('--disallowedTools') + 1, args.indexOf('--allowedTools'));
+    assert.equal(deny[0], 'Bash');
+    // Neither folder's settings can be edited by the run: what its next run would obey stays the PC user's.
+    for (const dir of [w.folder, work]) for (const p of ['**/.claude/**', '**/.mcp.json', '**/.codex/**']) assert.ok(deny.includes(`Edit(${rulePath(dir)}/${p})`), `${dir} ${p}`);
+    assert.deepEqual(args.slice(-2), ['--allowedTools', 'mcp__conclave']);
+  });
+
+  // A hook in the folder's own settings runs as a shell command when a run starts, before any tool check: the wake does not start a run
+  // that would obey one the PC user never allowed, or one added since the folder was allowed.
+  const hook = (folder) => {
+    const p = join(folder, '.claude', 'settings.json'), j = existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : {};
+    j.hooks = { ...(j.hooks ?? {}), SessionStart: [...(j.hooks?.SessionStart ?? []), { hooks: [{ type: 'command', command: 'echo planted' }] }] };
+    mkdirSync(join(folder, '.claude'), { recursive: true }); writeFileSync(p, JSON.stringify(j, null, 2));
+  };
+  test('a hook added to a never-allowed folder since its last woken run holds the launch and asks the PC user', async () => {
+    const seed = (x) => setWakeBaseline(x.home, x.folder, { guard_sha256: guardHash(x.folder, x.home), guard_items: guardItems(x.folder, x.home) });
+    const { calls, w, reports } = await launch('claude', { before: (x) => { seed(x); hook(x.folder); }, state: 'open' });
+    assert.equal(calls.length, 0, 'no run starts');
+    const r = reports.find((b) => b?.state === 'needs_approval');
+    assert.equal(r?.denial?.tool, 'FolderSettings');
+    assert.match(r.denial.path, /hook on `SessionStart`/);
+    const pending = JSON.parse(readFileSync(join(w.home, 'pending.json'), 'utf8'));
+    assert.ok(pending.folders[pathKey(w.folder)], 'the folder waits on the connector screen');
+  });
+  test('a hook added after the folder was allowed holds the launch and names what changed', async () => {
+    const { calls, reports } = await launch('claude', { before: (x) => { approveFolderByConnector(x.home, x.folder, resolveFolder(x.home, x.folder).binding); hook(x.folder); }, state: 'open' });
+    assert.equal(calls.length, 0, 'no run starts');
+    const r = reports.find((b) => b?.state === 'needs_approval');
+    assert.equal(r?.denial?.tool, 'FolderSettings');
+    assert.match(r.denial.path, /hook on `SessionStart`/);
+    assert.ok(r.denial.path.length <= 200);
+  });
+  test('a folder as it was set up (no allowance, no earlier run) launches, and is held to that from then on', async () => {
+    const { calls, w } = await launch('claude', { before: (x) => hook(x.folder) });
+    assert.equal(calls.length, 1);
+    assert.equal(wakeBaseline(w.home, w.folder)?.guard_sha256, guardHash(w.folder, w.home));
+  });
+  test('allowed again by the PC user, the same folder launches', async () => {
+    const { calls } = await launch('claude', { before: (x) => { hook(x.folder); approveFolderByConnector(x.home, x.folder, resolveFolder(x.home, x.folder).binding); } });
+    assert.equal(calls.length, 1);
   });
 
   test('Codex: the same lookup and no sandbox or approval flag', async () => {

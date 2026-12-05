@@ -91,9 +91,9 @@ describe('a paused team', () => {
     for (const a of X.all) expect(orders(a.id), a.label).toEqual([]);
 
     expect((await api('POST', `/teams/${X.id}/resume`)).status).toBe(200);
-    // Exactly one order per member, each carrying all of its waiting work.
+    // Each member here has one scope to pick up. The worker's task carries its own wake and sees the resume summary in the inbox.
     for (const a of X.all) expect(orders(a.id), a.label).toHaveLength(1);
-    expect(orders(X.w.id)[0]).toEqual([{ notice: 'team_resumed' }, { notice: 'task_assigned', task }]);
+    expect(orders(X.w.id)[0]).toMatchObject([{ notice: 'task_assigned', task }]);
     expect(orders(X.w2.id)[0]).toEqual([{ notice: 'team_resumed' }]);
     expect(orders(X.r.id)[0]).toEqual([{ notice: 'team_resumed' }, { notice: 'task_question' }]);
     expect(orders(X.c.id)[0]![0]).toEqual({ notice: 'team_resumed' });
@@ -127,7 +127,7 @@ describe('a paused team', () => {
     expect(() => app.connector.wakeAgain(X.w.id, sys)).toThrow(/team is paused/);
     expect(orders(X.w.id)).toEqual([]);
     app.teams.resume(X.id, sys);
-    expect(orders(X.w.id)).toEqual([[{ notice: 'team_resumed' }, { notice: 'task_assigned', task }]]);
+    expect(orders(X.w.id)).toMatchObject([[{ notice: 'task_assigned', task }]]);
     // Running again, the same items wake as before (they fold into the order still queued).
     expect(app.connector.deliver(X.w.id, { notice: 'task_assigned', task })).toMatchObject({ folded: true });
     expect(orders(X.w.id)).toHaveLength(1);

@@ -15,6 +15,7 @@ import { pendingList, approveFolder, approvePickup, requestFolder, requestPickup
 import { bindFolder } from './connector/registry.mjs';
 import { wakeEnabled, wakeSettings } from './connector/wake.mjs';
 import { startScreen } from './connector/screen.mjs';
+import { workFolders, commandsOn } from './connector/workaccess.mjs';
 import { canonicalFolder, folderIdentity, pathKey } from './connector/paths.mjs';
 
 process.env.CONCLAVE_KEY_STORE = 'file';
@@ -320,6 +321,40 @@ describe('the local screen', () => {
       assert.equal(wakeSettings(home).agent_messages, true);
       await post('/wake-set', { label: 'dev-1', on: '0' });
       assert.equal(wakeEnabled(home, 'dev-1'), false);
+    } finally { s.close(); await s.closed; }
+  });
+  test('work folders are approved per Claude agent, and Files and commands needs the typed word', async () => {
+    const home = mk();
+    withKeys(home);
+    const f = join(home, 'agent'); mkdirSync(f);
+    const project = mk();
+    bindFolder(home, f, { hubId: 'hub-iso', caSha256: 'c'.repeat(64), agent: 'dev-1' });
+    const b = { hub_id: 'hub-iso', agent: 'dev-1' };
+    const { s, get, post } = await open(home);
+    try {
+      let page = await get();
+      assert.match(page, /Work folders<\/div><div class="muted">Woken agents edit their own folder · commands off/);
+      assert.equal((await post('/work-folder-add', { hub_id: 'hub-iso', label: 'dev-1', path: project })).status, 303);
+      assert.deepEqual(workFolders(home, b), [canonicalFolder(project)]);
+      page = await get();
+      assert.ok(page.includes(esc(canonicalFolder(project))), 'the approved folder is listed');
+      assert.match(page, /and 1 approved folder/);
+      // A whole home folder or the connector's own is refused, and nothing changes.
+      await post('/work-folder-add', { hub_id: 'hub-iso', label: 'dev-1', path: home });
+      assert.equal(workFolders(home, b).length, 1);
+      // Files and commands: without the typed word nothing changes; with it, it is on. The warning says the shell is not confined.
+      assert.match(page, /is not confined to the approved folders/);
+      await post('/work-commands', { hub_id: 'hub-iso', label: 'dev-1', on: '1', confirm: '' });
+      assert.equal(commandsOn(home, b), false);
+      await post('/work-commands', { hub_id: 'hub-iso', label: 'dev-1', on: '1', confirm: 'commands' });
+      assert.equal(commandsOn(home, b), true);
+      await post('/work-commands', { hub_id: 'hub-iso', label: 'dev-1', on: '0' });
+      assert.equal(commandsOn(home, b), false);
+      // Another hub's agent of the same name is not this one.
+      await post('/work-folder-add', { hub_id: 'hub-other', label: 'dev-1', path: project });
+      assert.deepEqual(workFolders(home, { hub_id: 'hub-other', agent: 'dev-1' }), []);
+      assert.equal((await post('/work-folder-remove', { hub_id: 'hub-iso', label: 'dev-1', path: canonicalFolder(project) })).status, 303);
+      assert.deepEqual(workFolders(home, b), []);
     } finally { s.close(); await s.closed; }
   });
   test('a click from another page (wrong origin) or without the cookie allows nothing', async () => {

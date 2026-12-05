@@ -147,6 +147,20 @@ export class TaskAttachments {
     shares.taskReader = (sh, agentId) => this.canRead(sh, agentId);
     shares.taskTitle = (taskId) => this.teams.task(taskId)?.title ?? taskId;
     shares.draftReader = (sh, agentId, addedBy) => { const t = sh.task_id ? this.teams.task(sh.task_id) : null; return !!t && this.mayReadDraft(t, agentId, addedBy); };
+    teams.missingTaskArtifacts = (taskId, paths, shareId, version) => this.missingRequiredArtifacts(taskId, paths, shareId, version);
+  }
+
+  /** Check only the submitted version. Briefs, drafts and earlier rounds do not satisfy the task. */
+  private missingRequiredArtifacts(taskId: string, paths: string[], shareId?: string | null, version?: number | null): string[] {
+    const set = this.setOf(taskId, 'submission');
+    if (!set || set.id !== shareId || set.status === 'revoked' || !version) return paths;
+    const submitted = this.shares.version(set.id, version);
+    if (submitted?.status !== 'published') return paths;
+    const entries = new Map((this.shares.manifestOf(submitted) as AttachEntry[]).map((entry) => [entry.path, entry]));
+    return paths.filter((path) => {
+      const file = entries.get(path);
+      return !file || file.stored === false || !this.store.holdsBlob(file.blob_hash);
+    });
   }
 
   /** Run a task change and its attachments as one: both apply or neither does. */

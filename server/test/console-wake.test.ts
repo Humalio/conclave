@@ -26,7 +26,10 @@ describe('the Status card', () => {
   it('flags 30 quiet minutes without stopping anything, and names a usage pause and a run that needs approval', () => {
     expect(wakeRow(run({ no_activity: true }))).toContain('<warn:No activity for 30 min>');
     expect(wakeRow(run({ state: 'paused_usage', resumes_at: Date.now() + 60_000 }))).toContain('<warn:Usage limit> <span class="kv-sub">on Fix login · resumes at 09:30');
-    expect(wakeRow(run({ state: 'needs_approval' }))).toContain('<warn:Needs approval: open the session>');
+    const approval = wakeRow(run({ state: 'needs_approval' }));
+    expect(approval).toContain('<warn:Ended at an approval>');
+    expect(approval).toContain('use Wake again');
+    expect(approval).not.toContain('Stop is in');
   });
   it('an ended or stopped run has no Stop; no run shows nothing', () => {
     expect(wakeRow(run({ state: 'stopped' }))).toContain('<idle:Stopped>');
@@ -38,7 +41,7 @@ describe('the Status card', () => {
 
 describe('Stop', () => {
   it('sits in the agent page ⋯ as a destructive row while the run lives, never as a red button on the card', () => {
-    expect(js).toContain("wk?.run && WAKE_LIVE.includes(wk.run.state) ? { label: 'Stop the run the hub started', icon: 'x', bad: true, fn: () => wakeStopSheet(id) } : { label: 'Wake again', icon: 'rot', fn: () => run(() => wakeAgain(id)) }");
+    expect(js).toContain("wk?.run && WAKE_LIVE.includes(wk.run.state) ? { label: 'Stop the run the hub started', icon: 'x', bad: true, fn: () => wakeStopSheet(id, null, wk.run.run_id) } : { label: 'Wake again', icon: 'rot', fn: () => run(() => wakeAgain(id)) }");
     expect(js).toContain("S.me?.role === 'admin' ? api('/agents/' + u + '/wake').catch(() => null) : null]);");
     expect(between('const WAKE_ST = ', 'VIEWS.ses = async')).not.toContain('btn bad');
   });
@@ -47,7 +50,7 @@ describe('Stop', () => {
     expect(sheet).toContain("tone: 'bad', label: 'Stop the run', dismiss: 'Keep it running'");
     expect(sheet).toContain("anything the hub and git don't hold");
     expect(sheet).toContain('recorded in the audit log');
-    expect(sheet).toContain('post(`/agents/${encodeURIComponent(agentId)}/wake/stop`, {})');
+    expect(sheet).toContain('post(`/agents/${encodeURIComponent(agentId)}/wake/stop`, attempt ? { run_id: attempt } : {})');
   });
   it('never calls an offline PC asleep', () => {
     expect(js).not.toMatch(/PC asleep/i);

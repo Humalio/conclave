@@ -79,6 +79,8 @@ describe('the export stream', () => {
   it('records the window and the filters, not paging or format', () => {
     expect(exportScope({ from: '10', to: '20', agent: 'agent_a', result: 'failed', q: '', cursor: 'c', limit: '5', format: 'csv', paged: '1', fold: '0', tz: 'UTC' }))
       .toEqual({ from: 10, to: 20, filters: { agent: 'agent_a', result: 'failed' } });
+    expect(exportScope({ agent: 'agent_a', q: 'sample invoice search', include: 'content' }))
+      .toEqual({ from: null, to: null, filters: { agent: 'agent_a', search_used: true } });
   });
 });
 
@@ -108,6 +110,49 @@ describe('the export routes', () => {
     expect(file).toMatchObject({ capped: false, next: null });
     const row = app.db.prepare("SELECT details FROM audit_events WHERE action='audit.export' ORDER BY id DESC LIMIT 1").get() as { details: string };
     expect(JSON.parse(row.details)).toMatchObject({ log: 'calls', format: 'json', from, to: now, filters: { agent: 'agent_a', problems: '0' }, rows: 230, capped: false, complete: true });
+  });
+
+  it('exports call metadata by default while retaining authorized in-console detail and auditing explicit content exports', async () => {
+    const description = 'synthetic invoice description';
+    const now = Date.now();
+    app.db.prepare(`INSERT INTO tool_invocations(id,agent_id,tool,result,duration_ms,created_at,args_summary)
+      VALUES ('privacy-call','agent_private_sample','task_create','ok',12,?,?)`).run(now, JSON.stringify({ description }));
+    const filters = 'paged=1&fold=0&agent=agent_private_sample&from=' + (now - 1000) + '&to=' + now + '&q=' + encodeURIComponent(description);
+    const path = '/api/invocations/export?' + filters;
+    const latestExportAudit = () => {
+      const { details } = app.db.prepare("SELECT details FROM audit_events WHERE action='audit.export' ORDER BY id DESC LIMIT 1").get() as { details: string };
+      return JSON.parse(details);
+    };
+
+    const json = await get(path);
+    expect(json.statusCode).toBe(200);
+    expect(json.json().rows).toEqual([expect.objectContaining({ id: 'privacy-call', tool: 'task_create', duration_ms: 12 })]);
+    expect(json.json().rows[0]).not.toHaveProperty('args_summary');
+    expect(json.body).not.toContain(description);
+    expect(latestExportAudit()).toMatchObject({ content_included: false, filters: { agent: 'agent_private_sample', search_used: true } });
+    expect(JSON.stringify(latestExportAudit())).not.toContain(description);
+
+    const csv = await get(path + '&format=csv');
+    expect(csv.statusCode).toBe(200);
+    expect(csv.body).toContain('"privacy-call"');
+    expect(csv.body).not.toContain('args_summary');
+    expect(csv.body).not.toContain(description);
+
+    const detail = await get('/api/invocations?' + filters);
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json().invocations[0].args_summary).toContain(description);
+
+    const full = await get(path + '&include=content');
+    expect(full.statusCode).toBe(200);
+    expect(full.json().rows[0].args_summary).toContain(description);
+    expect(latestExportAudit()).toMatchObject({ content_included: true, filters: { search_used: true } });
+    expect(JSON.stringify(latestExportAudit())).not.toContain(description);
+
+    const fullCsv = await get(path + '&include=content&format=csv');
+    expect(fullCsv.statusCode).toBe(200);
+    expect(fullCsv.body).toContain('args_summary');
+    expect(fullCsv.body).toContain(description);
+    expect((await get(path + '&include=everything')).statusCode).toBe(400);
   });
 
   it('says when the old audit export stopped at its cap', async () => {

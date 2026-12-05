@@ -368,6 +368,9 @@ export default [
     const held = JSON.stringify(await c.as(coord).ok('team_info', { team_id: c.T('lab') }));
     c.expect(held.includes('"paused_until":' + until) && held.includes('usage limit'), 'team_info shows the end time and the reason');
     await c.as(coord).ok('team_resume', { team_id: c.T('lab') });
+    const access = await c.as(coord).ok('team_check_work_access', { team_id: c.T('lab'), agent_id: c.A(c.S.labAgents[1]), folder: '/work/build' });
+    c.eq(access.write, null, 'the scripted PC does not attest file permissions');
+    c.eq(access.commands, null, 'the scripted PC does not attest command permissions');
     // Reset (connector design 3c): the coordinator resets a member of its own team; the order waits for that PC (with no PC, the person's steps).
     const reset = JSON.stringify(await c.as(coord).ok('agent_reset', { team_id: c.T('lab'), agent_id: c.A(c.S.labAgents[1]) }));
     // The coordinator chooses a model for a member of its own team, then goes back to the PC default (docs/mcp.md).

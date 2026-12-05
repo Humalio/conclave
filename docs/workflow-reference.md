@@ -29,47 +29,53 @@ The console says this where each is written (the assign step, New task, the room
 
 ## Requests
 
+**What changes for teams with connector 1.0.21.** Workers and reviewers get the operator's exact brief on linked tasks. The team's usage includes the coordinator's first request wake when the PC shares usage. Existing teams keep launching as usual. An operator can add a wake budget or opt in to answer-only dispatch for simple questions.
+
+Operators can set a wake budget with `PUT /api/teams/:id/wake-budget` and inspect the team's current UTC day with `GET` on the same path. Send `{budget: {daily_input, reserve_input, max_launches, max_turn_ms}}`, or `{budget: null}` to remove it. The hub counts active reservations and measured input before allowing another wake. An interrupted or unmetered run keeps its reservation for that day. A request-only coordinator wake is attributed from the delivery order even if its task does not exist yet. Upgrade all connectors for a budgeted team before enabling it.
+
+For simple questions that can be answered from the provided facts, an operator can enable answer-only dispatch with `PUT /api/teams/:id/answer-only {enabled:true}` and choose it on a request with `POST /api/asks {answer_only:true}`. Teams with a wake budget and requests without their own opt-in use ordinary wakes. Replies are recorded as the assigned agent, with one durable receipt per request attempt. A Reopen requires a new answer.
+
 A request is one thread for one thing the operator asks a team. The operator writes it to a running or paused team; it goes to the coordinator unless the operator names another member. A request to one member other than the coordinator needs that agent running in the team now: the team running, not paused, and the agent and its team key active. Otherwise it is refused in plain words, never dropped (ADR-028); a request to the coordinator is held while the team is paused instead. Every answer comes back linked to it, so the operator follows one ask from start to finish in one place.
 
-**The wake.** Creating a request wakes the recipient at once. The wake carries the words, the request's id and how to answer. A paused team holds it, as above. On connector 1.0.10 the wake goes out as `plan_request`, which that connector knows; from 1.0.11 it goes out as `request`. Hub tools need no connector release.
+**The wake.** Creating a request wakes the recipient at once. The wake carries the words, the request's id and how to answer. A paused team holds its own requests. When the last linked task finishes and still needs an answer, the hub wakes the recipient to send the result, including teams that close on approval. The console keeps an unsent team draft for the current operator and recipient in the browser tab across reloads. A lost confirmation can be retried with the same submission key. If the confirmation arrives after the popup has reopened, it clears the accepted draft only while the matching text is still there.
+
+Close settles the old instructions, and Reopen sends the new attempt's instructions. If the recipient PC polls after Close, the hub skips the closed request's reminder and keeps other active requests sharing that order. A turn already handed out can still start and then see the current Requests list.
+
+A linked task keeps the original operator text as its acceptance brief. The coordinator adds implementation notes in the task description. Assignee and reviewer wakes carry the original text verbatim, so both can check the same requirements.
 
 **How an agent answers.** With the real thing, carrying `request_id`:
 
 - a task for work (`task_create`);
 - a question when it needs a decision (`team_ask`);
 - a status report (`bp_report`);
-- `request_reply {request_id, text, final?}` only for a short answer. `final: true` says the ask is answered.
+- `request_reply {request_id, text, final?, reopened_at?}` only for a short answer. A final reply after Reopen must carry the current `reopened_at` from `request_list`.
 
 `request_list` lists the agent's open requests. Every team member may call both tools, a team the hub started before them included (it gets the rule when the hub starts). Only the recipient may reply. A task, question or report may name a request sent to the agent, or, for the coordinator, any request of the team. A done request takes no more links.
 
-**Linking without an id.** On a connector turn the request woke, a task, question or report made without `request_id` is linked to the request. This holds only when exactly one request was open for the agent when the turn began, and its wake reached the agent in that turn. Nothing is linked in these cases, and the agent names the request instead:
+**Linking without an id.** On a connector turn the request woke, a task, question or report made without `request_id` is linked to the request when exactly one was open when the turn began and its wake belongs to that turn. When two or more were open, the tool requires an explicit `request_id`. An ordinary session or a turn about other work with no matching request can leave it out. Use `creation_key` to retry the same `task_create` call and retrieve the original linked task.
 
-- two or more requests were open;
-- the turn was woken for something else, and the request was seen in an earlier turn;
-- the agent is on its own login.
+**State.** The hub works it out from the linked work and decisions:
 
-**State.** The hub works it out from the links, first match wins:
-
-1. **Done**: the operator closed it, a final reply came and no linked task is open, or every linked task is done and a reply or report came. While a linked task is open, a final reply leaves the request Working.
+1. **Done**: the operator closed it, or the request has an answer and its linked work and decisions allow it to finish. A final reply cannot finish work that is open, blocked, cancelled without a replacement, or waiting on a decision.
 2. **Needs you**: a linked question waits on the operator. They answer it where they answer any question.
 3. **Working**: a linked task is open.
-4. **Waiting**: the team is paused, or the recipient's last wake failed. The reason says which.
+4. **Waiting**: the team is paused, the recipient's wake failed, a linked task is blocked or overdue, or the team needs to answer a follow-up or reconcile a corrected decision. The reason says which.
 5. **Seen**: the wake reached the agent, or something already came back.
 6. **Sent**: not yet.
 
 **Close and reopen.** The operator closes a request when they are done with it. Reopening asks again: the recipient is woken, and what came before no longer makes it done. Only tasks made since the reopen count toward done.
 
-**Dismiss and restore.** The operator can dismiss a request to take it out of the list. Nothing is deleted: the request keeps a dismissed flag, and the audit records `request.dismiss`. Dismissing a request that is still open (Waiting, Working or Needs you) closes it first, and the console says so before it goes ahead. The console then shows an Undo, which restores the request and reopens it if the dismiss closed it (`request.restore`). Dismissed requests are left out of the list and its counts, and sit behind a quiet "Show dismissed" link at the end of the list, where each can be restored.
+**Dismiss and restore.** The operator can dismiss a request to take it out of the list. Nothing is deleted: the request keeps a dismissed flag, and the audit records `request.dismiss`. Dismissing a request that is still open (Waiting, Working or Needs you) closes it first, and the console says so before it goes ahead. The console then shows an Undo, which restores the request and reopens it if the dismiss closed it (`request.restore`). Retrying the same dismissal returns the same choice for Undo, including after a lost response. Dismissed requests are left out of the list and its counts, and sit behind a quiet "Show dismissed" link at the end of the list, where each can be restored.
 
 **Who sees what.** An administrator sees and writes every request. A member sees the requests of teams granted to them with tasks. Creating, closing, reopening, dismissing and restoring are the administrator's.
 
 The console's routes are under `/api/asks`, because `/api/requests` is the access requests':
 
-- `POST /api/asks` creates a request.
+- `POST /api/asks` creates a request. Supply the same `submission_key` and input to retry one intent. Use another key to submit identical words as a separate request.
 - `GET /api/asks` lists them. It takes `state`, `team`, `limit` and `dismissed` (`1` lists only the dismissed ones; by default they are left out). The answer carries the counts per state, which leave dismissed requests out, how many are dismissed, each request with its latest items, and whether each team shown is paused.
 - `GET /api/asks/:id` gives the request with all its items in time order.
-- `POST /api/asks/:id/close` and `/reopen` close and reopen one.
-- `POST /api/asks/:id/dismiss` dismisses one, closing it first when still open; the answer says whether it closed it. `POST /api/asks/:id/restore` brings it back, and with `{reopen: true}` reopens it too.
+- `POST /api/asks/:id/close` and `/reopen` close and reopen one. Clients can include the last observed `reopened_at` or `done_at`, respectively, to reject a stale action.
+- `POST /api/asks/:id/dismiss` dismisses one, closing it first when still open. The console sends the observed `reopened_at`, including `null` for the first attempt, so an older action cannot dismiss a reopened request. `POST /api/asks/:id/restore` brings it back. The console sends the observed `dismissed_at` with Undo so it can only reverse that dismissal.
 
 A linked question is answered with `POST /api/decisions/:id/answer`. Each needs-you entry carries the `options_version` that route checks. For a question the coordinator answered on the operator's behalf (relayed), the entry's `relayed` field holds what was recorded: the option and its label, the text, where it was given, and who recorded it. The operator confirms or overturns it with the decisions routes.
 
@@ -123,7 +129,17 @@ A team task moves through these statuses. The requirements behind them are `FR-T
 - **Sending approved work back.** A merge or release test can fail after approval. The coordinator then moves the approved task back to `changes_requested` with `task_reopen {task_id, reason}`: the reason becomes the review comments, the assignee is handed the task, it counts as a round (the limit above applies), and it is audited as `task.reopen`. A `done` task stays ended and is refused with `invalid_state`: the fix is a new task that names the old one.
 - `discarded` is ended like `done` and `cancelled`: the operator can hide it from the board, and retention prunes its history 180 days after its last change, as for the other two.
 
+### One-request build check
+
+On the test server, run `npm run test:release-build` in `server/`. The scripted test starts a fresh loopback hub, creates a coordinator, worker and reviewer, and sends one build request. The worker writes the app into a project folder approved for it on the connector screen, as Claude Code's own edit tools would. The test checks that the task and request close, that the app starts from its README, and that its automated tests pass without an operator answer, and that every woken run gets only its own folders and no shell. The core suite runs this check on every `npm test`. With `REAL_CLAUDE=1` it also runs a lab variant whose worker is the real Claude Code ([details](connector.md#scripted-release-build-check)).
+
+On a Claude Code wake, a worker edits files with Claude Code's own tools in its own folder and in the work folders approved for it on its PC's connector screen. Shell commands are off unless the PC user sets it to Files and commands. Attach the resulting files to the submission for the reviewer.
+
+Before assigning work outside an agent’s folder, use `team_check_work_access`. `write: true` means the folder is the agent's own or approved for it; `folder_mismatch` means the PC user must approve it on that PC's connector screen, under Work folders, first. Treat an unverified answer as a reason to check access before proceeding.
+
 ### Task turns and deadlines
+
+When a Claude Code run stops at a permission prompt, the hub audit records the refused tool and, when available, the file path. Check which permission the run needs before assigning more work to the same folder.
 
 A turn records whose action is next. Assignment or requested changes queues work for the assignee. Starting opens a work turn, and submission opens a review turn for the reviewer. A transition closes the previous turn. A turn is **seen** only when its holder reads that task in full or acts on it: a successful `task_list {task_id}` for that task, a `work_next` item that delivers it, or a successful task call by the holder on that task while the turn is open (`task_start`, `task_progress`, `task_submit`, `task_withdraw`, `task_review`). A list fetch, any other call and a refused attempt leave it unseen. Seen, started and reviewed stay separate: seen is the turn's `seen_at`, started is the task's `started_at`, reviewed is the review event.
 
@@ -132,7 +148,8 @@ A turn records whose action is next. Assignment or requested changes queues work
 - **Holds stop the sweep.** While the operator holds a member, nothing of theirs is swept: a paused team, a lockdown of all agent writes, of the team, of the agent or of the PC its key is bound to. No lease lapses and no started task is flagged overdue. When the hold lifts, the member's lease restarts from then, as on a team resume (on demand, check-in times move by the time the hold lasted). The hold itself never costs anyone their work.
 - **Going quiet on purpose.** A polling member who expects to be silent longer than the lease (a long build, a test run) declares it with `task_progress {until}`: the lease counts from the later of their last activity and that time. An assignment to a member who is already silent past the lease is released by the next sweep, so the coordinator wakes that member first or assigns someone active.
 - **Taking a lapsed task back.** For 24 hours the worker it lapsed from may take it back with `task_claim`, even if it is not claimable, while it is still open and unassigned and the worker is still a live member of the team with the worker role and a valid key. The worker holds it again in the status it lapsed from: a queued task comes back queued, a `changes_requested` task comes back with its review comments, and an in-progress task restarts its clock. Anyone else still needs an assignment; a claimable task stays claimable the normal way, for that worker too once the 24 hours have passed. Any move out of open (an assignment, a claim, a cancellation or a block) clears the record, so a coordinator's reassignment in the meantime wins. Both notices say until when the worker may take it back.
-- **On-demand teams** flag started work after its check-in time and keep it assigned. Queued tasks do not raise overdue alerts. Use the hand-off result to tell the person running the next session which task to start, continue, or review.
+- **On-demand teams** flag started work after its check-in time and keep it assigned. Queued tasks do not raise overdue alerts. Leave connector hand-offs to the hub. If the result includes a manual wake line, pass it to the person running that session.
+- **Coordinator playbook.** Keep briefs short and finish research first when the plan calls for it. Before assigning outside the worker’s own folder, verify file and command access as needed. If operator help is required, group the worker, folder and missing permissions in one question. Verify the fix before unblocking and leave completed work closed. Existing teams get these instructions on their next `team_info` call.
 - **A reviewer is away or delegated.** A member away for a one-agent checkout ([checkout](checkout.md) F1) gets no new assignment (`agent_away`) and no claim; its held tasks keep it as holder, and the lease, stall and overdue sweeps skip it. Its reviews go to a replacement reviewer by the rule below, and when nobody is eligible the review waits for it (event `reviewer_away`). While delegated to a collaborator (contributor mode) it takes only tasks assigned to it by name and is no one's reviewer.
 - **A member is on standby** in the team's way of working ([team dynamics](team-dynamics.md#standby)). It is away with no end: no new assignment, claim or review, no wake except to write the handout of a checkout or transfer and to resume after it, and the sweeps skip it. Its tasks are held, or returned to the open queue, as the operator chose, also when a task is sent back, reopened or unblocked later; the coordinator is told. A review it holds goes to a member who stays.
 - **A reviewer leaves.** When a task's reviewer is removed from the team, the review goes to the next member who may review it, by the same rule as `task_submit`: a reviewer first, then a coordinator when the team lets coordinators review, never the assignee, and only with an active key. A task in review keeps its assignee, its submitted version and its evidence; the old review turn closes (`reassigned`) and one review turn opens for the replacement, who gets the review like any other (a `work_next` item, or a notice in an on-demand team). When nobody is eligible, for example when the only coordinator is the one who submitted, the task stays in review with its author and no reviewer (event `reviewer_removed`). It then waits for a person (**No agent can review**, above): the team's active Decider, else the operator. The coordinators are told so, and may name an agent with `task_update {reviewer}`. Submitted work never reopens unassigned for want of a reviewer.

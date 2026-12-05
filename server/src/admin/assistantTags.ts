@@ -144,6 +144,7 @@ const READ = list(`
   GET /api/teams/:id/tasks/:taskId
   GET /api/teams/:id/tasks/:taskId/questions
   GET /api/teams/:id/usage
+  GET /api/teams/:id/wake-budget
   GET /api/telemetry
   GET /api/templates
   GET /api/topology
@@ -171,6 +172,7 @@ const READ_REQUEST = list(`
   GET /api/decisions/:id/mockup/:n
   GET /api/feedback/export
   GET /api/graph/flags/:id/evidence
+  GET /api/graph/merges
   GET /api/projects/:id/designs/:key/mockup/:n
   GET /api/projects/:id/export.json
   GET /api/projects/:id/export.md
@@ -223,6 +225,8 @@ const CONFIRM = list(`
 `);
 
 const NEVER = list(`
+  PUT /api/teams/:id/wake-budget
+  PUT /api/teams/:id/answer-only
   POST /api/agent-owners/claim
   POST /api/agent-owners/:id/reassign
   POST /api/agents
@@ -293,6 +297,7 @@ const NEVER = list(`
   PUT /api/graph/flag-routing
   POST /api/graph/flags/:id/resolve
   POST /api/graph/flags/:id/route
+  POST /api/graph/merges/:id/decide
   PUT /api/graph/priority-folders
   POST /api/graph/refresh
   PUT /api/graph/tier

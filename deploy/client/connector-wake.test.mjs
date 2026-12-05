@@ -21,7 +21,7 @@ import { waiting } from './connector/deliveries.mjs';
 import { ORDER_REASONS, validateOrder } from './connector/orders.mjs';
 import { pathKey, canonicalFolder, folderIdentity } from './connector/paths.mjs';
 import { collectUsage } from './connector/usage.mjs';
-import { usageOf } from './connector/wake.mjs';
+import { turnUsage, usageOf } from './connector/wake.mjs';
 
 const SHA = 'b'.repeat(64);
 const tmp = [];
@@ -42,17 +42,17 @@ if (mode === 'hang') setInterval(() => {}, 1000);
 else if (mode === 'limit') { line({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Number(process.env.WAKE_RESETS) } }); line({ type: 'result', is_error: true, session_id: sid, permission_denials: [] }); }
 else if (mode === 'codexlimit') { line({ type: 'turn.failed', error: { message: process.env.WAKE_MSG || 'x' } }); }
 else if (mode === 'usage') line({ type: 'result', is_error: false, session_id: sid, permission_denials: [], usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 100, cache_creation_input_tokens: 5 }, modelUsage: { 'claude-sonnet-5-5': {} } });
-else if (mode === 'denial') line({ type: 'result', is_error: false, session_id: sid, permission_denials: [{ tool_name: 'Bash' }] });
+else if (mode === 'denial') line({ type: 'result', is_error: false, session_id: sid, permission_denials: [{ tool_name: 'Write', tool_input: { file_path: 'work/todo.js', content: 'excluded-value' } }, { tool_name: 'Bash', tool_input: { command: 'excluded-command' } }] });
 else line({ type: 'result', is_error: false, session_id: sid, permission_denials: [] });
 `);
 
 /** A world: a home, an agent folder bound as label "dev", a fake hub that records calls, and a wake whose program is the fake. */
-function world({ mode = 'quick', hub = {}, start = 1_800_000_000_000, log = () => {}, provider } = {}) {
+function world({ mode = 'quick', hub = {}, start = 1_800_000_000_000, log = () => {}, provider, otherProvider } = {}) {
   const home = mk();
   const folder = join(home, 'work', 'dev'); mkdirSync(folder, { recursive: true });
   bindFolder(home, folder, { hubId: 'hub-w', caSha256: SHA, agent: 'dev', ...(provider ? { provider } : {}) });
   const other = join(home, 'work', 'dev2'); mkdirSync(other, { recursive: true });
-  bindFolder(home, other, { hubId: 'hub-w', caSha256: SHA, agent: 'dev2' });
+  bindFolder(home, other, { hubId: 'hub-w', caSha256: SHA, agent: 'dev2', ...(otherProvider ? { provider: otherProvider } : {}) });
   setWake(home, 'dev', true); setWake(home, 'dev2', true);
   const calls = [], argsLog = join(home, 'args.log');
   const state = { mode, t: start, checks: [], open: true, held: [], paused: false };
@@ -61,6 +61,10 @@ function world({ mode = 'quick', hub = {}, start = 1_800_000_000_000, log = () =
     calls.push({ path, body: o.body });
     if (path === '/connector/v1/turn-tokens') { const label = o.body.session_key === 'k-dev' ? 'dev' : 'dev2'; return { status: 200, json: { token: 'ah_turn_x', agent_id: `agent-${label}` } }; }
     if (path === '/connector/v1/wake/check') return { status: 200, json: { held: state.held, pending: state.pending ?? 0, task_open: state.open, paused: state.paused } };
+    if (path === '/connector/v1/wake/admit') return { status: 200, json: (o.body.answer_only ? state.answerBudget : state.budget) ?? { state: 'unmetered' } };
+    if (path === '/connector/v1/wake/answer-plan') return { status: 200, json: { plan: state.answerPlan ?? null } };
+    if (path === '/connector/v1/wake/answer-result') return state.answerResult ?? { status: 200, json: { ok: true } };
+    if (path.endsWith('/wake/validate')) return state.validation ?? { status: 200, json: { state: 'ready', turn: 'turn_fixture' } };
     return { status: 200, json: {} };
   };
   const launcherRuns = new Set();
@@ -81,6 +85,109 @@ const TASK_A = 'task_aaaa1111', TASK_B = 'task_bbbb2222';
 const item = (task, notice = 'task_assigned') => ({ notice, ...(task ? { task } : {}) });
 
 describe('a turn starts for the agent', () => {
+  for (const [notice, provider] of [['task_assigned', 'codex'], ['review_requested', 'claude']]) {
+    test(`passes the exact operator brief to a ${notice} wake`, async () => {
+      const w = world({ provider });
+      const brief = 'Use `at` and `amount`.\r\n\r\n  Keep spacing and \"quotes\".';
+      w.state.validation = { status: 200, json: { state: 'ready', turn: 'turn_fixture', operator_brief: brief } };
+      await w.wake.onDeliver(w.ctx, w.order('original-brief', 'agent-dev', [item(TASK_A, notice)]), ORDER_REASONS);
+      await w.idle();
+      const prompt = w.started()[0]?.argv.at(-1);
+      assert.match(prompt, /the operator’s original brief/i);
+      assert.ok(prompt.endsWith(brief));
+    });
+  }
+
+  test('subtracts the previous Codex thread totals and refuses an unknown resume baseline', () => {
+    const prev = { input: 22090, cache_read: 242944, cache_write: 0, output: 1600 };
+    const next = { input: 43871, cache_read: 494944, cache_write: 0, output: 4000 };
+    assert.deepEqual(turnUsage(next, prev, true), { input: 21781, cache_read: 252000, cache_write: 0, output: 2400, reasoning: null });
+    assert.equal(turnUsage(next, null, true), null);
+  });
+
+  test('stops a running Codex wake on its live counter and settles the observed usage', async () => {
+    const session = '12345678-1234-1234-1234-123456789abc';
+    const counters = { input: 25, output: 1, cache_read: 0, cache_write: 0, reasoning: null };
+    const w = world({ provider: 'codex', mode: 'hang', hub: {
+      budgetPollMs: 20,
+      codexCheckpoint: async () => counters,
+      args: () => [FAKE, 'hang', session, join(w.home, 'args.log'), 'fresh'],
+    } });
+    w.ctx.wakeBudget = true;
+    w.state.budget = { state: 'admitted', input_cap: 20, deadline: w.state.t + 5000 };
+    try {
+      await w.wake.onDeliver(w.ctx, w.order('budget-stop', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+      await w.until(() => w.sent('/wake/settle').length > 0);
+      assert.deepEqual(w.sent('/wake/settle')[0].body.counters, counters);
+      assert.equal(w.sent('/wake/settle')[0].body.budget_stop, true);
+      assert.equal(w.wake.state('hk').agents['agent-dev'].run, null);
+    } finally { await w.wake.stop(w.ctx, 'agent-dev'); }
+  });
+
+  test('retries the same answer after a lost response without launching a second model', async () => {
+    let runs = 0;
+    const w = world({ provider: 'codex', hub: { answerOnly: async ({ observe }) => {
+      runs++;
+      observe(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 15, cached_input_tokens: 10, output_tokens: 2 } }));
+      return '42';
+    } } });
+    w.state.answerPlan = { id: 'req_example', attempt: 0, text: 'Which total is greater, 42 or 0?' };
+    w.state.answerBudget = { state: 'admitted', input_cap: null, deadline: null };
+    w.state.answerResult = { status: 503, json: {} };
+    const order = w.order('typed-ask', 'agent-dev', [item(null, 'request')]);
+    await w.wake.onDeliver(w.ctx, order, ORDER_REASONS);
+    expectOnce();
+    w.state.answerResult = { status: 200, json: { ok: true, replayed: true } };
+    await w.wake.tick(w.ctx);
+    expectOnce();
+    assert.equal(w.sent('/wake/answer-result').length, 2);
+    assert.deepEqual(w.sent('/wake/answer-result')[0].body, w.sent('/wake/answer-result')[1].body);
+    assert.equal(w.sent('/wake/admit').length, 1);
+    assert.equal(w.sent('/wake/settle').length, 1);
+    assert.deepEqual(w.sent('/wake/settle')[0].body.counters, { input: 5, cache_read: 10, cache_write: 0, output: 2, reasoning: null });
+    function expectOnce() { assert.equal(runs, 1); assert.equal(w.started().length, 0); }
+  });
+
+  test('an answer-only request on a budgeted team must pass ordinary wake admission', async () => {
+    let runs = 0;
+    const w = world({ provider: 'codex', hub: { answerOnly: async () => { runs++; return '42'; } } });
+    w.ctx.wakeBudget = true;
+    w.state.answerPlan = { id: 'req_example', attempt: 0, text: 'Which total is greater, 42 or 0?' };
+    w.state.answerBudget = { state: 'standard_wake' };
+    w.state.budget = { state: 'held', reason: 'input_budget' };
+    await w.wake.onDeliver(w.ctx, w.order('budgeted-ask', 'agent-dev', [item(null, 'request')]), ORDER_REASONS);
+    assert.deepEqual(w.sent('/wake/admit').map(call => call.body.answer_only), [true, undefined]);
+    assert.equal(runs, 0);
+    assert.equal(w.started().length, 0);
+    assert.equal(w.wake.state('hk').agents['agent-dev'].queue.length, 1);
+  });
+
+  test('a stale assignment is reported without launching a model', async () => {
+    const w = world();
+    w.state.validation = { status: 200, json: { state: 'stale' } };
+    const order = w.order('stale-turn', 'agent-dev', [item(TASK_A)]);
+    await w.wake.onDeliver(w.ctx, order, ORDER_REASONS);
+    assert.deepEqual(w.started(), []);
+    assert.deepEqual(w.wake.state('hk').agents['agent-dev'].queue, []);
+    assert.deepEqual(w.sent('/wake/validate')[0].body, { agent_id: 'agent-dev', task: TASK_A, order: order.id });
+    assert.equal(w.sent(`/orders/${order.id}/result`)[0].body.result.code, 'stale_work');
+  });
+
+  test('an old Stop cannot end a newer attempt on the same task', async () => {
+    const w = world({ mode: 'hang' });
+    try {
+      await w.wake.onDeliver(w.ctx, w.order('first-stop-attempt', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+      const first = w.wake.state('hk').agents['agent-dev'].run.id;
+      assert.equal(await w.wake.stop(w.ctx, 'agent-dev', first), true);
+      await w.wake.onDeliver(w.ctx, w.order('second-stop-attempt', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+      const current = w.wake.state('hk').agents['agent-dev'].run.id;
+      assert.notEqual(current, first);
+      assert.equal(await w.wake.stop(w.ctx, 'agent-dev', first), false);
+      assert.equal(w.wake.state('hk').agents['agent-dev'].run.id, current);
+      assert.equal(await w.wake.stop(w.ctx, 'agent-dev', current), true);
+    } finally { await w.wake.stop(w.ctx, 'agent-dev'); }
+  });
+
   test('a check-in and more deliveries during spawn keep one launch and preserve both agents’ work', async () => {
     let firstSpawn;
     const entered = new Promise((resolve) => { firstSpawn = resolve; });
@@ -242,8 +349,12 @@ describe('a turn starts for the agent', () => {
     assert.doesNotMatch(p([{ notice: 'limit' }], null), /message arrived/);
     assert.match(p([{ notice: 'retry' }], TASK_A), /still waits on you/);
     // A request from the operator (1.0.11): named as such, and read with request_list, not in general words.
-    assert.match(p([item(null, 'request')], null), /Conclave woke you: the operator sent you a request\. Call request_list \(each request says what the operator asked and how to answer\) for the details/);
+    assert.match(p([item(null, 'request')], null), /Conclave woke you: the operator sent you a request\. Call request_list for the details/);
     assert.doesNotMatch(p([item(null, 'request')], null), /other work waits|session_whoami/);
+    // Falling back to broad reads keeps the order's own task by id, and the request's hint.
+    assert.match(p([item(null, 'task_question')], TASK_A), /Call task_list \{task_id: "task_aaaa1111"\} and task_question_read/);
+    assert.match(p([{ notice: 'task_assigned' }], TASK_A), /Call task_list \{task_id: "task_aaaa1111"\} for the details/);
+    assert.match(p([item(TASK_A), item(null, 'request'), item(null, 'decision')], null), /request_list \(each request says what the operator asked and how to answer\) and team_decisions/);
   });
 
 
@@ -384,15 +495,23 @@ const [, , log, mode, ...args] = process.argv;
 if (mode !== 'silent') process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'thr_1' }) + '\\n');
 appendFileSync(log, JSON.stringify(args) + '\\n');
 if (mode === 'quick') process.stdout.write(JSON.stringify({ type: 'turn.completed' }) + '\\n');
+else if (mode === 'startup-crash') process.exitCode = 1;
+else if (mode === 'mid-turn-crash') {
+  process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\\n');
+  process.exitCode = 1;
+}
 else setInterval(() => {}, 1000);
 `);
   /** A world whose agent is a Codex one, with Codex's own command lines; \`lines()\` are those of the turns so far, without the prompt. */
-  function codexWorld(mode) {
+  function codexWorld(mode, inbox = false) {
     const log = join(mk(), 'codex.log');
     const w = world({ mode, provider: 'codex', hub: { args: (_p, o) => [FAKE_CODEX, log, w.state.mode, ...clientFor('codex').wakeArgs(o)] } });
     const lines = () => (existsSync(log) ? readFileSync(log, 'utf8') : '').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).slice(0, -1));
-    const send = (n) => w.wake.onDeliver(w.ctx, w.order(n, 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
-    const kept = () => w.wake.state('hk').agents['agent-dev'].sessions[TASK_A];
+    const send = (n) => w.wake.onDeliver(w.ctx, w.order(n, 'agent-dev', inbox ? [{ notice: 'request' }] : [item(TASK_A)]), ORDER_REASONS);
+    const kept = () => {
+      const state = w.wake.state('hk').agents['agent-dev'];
+      return inbox ? state.inbox : state.sessions[TASK_A];
+    };
     return { ...w, lines, send, kept };
   }
   const next = async (w, n) => { w.state.mode = 'quick'; await w.send(n); await w.idle(); return w.lines().at(-1); };
@@ -416,6 +535,15 @@ else setInterval(() => {}, 1000);
     assert.deepEqual(await next(w, 2), ['exec', 'resume', 'thr_1', '--json']);
   });
 
+  test('stopped after Codex named an inbox thread: the next inbox turn resumes that one', async () => {
+    const w = codexWorld('hang', true);
+    await w.send(1);
+    await w.until(() => w.lines().length === 1);
+    assert.equal(await w.wake.stop(w.ctx, 'agent-dev'), true);
+    assert.equal(w.kept()?.id, 'thr_1');
+    assert.deepEqual(await next(w, 2), ['exec', 'resume', 'thr_1', '--json']);
+  });
+
   test('a record with no id, as an older connector kept it, is not resumed', async () => {
     const w = codexWorld('quick');
     await w.send(1); await w.idle();
@@ -424,6 +552,24 @@ else setInterval(() => {}, 1000);
     d.agents['agent-dev'].sessions[TASK_A] = { id: null, at: w.state.t, provider: 'codex' };
     writeFileSync(file, JSON.stringify(d));
     assert.deepEqual(await next(w, 2), ['exec', '--json']);
+  });
+
+  for (const inbox of [false, true]) {
+    test(`a Codex startup crash before the first turn leaves no ${inbox ? 'inbox' : 'task'} session to resume`, async () => {
+      const w = codexWorld('startup-crash', inbox);
+      await w.send(1);
+      await w.idle();
+      assert.equal(w.kept(), undefined);
+      assert.deepEqual(await next(w, 2), ['exec', '--json']);
+    });
+  }
+
+  test('a Codex task that exits after starting its turn can still resume', async () => {
+    const w = codexWorld('mid-turn-crash');
+    await w.send(1);
+    await w.idle();
+    assert.equal(w.kept().id, 'thr_1');
+    assert.deepEqual(await next(w, 2), ['exec', 'resume', 'thr_1', '--json']);
   });
 });
 
@@ -448,10 +594,39 @@ describe('when a turn ends', () => {
     assert.equal(w.wake.state('hk').agents['agent-dev'].sessions[TASK_A], undefined, 'closed when the hub says the task is over');
   });
 
+  test('work access checks the registered folder and wake switch without spawning', async () => {
+    const w = world();
+    const { createHash } = await import('node:crypto');
+    const { canonicalFolder, pathKey } = await import('./connector/paths.mjs');
+    const digest = createHash('sha256').update(pathKey(canonicalFolder(w.folder))).digest('hex');
+    const check = (folder_digest) => w.wake.checkWorkAccess(w.ctx, { agent_id: 'agent-dev', folder_digest });
+    // The agent's own folder: one small write proves it, and nothing is left behind.
+    assert.equal(await check(digest), 'files_allowed');
+    assert.deepEqual(readdirSync(w.folder).filter((n) => n.startsWith('.conclave-check-')), []);
+    assert.equal(await check('0'.repeat(64)), 'folder_mismatch');
+    // A work folder is known only once the PC user approved it, and Files and commands says so.
+    const { addWorkFolder, setCommands, folderDigest } = await import('./connector/workaccess.mjs');
+    const project = mkdtempSync(join(tmpdir(), 'cn-project-'));
+    assert.equal(await check(folderDigest(canonicalFolder(project))), 'folder_mismatch');
+    const bind = { hub_id: w.ctx.section.hub_id, agent: 'dev' };
+    assert.equal(addWorkFolder(w.home, bind, project).ok, true);
+    assert.equal(await check(folderDigest(canonicalFolder(project))), 'files_allowed');
+    setCommands(w.home, bind, true);
+    assert.equal(await check(folderDigest(canonicalFolder(project))), 'files_and_commands_allowed');
+    rmSync(project, { recursive: true, force: true });
+    setWake(w.home, 'dev', false);
+    assert.equal(await check(digest), 'wake_disabled');
+    assert.equal(w.started().length, 0);
+  });
+
   test('a standard-level run that met an approval ends, says so, and is not started again', async () => {
     const w = world({ mode: 'denial' });
     await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev', [item(TASK_A)]), ORDER_REASONS); await w.idle();
-    assert.ok(w.sent('/wake/report').some((c) => c.body.state === 'needs_approval'));
+    const denied = w.sent('/wake/report').find((c) => c.body.state === 'needs_approval');
+    assert.equal(denied.body.task, TASK_A);
+    assert.ok(denied.body.session_id);
+    assert.deepEqual(denied.body.denial, { tool: 'Write', path: 'work/todo.js' });
+    assert.doesNotMatch(JSON.stringify(denied.body), /excluded/);
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(w.started().length, 1);
   });
@@ -734,6 +909,20 @@ describe('a plan usage limit', () => {
 
 describe('a Codex usage limit', () => {
   const T0 = 1_800_000_000_000;
+  test('a Claude limit leaves a Codex seat with the same profile name runnable', async () => {
+    const w = world({ mode: 'limit', otherProvider: 'codex', hub: { env: { WAKE_RESETS: String(T0 / 1000 + 3600) } } });
+    setProfileOf(() => 'both named work');
+    try {
+      await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+      await w.idle();
+      assert.equal(w.sent('/wake/report').some((call) => call.body.state === 'paused_usage' && call.body.agent_id === 'agent-dev'), true);
+      w.state.mode = 'quick';
+      await w.wake.onDeliver(w.ctx, w.order(2, 'agent-dev2', [item(TASK_B)]), ORDER_REASONS);
+      await w.idle('agent-dev2');
+      assert.equal(w.started().length, 2);
+      assert.equal(w.sent('/wake/report').some((call) => call.body.state === 'paused_usage' && call.body.agent_id === 'agent-dev2'), false);
+    } finally { setProfileOf(null); }
+  });
   test('is read from the run error events: its own reset time, else the try-again delay, else an hour; never from agent text', () => {
     const f = join(mk(), 'o.jsonl'), at = (o) => { writeFileSync(f, JSON.stringify(o) + '\n'); return readRun(f, T0).limit; };
     assert.equal(at({ type: 'turn.failed', error: { message: "You've hit your usage limit. Try again in 2 hours 5 minutes." } }), T0 + (2 * 3600 + 5 * 60) * 1000);

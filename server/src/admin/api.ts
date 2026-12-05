@@ -856,8 +856,10 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     api.get('/api/invocations/summary', async (req) => summary(db, 'calls', req.query, { enrich: (rows) => nowAllowed(rows) as EventRow[] }));
     api.get('/api/invocations/export', async (req, reply) => {
       const query = req.query as Record<string, string | undefined>;
+      const includeContent = z.enum(['metadata', 'content']).default('metadata').parse(query.include) === 'content';
       return sendLogExport(reply,'calls',query.format,(cursor,limit) => readLog(db, 'calls', { ...query, fold:'0', cursor, limit }, { enrich: (rows) => nowAllowed(rows) as EventRow[] }),query.cursor,
-        (sent) => audit.event(actor(req),'audit.export',null,{ log:'calls',format:query.format ?? 'json',...exportScope(query),...sent }));
+        (sent) => audit.event(actor(req),'audit.export',null,{ log:'calls',format:query.format ?? 'json',content_included:includeContent,...exportScope(query),...sent }),
+        includeContent);
     });
     api.get('/api/alerts', async (req) => {
       const { credential: c, status } = req.query as { credential?: string; status?: string };

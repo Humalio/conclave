@@ -6,10 +6,12 @@
  * task_list, my_turns in session_whoami, and the shipped hand-off playbook line.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HANDOFF_LINE, ON_DEMAND_PLAYBOOKS } from '../src/teams/teams.js';
+import { COORDINATOR_WORK_LINE, HANDOFF_LINE, ON_DEMAND_PLAYBOOKS } from '../src/teams/teams.js';
 import { BLOCK_ASK_HINT } from '../src/mcp/teamTools.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -330,6 +332,72 @@ describe('the reviewer hears about a submission', () => {
   });
 });
 
+describe('team_check_work_access', () => {
+  it('only lets a coordinator check a team member and takes its answer from the bound PC', async () => {
+    const X = await team(), Y = await team();
+    const args = { team_id: X.tid, agent_id: X.w1.id, folder: 'C:/Work/Build/' };
+    expect(code(await X.W1('team_check_work_access', args))).toBe('denied');
+    expect(code(await X.C('team_check_work_access', { ...args, agent_id: Y.w1.id }))).toBe('denied');
+    expect(code(await X.C('team_check_work_access', { ...args, folder: '../work' }))).toBe('invalid_argument');
+    const pc = app.keys.createMachine('worker-pc', null, sys).id;
+    const device = app.keys.createAppKey({ machineId: pc, appName: 'conclave-connector', maxLiveSessions: 10 }, sys);
+    app.keys.createSessionKey({ agentId: X.w1.id, label: 'bound worker', machineId: pc }, sys);
+    app.connector.checkIn(pc, { version: '1.0.16' });
+    expect((await X.C('team_check_work_access', args)).structuredContent).toMatchObject({ write: null, commands: null, reason: 'connector_too_old' });
+
+    app.connector.checkIn(pc, { version: '1.0.17' });
+    const check = X.C('team_check_work_access', args);
+    let order: ReturnType<typeof app.connector.fetchOrders>[number] | undefined;
+    for (let attempt = 0; !order && attempt < 40; attempt++) {
+      order = app.connector.fetchOrders(pc).find(o => o.payload.operation === 'work_access');
+      if (!order) await delay(25);
+    }
+    expect(order?.payload).toEqual({ operation: 'work_access', agent_id: X.w1.id, folder_digest: createHash('sha256').update('c:/work/build').digest('hex') });
+    const result = await fetch(base + '/connector/v1/orders/' + order!.id + '/result', {
+      method: 'POST', headers: { authorization: 'Bearer ' + device.secret, 'content-type': 'application/json' },
+      body: JSON.stringify({ state: 'done', result: { code: 'wake_disabled' } }),
+    });
+    expect(result.status).toBe(200);
+    expect(app.connector.actions(pc)).toEqual([]);
+    expect((await check).structuredContent).toMatchObject({ write: false, commands: false, reason: 'wake_disabled' });
+
+    app.connector.checkIn(pc, { version: '1.0.18' });
+    const files = X.C('team_check_work_access', { ...args, folder: 'C:/Work/Build/work' });
+    order = undefined;
+    for (let attempt = 0; !order && attempt < 40; attempt++) {
+      order = app.connector.fetchOrders(pc).find(o => o.payload.operation === 'work_access');
+      if (!order) await delay(25);
+    }
+    expect(order?.payload).toMatchObject({ operation: 'work_access', team_id: X.tid, agent_id: X.w1.id });
+    app.connector.reportOrder(pc, order!.id, 'done', { code: 'files_allowed' });
+    expect((await files).structuredContent).toMatchObject({ write: true, commands: null, reason: 'files_allowed' });
+
+    // From 1.0.20 the connector says whether commands are on: files_allowed then means they are off.
+    app.connector.checkIn(pc, { version: '1.0.20' });
+    const answer = async (code: string) => {
+      const pending = X.C('team_check_work_access', args);
+      let o: typeof order;
+      for (let attempt = 0; !o && attempt < 40; attempt++) {
+        o = app.connector.fetchOrders(pc).find(x => x.payload.operation === 'work_access');
+        if (!o) await delay(25);
+      }
+      app.connector.reportOrder(pc, o!.id, 'done', { code });
+      return (await pending).structuredContent;
+    };
+    expect(await answer('files_allowed')).toMatchObject({ write: true, commands: false, reason: 'files_allowed' });
+    const both = await answer('files_and_commands_allowed');
+    expect(both).toMatchObject({ write: true, commands: true, reason: 'files_and_commands_allowed' });
+
+    // The connector's old file tool is gone: an older connector asking for it hears that it must update.
+    const old = await fetch(base + '/connector/v1/agent-work-files', {
+      method: 'POST', headers: { authorization: 'Bearer ' + device.secret, 'content-type': 'application/json' },
+      body: JSON.stringify({ agent_id: X.w1.id, team_id: X.tid }),
+    });
+    expect(old.status).toBe(410);
+    expect(await old.json()).toMatchObject({ error: 'connector_outdated', message: expect.stringMatching(/^Update your connector/) });
+  });
+});
+
 describe('hand-off results (§8.4, TASKFLOW-5)', () => {
   const noticeCount = (id: string, kind: string, task: string) => (app.db.prepare('SELECT COUNT(*) n FROM agent_notices WHERE agent_id=? AND kind=? AND body LIKE ?').get(id, kind, `%${task}%`) as { n: number }).n;
   const itemCount = (id: string, kind: string, task: string) => (app.db.prepare('SELECT COUNT(*) n FROM work_items WHERE agent_id=? AND kind=? AND ref_id=? AND acked_at IS NULL').get(id, kind, task) as { n: number }).n;
@@ -365,6 +433,24 @@ describe('hand-off results (§8.4, TASKFLOW-5)', () => {
     expect(r.content[0]!.text).toContain(`Tell its session: start ${t.id}`);
     expect(noticeCount(X.w1.id, 'task_assigned', t.id)).toBe(1);
     expect(itemCount(X.w1.id, 'task_assigned', t.id)).toBe(1);
+  });
+
+  it('leaves connector-managed assignments to the hub, including when its PC is suspended', async () => {
+    const X = await team();
+    const pc = app.keys.createMachine('handoff-pc', null, sys).id;
+    app.keys.createSessionKey({ agentId: X.w1.id, label: 'bound worker', machineId: pc }, sys);
+    const task = await mkTask(X);
+    const queued = await X.C('task_assign', { task_id: task.id, agent_id: X.w1.id });
+    expect(queued.structuredContent.handoff).toMatchObject({ to: X.w1.id, wake: 'connector' });
+    expect(queued.structuredContent.handoff).not.toHaveProperty('wake_text');
+    expect(queued.content[0]!.text).toContain('No action needed.');
+
+    const next = await mkTask(X);
+    app.keys.setMachineStatus(pc, 'suspended', sys);
+    const waiting = await X.C('task_assign', { task_id: next.id, agent_id: X.w1.id });
+    expect(waiting.structuredContent.handoff).toMatchObject({ to: X.w1.id, wake: 'waiting' });
+    expect(waiting.structuredContent.handoff).not.toHaveProperty('wake_text');
+    expect(waiting.content[0]!.text).toContain('waiting for connector delivery');
   });
 
   it('task_review request_changes, task_unblock and a task_update reviewer change hand off; approve and plain edits do not', async () => {
@@ -463,18 +549,23 @@ describe('task turns in task_list and session_whoami (§8.4)', () => {
 });
 
 describe('the shipped hand-off playbook line (§8.4, D-21)', () => {
-  const ends = (s: string) => s.endsWith(` ${HANDOFF_LINE}`) && s.split(HANDOFF_LINE).length === 2;
-  it('ends the shipped coordinator and worker playbooks exactly once', async () => {
-    expect(HANDOFF_LINE).toBe('After task_submit or task_assign, if the result names a hand-off to an on-demand member, end your turn by passing its wake line to whoever runs you.');
+  const once = (s: string, line: string) => s.split(line).length === 2;
+  it('applies the current instructions to new and edited existing teams', async () => {
+    const legacy = 'After task_submit or task_assign, if the result names a hand-off to an on-demand member, end your turn by passing its wake line to whoever runs you.';
     for (const role of ['coordinator', 'worker']) {
-      expect(ends(ON_DEMAND_PLAYBOOKS[role]!)).toBe(true);
-      // The stored defaults also include the hand-off line.
-      expect(ends((app.db.prepare('SELECT playbook FROM team_role_defaults WHERE role=?').get(role) as { playbook: string }).playbook)).toBe(true);
+      expect(once(ON_DEMAND_PLAYBOOKS[role]!, HANDOFF_LINE)).toBe(true);
     }
     expect(ON_DEMAND_PLAYBOOKS.reviewer).not.toContain(HANDOFF_LINE);
     // A new team's copies.
     const X = await team();
-    // The lines of the enabled modules follow the stored playbook (Teams.playbook): the stored text is what ends with the line.
-    for (const role of ['coordinator', 'worker']) { const extra = app.modules.instructionText({ role }), pb = app.teams.playbook(X.tid, role); expect(ends(extra ? pb.slice(0, pb.length - extra.length - 2) : pb)).toBe(true); }
+    const read = async () => (await X.C('team_info', { team_id: X.tid })).structuredContent.teams[0].playbook as string;
+    expect(once(await read(), COORDINATOR_WORK_LINE)).toBe(true);
+    app.teams.setPlaybook(X.tid, 'coordinator', `Review evidence before closing. ${legacy}`, sys);
+    const current = await read();
+    expect(current).toContain('Review evidence before closing.');
+    expect(current).not.toContain(legacy);
+    expect(once(current, HANDOFF_LINE)).toBe(true);
+    expect(once(current, COORDINATOR_WORK_LINE)).toBe(true);
+    expect(app.teams.playbook(X.tid, 'worker')).not.toContain(COORDINATOR_WORK_LINE);
   });
 });

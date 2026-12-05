@@ -140,9 +140,9 @@ const LATER_SLACK_MS = 5 * 60_000;
  */
 export const TIER: Record<string, Tier> = {
   folders: 1, connector_version: 1, paired: 1, connector_old: 1,
-  question: 2, relayed_answer: 2, unblock: 2, checkpoint: 2, task_review: 2, team_pause: 2, undelivered: 2, overdue: 2, run_failed: 2, access_request: 2,
+  question: 2, relayed_answer: 2, unblock: 2, checkpoint: 2, task_review: 2, team_pause: 2, undelivered: 2, overdue: 2, run_failed: 2, run_refused: 2, access_request: 2,
   attachments_full: 2, setup: 2, onboarding: 2, checkout: 2, task_question_undelivered: 2,
-  proposal: 3, design: 3, unclear: 3, backlog: 3, directive: 3, directive_suggestion: 3, feedback: 3, vault_conflict: 3,
+  proposal: 3, design: 3, unclear: 3, backlog: 3, directive: 3, directive_suggestion: 3, feedback: 3, vault_conflict: 3, merge_review: 3,
 };
 /**
  * The main action of every Needs you row kind, in the same one table as its tier (docs/dashboard-ux.md, Needs you actions). A string is the
@@ -155,9 +155,11 @@ export const QUICK: Record<string, string | { open: string }> = {
   task_question_undelivered: { open: 'The task page shows why the question did not arrive' },
   undelivered: { open: 'Reassign needs you to pick who gets it' }, overdue: { open: 'Reassign needs you to pick who gets it' },
   run_failed: { open: 'The fix is a different model, chosen on the agent page' }, access_request: 'approve',
+  run_refused: { open: 'The folder is approved on the PC itself, on its connector screen' },
   attachments_full: 'raise', setup: { open: 'A setup step has its own screen' }, onboarding: 'approve', checkout: 'review',
   proposal: { open: 'The change is read before it is applied' }, design: { open: 'A design is read before it is decided' }, unclear: 'clarify', backlog: { open:'Open Preparation' },
   directive: 'review', directive_suggestion: 'adopt', feedback: 'accept', vault_conflict: 'resolve',
+  merge_review: { open: 'Both entities and their evidence are read before deciding' },
   folders: { open: 'Each folder is read in full and approved or rejected on its own line' }, connector_version: 'approve',
 };
 /** The rows that hold something back on a PC until the operator approves it: listed before every other row, whatever its tier. */
@@ -166,7 +168,7 @@ export const TIER_NAMES: Record<Tier, string> = { 1: 'Safety and reach', 2: 'Wor
 /** A row kind that waits on one agent (its task, question or message): reach 1, and what the why line says about it. */
 const ONE_AGENT: Record<string, string> = {
   question: 'waits for your answer', relayed_answer: 'waits for you to confirm its answer', design: 'waits for your decision', unblock: "can't go on: its task is blocked",
-  task_question_undelivered: "hasn't received your question", checkpoint: 'waits for your approval', task_review: 'waits for your review', undelivered: "hasn't received its task", overdue: 'is past its check-in time', run_failed: "can't run",
+  task_question_undelivered: "hasn't received your question", checkpoint: 'waits for your approval', task_review: 'waits for your review', undelivered: "hasn't received its task", overdue: 'is past its check-in time', run_failed: "can't run", run_refused: 'stopped at a refused step',
 };
 /** The why of a row that stops no agent, by kind; a kind without one says its tier. */
 const NO_REACH: Record<string, string> = {
@@ -484,8 +486,7 @@ export class NeedsYou {
   }
 
   /**
-   * One delivery model (migration 0153): nothing returns to open by itself, so the operator sees what waits on an agent that
-   * has not reached it (not delivered and not seen, past the team's pickup_minutes) and started work past its check-in time
+   * The operator sees work past the team's pickup deadline before delivery, reading or start, and started work past its check-in time
    * when the team has no other coordinator to notify. That coordinator receives the task_overdue notice, and the work
    * stays with its holder. Each row says where delivery stands and offers Reassign (POST …/reassign, a sheet in the
    * console). Running teams only: a paused team's work waits by design.
@@ -499,12 +500,13 @@ export class NeedsYou {
       FROM task_turns u JOIN tasks k ON k.id=u.task_id JOIN teams t ON t.id=u.team_id
       WHERE u.closed_at IS NULL AND t.status='running'
         AND ((k.status='in_progress' AND k.overdue_at IS NOT NULL)
-          OR (u.seen_at IS NULL AND u.delivered_at IS NULL AND u.opened_at + t.pickup_minutes*60000 < ?))`).all(now) as unknown as W[];
+          OR ((u.seen_at IS NULL OR u.phase='queued') AND COALESCE(u.seen_at,u.delivered_at,u.opened_at) + t.pickup_minutes*60000 < ?))`).all(now) as unknown as W[];
     // The order is the hub (moves work whose holder cannot be reached), then the coordinator (told at the pickup time), then the operator: an
     // undelivered task of a team with a coordinator reaches the operator one pickup period later, and "chat in use" (or waiting behind another
     // task) is not stuck, so it waits for twice the lease time (docs/specification.md, Delivery order).
     const hasCoord = this.db.prepare("SELECT 1 FROM team_members WHERE team_id=? AND role='coordinator' AND removed_at IS NULL AND agent_id IS NOT ? LIMIT 1");
     const span = (ms: number) => { const m = Math.max(1, Math.round(ms / 60000)); return m < 90 ? `${m} minute${m === 1 ? '' : 's'}` : `${Math.round(m / 6) / 10} hours`; };
+    const pickupStart = (k: W) => k.seen_at ?? k.delivered_at ?? k.opened_at;
     type Item = { k: W; overdue: boolean; who: string; state: string | null; why: ReturnType<typeof deliveryWhy> | null; cat: string; cause: string; canRe: boolean };
     const items: Item[] = [];
     for (const k of rows) {
@@ -517,9 +519,10 @@ export class NeedsYou {
       const busy = !!why?.waiting_behind || k.delivery_reason === 'chat_in_use';
       if (!overdue) {
         const patience = (coord ? 2 : 1) * k.pickup * 60000, calm = busy ? Math.max(patience, 2 * k.lease * 60000) : patience;
-        if (now < k.opened_at + calm) continue;
+        if (now < pickupStart(k) + calm) continue;
       }
-      const state = k.delivered_at ? 'Delivered' : why ? deliveryLine(why, k.delivery_reason) : null;
+      const state = k.seen_at !== null && k.phase === 'queued' ? 'Read, waiting to start'
+        : k.delivered_at !== null ? 'Delivered, unread' : why ? deliveryLine(why, k.delivery_reason) : null;
       // Why it could not be solved before it reached the operator.
       const gone = this.d.teams.holderUnreachable(k.team_id, k.holder, k.id, k.delivery_reason), team = this.teamName(k.team_id), role = this.d.teams.roleOf(k.team_id, k.holder) ?? 'worker';
       let cat: string, cause: string;
@@ -527,7 +530,7 @@ export class NeedsYou {
       else if (gone && this.d.teams.autoMoved(k.id)) { cat = 'moved'; cause = 'The hub already moved it once by itself and it did not arrive either.'; }
       else if (gone && !(k.phase === 'review' ? this.d.teams.reviewCandidate(k.team_id, k.holder, k.id) : this.d.teams.autoCandidate(k.team_id, k.holder))) { cat = 'nobody'; cause = `No other ${k.phase === 'review' ? 'reviewer' : role} in ${team} who takes moved tasks is online and free.`; }
       else if (!coord) { cat = 'nocoord'; cause = `${team} has no ${overdue && role === 'coordinator' ? 'other ' : ''}coordinator to decide.`; }
-      else { cat = 'coord'; cause = `The coordinator hasn't acted for ${span(now - (k.opened_at + k.pickup * 60000))}.`; }
+      else { cat = 'coord'; cause = `The coordinator hasn't acted for ${span(now - (pickupStart(k) + k.pickup * 60000))}.`; }
       items.push({ k, overdue, who, state, why, cat, cause, canRe: REASSIGN_FROM.includes(k.status) });
     }
     // Rows of the same holder and the same reason fold into one row that reassigns them all.
@@ -538,10 +541,10 @@ export class NeedsYou {
       const doing = k.phase === 'review' ? 'review' : 'work on';
       const base = `/api/teams/${enc(k.team_id)}/tasks/${enc(k.id)}`;
       if (list.length > 1) {
-        const at = Math.min(...list.map((x) => (x.overdue ? x.k.overdue_at! : x.k.opened_at + x.k.pickup * 60000)));
+        const at = Math.min(...list.map((x) => (x.overdue ? x.k.overdue_at! : pickupStart(x.k) + x.k.pickup * 60000)));
         out.push({
           id: `delivery-group:${k.team_id}:${k.holder}:${first.cat}:${first.overdue}`, kind: overdue ? 'overdue' : 'undelivered',
-          source: { kind: 'task', id: k.id, version: list.map((x) => `${x.k.id}:${x.k.version}:${x.k.opened_at}:${x.k.delivered_at ?? ''}:${x.k.delivery_reason ?? ''}`).join(',') }, scope: scope(k.team_id),
+          source: { kind: 'task', id: k.id, version: list.map((x) => `${x.k.id}:${x.k.version}:${x.k.opened_at}:${x.k.delivered_at ?? ''}:${x.k.seen_at ?? ''}:${x.k.delivery_reason ?? ''}`).join(',') }, scope: scope(k.team_id),
           title: `${list.length} tasks waiting for ${who}`,
           reason: overdue ? `Past their check-in time · ${who} still holds them` : `${state ?? 'Not delivered yet'} · waiting for ${who}`,
           open: { kind: 'task', id: k.id, team_id: k.team_id }, group: list.map((x) => ({ id: x.k.id, title: x.k.title, team_id: x.k.team_id })),
@@ -553,12 +556,12 @@ export class NeedsYou {
       }
       out.push({
         id: `delivery:${k.id}`, kind: overdue ? 'overdue' : 'undelivered',
-        source: { kind: 'task', id: k.id, version: `${k.version}:${k.opened_at}:${k.delivered_at ?? ''}:${k.delivery_reason ?? ''}` }, scope: scope(k.team_id),
+        source: { kind: 'task', id: k.id, version: `${k.version}:${k.opened_at}:${k.delivered_at ?? ''}:${k.seen_at ?? ''}:${k.delivery_reason ?? ''}` }, scope: scope(k.team_id),
         title: k.title,
         reason: overdue ? `Past its check-in time · ${who} still holds it` : `${state} · waiting for ${who} to ${doing} it`,
         open: { kind: 'task', id: k.id, team_id: k.team_id },
         actions: first.canRe ? [{ id: 'reassign', label: 'Reassign', path: `${base}/reassign`, input: true }] : [],
-        at: overdue ? k.overdue_at! : k.opened_at + k.pickup * 60000,
+        at: overdue ? k.overdue_at! : pickupStart(k) + k.pickup * 60000,
         by: who, offline_since: why && !why.waiting_behind ? why.pc_offline_since : null,
         summary: overdue ? `${who} has not checked in on it${state ? ` · ${state.charAt(0).toLowerCase()}${state.slice(1)}` : ''}. ${cause} It stays with them until you reassign it.`
           : `${state}. ${cause} It stays with ${who} until it reaches them or you reassign it.`,
@@ -606,11 +609,42 @@ export class NeedsYou {
     }
   }
 
+  /**
+   * A woken run that ended at a step its PC does not allow (docs/connector.md, "Work folders"): an edit outside the agent's folder and its
+   * approved work folders, or a shell command while the agent is set to files only. Only the PC user can allow it, on the connector screen,
+   * so the row offers Open. What was refused comes from the run's audit entry; the row clears when the agent's next run reports.
+   */
+  private refusedRunRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }) {
+    type R = { agent_id: string; updated_at: number; team_id: string | null; details: string | null; pc: string | null };
+    for (const w of this.db.prepare(`SELECT w.agent_id, w.updated_at, m.name AS pc,
+        (SELECT tm.team_id FROM team_members tm WHERE tm.agent_id=w.agent_id AND tm.removed_at IS NULL LIMIT 1) AS team_id,
+        (SELECT e.details FROM audit_events e WHERE e.action='connector.wake_needs_approval' AND e.target_kind='agent' AND e.target_id=w.agent_id ORDER BY e.id DESC LIMIT 1) AS details
+        FROM wake_runs w JOIN agents a ON a.id=w.agent_id LEFT JOIN machines m ON m.id=w.machine_id
+        WHERE w.state='needs_approval' AND a.status<>'archived'`).all() as unknown as R[]) {
+      const who = this.agentName(w.agent_id), pc = w.pc ?? 'its PC';
+      let denial: { tool?: string; path?: string } = {};
+      try { denial = (JSON.parse(w.details ?? '{}') as { denial?: typeof denial }).denial ?? {}; } catch { /* an entry without a denial */ }
+      const tool = typeof denial.tool === 'string' ? denial.tool : null, path = typeof denial.path === 'string' ? denial.path : null;
+      const command = tool === 'Bash';
+      // FolderSettings: the connector held the wake itself, because what a run in the folder obeys (hooks, servers, settings) changed or was never allowed; `path` then names what changed.
+      const settings = tool === 'FolderSettings';
+      out.push({ id: `runrefused:${w.agent_id}`, kind: 'run_refused', source: { kind: 'agent', id: w.agent_id, version: `needs_approval:${w.updated_at}` }, scope: scope(w.team_id),
+        title: settings ? `${who}'s runs wait for its folder to be allowed again` : `${who}'s run stopped at a step its PC does not allow`,
+        reason: settings ? (path ?? "Its folder's settings need the PC user's allowance") : command ? 'It tried to run a shell command' : path ? `It tried to change ${path}` : tool ? `Its PC refused ${tool}` : 'Its PC refused a step',
+        open: { kind: 'agent', id: w.agent_id, team_id: w.team_id }, by: who, actions: [], at: w.updated_at,
+        summary: settings
+          ? `Its folder's hooks, MCP servers or settings changed since they were allowed or since its last run, and nobody on ${pc} allowed that. Its woken runs wait until the PC's user checks them and allows the folder on ${pc}'s connector screen.`
+          : command
+          ? `Its woken runs edit files only. If it should run commands, set it to Files and commands on ${pc}'s connector screen, under Work folders. Its next run clears this.`
+          : `A woken run edits only its own folder and the work folders approved for it. If it should work there, approve that folder on ${pc}'s connector screen, under Work folders. Its next run clears this.` });
+    }
+  }
+
   /** The admin's own queues: the active backlog, onboarding, checkout steps, teams paused by the operator or a limit, directives, feedback, vault conflicts and unclear requirements. */
   private async adminRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }, want: (src: string) => boolean) {
     this.waitingRows(out, want);
     if (want('task')) this.deliveryRows(out, scope);
-    if (want('agent')) this.failedRunRows(out, scope);
+    if (want('agent')) { this.failedRunRows(out, scope); this.refusedRunRows(out, scope); }
     const kit = this.moduleKit(Date.now());
     for (const s of this.contrib.needsSources) {
       if (!want(s.source)) continue;
@@ -671,6 +705,19 @@ export class NeedsYou {
         title: `${t.name} is paused`, reason: pauseLabel(t), open: { kind: 'team', id: t.id, team_id: t.id },
         actions: [{ id: 'resume', label: 'Resume', path: `/api/teams/${enc(t.id)}/resume`, tone: 'ok' }], at: t.paused_at ?? t.updated_at, until: t.paused_until });
     }
+    if (want('pause')) {
+      const now = Date.now(), day = now - now % 86_400_000;
+      const held = this.db.prepare(`SELECT t.id,t.name,b.denied_at,b.denial FROM team_wake_budgets b JOIN teams t ON t.id=b.team_id
+        WHERE t.status='running' AND b.denied_at>=?`).all(day) as { id: string; name: string; denied_at: number; denial: string }[];
+      for (const t of held) {
+        const reason = t.denial === 'usage_disabled' ? 'The budget needs usage reporting on the agent’s PC.'
+          : t.denial === 'launch_budget' ? 'The daily wake launch limit was reached.'
+            : t.denial === 'turn_limit' ? 'A running wake was stopped at its turn budget.' : 'The next wake would exceed the daily input token budget.';
+        out.push({ id: `budget:${t.id}`, kind: 'team_pause', source: { kind: 'team', id: t.id, version: String(t.denied_at) },
+          scope: scope(t.id), title: `${t.name} has a wake on hold`, reason,
+          open: { kind: 'team', id: t.id, team_id: t.id }, actions: [], at: t.denied_at, until: day + 86_400_000 });
+      }
+    }
     // A team's attachments at 80 % of their limit wait for the operator to raise it (team settings) or remove old ones.
     if (want('attachments') && this.d.attachments) for (const x of this.d.attachments.nearFull()) {
       const gb = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.ceil(n / 1024 ** 2)} MB`);
@@ -713,6 +760,15 @@ export class NeedsYou {
       out.push({ id: `conflict:${x.id}`, kind: 'vault_conflict', source: { kind: 'file_conflict', id: x.id, version: 'open' }, scope: { project_id: null, team_id: null },
         title: x.path ?? 'A vault file', reason: 'Choose the version to keep', open: { kind: 'conflict', id: x.id }, summary: null,
         actions: [{ id: 'resolve', label: 'Choose', path: `/api/vault/conflicts/${enc(x.id)}/resolve`, input: true }], at: x.created_at });
+    }
+    // An entity merge no team can decide (no reviewer to hold graph.review): the operator decides it in Knowledge → Merges.
+    type Mg = { id: string; created_at: number; keep_name: string | null; drop_name: string | null };
+    if (want('merge')) for (const x of this.db.prepare(`SELECT m.id, m.created_at, ek.name keep_name, ed.name drop_name FROM kg_merge_proposals m LEFT JOIN tasks tk ON tk.id=m.task_id
+      LEFT JOIN kg_entities ek ON ek.id=m.keep_id LEFT JOIN kg_entities ed ON ed.id=m.drop_id
+      WHERE m.state='pending' AND (tk.id IS NULL OR tk.status IN ('done','cancelled','discarded')) ORDER BY m.created_at, m.id`).all() as Mg[]) {
+      out.push({ id: `merge:${x.id}`, kind: 'merge_review', source: { kind: 'merge', id: x.id, version: 'pending' }, scope: { project_id: null, team_id: null },
+        title: x.keep_name && x.drop_name ? `Merge ${x.drop_name} into ${x.keep_name}?` : 'Entity merge to decide', reason: 'No team has a reviewer who can decide it · approve or reject it in Knowledge', open: { kind: 'merge', id: x.id }, summary: null,
+        actions: [{ id: 'review', label: 'Review', path: `/api/graph/merges/${enc(x.id)}/decide`, input: true }], at: x.created_at });
     }
     // A legacy unclear requirement (marked with no question): the admin asks the team, or edits or drops it with the usual admin writes.
     type U = { project_id: string; key: string; title: string; body: string | null; fields: string; team_id: string | null; rev: number; updated_at: number; unclear_ask: string | null };

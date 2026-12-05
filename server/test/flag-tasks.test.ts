@@ -137,10 +137,9 @@ describe('open knowledge flags keep a live task', () => {
     expect([taskOf(b), taskOf(c)]).toEqual([t5, t5]);
     expect(taskCount()).toBe(count + 1);
 
-    // A dismissed flag has ended: nothing is raised for it again.
+    // A dismissed flag has ended: its untouched task is cancelled with the last one, and nothing is raised for it again.
     for (const id of [a, b, c]) app.graph.ext.resolveFlag(id, 'operator', 'dismissed');
-    await operator(third, t5, 'demote');
-    await operator(third, t5, 'discard');
+    expect(task(t5).status).toBe('cancelled');
     count = taskCount();
     upkeep();
     expect(taskCount()).toBe(count);

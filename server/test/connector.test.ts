@@ -55,7 +55,7 @@ describe('check-in and PC status', () => {
     expect(before).toMatchObject({ online: false, status: 'never', version: null, node: null, git: null, clients: [], remote_cleanup: null, version_status: null });
     expect((await pcOf(pc.id)).disconnect).toBeNull();
     const r = await cn('POST', '/check-in', pc.key, report);
-    expect(r).toEqual({ status: 200, body: { ok: true, orders: 0, handovers: 0, ignored_agents: 0,
+    expect(r).toEqual({ status: 200, body: { ok: true, orders: 0, handovers: 0, ignored_agents: 0, token_wake_budget: true,
       ...(app.modules.all.some(({ id }) => id === 'skills') ? { skills: { agents: [], module: 'on' } } : {}),
     } });
     const after = (await pcOf(pc.id)).connector;

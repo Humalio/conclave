@@ -3,13 +3,15 @@
  * holds it for the resume), and every answer links back to the one thread: a task, a question, a report or a reply. The
  * state follows from the links; a turn the request woke links its work without request_id when exactly one was open.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { buildApp, type App } from '../src/app.js';
+import { CREATION_RECEIPT_KEEP_MS } from '../src/teams/teams.js';
 import { intakeOpen } from './intake.js';
 import { testConfig, adminLogin } from './hub.js';
 import { scopeOf } from '../src/admin/scopes.js';
@@ -60,6 +62,7 @@ const bindAll = (creds: string[], version = '1.0.10') => {
   app.db.prepare("INSERT OR IGNORE INTO machines (id, name, status, created_at) VALUES (?, ?, 'active', ?)").run(pc, pc, Date.now());
   app.db.prepare('INSERT OR REPLACE INTO connector_reports (machine_id, version, first_check_in_at, last_check_in_at) VALUES (?, ?, ?, ?)').run(pc, version, Date.now(), Date.now());
   for (const c of creds) app.db.prepare('UPDATE credentials SET bound_machine_id=? WHERE id=?').run(pc, c);
+  return pc;
 };
 const notices = (agent: string, kind: string) => (app.db.prepare('SELECT body FROM agent_notices WHERE agent_id=? AND kind=? ORDER BY rowid').all(agent, kind) as { body: string }[]).map((x) => x.body);
 const ask = async (team_id: string, words: string, agent_id?: string) => {
@@ -86,6 +89,380 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app?.close(); });
 
+describe('request retries and changes of attempt', () => {
+  it('attributes the first request-only wake and reserves capacity before admitting another', async () => {
+    const X = await team();
+    app.connector.checkIn(connPc, { version: '1.0.20', usage_opt_in: true });
+    const request = await ask(X.id, 'Review the current report.');
+    const order = app.connector.fetchOrders(connPc).find(row => row.kind === 'deliver' && row.payload.agent_id === X.c.id)!;
+    const budget = app.connector.wakeBudget;
+    budget.set(X.id, { daily_input: 100, reserve_input: 60, max_launches: 3, max_turn_ms: 60_000 });
+    const first = { agent_id: X.c.id, run: randomUUID(), order: order.id };
+    const second = { ...first, run: randomUUID() };
+    expect(app.connector.admitWake(connPc, first)).toMatchObject({ state: 'admitted', input_cap: 60 });
+    expect(app.connector.admitWake(connPc, first)).toMatchObject({ state: 'admitted' });
+    expect(app.connector.admitWake(connPc, second)).toMatchObject({ state: 'held', reason: 'input_budget' });
+    expect(budget.view(X.id)).toMatchObject({ reserved: 60, launches: 1, runs: [{ task_id: null, request_id: request.id }] });
+    const counters = { input: 20, cache_read: 10, cache_write: 0, output: 4, reasoning: null };
+    app.connector.settleWake(connPc, { ...first, counters });
+    app.connector.settleWake(connPc, { ...first, counters: { ...counters, input: 99 } });
+    expect(app.connector.admitWake(connPc, second)).toMatchObject({ state: 'admitted' });
+    expect(budget.view(X.id)).toMatchObject({ input: 30, reserved: 60, launches: 2 });
+  });
+
+  it('admits ordinary work without caps when its team has no budget and usage is off', async () => {
+    const X = await team();
+    app.connector.checkIn(connPc, { version: '1.0.21', usage_opt_in: false });
+    await ask(X.id, 'Review the current report.');
+    const order = app.connector.fetchOrders(connPc).find(row => row.kind === 'deliver' && row.payload.agent_id === X.c.id)!;
+    for (let i = 0; i < 3; i++) {
+      expect(app.connector.admitWake(connPc, { agent_id: X.c.id, order: order.id, run: randomUUID() }))
+        .toEqual({ state: 'admitted', input_cap: null, deadline: null });
+    }
+    expect(app.connector.wakeBudget.view(X.id)).toMatchObject({ config: null, launches: 0 });
+  });
+
+  it('allows one explicitly enabled connector answer and rejects an old attempt even after a lost response', async () => {
+    const X = await team();
+    app.connector.checkIn(connPc, { version: '1.0.20' });
+    const created = await api('POST', '/asks', { team_id: X.id, text: 'Which total is greater, 3 or 2?', answer_only: true });
+    const id = created.body.request.id;
+    const find = (except?: string) => app.connector.fetchOrders(connPc)
+      .find(row => row.kind === 'deliver' && row.payload.agent_id === X.c.id && row.id !== except)!;
+    const order = find();
+    expect(app.connector.answerOnlyPlan(connPc, X.c.id, order.id)).toEqual({ plan: null });
+    expect((await api('PUT', '/teams/' + X.id + '/answer-only', { enabled: true })).status).toBe(200);
+    const plan = app.connector.answerOnlyPlan(connPc, X.c.id, order.id).plan!;
+    expect(plan).toMatchObject({ id, text: 'Which total is greater, 3 or 2?', attempt: 0 });
+    expect(app.connector.answerOnlyPlan(connPc, X.w.id, order.id)).toEqual({ plan: null });
+    await ask(X.id, 'Use the ordinary wake.');
+    const ordinary = find(order.id);
+    expect(app.connector.answerOnlyPlan(connPc, X.c.id, ordinary.id)).toEqual({ plan: null });
+    app.connector.wakeBudget.set(X.id, { daily_input: 100, reserve_input: 60, max_launches: 3, max_turn_ms: 60_000 });
+    expect(app.connector.admitWake(connPc, { agent_id: X.c.id, order: order.id, run: randomUUID(), answer_only: true }))
+      .toEqual({ state: 'standard_wake' });
+    expect(app.connector.wakeBudget.view(X.id).launches).toBe(0);
+    app.connector.wakeBudget.set(X.id, null);
+    const msg = { agent_id: X.c.id, order: order.id, request_id: id, attempt: 0, answer: '3' };
+    expect(app.connector.finishAnswerOnly(connPc, msg)).toEqual({ ok: true, replayed: false });
+    expect(app.connector.finishAnswerOnly(connPc, msg)).toEqual({ ok: true, replayed: true });
+    expect((await get(id)).items.filter(item => item.type === 'reply')).toHaveLength(1);
+    expect((await api('POST', '/asks/' + id + '/reopen')).status).toBe(200);
+    expect(() => app.connector.finishAnswerOnly(connPc, msg)).toThrow(/earlier request attempt|no longer belongs/);
+    const fresh = app.connector.fetchOrders(connPc).find(row => row.kind === 'deliver'
+      && row.payload.agent_id === X.c.id && row.id !== order.id && row.id !== ordinary.id)!;
+    expect(app.connector.answerOnlyPlan(connPc, X.c.id, fresh.id).plan?.attempt).toBeGreaterThan(0);
+  });
+
+  it.each([17, 1271, 31279])('delivers the current file across retries and a second operator view (seed %i)', async (seed) => {
+    let random = seed;
+    // Shuffle only events that can legitimately arrive in any order. Keep the seed in the test name.
+    const interleave = async (steps: (() => Promise<void>)[]) => {
+      while (steps.length) {
+        random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+        const [step] = steps.splice(Math.floor(random / 2 ** 32 * steps.length), 1);
+        await step!();
+      }
+    };
+    const X = await team();
+    const otherView = await adminLogin(base, 'admin', 'admin-password-long');
+    const reload = async () => {
+      const response = await fetch(`${base}/api/asks?team=${X.id}`, { headers: { cookie: otherView.cookie } });
+      expect(response.status).toBe(200);
+      const { requests } = await response.json() as { requests: { id: string; state: string }[] };
+      expect(requests).toHaveLength(1);
+      return requests[0]!;
+    };
+    const intent = { team_id: X.id, text: 'Deliver the current report and its README.', submission_key: `build-report-${seed}` };
+    // The operator lost the response body and opens Requests again while the team is paused.
+    bindAll(X.all.map(({ cred }) => cred));
+    app.teams.pause(X.id, 'admin', sys);
+    expect((await api('POST', '/asks', intent)).status).toBe(200);
+    const request = await reload();
+    expect(request.state).toBe('waiting');
+    expect(orders(X.c.id)).toEqual([]);
+    const retryAsk = async () => {
+      const receipt = await api('POST', '/asks', intent);
+      expect(receipt.status).toBe(200);
+      expect(receipt.body.request.id).toBe(request.id);
+    };
+    await interleave([retryAsk, async () => { app.teams.resume(X.id, sys); }]);
+    expect(orders(X.c.id).flat().filter(({ notice }) => notice === 'plan_request')).toHaveLength(1);
+
+    const { task } = ok(await X.c.call('task_create', { team_id: X.id, request_id: request.id, title: 'Build report',
+      reviewer: X.r.id, required_artifacts: ['README.md'], operator_request: { source: 'Requests', start_now: true } }));
+    ok(await X.c.call('task_assign', { task_id: task.id, agent_id: X.w.id }));
+    ok(await X.w.call('task_start', { task_id: task.id }));
+    const first = { task_id: task.id, request_id: 'first-report', summary: 'First report',
+      attachments: [{ path: 'README.md', content: '# First report' }] };
+    const firstVersion = ok(await X.w.call('task_submit', first)).task.version;
+    ok(await X.w.call('task_withdraw', { task_id: task.id }));
+    const content = '# Corrected report';
+    const second = { ...first, request_id: 'corrected-report', summary: 'Corrected report',
+      attachments: [{ path: 'README.md', content }] };
+    const currentVersion = ok(await X.w.call('task_submit', second)).task.version;
+    const approval = { task_id: task.id, decision: 'approve', comments: 'Verified the README.' };
+    await interleave([
+      retryAsk,
+      async () => { expect((await reload()).state).toBe('working'); },
+      async () => { expect((await X.w.call('task_submit', first)).isError).toBe(true); },
+      async () => { expect((await X.r.call('task_review', { ...approval, version: firstVersion })).isError).toBe(true); },
+      async () => { expect(ok(await X.w.call('task_submit', second)).task.version).toBe(currentVersion); },
+    ]);
+    expect(app.taskAttachments.consoleView(task.id).rounds).toHaveLength(2);
+    const question = ok(await X.c.call('team_ask', { team_id: X.id, request_id: request.id, question: 'Where should the report go?',
+      options: [{ key: 'a', label: 'Archive' }, { key: 'b', label: 'Inbox' }] }));
+    ok(await X.r.call('task_review', { ...approval, version: currentVersion }));
+    ok(await X.c.call('task_complete', { task_id: task.id }));
+    expect(ok(await X.c.call('request_reply', { request_id: request.id, text: 'Report drafted.', final: true })).state).toBe('needs_you');
+    expect((await api('POST', `/decisions/${question.decision_id}/answer`, { option: 'a', options_version: 1 })).status).toBe(200);
+    expect((await reload()).state).toBe('seen');
+    ok(await X.c.call('request_reply', { request_id: request.id, text: 'Verified report ready for the archive.', final: true }));
+    expect((await reload()).state).toBe('done');
+    const download = await fetch(`${base}/api/tasks/${task.id}/attachments/submission/file?v=${app.teams.task(task.id)!.share_version}&path=README.md`,
+      { headers: { cookie: otherView.cookie } });
+    expect(download.status).toBe(200);
+    expect(await download.text()).toBe(content);
+  });
+
+  it('uses one receipt across simultaneous retries and allows an intentional second Ask', async () => {
+    const X = await team();
+    const intent = { team_id: X.id, text: 'Review the totals.', submission_key: 'one-confirmation' };
+    const outcomes = await Promise.all([api('POST', '/asks', intent), api('POST', '/asks', intent)]);
+    expect(outcomes.map((r) => r.status)).toEqual([200, 200]);
+    const id = outcomes[0]!.body.request.id;
+    expect(outcomes[1]!.body.request.id).toBe(id);
+    expect(notices(X.c.id, 'request')).toHaveLength(1);
+    expect((await api('POST', '/asks', { ...intent, text: 'Check the dates' })).status).toBe(409);
+    const distinct = await api('POST', '/asks', { ...intent, submission_key: 'intentional-second-request' });
+    expect(distinct.status).toBe(200);
+    expect(distinct.body.request.id).not.toBe(id);
+  });
+
+  it('does not wake a returning PC for an ask the operator already closed', async () => {
+    const X = await team();
+    const pc = bindAll(X.all.map(({ cred }) => cred), '1.0.19');
+    const closed = await ask(X.id, 'Review the outdated report.');
+    await api('POST', `/asks/${closed.id}/close`);
+    expect(app.connector.fetchOrders(pc).filter(order => order.kind === 'deliver')).toEqual([]);
+    expect((await api('POST', `/asks/${closed.id}/reopen`)).status).toBe(200);
+    expect(app.connector.fetchOrders(pc).filter(order => order.kind === 'deliver').map(order => order.payload.items))
+      .toEqual([[{ notice: 'request' }]]);
+  });
+
+  it('keeps the active ask in a folded order and stops handing it out after both asks close', async () => {
+    const X = await team();
+    const pc = bindAll(X.all.map(({ cred }) => cred), '1.0.19');
+    const first = await ask(X.id, 'Review the first report.');
+    const second = await ask(X.id, 'Review the second report.');
+    const orders = app.connector.fetchOrders(pc).filter(order => order.kind === 'deliver');
+    expect(orders).toHaveLength(1);
+    expect(orders[0]!.payload.items).toEqual([{ notice: 'request' }]);
+    const makeDue = () => app.db.prepare('UPDATE pc_actions SET handed_at=? WHERE id=?').run(Date.now() - 180_000, orders[0]!.id);
+    await api('POST', `/asks/${first.id}/close`);
+    makeDue();
+    expect(app.connector.fetchOrders(pc).filter(order => order.kind === 'deliver')).toEqual(orders);
+    await api('POST', `/asks/${second.id}/close`);
+    makeDue();
+    expect(app.connector.fetchOrders(pc).filter(order => order.kind === 'deliver')).toEqual([]);
+    // The order ends as expired with a fixed code beside its sentence.
+    const ended = app.db.prepare('SELECT state, result FROM pc_actions WHERE id=?').get(orders[0]!.id) as { state: string; result: string };
+    expect(ended.state).toBe('expired');
+    expect(JSON.parse(ended.result)).toEqual({ code: 'request_closed', reason: 'The request was closed or reopened before delivery.' });
+  });
+
+  it('creates and links one task while two sessions retry the same creation', async () => {
+    const X = await team();
+    const request = await ask(X.id, 'Make the export.');
+    await ask(X.id, 'Also check the dates.');
+    const first = await X.turn(), second = await X.turn();
+    const args = { team_id: X.id, request_id: request.id, creation_key: 'build-export-once', title: 'Build export',
+      attachments: [{ path: 'example.txt', content: 'Synthetic example.' }] };
+    const results = (await Promise.all([first('task_create', args), second('task_create', args)])).map(ok);
+    expect(results[0].task.id).toBe(results[1].task.id);
+    expect(results.filter((value) => value.replayed)).toHaveLength(1);
+    expect((await get(request.id)).items).toMatchObject([{ type: 'task', id: results[0].task.id }]);
+    expect((await first('task_create', { ...args, title: 'Different task' })).isError).toBe(true);
+  });
+
+  it('forgets a creation key 30 days after its task was created, and keeps a newer one', async () => {
+    const X = await team();
+    const turn = await X.turn();
+    const make = async (key: string) => ok(await turn('task_create', { team_id: X.id, creation_key: key, title: 'Keyed ' + key })).task.id as string;
+    const old = await make('old-key'), fresh = await make('fresh-key');
+    const keys = () => (app.db.prepare('SELECT mutation_key FROM task_creation_receipts WHERE team_id=? ORDER BY mutation_key').all(X.id) as { mutation_key: string }[]).map((r) => r.mutation_key);
+    expect(keys()).toEqual(['fresh-key', 'old-key']);
+    app.db.prepare('UPDATE tasks SET created_at=? WHERE id=?').run(Date.now() - CREATION_RECEIPT_KEEP_MS - 1000, old);
+    app.teams.tick(true);
+    expect(keys()).toEqual(['fresh-key']);
+    expect(app.teams.task(old)).toBeTruthy();
+    expect(app.teams.task(fresh)).toBeTruthy();
+  });
+
+  it('refuses to link a staged task to a request reopened before the attachment finished staging', async () => {
+    const X = await team();
+    const request = await ask(X.id, 'Validate the export.');
+    const args = { team_id: X.id, request_id: request.id, creation_key: 'export-with-file', title: 'Validate export',
+      attachments: [{ path: 'example.txt', content: 'Synthetic staged file.' }] };
+    const { promise: entered, resolve: staging } = Promise.withResolvers<void>();
+    const { promise: barrier, resolve: release } = Promise.withResolvers<void>();
+    const put = app.store.putBlob.bind(app.store);
+    const staged = vi.spyOn(app.store, 'putBlob').mockImplementationOnce(async (...input) => {
+      staging();
+      await barrier;
+      return put(...input);
+    });
+    const call = X.c.call('task_create', args);
+    try {
+      await entered;
+      expect((await api('POST', '/asks/' + request.id + '/close')).status).toBe(200);
+      expect((await api('POST', '/asks/' + request.id + '/reopen')).status).toBe(200);
+    } finally { release(); staged.mockRestore(); }
+    const stale = await call;
+    expect(stale.isError).toBe(true);
+    expect(text(stale)).toMatch(/reopened this request/);
+    expect((await get(request.id)).items).toEqual([]);
+    const next = ok(await X.c.call('task_create', args));
+    expect((await get(request.id)).items).toMatchObject([{ type: 'task', id: next.task.id }]);
+  });
+
+  it('protects reopened work from old replies and delayed Close, Reopen and Undo actions', async () => {
+    const X = await team();
+    const r = await ask(X.id, 'Confirm the export.');
+    const path = '/asks/' + r.id;
+    ok(await X.c.call('request_reply', { request_id: r.id, text: 'First export checked.', final: true }));
+    const old = (await api('GET', path)).body.request;
+    const current = (await api('POST', path + '/reopen', { done_at: old.done_at })).body.request;
+    expect(current.reopened_at).toBeGreaterThan(old.done_at);
+    expect((await api('POST', path + '/close', { reopened_at: null })).status).toBe(409);
+    const stale = await X.c.call('request_reply', { request_id: r.id, text: 'Delayed confirmation.', final: true });
+    expect(stale.isError).toBe(true);
+    expect(text(stale)).toMatch(/current reopened_at/);
+    const open = ok(await X.c.call('request_list')).requests[0];
+    ok(await X.c.call('request_reply', { request_id: r.id, text: 'Current export checked.', final: true, reopened_at: open.reopened_at }));
+    expect((await get(r.id)).state).toBe('done');
+    expect((await api('POST', path + '/reopen', { done_at: old.done_at })).status).toBe(409);
+
+    await api('POST', path + '/reopen');
+    const dismissed = (await api('POST', path + '/dismiss')).body.request;
+    const undo = { reopen: true, dismissed_at: dismissed.dismissed_at };
+    const restored = (await api('POST', path + '/restore', undo)).body.request;
+    ok(await X.c.call('request_reply', { request_id: r.id, text: 'New export checked.', final: true, reopened_at: restored.reopened_at }));
+    const before = notices(X.c.id, 'request').length;
+    expect((await api('POST', path + '/restore', undo)).body.request.state).toBe('done');
+    expect(notices(X.c.id, 'request')).toHaveLength(before);
+    const secondDismissal = (await api('POST', path + '/dismiss')).body.request;
+    expect(secondDismissal.dismissed_at).toBeGreaterThan(dismissed.dismissed_at);
+    expect((await api('POST', path + '/restore', undo)).status).toBe(409);
+    const visible = (await api('POST', path + '/reopen')).body.request;
+    expect(visible.dismissed_at).toBeNull();
+    expect((await api('GET', '/asks?team=' + X.id)).body.requests.map((row: { id: string }) => row.id)).toEqual([r.id]);
+  });
+
+  it('holds a final reply behind an open question, an information request and a corrected decision', async () => {
+    const X = await team();
+    const r = await ask(X.id, 'Export this in the format I confirm.');
+    const question = ok(await X.c.call('team_ask', { team_id: X.id, request_id: r.id, question: 'Choose a format.',
+      options: [{ key: 'a', label: 'CSV' }, { key: 'b', label: 'JSON' }], recommended: 'a' }));
+    const path = '/decisions/' + question.decision_id;
+    expect(ok(await X.c.call('request_reply', { request_id: r.id, text: 'CSV ready.', final: true })).state).toBe('needs_you');
+    expect((await api('POST', path + '/more-info', { note: 'What opens in a spreadsheet?' })).status).toBe(200);
+    expect(await get(r.id)).toMatchObject({ state: 'waiting', reason: 'decision_needs_info', needs_you: [] });
+    const corrected = ok(await X.c.call('team_ask_update', { decision_id: question.decision_id, context: 'CSV opens as a table.',
+      options: [{ key: 'a', label: 'CSV with headings' }, { key: 'b', label: 'JSON' }] }));
+    expect(corrected).toMatchObject({ status: 'open', options_version: 2 });
+    expect((await api('POST', path + '/answer', { option: 'a', options_version: 1 })).status).toBe(409);
+    ok(await X.c.call('team_ask_update', { decision_id: question.decision_id, relayed_answer: 'Use CSV', chosen: 'a', source: 'Local chat' }));
+    expect((await get(r.id)).state).toBe('needs_you');
+    expect((await api('POST', path + '/overturn', { option: 'b' })).status).toBe(200);
+    expect(await get(r.id)).toMatchObject({ state: 'waiting', reason: 'decision_corrected' });
+    expect(ok(await X.c.call('request_reply', { request_id: r.id, text: 'Corrected to JSON.', final: true })).state).toBe('done');
+  });
+
+  it('does not validate a premature result when the operator answers in another tab later', async () => {
+    const X = await team();
+    const r = await ask(X.id, 'Use the export format I confirm.');
+    const q = ok(await X.c.call('team_ask', { team_id: X.id, request_id: r.id, question: 'Choose a format.',
+      options: [{ key: 'a', label: 'CSV' }, { key: 'b', label: 'JSON' }], recommended: 'a' }));
+    expect(ok(await X.c.call('request_reply', { request_id: r.id, text: 'CSV is ready.', final: true })).state).toBe('needs_you');
+    expect((await api('POST', '/decisions/' + q.decision_id + '/answer', { option: 'b', options_version: 1 })).status).toBe(200);
+    expect((await get(r.id)).state).toBe('seen');
+    expect(ok(await X.c.call('request_reply', { request_id: r.id, text: 'JSON is ready.', final: true })).state).toBe('done');
+  });
+
+  it.each([
+    { action: 'answer', body: { option: 'b' }, relayed: false, waiting: 'seen' },
+    { action: 'decline', body: { note: 'Ask the destination owner.' }, relayed: false, waiting: 'seen' },
+    { action: 'confirm', body: {}, relayed: true, waiting: 'seen' },
+    { action: 'overturn', body: { option: 'b' }, relayed: true, waiting: 'waiting' },
+  ])('does not validate a premature result when the $action arrives in the same millisecond', async ({ action, body, relayed, waiting }) => {
+    const X = await team();
+    const r = await ask(X.id, 'Use the export format the operator settles.');
+    const frozen = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      const q = ok(await X.c.call('team_ask', { team_id: X.id, request_id: r.id, question: 'Choose a format.',
+        options: [{ key: 'a', label: 'CSV' }, { key: 'b', label: 'JSON' }], recommended: 'a' }));
+      if (relayed) ok(await X.c.call('team_ask_update', { decision_id: q.decision_id, relayed_answer: 'Use CSV', chosen: 'a', source: 'Local chat' }));
+      expect(ok(await X.c.call('request_reply', { request_id: r.id, text: 'CSV is ready.', final: true })).state).toBe('needs_you');
+      expect((await api('POST', '/decisions/' + q.decision_id + '/' + action, body)).status).toBe(200);
+      expect((await get(r.id)).state).toBe(waiting);
+      expect(app.requests.get(r.id).items).toContainEqual(expect.objectContaining({ type: 'reply', text: 'CSV is ready.', final: true }));
+      expect(ok(await X.c.call('request_reply', { request_id: r.id, text: 'The current outcome follows the settled choice.', final: true })).state).toBe('done');
+    } finally { frozen.mockRestore(); }
+  });
+
+  it('keeps cancelled work from completing a request with an earlier final reply', async () => {
+    const X = await team();
+    const r = await ask(X.id, 'Prepare a spreadsheet.');
+    const { task } = ok(await X.c.call('task_create', { team_id: X.id, request_id: r.id, title: 'Build spreadsheet' }));
+    ok(await X.c.call('task_assign', { task_id: task.id, agent_id: X.w.id }));
+    ok(await X.w.call('task_start', { task_id: task.id }));
+    expect(ok(await X.c.call('request_reply', { request_id: r.id, text: 'Ready.', final: true })).state).toBe('working');
+    ok(await X.c.call('task_cancel', { task_id: task.id, reason: 'Missing source data.' }));
+    expect(await get(r.id)).toMatchObject({ state: 'waiting', reason: 'task_cancelled' });
+    expect(ok(await X.c.call('request_reply', { request_id: r.id, text: 'Closing the cancelled attempt.', final: true })).state).toBe('waiting');
+    expect(await get(r.id)).toMatchObject({ state: 'waiting', reason: 'task_cancelled' });
+  });
+
+  it('accepts a fresh result when obsolete work is cancelled after its verified replacement is already done', async () => {
+    const X = await team();
+    const r = await ask(X.id, 'Deliver the current export and its instructions.');
+    const { task: obsolete } = ok(await X.c.call('task_create', { team_id: X.id, request_id: r.id, title: 'Initial approach' }));
+    const { task: replacement } = ok(await X.c.call('task_create', { team_id: X.id, request_id: r.id, title: 'Replacement export',
+      reviewer: X.r.id, required_artifacts: ['README.md'] }));
+    ok(await X.c.call('task_assign', { task_id: obsolete.id, agent_id: X.w.id }));
+    ok(await X.c.call('task_assign', { task_id: replacement.id, agent_id: X.w.id }));
+    ok(await X.w.call('task_start', { task_id: replacement.id }));
+    const submission = ok(await X.w.call('task_submit', { task_id: replacement.id, summary: 'Instructions verified',
+      attachments: [{ path: 'README.md', content: '# Current export instructions' }] }));
+    ok(await X.r.call('task_review', { task_id: replacement.id, decision: 'approve', comments: 'Verified the replacement instructions.', version: submission.task.version }));
+    ok(await X.c.call('task_complete', { task_id: replacement.id }));
+    const frozen = vi.spyOn(Date, 'now').mockReturnValue(app.teams.task(replacement.id)!.updated_at);
+    try {
+      expect(ok(await X.c.call('request_reply', { request_id: r.id, text: 'Replacement delivered.', final: true })).state).toBe('working');
+      ok(await X.c.call('task_cancel', { task_id: obsolete.id, reason: 'Superseded by the verified replacement.' }));
+      expect(await get(r.id)).toMatchObject({ state: 'waiting', reason: 'task_cancelled' });
+      expect(ok(await X.c.call('request_reply', { request_id: r.id, text: 'The verified replacement is the current delivery.', final: true })).state).toBe('done');
+    } finally { frozen.mockRestore(); }
+  });
+
+  it('keeps dependent work blocked after an operator declines to decide', async () => {
+    const X = await team();
+    const r = await ask(X.id, 'Use the file format I choose.');
+    const { task } = ok(await X.c.call('task_create', { team_id: X.id, request_id: r.id, title: 'Build export' }));
+    ok(await X.c.call('task_assign', { task_id: task.id, agent_id: X.w.id }));
+    const q = ok(await X.c.call('team_ask', { team_id: X.id, request_id: r.id, task_id: task.id,
+      question: 'Choose a format.', options: [{ key: 'a', label: 'CSV' }, { key: 'b', label: 'JSON' }] }));
+    const outcome = await api('POST', '/decisions/' + q.decision_id + '/decline', { note: 'No format approved.' });
+    expect(outcome.status).toBe(200);
+    expect(app.decisions.get(q.decision_id)).toMatchObject({ status: 'declined' });
+    expect(app.teams.task(task.id)?.status).toBe('blocked');
+    expect((await X.w.call('task_start', { task_id: task.id })).isError).toBe(true);
+    ok(await X.c.call('task_unblock', { task_id: task.id, note: 'Use the agreed project default.' }));
+    expect(app.teams.task(task.id)?.status).toBe('assigned');
+  });
+});
+
 describe('requests', () => {
   it('keeps an old open request visible after more than a thousand newer requests have closed', async () => {
     const X = await team();
@@ -108,19 +485,19 @@ describe('requests', () => {
 
   it('wakes the coordinator at once with the words and how to answer: plan_request on connector 1.0.10, request on 1.0.11', async () => {
     const X = await team();
-    bindAll([X.c.cred]);
+    const oldPc = bindAll([X.c.cred]);
     const r = await ask(X.id, 'Where is the release?');
     expect(r.agent_id).toBe(X.c.id);
     expect(r.state).toBe('sent');
-    expect(orders(X.c.id)).toEqual([[{ notice: 'plan_request' }]]);
+    expect(app.connector.fetchOrders(oldPc).map(order => order.payload.items)).toEqual([[{ notice: 'plan_request' }]]);
     const body = notices(X.c.id, 'request').at(-1)!;
     expect(body).toContain('"Where is the release?"');
     expect(body).toContain(`request_reply {request_id: "${r.id}"`);
 
     const Y = await team();
-    bindAll([Y.w.cred], '1.0.11');
+    const newPc = bindAll([Y.w.cred], '1.0.11');
     await ask(Y.id, 'Can you check the logs?', Y.w.id);
-    expect(orders(Y.w.id)).toEqual([[{ notice: 'request' }]]);
+    expect(app.connector.fetchOrders(newPc).map(order => order.payload.items)).toEqual([[{ notice: 'request' }]]);
     // The wake reaches the agent on its next call: the request is seen, and request_list shows it.
     const list = ok(await Y.w.call('request_list'));
     expect(list.requests.map((x: { text: string }) => x.text)).toEqual(['Can you check the logs?']);
@@ -212,7 +589,39 @@ describe('requests', () => {
     expect(text(await X.c.call('task_create', { team_id: X.id, title: 'Wrong', request_id: other.id }))).toMatch(/No request with this id/);
   });
 
-  it('a turn links its work without request_id when exactly one request was open; two open, or a login, link nothing', async () => {
+  it('keeps the original operator text beside editable notes and returns it only for current task wakes', async () => {
+    const X = await team();
+    const pc = bindAll(X.all.map((member) => member.cred), '1.0.20');
+    const words = 'Decode the exact fields `at` and `amount`.\r\n\r\n  Preserve field names.\t';
+    const request = await ask(X.id, words);
+    const original = app.requests.get(request.id).text;
+    const task = ok(await X.c.call('task_create', { team_id: X.id, request_id: request.id, title: 'Reconcile events',
+      description: 'Implementation notes', reviewer: X.r.id, operator_request: { source: 'Requests', start_now: true } })).task;
+    expect(app.teams.task(task.id)?.operator_brief).toBe(original);
+    expect(original).toBe(words.trim());
+    ok(await X.c.call('task_update', { task_id: task.id, version: task.version, description: 'New implementation notes' }));
+    expect(app.teams.task(task.id)).toMatchObject({ description: 'New implementation notes', operator_brief: original });
+    expect(() => app.db.prepare('UPDATE tasks SET operator_brief=? WHERE id=?').run('changed', task.id)).toThrow(/immutable/);
+
+    ok(await X.c.call('task_assign', { task_id: task.id, agent_id: X.w.id }));
+    const workerTurn = app.teams.turns.current(task.id)!.id;
+    expect(app.connector.wakeValidate(pc, { agent_id: X.w.id, task: task.id, turn: workerTurn }))
+      .toEqual({ state: 'ready', turn: workerTurn, operator_brief: original });
+    expect(app.connector.wakeValidate(connPc, { agent_id: X.w.id, task: task.id, turn: workerTurn })).toEqual({ state: 'stale' });
+    expect(app.connector.wakeValidate(pc, { agent_id: X.r.id, task: task.id })).toEqual({ state: 'stale' });
+    const detail = ok(await X.w.call('task_list', { task_id: task.id })).tasks[0];
+    expect(detail).toMatchObject({ description: 'New implementation notes', operator_brief: original });
+    expect(ok(await X.w.call('task_list', { team_id: X.id, detail: 'full' })).tasks[0]).not.toHaveProperty('operator_brief');
+
+    ok(await X.w.call('task_start', { task_id: task.id }));
+    ok(await X.w.call('task_submit', { task_id: task.id, summary: 'Ready to review' }));
+    const reviewTurn = app.teams.turns.current(task.id)!.id;
+    expect(app.connector.wakeValidate(pc, { agent_id: X.r.id, task: task.id, turn: reviewTurn }))
+      .toEqual({ state: 'ready', turn: reviewTurn, operator_brief: original });
+    expect(app.connector.wakeValidate(pc, { agent_id: X.w.id, task: task.id, turn: workerTurn })).toEqual({ state: 'stale' });
+  });
+
+  it('a turn links one open request automatically and requires a choice when two are open', async () => {
     const X = await team();
     const r = await ask(X.id, 'Plan the next sprint.');
     const t1 = ok(await (await X.turn())('task_create', { team_id: X.id, title: 'Sprint plan' })).task.id as string;
@@ -220,10 +629,11 @@ describe('requests', () => {
     // The coordinator's own login does not stamp.
     const t2 = ok(await X.c.call('task_create', { team_id: X.id, title: 'From a login' })).task.id as string;
     expect(linked('tasks', t2)).toBeNull();
-    // A second open request: nothing is stamped (the agent names the one it answers).
+    // A second open request: the agent names the one it answers before creating work.
     await ask(X.id, 'And the budget?');
-    const t3 = ok(await (await X.turn())('task_create', { team_id: X.id, title: 'Unclear' })).task.id as string;
-    expect(linked('tasks', t3)).toBeNull();
+    const unclear = await (await X.turn())('task_create', { team_id: X.id, title: 'Unclear' });
+    expect(unclear.isError).toBe(true);
+    expect(text(unclear)).toMatch(/Include the intended request_id/);
     // A request made after the turn began is not this turn's.
     const Y = await team();
     const turn = await Y.turn();
@@ -347,6 +757,20 @@ describe('requests', () => {
     expect(() => app.requests.get(b.id, [X.id])).toThrow(/request not found/);
   });
 
+  it('a dismiss that closes an open request comes after the close, even within the same millisecond', async () => {
+    const X = await team();
+    bindAll(X.all.map((m) => m.cred));
+    const open = await ask(X.id, 'Close and dismiss at once');
+    const requests = app.requests as unknown as { now: () => number };
+    const was = requests.now, fixed = Date.now() + 10_000;
+    requests.now = () => fixed;
+    try {
+      expect((await api('POST', `/asks/${open.id}/dismiss`)).body.request).toMatchObject({ state: 'done', closed: true });
+    } finally { requests.now = was; }
+    const row = app.db.prepare('SELECT closed_at, dismissed_at FROM requests WHERE id=?').get(open.id) as { closed_at: number; dismissed_at: number };
+    expect(row.dismissed_at).toBeGreaterThan(row.closed_at);
+  });
+
   it('dismiss takes a request out of the list and its counts, closing it first when open; restore brings it back; nothing is deleted', async () => {
     const X = await team();
     bindAll(X.all.map((m) => m.cred));
@@ -364,8 +788,9 @@ describe('requests', () => {
     // An open request: closed first, so it waits on nobody; closed says so, for the console's Undo.
     const d2 = (await api('POST', `/asks/${open.id}/dismiss`)).body.request;
     expect(d2).toMatchObject({ id: open.id, state: 'done', done_by: 'closed', closed: true });
-    // Dismissing twice changes nothing.
-    expect((await api('POST', `/asks/${open.id}/dismiss`)).body.request.closed).toBe(false);
+    // The operator lost the first response and retries. The receipt must still offer the right Undo.
+    const retried = (await api('POST', `/asks/${open.id}/dismiss`)).body.request;
+    expect(retried).toMatchObject({ closed: true, dismissed_at: d2.dismissed_at });
 
     const list = (await api('GET', `/asks?team=${X.id}`)).body;
     expect(list.requests).toEqual([]);
@@ -382,7 +807,7 @@ describe('requests', () => {
 
     // Undo after a dismiss that closed it: back in the list and asked again (the recipient is woken).
     const woken = notices(X.c.id, 'request').length;
-    const u = (await api('POST', `/asks/${open.id}/restore`, { reopen: true })).body.request;
+    const u = (await api('POST', `/asks/${open.id}/restore`, { reopen: retried.closed, dismissed_at: retried.dismissed_at })).body.request;
     expect(u.dismissed_at).toBeNull();
     expect(u.state).not.toBe('done');
     expect(notices(X.c.id, 'request')).toHaveLength(woken + 1);
@@ -390,6 +815,35 @@ describe('requests', () => {
     expect((await api('POST', `/asks/${done.id}/restore`, {})).body.request).toMatchObject({ state: 'done', dismissed_at: null });
     expect((await api('GET', `/asks?team=${X.id}`)).body).toMatchObject({ dismissed: 0, counts: { all: 2 } });
     expect((app.db.prepare("SELECT COUNT(*) n FROM audit_events WHERE action='request.restore' AND target_id IN (?, ?)").get(open.id, done.id) as { n: number }).n).toBe(2);
+  });
+
+  it('refuses a delayed Dismiss from before the operator reopened the request', async () => {
+    const X = await team();
+    const request = await ask(X.id, 'Review the revised report.');
+    const path = `/asks/${request.id}`;
+    const first = (await api('GET', path)).body.request;
+    const closed = (await api('POST', path + '/close', { reopened_at: first.reopened_at })).body.request;
+    const current = (await api('POST', path + '/reopen', { done_at: closed.done_at })).body.request;
+    expect(current.reopened_at).toBeGreaterThan(closed.done_at);
+    expect(await api('POST', path + '/dismiss', { reopened_at: first.reopened_at })).toMatchObject({ status: 409 });
+    expect((await api('GET', path)).body.request).toMatchObject({ reopened_at: current.reopened_at, dismissed_at: null, closed_at: null });
+    expect((await api('GET', `/asks?team=${X.id}`)).body.requests.map((row: { id: string }) => row.id)).toEqual([request.id]);
+  });
+
+  it('refuses the first Undo after a second Dismiss in the same millisecond', async () => {
+    const X = await team();
+    const request = await ask(X.id, 'File the finished report.');
+    const path = `/asks/${request.id}`;
+    const frozen = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      const first = (await api('POST', path + '/dismiss')).body.request;
+      const restored = await api('POST', path + '/restore', { dismissed_at: first.dismissed_at });
+      expect(restored.status).toBe(200);
+      const second = (await api('POST', path + '/dismiss')).body.request;
+      expect(second.dismissed_at).toBeGreaterThan(first.dismissed_at);
+      expect((await api('POST', path + '/restore', { dismissed_at: first.dismissed_at, reopen: true })).status).toBe(409);
+      expect((await api('GET', path)).body.request.dismissed_at).toBe(second.dismissed_at);
+    } finally { frozen.mockRestore(); }
   });
 
   it("dismiss and restore are the operator's alone: admin routes, never open to the Assistant, and no agent tool", async () => {

@@ -669,7 +669,7 @@ describe('work and wakes of a member on standby', () => {
     // While the move is open the completion check does not say "paused", so a resume that could not run is not dropped.
     const checked = async () => (await cn('POST', '/wake/check', t.appKey, { agent_id: t.dev.id })).body;
     app.db.prepare("UPDATE checkouts SET status='restoring' WHERE id=?").run(`cko_wake${n}`);
-    expect(await checked()).toEqual({ held: [], pending: 0, task_open: null, paused: false });
+    expect(await checked()).toEqual({ held: [], pending: 0, pending_requests: 0, task_open: null, paused: false });
     app.db.prepare("UPDATE checkouts SET status='cancelled' WHERE id=?").run(`cko_wake${n}`);
     expect(await checked()).toMatchObject({ paused: true });
     expect(await write()).toContain('on standby');

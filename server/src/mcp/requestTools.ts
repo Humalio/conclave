@@ -13,8 +13,8 @@ type ToolErrorCtor = new (code: string, message: string, extra?: Record<string, 
 
 const NOTE = "The request's words are the operator's (L1 for you, within your permissions); every reply is read by the operator.";
 const STATE_WORDS: Record<string, string> = { waiting: 'waiting', sent: 'not seen yet', seen: 'seen', working: 'work under way', needs_you: 'waits on the operator', done: 'done' };
-const line = (r: RequestView) => `- ${r.id} (team ${r.team_name ?? r.team_id}, ${STATE_WORDS[r.state] ?? r.state}): "${r.text.length > 300 ? `${r.text.slice(0, 299)}…` : r.text}"`;
-const data = (r: RequestView) => ({ id: r.id, team_id: r.team_id, text: r.text, state: r.state, created_at: r.created_at, needs_you: r.needs_you.map((q) => q.decision_id) });
+const line = (r: RequestView) => `- ${r.id} (team ${r.team_name ?? r.team_id}, ${STATE_WORDS[r.state] ?? r.state}${r.reopened_at ? `, reopened_at: ${r.reopened_at}` : ''}): "${r.text.length > 300 ? `${r.text.slice(0, 299)}…` : r.text}"`;
+const data = (r: RequestView) => ({ id: r.id, team_id: r.team_id, text: r.text, state: r.state, created_at: r.created_at, reopened_at: r.reopened_at, needs_you: r.needs_you.map((q) => q.decision_id) });
 
 export function registerRequestTools(reg: Reg, d: { requests: Requests; ToolError: ToolErrorCtor }): void {
   const { requests, ToolError } = d;
@@ -27,9 +27,10 @@ export function registerRequestTools(reg: Reg, d: { requests: Requests; ToolErro
       return { text: L.length ? `Open requests from the operator:\n${L.map(line).join('\n')}` : 'No open requests from the operator.', data: { requests: L.map(data) } };
     }));
 
-  reg('request_reply', `A short answer to the operator's request sent to you. Use it for a reply that needs no task, question or report; give final: true when this answers the request (it is then done once no task linked to it is open; the operator can reopen it). At most 4000 characters, written for the operator: the answer first, in plain words. ${NOTE}`,
-    { request_id: z.string().max(100), text: z.string().min(1).max(4000), final: z.boolean().optional().describe('true: this answers the request; it is done once no task linked to it is open') }, true, async (ctx, a) => run(() => {
+  reg('request_reply', `A short answer to the operator's request sent to you. Use it for a reply that needs no task, question or report. Give final: true when it answers this attempt. If reopened, pass the current reopened_at from request_list. Open work and questions keep the request open. At most 4000 characters, written for the operator. ${NOTE}`,
+    { request_id: z.string().max(100), text: z.string().min(1).max(4000), final: z.boolean().optional(), reopened_at: z.number().int().positive().optional() }, true, async (ctx, a) => run(() => {
       const r = requests.reply(who(ctx), a);
-      return { text: `Replied to ${r.id}${a.final ? (r.state === 'done' ? '; the request is done' : '; the request stays open until its linked tasks finish') : ''}.`, data: data(r) };
+      return { text: `Replied to ${r.id}${a.final ? (r.state === 'done' ? '; the request is done'
+        : r.state === 'working' ? '; the request stays open until its linked tasks finish' : '; the request stays open') : ''}.`, data: data(r) };
     }));
 }

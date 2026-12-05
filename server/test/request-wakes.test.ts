@@ -3,7 +3,7 @@
  * more detail on a question wakes the agent that asked, at once on a running team, as a kind every connector knows. On a paused
  * team they wait and the resume wakes for them; when the PC cannot run the wake, the request says why.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -77,6 +77,57 @@ const decision = async (X: Awaited<ReturnType<typeof team>>) => {
   return q.decision_id as string;
 };
 const decisionView = async (id: string) => (await api('GET', `/decisions/${id}`)).body.decision;
+
+describe('an operator ask changes attempt before the agent reads it', () => {
+  it.each([false, true])('settles old notices and keeps the new notice current (legacy rows: %s)', async (legacy) => {
+    const X = await team();
+    const request = app.requests.create({ team_id: X.id, text: 'Check the chart labels.' }, sys);
+    const requestNotices = () => app.keys.recentNotices(X.c.id).filter(n => n.kind === 'request');
+    const removeRefs = () => app.db.prepare("UPDATE agent_notices SET ref_kind=NULL, ref_id=NULL, ref_state=NULL WHERE agent_id=? AND kind='request'").run(X.c.id);
+    if (legacy) removeRefs();
+    expect(requestNotices().map(n => n.current)).toEqual([1]);
+    app.requests.close(request.id, sys);
+    expect(requestNotices().map(n => n.current)).toEqual([0]);
+    const reopened = app.requests.reopen(request.id, sys);
+    if (legacy) removeRefs();
+    expect(requestNotices().map(n => n.current)).toEqual([1, 0]);
+    expect(requestNotices()[0]!.body).toContain(`reopened_at: ${reopened.reopened_at}`);
+    const delivered = ok(await X.c.call('session_whoami'));
+    expect(delivered.notices.filter((n: { kind: string }) => n.kind === 'request')).toHaveLength(1);
+  });
+
+  it('lets an immediately woken turn see and implicitly link the reopened request in the same millisecond', async () => {
+    const pc = app.keys.createMachine(`same-ms-${++n}`, null, sys);
+    const appCred = app.keys.createAppKey({ machineId: pc.id, appName: 'conclave-connector' }, sys);
+    const coordinator = app.keys.createAgent(`same-ms-coordinator-${n}`, null, sys);
+    const sessionKey = app.keys.createSessionKey({ agentId: coordinator.id, label: 'request-turn', machineId: pc.id }, sys);
+    app.keys.setRules(sessionKey.credential.policy_id, [{ effect: 'allow', actions: ['tool.invoke'], resource: 'tool:*' }], 'test', sys);
+    const teamId = app.teams.create({ name: `Same millisecond ${n}`, goal: 'Review reports',
+      members: [{ agent_id: coordinator.id, credential_id: sessionKey.credential.id, role: 'coordinator' }] }, sys).id;
+    app.teams.start(teamId, sys);
+    const client = new Client({ name: 'request-attempt-turn', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${appCred.secret}` } } }));
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const request = app.requests.create({ team_id: teamId, text: 'Check the updated charts.' }, sys);
+      const closed = app.requests.close(request.id, sys);
+      const reopened = app.requests.reopen(request.id, sys, closed.done_at!);
+      expect(reopened.reopened_at).toBeGreaterThan(now);
+      const { token } = app.connector.issueTurn(pc.id, sessionKey.secret, 'request-reopen-same-ms');
+      const wake = async (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: { session_token: token, ...args } }) as Promise<Res>;
+      const listed = ok(await wake('request_list'));
+      expect(listed.requests.map((r: { id: string }) => r.id)).toEqual([request.id]);
+      expect(listed.notices.filter((n: { kind: string }) => n.kind === 'request')).toHaveLength(1);
+      expect(app.requests.get(request.id).state).toBe('seen');
+      const task = ok(await wake('task_create', { team_id: teamId, title: 'Review updated charts' })).task.id;
+      expect(app.requests.get(request.id).items.map(item => item.id)).toContain(task);
+    } finally {
+      clock.mockRestore();
+      await client.close();
+    }
+  });
+});
 
 describe('an update request', () => {
   it('wakes the coordinator once, with the request in the wake, and the answering report closes it', async () => {
