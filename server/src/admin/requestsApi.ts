@@ -19,7 +19,8 @@ export function registerRequestsApi(api: FastifyInstance, d: { requests: Request
 
   api.post('/api/asks', async (req) => {
     const a = admin(req);
-    const b = z.object({ team_id: z.string().min(1).max(100), agent_id: z.string().min(1).max(100).optional(), text: z.string().trim().min(1).max(4000) }).parse(req.body ?? {});
+    const b = z.object({ team_id: z.string().min(1).max(100), agent_id: z.string().min(1).max(100).optional(),
+      text: z.string().trim().min(1).max(4000), submission_key: z.string().trim().min(1).max(100).optional() }).parse(req.body ?? {});
     return { request: requests.create(b, a) };
   });
   api.get('/api/asks', async (req) => {
@@ -27,12 +28,18 @@ export function registerRequestsApi(api: FastifyInstance, d: { requests: Request
     return requests.list({ ...q, dismissed: q.dismissed === '1', teams: seen(req) });
   });
   api.get('/api/asks/:id', async (req) => ({ request: requests.get(idOf(req), seen(req)) }));
-  api.post('/api/asks/:id/close', async (req) => ({ request: requests.close(idOf(req), admin(req)) }));
-  api.post('/api/asks/:id/reopen', async (req) => ({ request: requests.reopen(idOf(req), admin(req)) }));
+  api.post('/api/asks/:id/close', async (req) => {
+    const b = z.object({ reopened_at: z.number().int().positive().nullable().optional() }).parse(req.body ?? {});
+    return { request: requests.close(idOf(req), admin(req), b.reopened_at) };
+  });
+  api.post('/api/asks/:id/reopen', async (req) => {
+    const b = z.object({ done_at: z.number().int().positive().optional() }).parse(req.body ?? {});
+    return { request: requests.reopen(idOf(req), admin(req), b.done_at) };
+  });
   // Dismiss takes a request out of the list (closing it first when still open); restore brings it back, reopening it on Undo.
   api.post('/api/asks/:id/dismiss', async (req) => ({ request: requests.dismiss(idOf(req), admin(req)) }));
   api.post('/api/asks/:id/restore', async (req) => {
-    const b = z.object({ reopen: z.boolean().optional() }).strict().parse(req.body ?? {});
+    const b = z.object({ reopen: z.boolean().optional(), dismissed_at: z.number().int().positive().optional() }).strict().parse(req.body ?? {});
     return { request: requests.restore(idOf(req), admin(req), b) };
   });
 }

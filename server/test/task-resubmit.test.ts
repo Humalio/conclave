@@ -32,7 +32,7 @@ async function agent(label: string) {
 }
 type Agent = Awaited<ReturnType<typeof agent>>;
 
-async function fixture(extraReviewer = true) {
+async function fixture(extraReviewer = true, requiredArtifacts?: string[]) {
   const [coord, worker, rival, reviewer, backup] = await Promise.all(['coordinator', 'worker', 'rival', 'reviewer', 'backup'].map(agent));
   const members = [
     { agent_id: coord!.id, role: 'coordinator' }, { agent_id: worker!.id, role: 'worker' },
@@ -41,7 +41,8 @@ async function fixture(extraReviewer = true) {
   ];
   const team = app.teams.create({ name: 'Workflow regression', goal: 'Independent review', members }, sys);
   app.teams.start(team.id, sys);
-  const result = await coord!.call('task_create', { team_id: team.id, title: 'Review this change', claimable: true, reviewer: reviewer!.id });
+  const result = await coord!.call('task_create', { team_id: team.id, title: 'Review this change', claimable: true,
+    reviewer: reviewer!.id, required_artifacts: requiredArtifacts });
   expect(result.error).toBeFalsy();
   return { team, coord: coord!, worker: worker!, rival: rival!, reviewer: reviewer!, backup: backup!, task: result.data.task };
 }
@@ -94,6 +95,42 @@ async function inReview() {
 }
 
 describe('replacing a pending submission (task_submit in review)', () => {
+  it('requires actual files in each submitted version, including at completion', async () => {
+    const f = await fixture(true, ['README.md']);
+    const task_id = f.task.id;
+    expect(f.task.required_artifacts).toEqual(['README.md']);
+    expect((await f.worker.call('task_claim', { task_id, version: f.task.version, start: true })).error).toBeFalsy();
+    const firstId = 'required-artifacts-first-submit';
+    const summaryOnly = await f.worker.call('task_submit', { task_id, request_id: firstId, summary: 'Written on my PC.' });
+    expect(summaryOnly.data.error).toBe('invalid_state');
+    expect(app.teams.task(task_id)?.status).toBe('in_progress');
+
+    const first = await f.worker.call('task_submit', { task_id, request_id: firstId, summary: 'First instructions.',
+      attachments: [{ path: 'README.md', content: '# First required instructions' }] });
+    expect(first.error).toBeFalsy();
+    expect((await f.reviewer.call('task_review', { task_id, version: first.data.task.version,
+      decision: 'request_changes', comments: 'Correct the instructions.' })).error).toBeFalsy();
+    expect((await f.worker.call('task_start', { task_id })).error).toBeFalsy();
+    const correctionId = 'required-artifacts-correction';
+    const omitted = await f.worker.call('task_submit', { task_id, request_id: correctionId, summary: 'I wrote a note.',
+      attachments: [{ path: 'notes.txt', content: 'This is not the README.' }] });
+    expect(omitted.data.error).toBe('invalid_state');
+    expect(app.taskAttachments.consoleView(task_id).rounds).toHaveLength(1);
+    expect(app.teams.task(task_id)?.status).toBe('in_progress');
+
+    const corrected = await f.worker.call('task_submit', { task_id, request_id: correctionId, summary: 'Corrected instructions.',
+      attachments: [{ path: 'README.md', content: '# Corrected required instructions' }] });
+    expect(corrected.error).toBeFalsy();
+    expect((await f.reviewer.call('task_review', { task_id, version: corrected.data.task.version,
+      decision: 'approve', comments: 'Verified the corrected instructions.' })).error).toBeFalsy();
+    const required = app.taskAttachments.entry(task_id, 'submission', 'README.md', String(corrected.data.task.share_version));
+    expect(required).toBeTruthy();
+    app.store.deleteBlobSync(required!.entry.blob_hash);
+    const completion = await f.coord.call('task_complete', { task_id });
+    expect(completion.data.error).toBe('invalid_state');
+    expect(app.teams.task(task_id)?.status).toBe('approved');
+  });
+
   it('replaces the summary, bumps the version, keeps the old summary in the history, one notice for the reviewer', async () => {
     const f = await inReview();
     // A review request is still pending: the replacement adds nothing (one item, which shows the new submission).

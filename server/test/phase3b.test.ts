@@ -1225,6 +1225,8 @@ describe('decisions: agents ask the operator', () => {
     expect(upd.status).toBe('open');
     expect((await api('GET', `/decisions/${q.decision_id}`)).body.decision.context).toContain('A: 10 GB');
     await api('POST', `/decisions/${q.decision_id}/decline`, { note: 'Your call.' });
+    expect(app.teams.task(t.id)!.status).toBe('blocked');
+    await X.W1('task_unblock', { task_id: t.id, note: 'Use the agreed default dataset.' });
     expect(app.teams.task(t.id)!.status).toBe('assigned');
     // withdraw gives the task back too
     const w = (await X.W1('team_ask', { team_id: X.tid, question: 'Start over?', task_id: t.id })).structuredContent;

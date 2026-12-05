@@ -300,12 +300,20 @@ export async function collectUsage(home, { env = process.env, days = null, io = 
 export async function sendUsage(home, hub, post) {
   if (!usageOptIn(home)) return [];
   const sent = [];
+  const failures = [];
   for (const d of hub.days) {
-    // The hub takes at most 500 rows a day and a repeated day replaces the day, so a day is never split over two calls.
-    if (d.rows.length > 500) throw new Error(`more than 500 usage rows for ${d.day}`);
-    await post('/connector/v1/usage', { day: d.day, rows: d.rows });
-    sent.push(d.day);
+    // The hub takes at most 500 rows a day and a complete report replaces current measurements for the day.
+    // Never split a day across calls, and let the other days through even if one cannot be sent.
+    try {
+      if (d.rows.length > 500) throw new Error('more than 500 usage rows');
+      await post('/connector/v1/usage', { day: d.day, rows: d.rows });
+      sent.push(d.day);
+    } catch (error) {
+      failures.push({ day: d.day, error });
+    }
   }
+  if (failures.length) throw new AggregateError(failures.map(({ error }) => error),
+    `usage not sent for ${failures.length} day(s); first failure on ${failures[0].day}: ${failures[0].error.message}`);
   return sent;
 }
 

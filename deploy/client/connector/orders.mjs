@@ -56,8 +56,9 @@ export const NOTICES = ['task_assigned', 'changes_requested', 'review_requested'
 const NOTICE_KIND = /^[a-z][a-z0-9_]{0,39}$/;
 function validDeliver(p) {
   if (!p || typeof p !== 'object' || Array.isArray(p)) return false;
-  if (Object.keys(p).some((k) => !['agent_id', 'items', 'agent_msg', 'reason'].includes(k))) return false;
+  if (Object.keys(p).some((k) => !['agent_id', 'items', 'agent_msg', 'reason', 'run'].includes(k))) return false;
   if (p.reason !== undefined && !DELIVER_REASONS.includes(p.reason)) return false;
+  if (p.run !== undefined && (p.reason !== 'stop' || typeof p.run !== 'string' || !AGENT_RE.test(p.run))) return false;
   if (typeof p.agent_id !== 'string' || !AGENT_RE.test(p.agent_id) || (p.agent_msg !== undefined && typeof p.agent_msg !== 'boolean')) return false;
   // Only an item order carries items; every other reason (Start team, the handout, resume, reset, stop) is about the agent, not a task.
   if (!Array.isArray(p.items) || p.items.length < (p.reason === undefined || p.reason === 'item' ? 1 : 0) || p.items.length > 20) return false;
@@ -89,7 +90,7 @@ export function validateOrder(o) {
   const extra = Object.keys(o).filter((k) => !['id', 'kind', 'payload'].includes(k));
   if (extra.length || typeof o.id !== 'string' || !ID_RE.test(o.id)) return { ok: false, reason: 'invalid_order' };
   if (!Object.hasOwn(ORDER_KINDS, o.kind)) return { ok: false, reason: 'unknown_kind' };
-  if (o.kind === 'deliver') return validDeliver(o.payload) ? { ok: true, order: { id: o.id, kind: 'deliver', payload: { agent_id: o.payload.agent_id, items: o.payload.items.map((i) => ({ ...i })), ...(o.payload.reason ? { reason: o.payload.reason } : {}), ...(o.payload.agent_msg ? { agent_msg: true } : {}) } } } : { ok: false, reason: 'invalid_order' };
+  if (o.kind === 'deliver') return validDeliver(o.payload) ? { ok: true, order: { id: o.id, kind: 'deliver', payload: { agent_id: o.payload.agent_id, items: o.payload.items.map((i) => ({ ...i })), ...(o.payload.reason ? { reason: o.payload.reason } : {}), ...(o.payload.agent_msg ? { agent_msg: true } : {}), ...(o.payload.run ? { run: o.payload.run } : {}) } } } : { ok: false, reason: 'invalid_order' };
   if (o.kind === 'release') return validRelease(o.payload) ? { ok: true, order: { id: o.id, kind: 'release', payload: { checkout_id: o.payload.checkout_id, entries: o.payload.entries.map((e) => ({ agent_id: e.agent_id, credential_id: e.credential_id, key_id: e.key_id })) } } } : { ok: false, reason: 'invalid_order' };
   if (o.kind === 'reach') return validReach(o.payload) ? { ok: true, order: { id: o.id, kind: 'reach', payload: { targets: o.payload.targets.map((t) => ({ machine_id: t.machine_id, host: t.host })) } } } : { ok: false, reason: 'invalid_order' };
   if (o.kind === 'container_work') {
@@ -103,6 +104,14 @@ export function validateOrder(o) {
   const p = o.payload ?? {};
   if (typeof p !== 'object' || Array.isArray(p) || p === null) return { ok: false, reason: 'invalid_order' };
   const keys = Object.keys(p);
+  if (o.kind === 'check' && p.operation === 'work_access') {
+    const team = p.team_id;
+    return keys.every(k => ['operation', 'agent_id', 'folder_digest', 'team_id'].includes(k)) &&
+      typeof p.agent_id === 'string' && AGENT_RE.test(p.agent_id) && typeof p.folder_digest === 'string' && /^[a-f0-9]{64}$/.test(p.folder_digest) &&
+      (team === undefined || typeof team === 'string' && AGENT_RE.test(team))
+      ? { ok: true, order: { id: o.id, kind: o.kind, payload: { operation: 'work_access', agent_id: p.agent_id, folder_digest: p.folder_digest, ...(team ? { team_id: team } : {}) } } }
+      : { ok: false, reason: 'invalid_order' };
+  }
   if (o.kind === 'check' && p.operation === 'open_console') {
     return keys.length === 2 && Object.hasOwn(p, 'operation') && Object.hasOwn(p, 'expires_at')
       && typeof p.expires_at === 'string' && /^\d{13}$/.test(p.expires_at)

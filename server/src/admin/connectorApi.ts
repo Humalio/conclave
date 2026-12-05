@@ -41,13 +41,14 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
   const agent = (req: FastifyRequest) => { const id = idOf(req); if (!keys.agent(id)) throw new KeyError('not_found', 'agent not found'); return id; };
   api.get('/api/agents/:id/wake', async (req) => ({ run: cn.wakeRunOf(agent(req)) }));
   api.post('/api/agents/:id/wake/stop', async (req) => {
-    z.object({}).strict().parse(req.body ?? {});
-    return cn.stopRun(agent(req), actor(req));
+    const b = z.object({ run_id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/).optional() }).strict().parse(req.body ?? {});
+    return cn.stopRun(agent(req), actor(req), b.run_id);
   });
-  // Wake again: one new delivery of work the agent holds (docs/connector.md, "Wake again"); task_id picks the task.
+  // Wake again: one new delivery of work the agent holds; a team filter selects its pending operator requests.
   api.post('/api/agents/:id/wake/again', async (req) => {
-    const b = z.object({ task_id: z.string().min(1).max(100).optional() }).strict().parse(req.body ?? {});
-    return cn.wakeAgain(agent(req), actor(req), b.task_id);
+    const b = z.object({ task_id: z.string().min(1).max(100).optional(), team_id: z.string().min(1).max(100).optional() })
+      .strict().refine((value) => !(value.task_id && value.team_id), 'Choose one task or one team.').parse(req.body ?? {});
+    return cn.wakeAgain(agent(req), actor(req), b.task_id, b.team_id);
   });
   // Work on this machine (docs/connector.md): what agents report doing there, with machine holds and GPU leases from their modules.
   api.get('/api/pcs/:id/work', async (req) => {

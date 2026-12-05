@@ -184,6 +184,19 @@ export function createAsksView(ui) {
   const POLL_MS = 5000;
   // D: the dismissed requests, read only while Show dismissed is open (showD); dn: how many there are.
   const st = { L: [], counts: null, key: '', open: new Set(), to: null, timer: 0, hub: true, D: [], dn: 0, showD: false };
+  const drafts = new Map();
+  const draftKey = (to) => to?.team && !to.asst ? JSON.stringify([ui.draftOwner?.() ?? null, to.team, to.agent ?? null]) : null;
+  const readDraft = (key) => {
+    if (!key) return null;
+    if (drafts.has(key)) return drafts.get(key);
+    try { return JSON.parse(ui.draftStore?.get(key) || 'null'); } catch { return null; }
+  };
+  const saveDraft = (key, draft) => {
+    if (!key) return;
+    if (draft) drafts.set(key, draft); else drafts.delete(key);
+    ui.draftStore?.set(key, draft ? JSON.stringify(draft) : null);
+  };
+  const newSubmissionKey = () => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
   // The Assistant (ADR-028), in the list of every team only: its role (null: no agent holds it, so it is not offered), the open
   // conversation and its messages, the earlier chats (read only, read while Who is Assistant), the mode and Allow changes.
   // who: the Who filter ('' everyone, 'asst', 'team:<id>', 'agent:<id>').
@@ -237,12 +250,18 @@ export function createAsksView(ui) {
       <p class="ql-q">${ic('dec')}<span>${esc(n.question || 'Question for you')}</span></p>
       <div class="ql-opts">${optsH(n)}
       ${freeH(n, 'Answer')}</div></form>`)).join('');
-  /* Why it waits and its fix: Resume team for a pause (the console's paused-team handler), the agent's page (Wake again) otherwise. */
+  /* Resume a paused team or retry the pending request for the team that owns it. */
   const waitH = (q) => {
     if (q.state !== 'waiting') return '';
+    const workReason = { decision_needs_info: 'Waiting for the team to answer your request for more information.',
+      decision_corrected: 'The team needs to reconcile the result with your corrected decision.',
+      task_cancelled: 'The task was cancelled. A replacement result is still needed.',
+      task_blocked: 'A linked task is blocked. Open it for the reason.',
+      task_overdue: 'A linked task is overdue. Open it for the latest progress.' }[q.reason];
+    if (workReason) return `<div class="ql-why">${ic('warn')}<span>${esc(workReason)}</span></div>`;
     const fix = q.reason === 'team_paused' ? (isAdmin() ? `<button type="button" class="btn sm ok" data-pz-resume="${esc(q.team_id)}">${ic('play')}Resume team</button>` : '')
-      : q.agent_id ? `<button type="button" class="btn sm" data-ses="${esc(q.agent_id)}">${ic('user')}Open ${esc(q.agent_label || 'agent')}</button>` : '';
-    return `<div class="ql-why" data-pz-line="${esc(q.team_id)}">${ic(q.reason === 'team_paused' ? 'pause' : 'warn')}<span>${esc(`Waiting: ${rqReason(q.reason)}.`)} ${esc(q.reason === 'team_paused' ? 'Nobody is woken for this until you resume the team.' : `${q.agent_label || 'The agent'} was not woken; open it to wake it again.`)}</span>${fix}</div>`;
+      : q.agent_id && isAdmin() ? `<button type="button" class="btn sm" data-wakeagain="${esc(q.agent_id + '||' + q.team_id)}">${ic('rot')}Wake again</button>` : '';
+    return `<div class="ql-why" data-pz-line="${esc(q.team_id)}">${ic(q.reason === 'team_paused' ? 'pause' : 'warn')}<span>${esc(`Waiting: ${rqReason(q.reason)}.`)} ${esc(q.reason === 'team_paused' ? 'Nobody is woken for this until you resume the team.' : 'Retry when the cause is resolved.')}</span>${fix}</div>`;
   };
   const viaH = (q) => { const t = rqVia(q); return t ? `<p class="ql-via">${esc(t)}</p>` : ''; };
   const kindWord = { task: 'Task', question: 'Question', decision: 'Question', report: 'Report', reply: 'Reply' };
@@ -514,18 +533,26 @@ export function createAsksView(ui) {
   }
   function bind(typ, arg, f, team, argOf) {
     const root = $('.ql'); if (!root) return;
-    const form = $('#rqAsk'), txt = $('#rqText'), go = () => $('#rqGo');
+    const form = $('#rqAsk'), txt = $('#rqText'), go = () => form?.querySelector('#rqGo');
     if (form) {
-      const grow = () => { txt.style.height = 'auto'; txt.style.height = Math.min(txt.scrollHeight, 200) + 'px'; const b = go(); if (b) b.disabled = !txt.value.trim() || !canSend(st.to); };
+      let sending = false;
+      const grow = () => { txt.style.height = 'auto'; txt.style.height = Math.min(txt.scrollHeight, 200) + 'px'; const b = go(); if (b) b.disabled = sending || !txt.value.trim() || !canSend(st.to); };
+      const saveText = () => {
+        const key = draftKey(st.to), before = readDraft(key);
+        saveDraft(key, txt.value ? { text: txt.value, submission_key: before?.text.trim() === txt.value.trim() ? before.submission_key : null } : null);
+      };
       // The foot is drawn again for each choice (a team, one agent, the Assistant) and each mode; its controls work by delegation.
       const drawFoot = () => { $('#rqFt').innerHTML = footH(st.to, team); $('#rqPz').innerHTML = st.to?.asst ? '' : pzH(st.to); grow(); };
       const picked = (to) => {
+        const oldKey = draftKey(st.to);
+        saveText();
         st.to = to; try { store?.set?.('ql-to', JSON.stringify(to)); } catch { /* per-browser convenience only */ }
         // The Assistant's conversation shows in the list of every team: from one team's Requests, picking it goes there.
         if (to.asst && team) { ui.refilter('asks', ''); return; }
+        if (oldKey !== draftKey(to)) txt.value = readDraft(draftKey(to))?.text || '';
         drawFoot(); if (to.asst) redraw(f, team); txt.focus();
       };
-      txt.addEventListener('input', grow);
+      txt.addEventListener('input', () => { saveText(); grow(); });
       txt.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!go().disabled) form.requestSubmit(); } });
       form.addEventListener('click', (e) => {
         const to = e.target.closest('#rqTo');
@@ -536,27 +563,34 @@ export function createAsksView(ui) {
         if (mn) asstMenu(mn, f, team);
       });
       form.addEventListener('change', (e) => { if (e.target.id === 'rqAllow') st.A.allow = e.target.checked; });
-      form.onsubmit = (e) => { e.preventDefault(); const text = txt.value.trim(); if (!text || !canSend(st.to)) return;
+      form.onsubmit = (e) => { e.preventDefault(); const text = txt.value.trim(); if (sending || !text || !canSend(st.to)) return;
+        const to = st.to;
+        sending = true; grow();
         run(async () => {
-          go().disabled = true;
-          if (st.to.asst) {
-            // This page puts the page's name in front of the words (rqCtxText), so the Assistant reads it and every device shows the mode.
-            const ctx = modeNow() === 'page' ? pageCtx() : null;
-            try { await post('/assistant/requests', { text: rqCtxText(text, ctx), allow_changes: !!st.A.allow, ...(st.A.conv?.id ? { conversation_id: st.A.conv.id } : {}) }); }
-            catch (x) { go().disabled = false; if (x.status === 409) { await loadAsst(); st.key = ''; redraw(f, team); } throw x; }
-            // Allow changes is a choice for each message: it starts off again.
-            st.A.allow = false; txt.value = ''; drawFoot();
-            toast('Sent to the Assistant');
-          } else {
-            try { await post('/asks', { team_id: st.to.team, agent_id: st.to.agent, text }); } catch (x) { go().disabled = false; throw x; }
-            txt.value = ''; grow();
-            toast(pzToast('Request sent', teams().find((x) => x.id === st.to.team)));
-          }
-          await load(team); st.key = ''; redraw(f, team);
+          try {
+            if (to.asst) {
+              // This page puts the page's name in front of the words so every device shows the mode.
+              const ctx = modeNow() === 'page' ? pageCtx() : null;
+              try { await post('/assistant/requests', { text: rqCtxText(text, ctx), allow_changes: !!st.A.allow, ...(st.A.conv?.id ? { conversation_id: st.A.conv.id } : {}) }); }
+              catch (x) { if (x.status === 409) { await loadAsst(); st.key = ''; redraw(f, team); } throw x; }
+              st.A.allow = false; txt.value = ''; drawFoot();
+              toast('Sent to the Assistant');
+            } else {
+              const key = draftKey(to), cached = readDraft(key);
+              const submission_key = (cached?.text.trim() === text && cached.submission_key) || newSubmissionKey();
+              saveDraft(key, { text: txt.value, submission_key });
+              await post('/asks', { team_id: to.team, agent_id: to.agent, text, submission_key });
+              if (readDraft(key)?.submission_key === submission_key) saveDraft(key, null);
+              if (key === draftKey(st.to) && txt.value.trim() === text) txt.value = '';
+              toast(pzToast('Request sent', teams().find((x) => x.id === to.team)));
+            }
+            await load(team); st.key = ''; redraw(f, team);
+          } finally { sending = false; grow(); }
         }); };
       // Words to begin with (Chat with coordinator), the cursor after them.
       const draft = ui.takeDraft?.();
-      if (draft && !txt.value) { txt.value = draft; grow(); }
+      txt.value = readDraft(draftKey(st.to))?.text || draft || '';
+      grow();
       if (ui.takeFocus?.()) { txt.focus(); if (draft) txt.setSelectionRange?.(txt.value.length, txt.value.length); }
     }
     root.addEventListener('click', (e) => {
@@ -580,13 +614,15 @@ export function createAsksView(ui) {
       const cl = e.target.closest('[data-ql-close],[data-ql-reopen]');
       if (cl) {
         const id = cl.dataset.qlClose || cl.dataset.qlReopen, what = cl.dataset.qlClose ? 'close' : 'reopen';
-        run(async () => { cl.disabled = true; try { await post(`/asks/${encodeURIComponent(id)}/${what}`, {}); } catch (x) { cl.disabled = false; throw x; } toast(what === 'close' ? 'Request closed' : 'Request reopened'); await load(team); st.key = ''; redraw(f, team); });
+        const shown = st.L.find((q) => q.id === id);
+        const observed = !shown ? {} : what === 'close' ? { reopened_at: shown.reopened_at } : { done_at: shown.done_at ?? undefined };
+        run(async () => { cl.disabled = true; try { await post(`/asks/${encodeURIComponent(id)}/${what}`, observed); } catch (x) { cl.disabled = false; throw x; } toast(what === 'close' ? 'Request closed' : 'Request reopened'); await load(team); st.key = ''; redraw(f, team); });
         return;
       }
       const dx = e.target.closest('[data-ql-dismiss]');
       if (dx) { dismiss(dx, f, team); return; }
       const rs = e.target.closest('[data-ql-restore]');
-      if (rs) { restore(rs, rs.dataset.qlRestore, false, f, team); return; }
+      if (rs) { restore(rs, rs.dataset.qlRestore, false, f, team, st.D.find((q) => q.id === rs.dataset.qlRestore)?.dismissed_at); return; }
       if (e.target.closest('[data-ql-dis]')) { run(async () => { st.showD = !st.showD; await load(team); st.key = ''; redraw(f, team); }); return; }
       const hd = e.target.closest('[data-ql-toggle]');
       if (hd && !e.target.closest('a,button,input,textarea')) toggle(hd.dataset.qlToggle);
@@ -620,15 +656,15 @@ export function createAsksView(ui) {
       let r;
       try { r = (await post(`/asks/${encodeURIComponent(id)}/dismiss`, {})).request; } catch (x) { b.disabled = false; throw x; }
       st.L = st.L.filter((x) => x.id !== id); st.dn += 1; st.key = ''; redraw(f, team);
-      toast(r.closed ? 'Request closed and dismissed' : 'Request dismissed', false, { label: 'Undo', fn: () => restore(null, id, !!r.closed, f, team) });
+      toast(r.closed ? 'Request closed and dismissed' : 'Request dismissed', false, { label: 'Undo', fn: () => restore(null, id, !!r.closed, f, team, r.dismissed_at) });
       await load(team); st.key = ''; redraw(f, team);
     });
   }
   /* Restore (from Show dismissed) brings it back as it is; Undo after a dismiss that closed it also reopens it. */
-  function restore(b, id, reopen, f, team) {
+  function restore(b, id, reopen, f, team, dismissedAt) {
     run(async () => {
       if (b) b.disabled = true;
-      try { await post(`/asks/${encodeURIComponent(id)}/restore`, reopen ? { reopen: true } : {}); } catch (x) { if (b) b.disabled = false; throw x; }
+      try { await post(`/asks/${encodeURIComponent(id)}/restore`, { ...(reopen ? { reopen: true } : {}), ...(dismissedAt ? { dismissed_at: dismissedAt } : {}) }); } catch (x) { if (b) b.disabled = false; throw x; }
       toast(reopen ? 'Request back and reopened' : 'Request back in the list');
       await load(team); st.key = ''; redraw(f, team);
     });

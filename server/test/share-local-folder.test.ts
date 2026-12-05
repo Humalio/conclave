@@ -28,7 +28,8 @@ const folders = new Map<string, string>();
 /** A PC whose connector checked in (or not), with its app key. */
 function pc(name: string, connector: boolean) {
   const m = app.keys.createMachine(name, null, sys);
-  if (connector) app.db.prepare("INSERT INTO connector_reports(machine_id, agents, first_check_in_at, last_check_in_at) VALUES (?, '[]', ?, ?)").run(m.id, Date.now(), Date.now());
+  if (connector) app.db.prepare("INSERT INTO connector_reports(machine_id, platform, agents, first_check_in_at, last_check_in_at) VALUES (?, ?, '[]', ?, ?)")
+    .run(m.id, `${process.platform}-${process.arch}`, Date.now(), Date.now());
   return { id: m.id, key: app.keys.createAppKey({ machineId: m.id, appName: 'conclave-connector', maxLiveSessions: 50 }, sys).secret };
 }
 let home: { id: string; key: string };

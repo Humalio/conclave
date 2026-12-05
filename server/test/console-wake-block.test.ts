@@ -107,7 +107,7 @@ describe('the assign step', () => {
 
 describe('Wake again', () => {
   it('posts to the hub for the agent, with the task when it comes from a task, and the click finds it', () => {
-    expect(js).toContain('await post(`/agents/${encodeURIComponent(agentId)}/wake/again`, taskId ? { task_id: taskId } : {});');
-    expect(js).toContain("const wka = t.closest('[data-wakeagain]'); if (wka) { const [ag, tk] = wka.dataset.wakeagain.split('|'); run(() => wakeAgain(ag, tk)); return; }");
+    expect(js).toContain('await post(`/agents/${encodeURIComponent(agentId)}/wake/again`, taskId ? { task_id: taskId } : teamId ? { team_id: teamId } : {});');
+    expect(js).toContain("const wka = t.closest('[data-wakeagain]'); if (wka) { const [ag, tk, tm] = wka.dataset.wakeagain.split('|'); run(() => wakeAgain(ag, tk, tm)); return; }");
   });
 });

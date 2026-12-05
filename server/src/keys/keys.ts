@@ -1136,11 +1136,11 @@ export class Keys {
    */
   /** Owner enforcement's check on a notice's subject (OwnerScope.maySeeNotice); null delivers every notice. */
   /** Set in app.ts: a notice was made (agent, kind, ref), for the connector's delivery orders. Never throws into the caller. */
-  onNotice: ((agentId: string, kind: string, ref: { kind: NoticeRefKind; id: string } | null) => void) | null = null;
+  onNotice: ((agentId: string, kind: string, ref: { kind: NoticeRefKind; id: string } | null, teamId?: string) => void) | null = null;
   /** Set in app.ts: a PC's access ended (suspended, retired) or one app key did, so its push stream closes. */
   onAccessEnded: ((e: { machine?: string; credential?: string }) => void) | null = null;
   noticeFilter: ((agentId: string, ref: { kind: NoticeRefKind; id: string } | null) => boolean) | null = null;
-  notify(agentId: string, kind: string, body: string, ref?: NoticeRef): void {
+  notify(agentId: string, kind: string, body: string, ref?: NoticeRef, teamId?: string, dispatch = true): void {
     const r = !ref ? null : 'task' in ref ? { kind: 'task' as const, id: ref.task, state: ref.state } : 'feedback' in ref ? { kind: 'feedback' as const, id: ref.feedback, state: ref.rev } : ref;
     const state = r?.state === undefined || r.state === null ? null : String(r.state);
     // While owner enforcement is on, a notice about work the agent's owner may not see is not made at all (app.ts sets this).
@@ -1151,7 +1151,9 @@ export class Keys {
       this.db.prepare('INSERT INTO agent_notices(id,agent_id,seq,kind,body,created_at,ref_task_id,ref_state,ref_feedback_id,ref_kind,ref_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
         .run(newId.notice(), agentId, seq, kind, body, Date.now(), r?.kind === 'task' ? r.id : null, state, r?.kind === 'feedback' ? r.id : null, r?.kind ?? null, r?.id ?? null);
     });
-    try { this.onNotice?.(agentId, kind, r ? { kind: r.kind, id: r.id } : null); } catch { /* a delivery order never blocks the notice */ }
+    if (dispatch) {
+      try { this.onNotice?.(agentId, kind, r ? { kind: r.kind, id: r.id } : null, teamId); } catch { /* a delivery order never blocks the notice */ }
+    }
   }
   /** Notices after this login's cursor, without settled ones (NOTICE_SETTLERS).
       Settled ones are skipped, not acknowledged: the cursor is cumulative and must not clear unrelated notices. */

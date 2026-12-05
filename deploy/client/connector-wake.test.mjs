@@ -42,17 +42,17 @@ if (mode === 'hang') setInterval(() => {}, 1000);
 else if (mode === 'limit') { line({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Number(process.env.WAKE_RESETS) } }); line({ type: 'result', is_error: true, session_id: sid, permission_denials: [] }); }
 else if (mode === 'codexlimit') { line({ type: 'turn.failed', error: { message: process.env.WAKE_MSG || 'x' } }); }
 else if (mode === 'usage') line({ type: 'result', is_error: false, session_id: sid, permission_denials: [], usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 100, cache_creation_input_tokens: 5 }, modelUsage: { 'claude-sonnet-5-5': {} } });
-else if (mode === 'denial') line({ type: 'result', is_error: false, session_id: sid, permission_denials: [{ tool_name: 'Bash' }] });
+else if (mode === 'denial') line({ type: 'result', is_error: false, session_id: sid, permission_denials: [{ tool_name: 'Write', tool_input: { file_path: 'work/todo.js', content: 'excluded-value' } }, { tool_name: 'Bash', tool_input: { command: 'excluded-command' } }] });
 else line({ type: 'result', is_error: false, session_id: sid, permission_denials: [] });
 `);
 
 /** A world: a home, an agent folder bound as label "dev", a fake hub that records calls, and a wake whose program is the fake. */
-function world({ mode = 'quick', hub = {}, start = 1_800_000_000_000, log = () => {}, provider } = {}) {
+function world({ mode = 'quick', hub = {}, start = 1_800_000_000_000, log = () => {}, provider, otherProvider } = {}) {
   const home = mk();
   const folder = join(home, 'work', 'dev'); mkdirSync(folder, { recursive: true });
   bindFolder(home, folder, { hubId: 'hub-w', caSha256: SHA, agent: 'dev', ...(provider ? { provider } : {}) });
   const other = join(home, 'work', 'dev2'); mkdirSync(other, { recursive: true });
-  bindFolder(home, other, { hubId: 'hub-w', caSha256: SHA, agent: 'dev2' });
+  bindFolder(home, other, { hubId: 'hub-w', caSha256: SHA, agent: 'dev2', ...(otherProvider ? { provider: otherProvider } : {}) });
   setWake(home, 'dev', true); setWake(home, 'dev2', true);
   const calls = [], argsLog = join(home, 'args.log');
   const state = { mode, t: start, checks: [], open: true, held: [], paused: false };
@@ -61,6 +61,7 @@ function world({ mode = 'quick', hub = {}, start = 1_800_000_000_000, log = () =
     calls.push({ path, body: o.body });
     if (path === '/connector/v1/turn-tokens') { const label = o.body.session_key === 'k-dev' ? 'dev' : 'dev2'; return { status: 200, json: { token: 'ah_turn_x', agent_id: `agent-${label}` } }; }
     if (path === '/connector/v1/wake/check') return { status: 200, json: { held: state.held, pending: state.pending ?? 0, task_open: state.open, paused: state.paused } };
+    if (path.endsWith('/wake/validate')) return state.validation ?? { status: 200, json: { state: 'ready', turn: 'turn_fixture' } };
     return { status: 200, json: {} };
   };
   const launcherRuns = new Set();
@@ -81,6 +82,55 @@ const TASK_A = 'task_aaaa1111', TASK_B = 'task_bbbb2222';
 const item = (task, notice = 'task_assigned') => ({ notice, ...(task ? { task } : {}) });
 
 describe('a turn starts for the agent', () => {
+  test('a stale assignment is reported without launching a model', async () => {
+    const w = world();
+    w.state.validation = { status: 200, json: { state: 'stale' } };
+    const order = w.order('stale-turn', 'agent-dev', [item(TASK_A)]);
+    await w.wake.onDeliver(w.ctx, order, ORDER_REASONS);
+    assert.deepEqual(w.started(), []);
+    assert.deepEqual(w.wake.state('hk').agents['agent-dev'].queue, []);
+    assert.deepEqual(w.sent('/wake/validate')[0].body, { agent_id: 'agent-dev', task: TASK_A, order: order.id });
+    assert.equal(w.sent(`/orders/${order.id}/result`)[0].body.result.code, 'stale_work');
+  });
+
+  test('an old Stop cannot end a newer attempt on the same task', async () => {
+    const w = world({ mode: 'hang' });
+    try {
+      await w.wake.onDeliver(w.ctx, w.order('first-stop-attempt', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+      const first = w.wake.state('hk').agents['agent-dev'].run.id;
+      assert.equal(await w.wake.stop(w.ctx, 'agent-dev', first), true);
+      await w.wake.onDeliver(w.ctx, w.order('second-stop-attempt', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+      const current = w.wake.state('hk').agents['agent-dev'].run.id;
+      assert.notEqual(current, first);
+      assert.equal(await w.wake.stop(w.ctx, 'agent-dev', first), false);
+      assert.equal(w.wake.state('hk').agents['agent-dev'].run.id, current);
+      assert.equal(await w.wake.stop(w.ctx, 'agent-dev', current), true);
+    } finally { await w.wake.stop(w.ctx, 'agent-dev'); }
+  });
+
+  test('restart ends a live task process whose temporary file grant was lost', async () => {
+    const broker = { launcherRuns: new Set(), workRuns: new Map() };
+    const w = world({ mode: 'hang' });
+    const original = createWake({ home: w.home, broker, deps: {
+      request: async (_h, _m, path) => ({ status: 200, json: path.endsWith('/wake/validate') ? { state: 'ready', turn: 'turn_restart' }
+        : path.endsWith('/turn-tokens') ? { token: 'turn_fixture', agent_id: 'agent-dev' } : {} }),
+      bin: () => process.execPath, args: () => ['-e', 'setInterval(() => {}, 1_000)'],
+    } });
+    const reports = [];
+    try {
+      await original.onDeliver(w.ctx, w.order('grant-restart', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+      const running = original.state('hk').agents['agent-dev'].run;
+      assert.equal(running.workScoped, true);
+      assert.equal(broker.workRuns.size, 1);
+      const replacement = createWake({ home: w.home, broker: { launcherRuns: new Set(), workRuns: new Map() }, deps: {
+        startTime: () => running.started, request: async (_h, _m, path, o) => { if (path.endsWith('/wake/report')) reports.push(o.body); return { status: 200, json: {} }; },
+      } });
+      await replacement.adopt(w.ctx);
+      assert.equal(replacement.state('hk').agents['agent-dev'].run, null);
+      assert.ok(replacement.state('hk').agents['agent-dev'].sessions[TASK_A]);
+      assert.ok(reports.some((body) => body.run === running.id && body.state === 'stopped' && body.problem === 'work_scope_lost'));
+    } finally { await original.stop(w.ctx, 'agent-dev'); }
+  });
   test('a check-in and more deliveries during spawn keep one launch and preserve both agents’ work', async () => {
     let firstSpawn;
     const entered = new Promise((resolve) => { firstSpawn = resolve; });
@@ -388,15 +438,23 @@ const [, , log, mode, ...args] = process.argv;
 if (mode !== 'silent') process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'thr_1' }) + '\\n');
 appendFileSync(log, JSON.stringify(args) + '\\n');
 if (mode === 'quick') process.stdout.write(JSON.stringify({ type: 'turn.completed' }) + '\\n');
+else if (mode === 'startup-crash') process.exitCode = 1;
+else if (mode === 'mid-turn-crash') {
+  process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\\n');
+  process.exitCode = 1;
+}
 else setInterval(() => {}, 1000);
 `);
   /** A world whose agent is a Codex one, with Codex's own command lines; \`lines()\` are those of the turns so far, without the prompt. */
-  function codexWorld(mode) {
+  function codexWorld(mode, inbox = false) {
     const log = join(mk(), 'codex.log');
     const w = world({ mode, provider: 'codex', hub: { args: (_p, o) => [FAKE_CODEX, log, w.state.mode, ...clientFor('codex').wakeArgs(o)] } });
     const lines = () => (existsSync(log) ? readFileSync(log, 'utf8') : '').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).slice(0, -1));
-    const send = (n) => w.wake.onDeliver(w.ctx, w.order(n, 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
-    const kept = () => w.wake.state('hk').agents['agent-dev'].sessions[TASK_A];
+    const send = (n) => w.wake.onDeliver(w.ctx, w.order(n, 'agent-dev', inbox ? [{ notice: 'request' }] : [item(TASK_A)]), ORDER_REASONS);
+    const kept = () => {
+      const state = w.wake.state('hk').agents['agent-dev'];
+      return inbox ? state.inbox : state.sessions[TASK_A];
+    };
     return { ...w, lines, send, kept };
   }
   const next = async (w, n) => { w.state.mode = 'quick'; await w.send(n); await w.idle(); return w.lines().at(-1); };
@@ -429,6 +487,24 @@ else setInterval(() => {}, 1000);
     writeFileSync(file, JSON.stringify(d));
     assert.deepEqual(await next(w, 2), ['exec', '--json']);
   });
+
+  for (const inbox of [false, true]) {
+    test(`a Codex startup crash before the first turn leaves no ${inbox ? 'inbox' : 'task'} session to resume`, async () => {
+      const w = codexWorld('startup-crash', inbox);
+      await w.send(1);
+      await w.idle();
+      assert.equal(w.kept(), undefined);
+      assert.deepEqual(await next(w, 2), ['exec', '--json']);
+    });
+  }
+
+  test('a Codex task that exits after starting its turn can still resume', async () => {
+    const w = codexWorld('mid-turn-crash');
+    await w.send(1);
+    await w.idle();
+    assert.equal(w.kept().id, 'thr_1');
+    assert.deepEqual(await next(w, 2), ['exec', 'resume', 'thr_1', '--json']);
+  });
 });
 
 describe('when a turn ends', () => {
@@ -452,10 +528,27 @@ describe('when a turn ends', () => {
     assert.equal(w.wake.state('hk').agents['agent-dev'].sessions[TASK_A], undefined, 'closed when the hub says the task is over');
   });
 
+  test('work access checks the registered folder and wake switch without spawning', async () => {
+    const w = world();
+    const { createHash } = await import('node:crypto');
+    const { canonicalFolder, pathKey } = await import('./connector/paths.mjs');
+    const digest = createHash('sha256').update(pathKey(canonicalFolder(w.folder))).digest('hex');
+    const check = (folder_digest) => w.wake.checkWorkAccess(w.ctx, { agent_id: 'agent-dev', folder_digest });
+    assert.equal(await check(digest), 'unmanaged_permissions');
+    assert.equal(await check('0'.repeat(64)), 'folder_mismatch');
+    setWake(w.home, 'dev', false);
+    assert.equal(await check(digest), 'wake_disabled');
+    assert.equal(w.started().length, 0);
+  });
+
   test('a standard-level run that met an approval ends, says so, and is not started again', async () => {
     const w = world({ mode: 'denial' });
     await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev', [item(TASK_A)]), ORDER_REASONS); await w.idle();
-    assert.ok(w.sent('/wake/report').some((c) => c.body.state === 'needs_approval'));
+    const denied = w.sent('/wake/report').find((c) => c.body.state === 'needs_approval');
+    assert.equal(denied.body.task, TASK_A);
+    assert.ok(denied.body.session_id);
+    assert.deepEqual(denied.body.denial, { tool: 'Write', path: 'work/todo.js' });
+    assert.doesNotMatch(JSON.stringify(denied.body), /excluded/);
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(w.started().length, 1);
   });
@@ -738,6 +831,20 @@ describe('a plan usage limit', () => {
 
 describe('a Codex usage limit', () => {
   const T0 = 1_800_000_000_000;
+  test('a Claude limit leaves a Codex seat with the same profile name runnable', async () => {
+    const w = world({ mode: 'limit', otherProvider: 'codex', hub: { env: { WAKE_RESETS: String(T0 / 1000 + 3600) } } });
+    setProfileOf(() => 'both named work');
+    try {
+      await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+      await w.idle();
+      assert.equal(w.sent('/wake/report').some((call) => call.body.state === 'paused_usage' && call.body.agent_id === 'agent-dev'), true);
+      w.state.mode = 'quick';
+      await w.wake.onDeliver(w.ctx, w.order(2, 'agent-dev2', [item(TASK_B)]), ORDER_REASONS);
+      await w.idle('agent-dev2');
+      assert.equal(w.started().length, 2);
+      assert.equal(w.sent('/wake/report').some((call) => call.body.state === 'paused_usage' && call.body.agent_id === 'agent-dev2'), false);
+    } finally { setProfileOf(null); }
+  });
   test('is read from the run error events: its own reset time, else the try-again delay, else an hour; never from agent text', () => {
     const f = join(mk(), 'o.jsonl'), at = (o) => { writeFileSync(f, JSON.stringify(o) + '\n'); return readRun(f, T0).limit; };
     assert.equal(at({ type: 'turn.failed', error: { message: "You've hit your usage limit. Try again in 2 hours 5 minutes." } }), T0 + (2 * 3600 + 5 * 60) * 1000);

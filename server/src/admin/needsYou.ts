@@ -485,8 +485,7 @@ export class NeedsYou {
   }
 
   /**
-   * One delivery model (migration 0153): nothing returns to open by itself, so the operator sees what waits on an agent that
-   * has not reached it (not delivered and not seen, past the team's pickup_minutes) and started work past its check-in time
+   * The operator sees work past the team's pickup deadline before delivery, reading or start, and started work past its check-in time
    * when the team has no other coordinator to notify. That coordinator receives the task_overdue notice, and the work
    * stays with its holder. Each row says where delivery stands and offers Reassign (POST …/reassign, a sheet in the
    * console). Running teams only: a paused team's work waits by design.
@@ -500,12 +499,13 @@ export class NeedsYou {
       FROM task_turns u JOIN tasks k ON k.id=u.task_id JOIN teams t ON t.id=u.team_id
       WHERE u.closed_at IS NULL AND t.status='running'
         AND ((k.status='in_progress' AND k.overdue_at IS NOT NULL)
-          OR (u.seen_at IS NULL AND u.delivered_at IS NULL AND u.opened_at + t.pickup_minutes*60000 < ?))`).all(now) as unknown as W[];
+          OR ((u.seen_at IS NULL OR u.phase='queued') AND COALESCE(u.seen_at,u.delivered_at,u.opened_at) + t.pickup_minutes*60000 < ?))`).all(now) as unknown as W[];
     // The order is the hub (moves work whose holder cannot be reached), then the coordinator (told at the pickup time), then the operator: an
     // undelivered task of a team with a coordinator reaches the operator one pickup period later, and "chat in use" (or waiting behind another
     // task) is not stuck, so it waits for twice the lease time (docs/specification.md, Delivery order).
     const hasCoord = this.db.prepare("SELECT 1 FROM team_members WHERE team_id=? AND role='coordinator' AND removed_at IS NULL AND agent_id IS NOT ? LIMIT 1");
     const span = (ms: number) => { const m = Math.max(1, Math.round(ms / 60000)); return m < 90 ? `${m} minute${m === 1 ? '' : 's'}` : `${Math.round(m / 6) / 10} hours`; };
+    const pickupStart = (k: W) => k.seen_at ?? k.delivered_at ?? k.opened_at;
     type Item = { k: W; overdue: boolean; who: string; state: string | null; why: ReturnType<typeof deliveryWhy> | null; cat: string; cause: string; canRe: boolean };
     const items: Item[] = [];
     for (const k of rows) {
@@ -518,9 +518,10 @@ export class NeedsYou {
       const busy = !!why?.waiting_behind || k.delivery_reason === 'chat_in_use';
       if (!overdue) {
         const patience = (coord ? 2 : 1) * k.pickup * 60000, calm = busy ? Math.max(patience, 2 * k.lease * 60000) : patience;
-        if (now < k.opened_at + calm) continue;
+        if (now < pickupStart(k) + calm) continue;
       }
-      const state = k.delivered_at ? 'Delivered' : why ? deliveryLine(why, k.delivery_reason) : null;
+      const state = k.seen_at !== null && k.phase === 'queued' ? 'Read, waiting to start'
+        : k.delivered_at !== null ? 'Delivered, unread' : why ? deliveryLine(why, k.delivery_reason) : null;
       // Why it could not be solved before it reached the operator.
       const gone = this.d.teams.holderUnreachable(k.team_id, k.holder, k.id, k.delivery_reason), team = this.teamName(k.team_id), role = this.d.teams.roleOf(k.team_id, k.holder) ?? 'worker';
       let cat: string, cause: string;
@@ -528,7 +529,7 @@ export class NeedsYou {
       else if (gone && this.d.teams.autoMoved(k.id)) { cat = 'moved'; cause = 'The hub already moved it once by itself and it did not arrive either.'; }
       else if (gone && !(k.phase === 'review' ? this.d.teams.reviewCandidate(k.team_id, k.holder, k.id) : this.d.teams.autoCandidate(k.team_id, k.holder))) { cat = 'nobody'; cause = `No other ${k.phase === 'review' ? 'reviewer' : role} in ${team} who takes moved tasks is online and free.`; }
       else if (!coord) { cat = 'nocoord'; cause = `${team} has no ${overdue && role === 'coordinator' ? 'other ' : ''}coordinator to decide.`; }
-      else { cat = 'coord'; cause = `The coordinator hasn't acted for ${span(now - (k.opened_at + k.pickup * 60000))}.`; }
+      else { cat = 'coord'; cause = `The coordinator hasn't acted for ${span(now - (pickupStart(k) + k.pickup * 60000))}.`; }
       items.push({ k, overdue, who, state, why, cat, cause, canRe: REASSIGN_FROM.includes(k.status) });
     }
     // Rows of the same holder and the same reason fold into one row that reassigns them all.
@@ -539,10 +540,10 @@ export class NeedsYou {
       const doing = k.phase === 'review' ? 'review' : 'work on';
       const base = `/api/teams/${enc(k.team_id)}/tasks/${enc(k.id)}`;
       if (list.length > 1) {
-        const at = Math.min(...list.map((x) => (x.overdue ? x.k.overdue_at! : x.k.opened_at + x.k.pickup * 60000)));
+        const at = Math.min(...list.map((x) => (x.overdue ? x.k.overdue_at! : pickupStart(x.k) + x.k.pickup * 60000)));
         out.push({
           id: `delivery-group:${k.team_id}:${k.holder}:${first.cat}:${first.overdue}`, kind: overdue ? 'overdue' : 'undelivered',
-          source: { kind: 'task', id: k.id, version: list.map((x) => `${x.k.id}:${x.k.version}:${x.k.opened_at}:${x.k.delivered_at ?? ''}:${x.k.delivery_reason ?? ''}`).join(',') }, scope: scope(k.team_id),
+          source: { kind: 'task', id: k.id, version: list.map((x) => `${x.k.id}:${x.k.version}:${x.k.opened_at}:${x.k.delivered_at ?? ''}:${x.k.seen_at ?? ''}:${x.k.delivery_reason ?? ''}`).join(',') }, scope: scope(k.team_id),
           title: `${list.length} tasks waiting for ${who}`,
           reason: overdue ? `Past their check-in time · ${who} still holds them` : `${state ?? 'Not delivered yet'} · waiting for ${who}`,
           open: { kind: 'task', id: k.id, team_id: k.team_id }, group: list.map((x) => ({ id: x.k.id, title: x.k.title, team_id: x.k.team_id })),
@@ -554,12 +555,12 @@ export class NeedsYou {
       }
       out.push({
         id: `delivery:${k.id}`, kind: overdue ? 'overdue' : 'undelivered',
-        source: { kind: 'task', id: k.id, version: `${k.version}:${k.opened_at}:${k.delivered_at ?? ''}:${k.delivery_reason ?? ''}` }, scope: scope(k.team_id),
+        source: { kind: 'task', id: k.id, version: `${k.version}:${k.opened_at}:${k.delivered_at ?? ''}:${k.seen_at ?? ''}:${k.delivery_reason ?? ''}` }, scope: scope(k.team_id),
         title: k.title,
         reason: overdue ? `Past its check-in time · ${who} still holds it` : `${state} · waiting for ${who} to ${doing} it`,
         open: { kind: 'task', id: k.id, team_id: k.team_id },
         actions: first.canRe ? [{ id: 'reassign', label: 'Reassign', path: `${base}/reassign`, input: true }] : [],
-        at: overdue ? k.overdue_at! : k.opened_at + k.pickup * 60000,
+        at: overdue ? k.overdue_at! : pickupStart(k) + k.pickup * 60000,
         by: who, offline_since: why && !why.waiting_behind ? why.pc_offline_since : null,
         summary: overdue ? `${who} has not checked in on it${state ? ` · ${state.charAt(0).toLowerCase()}${state.slice(1)}` : ''}. ${cause} It stays with them until you reassign it.`
           : `${state}. ${cause} It stays with ${who} until it reaches them or you reassign it.`,

@@ -6686,12 +6686,13 @@ function agMsgH(states, chats) {
    30 min" when it has been quiet that long (nothing stops by itself), and Stop while it lives. Stop is the operator's: one
    audited stop order to the run's PC, from the agent page's ⋯ (destructive actions live there); the run ends after its current
    tool call and keeps its session. */
-const WAKE_ST = { running: ['Running', 'ok'], waiting: ['Running', 'ok'], paused_usage: ['Usage limit', 'warn'], needs_approval: ['Needs approval: open the session', 'warn'], ended: ['Ended', 'idle'], stopped: ['Stopped', 'idle'] };
-const WAKE_LIVE = ['running', 'waiting', 'paused_usage', 'needs_approval'];
+const WAKE_ST = { running: ['Running', 'ok'], waiting: ['Running', 'ok'], paused_usage: ['Usage limit', 'warn'], needs_approval: ['Ended at an approval', 'warn'], ended: ['Ended', 'idle'], stopped: ['Stopped', 'idle'] };
+const WAKE_LIVE = ['running', 'waiting', 'paused_usage'];
 /* A woken run that could not go on (the connector reports both for Hermes): fixed words, with what to do about it. */
 /* A model name of a small size (8b and under) in the usual `name:7b` or `name-4b` form: such a model often cannot drive the task tools. */
 const modelSmall = (n) => { const m = /[:\-_](\d+(?:\.\d+)?)b(?![a-z0-9])/i.exec(String(n || '')); return !!m && parseFloat(m[1]) <= 8; };
 const RUN_PROBLEM = { model_credentials: ['Model credentials missing or invalid', 'bad', 'On that PC, run hermes model once as its user.'], rate_limited: ['Rate limited, paused 10 min', 'warn', 'The same session resumes by itself.'],
+  work_scope_lost: ['Interrupted by connector restart', 'warn', 'Project files were kept. Use Wake again to continue with fresh file access.'],
   model_unavailable: ["Last run failed: the model isn't served (400)", 'bad', "Choose another model: Model, Change."],
   claude_signed_out: ['Claude Code not signed in', 'bad', "On that PC, as the connector's user, run Claude Code's auth login: the connector's log gives the exact command."] };
 /* An agent whose wakes fail because the Claude Code its connector starts is signed out (docs/connector.md, "Logged in" never stands
@@ -6710,25 +6711,28 @@ const wbPill = (b) => (b ? pill('Last wake failed', 'bad') : '');
 const wbNote = (b, who, act = '') => (b ? `<p class="vnote bad wb-note" role="note">${ic('warn')}<span><b>${esc(who ? wbText(b).replace('this agent', who) : wbText(b))}</b> ${esc(wbStep(b)).replace(WB_CMD, `<code>${WB_CMD}</code>`)}${act}</span></p>` : '');
 const loginTip = (live, b) => (live ? (b ? `Logged in · last wake failed: Claude Code signed out on ${wbPc(b)}` : 'Logged in') : 'Not logged in');
 /* Wake again (docs/connector.md): one new delivery of work the agent holds, so its PC starts a turn now; taskId picks the task. */
-async function wakeAgain(agentId, taskId) {
-  const r = await post(`/agents/${encodeURIComponent(agentId)}/wake/again`, taskId ? { task_id: taskId } : {});
+async function wakeAgain(agentId, taskId, teamId) {
+  const r = await post(`/agents/${encodeURIComponent(agentId)}/wake/again`, taskId ? { task_id: taskId } : teamId ? { team_id: teamId } : {});
   toast(`Wake sent to ${r?.pc_name || 'its PC'}`); await refresh(); if (DR.type) await openD(DR.type, DR.arg, true);
 }
-const wakeBtn = (agentId, taskId = '') => `<button type="button" class="btn sm" data-wakeagain="${esc(agentId + '|' + taskId)}">${ic('rot')}Wake again</button>`;
+const wakeBtn = (agentId, taskId = '', teamId = '') => {
+  const target = teamId ? [agentId, taskId, teamId] : [agentId, taskId];
+  return `<button type="button" class="btn sm" data-wakeagain="${esc(target.join('|'))}">${ic('rot')}Wake again</button>`;
+};
 function wakeRow(w) {
   if (!w) return '';
   const [l0, tone0] = WAKE_ST[w.state] || [cap(w.state), 'idle'], live = WAKE_LIVE.includes(w.state), pb = RUN_PROBLEM[w.problem];
   const [l, tone] = pb ? [pb[0], pb[1]] : [l0, tone0];
-  const sub = [w.task ? `on ${w.task_title || w.task}` : '', w.state === 'paused_usage' && w.resumes_at ? `resumes at ${atTime(w.resumes_at)}` : '', pb && w.problem !== 'claude_signed_out' ? pb[2] : '', // signed out: the Wakes note above gives the step
+  const sub = [w.task ? `on ${w.task_title || w.task}` : '', w.state === 'paused_usage' && w.resumes_at ? `resumes at ${atTime(w.resumes_at)}` : '', w.state === 'needs_approval' ? 'Resolve the permission on its PC, then use Wake again.' : '', pb && w.problem !== 'claude_signed_out' ? pb[2] : '', // signed out: the Wakes note above gives the step
     w.no_activity ? '' : w.last_activity_at ? `active ${ago(w.last_activity_at)} ago` : '', live && S.me?.role === 'admin' ? 'Stop is in ⋯' : ''].filter(Boolean).join(' · ');
   return kv('Run the hub started', `<span class="kv-wake">${pill(l, tone)}${w.no_activity ? ' ' + pill('No activity for 30 min', 'warn') : ''}${sub ? ` <span class="kv-sub">${esc(sub)}</span>` : ''}</span>`);
 }
-function wakeStopSheet(agentId, anchor) {
+function wakeStopSheet(agentId, anchor, attempt) {
   fbSheet({ title: 'Stop this run?', tone: 'bad', label: 'Stop the run', dismiss: 'Keep it running', anchor,
     fields: vnote('The run ends after its current tool call. Its session is kept, so the next item can resume it.')
       + `<p class="meta"><b>What is lost:</b> anything the hub and git don't hold, such as files the agent has not committed and words it has not sent yet.</p>`
       + '<p class="meta">The stop is recorded in the audit log with your name.</p>',
-    onGo: async () => { await post(`/agents/${encodeURIComponent(agentId)}/wake/stop`, {}); toast('Stop sent to the PC'); openD('ses', agentId, true); } });
+    onGo: async () => { await post(`/agents/${encodeURIComponent(agentId)}/wake/stop`, attempt ? { run_id: attempt } : {}); toast('Stop sent to the PC'); openD('ses', agentId, true); } });
 }
 /* Permissions tab of the agent page: the vault folder this agent reaches (None, Read or Write with its source, and the folders inside),
    its tools by group, and the directives in force. The folder switch is the Vault Access one (PUT /keys/:id/path-rule), for an agent with
@@ -6999,7 +7003,7 @@ VIEWS.ses = async (arg) => {
     here: { label: a.label, meta: [d.live ? 'live' : 'idle', lc || a.last_seen_at ? 'seen ' + ago(lc ? lc.at : a.last_seen_at) : 'never seen'].filter(Boolean).join(' · ') },
     dbar: { title: a.label,
       menu: [{ label: 'Rename', icon: 'edit', fn: () => run(() => admAgentSheet(a, reopen)) }, { label: 'Change owner', icon: 'user', fn: () => run(() => admOwnerSheet(a, d.owner, reopen)) }, ...(dl ? slot('agent.delegate')?.actions(a, dl, reopen, dlgUi()) || [] : []), sk.length ? { label: 'End logins', icon: 'out', fn: endLogins } : null,
-        wk?.run && WAKE_LIVE.includes(wk.run.state) ? { label: 'Stop the run the hub started', icon: 'x', bad: true, fn: () => wakeStopSheet(id) } : { label: 'Wake again', icon: 'rot', fn: () => run(() => wakeAgain(id)) }, { label: 'Archive', icon: 'trash', bad: true, confirm: 'Tap again to archive', fn: archive }] },
+        wk?.run && WAKE_LIVE.includes(wk.run.state) ? { label: 'Stop the run the hub started', icon: 'x', bad: true, fn: () => wakeStopSheet(id, null, wk.run.run_id) } : { label: 'Wake again', icon: 'rot', fn: () => run(() => wakeAgain(id)) }, { label: 'Archive', icon: 'trash', bad: true, confirm: 'Tap again to archive', fn: archive }] },
     b: tabsH + head + v.b,
     after() {
       const on = (sel, fn) => { const e = $(sel); if (e) e.onclick = fn; };
@@ -7458,9 +7462,9 @@ VIEWS.pc = async (arg) => {
     ${dsc.state === 'cleanup_pending' ? '<p class="hint">The connector took the cleanup and is removing this hub from the PC.</p>' : ''}
     ${dsc.left?.length ? `${overline('Left on the PC')}<ul class="cn-list">${dsc.left.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>` : '';
   const workCard = work ? wkCard(work) : '';
-  // Usage, admin only, priced at API list prices; Unknown until the PC's user turns reports on.
+  // Usage, admin only, priced at API list prices. Opt-in alone is not a measurement.
   const useCard = use ? `<div class="pcard kvc kd-card" id="pcUse">${kd('Usage · 30 days')}
-    ${use.opted_in !== true ? `<p class="hint">${use.opted_in === false ? "Unknown: the PC's user has turned usage reports off." : 'Unknown: the connector has not reported usage.'}</p>`
+    ${use.opted_in !== true || use.reported !== true ? `<p class="hint">${use.opted_in === false ? "Unknown: the PC's user has turned usage reports off." : 'Unknown: the connector has not reported usage.'}</p>`
       : `${kv('Input tokens', cnNum(use.total.input_tokens))}${kv('Output tokens', cnNum(use.total.output_tokens))}
         ${kv('Turns', use.total.turns === null ? CN_UNK : cnNum(use.total.turns))}${kv('Cost', cnCost(use.total.cost_usd))}`}</div>` : '';
   const appCard = `<div class="pcard kd-card">${kd(`App keys${apps.length ? ` · ${apps.length}` : ''}`, `<button type="button" class="btn sm" id="pcApp" title="Create an app key for ${esc(p.name)}">${ic('plus')}Add app key</button>`)}
@@ -18354,6 +18358,17 @@ const asks = createAsksView({
   $, $$, api, post, toast, run, esc, ic, ago, trunc, mdDoc, row, none, openD, openSheet, closeSheet, pzNoteH, pzToast,
   teams: () => S.teams, agentLabel: (id) => AG(id)?.label || '', agentInfo: (id) => AG(id) || {}, isAdmin: () => S.me?.role === 'admin', currentView: () => (RQ_POP ? [RQ_POP.typ, RQ_POP.arg] : [DR.type, DR.arg]),
   store: { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* per browser only */ } } },
+  draftOwner: () => S.me?.id ?? null,
+  draftStore: {
+    get: (k) => { try { return S.me?.id && sessionStorage.getItem(`request-draft:${S.me.id}:${k}`); } catch { return null; } },
+    set: (k, v) => {
+      try {
+        if (!S.me?.id) return;
+        const key = `request-draft:${S.me.id}:${k}`;
+        if (v === null) sessionStorage.removeItem(key); else sessionStorage.setItem(key, v);
+      } catch { /* a storage failure does not stop asking */ }
+    },
+  },
   takeFocus: () => { const f = RQ_FOCUS; RQ_FOCUS = false; return f; },
   refilter: (typ, arg) => reqPopShow(typ, arg), leave: () => reqPopClose(),
   asstOn: () => asstOn(), openAssistantRole: async () => { await asstOpen(''); if (ASST.sh) await asstView('role'); },
@@ -18985,7 +19000,7 @@ document.addEventListener('click', (e) => {
   const pst = t.closest('[data-prj-set]'); if (pst) { prjSetOpen(pst); return; }
   const unb = t.closest('[data-unb]'); if (unb) { unblockSheet(unb); return; }
   const stp = t.closest('[data-tkstop]'); if (stp) { stopSheet(stp); return; }
-  const wka = t.closest('[data-wakeagain]'); if (wka) { const [ag, tk] = wka.dataset.wakeagain.split('|'); run(() => wakeAgain(ag, tk)); return; }
+  const wka = t.closest('[data-wakeagain]'); if (wka) { const [ag, tk, tm] = wka.dataset.wakeagain.split('|'); run(() => wakeAgain(ag, tk, tm)); return; }
   const blb = t.closest('[data-bl]'); if (blb) { backlogAct(blb); return; }
   const gst = t.closest('[data-gist]'); if (gst) { gistToggle(gst); return; }
   const ktg = t.closest('[data-ktag]'); if (ktg) { tagPick(ktg.dataset.ktag); return; }

@@ -4,7 +4,7 @@
  * - an item delivered and not confirmed comes back to the same login first, as the same item marked repeat with
  *   delivered_at, while the delivery is younger than the team's lease; a new login or an older delivery gets it fresh;
  * - task_submit and task_review take a request_id: a retry with the same id returns the first result while the task is
- *   at the version that call left it at, and runs as usual (no replay) once the task moved on.
+ *   at the version that call left it at, and is refused once the task moves on.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtempSync, mkdirSync } from 'node:fs';
@@ -169,13 +169,56 @@ describe('task_submit with a request id', () => {
     expect(events(f.task.id, 'task_submit')).toBe(3);
   });
 
+  it('creates one file round for concurrent submissions with the same request id', async () => {
+    const f = await fixture();
+    await inProgress(f);
+    const payload = {
+      task_id: f.task.id,
+      request_id: 'parallel-file-submit',
+      summary: 'File delivered.',
+      attachments: [{ path: 'README.md', content: '# Submitted' }],
+    };
+    const secondSession = await f.worker.relogin();
+    const replies = await Promise.all([f.worker.call('task_submit', payload), secondSession('task_submit', payload)]);
+    expect(replies.every((reply) => !reply.error)).toBe(true);
+    expect(replies.filter((reply) => reply.data.replayed)).toHaveLength(1);
+    expect(replies.map((reply) => reply.data.task.version)).toEqual([replies[0]!.data.task.version, replies[0]!.data.task.version]);
+    expect(events(f.task.id, 'task_submit')).toBe(1);
+    expect(app.taskAttachments.consoleView(f.task.id).rounds).toHaveLength(1);
+  });
+
+  it('does not replace corrected files when an older withdrawn submission is retried', async () => {
+    const f = await fixture();
+    await inProgress(f);
+    const payload = {
+      task_id: f.task.id,
+      request_id: 'original-submit',
+      summary: 'Original instructions.',
+      attachments: [{ path: 'README.md', content: '# Original' }],
+    };
+    expect((await f.worker.call('task_submit', payload)).error).toBeFalsy();
+    expect((await f.worker.call('task_withdraw', { task_id: f.task.id })).error).toBeFalsy();
+    const corrected = await f.worker.call('task_submit', {
+      ...payload, request_id: 'corrected-submit', summary: 'Corrected instructions.',
+      attachments: [{ path: 'README.md', content: '# Corrected' }],
+    });
+    expect(corrected.error).toBeFalsy();
+    const stale = await f.worker.call('task_submit', payload);
+    expect(stale.data.error).toBe('invalid_state');
+    expect(app.teams.task(f.task.id)).toMatchObject({ version: corrected.data.task.version, summary: 'Corrected instructions.' });
+    expect(app.taskAttachments.consoleView(f.task.id).rounds).toHaveLength(2);
+    expect((await f.reviewer.call('task_review', {
+      task_id: f.task.id, version: corrected.data.task.version, decision: 'approve', comments: 'Verified corrected instructions.',
+    })).error).toBeFalsy();
+  });
+
   it('a retry after the task moved on is not replayed', async () => {
     const f = await fixture();
     await inProgress(f);
     const a = { task_id: f.task.id, summary: 'Done', request_id: 'req-moved' };
     const first = await f.worker.call('task_submit', a);
     await f.reviewer.call('task_review', { task_id: f.task.id, decision: 'request_changes', comments: 'Fix the test.', version: first.data.task.version });
-    // The task is changes_requested now: the retry runs as a new call and is refused, it does not return the old result.
+    // The task is changes_requested now: the retry is refused before it touches the task.
     const retry = await f.worker.call('task_submit', a);
     expect(retry.error).toBe(true);
     expect(retry.data.replayed).toBeUndefined();

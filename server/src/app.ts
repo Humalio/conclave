@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { NOT_FOUND_PAGE, wantsPage } from './notFound.js';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
-import Fastify from 'fastify';
+import Fastify, { type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import { PublicLimiter, publicBucket, limitAddress } from './util/publicLimit.js';
 import { ZodError } from 'zod';
@@ -179,14 +179,22 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   connector.onDelivery = (agentId, items, o) => {
     const now = Date.now();
     for (const i of items) {
-      if (i.task) { if (o.delivered) teams.turns.delivered(i.task, agentId, now); else if (o.reason && (DELIVERY_REASONS as readonly string[]).includes(o.reason)) teams.turns.undelivered(i.task, agentId, o.reason as DeliveryReason); }
+      if (i.task && (!i.turn || teams.turns.current(i.task)?.id === i.turn)) {
+        if (o.delivered) teams.turns.delivered(i.task, agentId, now);
+        else if (o.reason && (DELIVERY_REASONS as readonly string[]).includes(o.reason)) teams.turns.undelivered(i.task, agentId, o.reason as DeliveryReason);
+      }
       // What the notice's module does with the result (an operator's message in an idea: its status line).
       connector.contrib.notices.get(i.notice)?.delivered?.({ db, now }, agentId, o);
       if (i.notice === QUESTION_NOTICE) taskQuestions.delivered(agentId, !!o.delivered, o.delivered ? null : (o.reason ?? null), now);
       if (i.notice === 'decision' && o.delivered) db.prepare("UPDATE decisions SET delivered_at=? WHERE agent_id=? AND status='answered' AND delivered_at IS NULL").run(now, agentId);
     }
   };
-  keys.onNotice = (agentId, kind, ref) => { connector.deliver(agentId, { notice: kind, ...(ref?.kind === 'task' ? { task: ref.id } : {}) }); };
+  keys.onNotice = (agentId, kind, ref, team) => {
+    // Completion asks for a request reply, not another turn on the finished task.
+    const completion = kind === 'request_completion';
+    const task = !completion && ref?.kind === 'task' ? ref.id : undefined;
+    connector.deliver(agentId, { notice: completion ? 'request' : kind, task, team });
+  };
   keys.onAccessEnded = (e) => { if (e.machine) connector.accessEnded(e.machine); if (e.credential) connector.streams.closeCredential(e.credential); };
   const messaging = new Messaging(db, keys, links);
   // Owner enforcement (docs/authorization.md#owner-enforcement): no ceiling while the setting is off.
@@ -216,11 +224,20 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   teams.onWired = () => chiefOfStaff.sync();
   // Reset (connector design 3c): a coordinator resets its own team's agents through the connector service, audited there.
   teams.onAgentReset = (agentId, actor) => connector.resetAgent(agentId, actor);
+  connector.workerFilesAllowed = (agentId, target) => {
+    if (lockdown.writes()) return false;
+    const worker = (teamId: string) => !lockdown.team(teamId) && teams.team(teamId)?.status === 'running' && teams.roleOf(teamId, agentId) === 'worker';
+    if ('teamId' in target) return worker(target.teamId);
+    const task = teams.task(target.taskId);
+    return !!task?.team_id && task.assignee_agent_id === agentId &&
+      ['assigned', 'in_progress', 'changes_requested'].includes(task.status) && worker(task.team_id);
+  };
   connector.wakeHold = (agentId) => teams.dynamics.wakeHold(agentId);
   connector.moveOpen = (agentId) => teams.dynamics.moving(agentId);
-  connector.pauseHold = (agentId, task) => teams.wakePaused(agentId, task);
-  teams.onResumeWake = (agentId, items) => { for (const i of items) connector.deliver(agentId, i); };
-  connector.turns = { held: (a) => teams.turns.held(a).map((h) => ({ task_id: h.task_id, phase: h.turn.phase })), open: (t) => teams.turns.current(t) !== null, paused: (a) => teams.pausedTeamOf(a) !== null,
+  connector.pauseHold = (agentId, task, team) => teams.wakePaused(agentId, task, team);
+  teams.onResumeWake = (agentId, items, team) => { for (const i of items) connector.deliver(agentId, { ...i, team }); };
+  connector.turns = { held: (a) => teams.turns.held(a).map((h) => ({ task_id: h.task_id, phase: h.turn.phase })), open: (t) => teams.turns.current(t) !== null,
+    paused: (a) => teams.pausedTeamOf(a) !== null && !teams.teamsOf(a).some((t) => t.status === 'running' && !teams.wakePaused(a, undefined, t.id)),
     pausedTeam: (a) => { const t = teams.pausedTeamOf(a); return t ? { name: t.name, paused_at: t.paused_at, by: t.paused_reason === 'admin' ? 'operator' : t.paused_reason === 'coordinator' ? 'coordinator' : null } : null; }, delivered: (t, a) => teams.turns.delivered(t, a) };
   // Notices follow the owner, and an owner whose account ends tells their agents at once (docs/authorization.md#owner-enforcement).
   keys.noticeFilter = (agentId, ref) => ownerScope.maySeeNotice(agentId, ref);
@@ -308,10 +325,20 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   teams.questions = taskQuestions;
   teams.reach = { why: (agentId, taskId) => deliveryWhy(db, agentId, taskId), online: (agentId) => pcOnline(db, agentId), wakeRefused: (agentId) => connector.wakeRefusedOf(agentId) };
   const decisions = new Decisions(db, keys, teams, audit, store, vault);
-  teams.onTaskEnded = (taskId, status) => { decisions.closeForTask(taskId, status); };
   // Requests (docs/workflow-reference.md, "Requests"): one thread per operator ask; a paused team keeps them for its resume.
   const requests = new Requests(db, keys, teams, audit);
-  teams.requestsWaiting = (teamId, agentId, since) => requests.waitingSince(teamId, agentId, since);
+  teams.onTaskEnded = (taskId, status, actor) => {
+    decisions.closeForTask(taskId, status);
+    if (status === 'done') {
+      // The recipient already closing this task can send the final reply in the current turn.
+      // The completion notice remains durable for reconciliation if that turn ends first.
+      const live = actor.kind === 'agent' && actor.id ? connector.wakeStateOf(actor.id) : null;
+      const activeFinisher = live?.state === 'running' && live.task === taskId ? actor.id ?? undefined : undefined;
+      requests.notifyTaskCompletion(taskId, activeFinisher);
+    }
+  };
+  connector.pendingRequests = (agentId) => requests.awaitingWake(agentId);
+  teams.requestsWaiting = (teamId, agentId) => requests.awaitingWake(agentId).filter((r) => r.team_id === teamId).length;
   // Team approvals (docs/modules.md, "Team approvals"): who besides the operator approves a team's items. Core alone: nobody.
   const approvals = users.approvals({ audit, alias: vault.alias, enabled: additionalAccounts });
   bindApprovals(db, approvals);
@@ -435,7 +462,23 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   }
   bootstrapAdmin(db, audit, config);
 
-  const fastify = Fastify({ logger: config.logLevel === 'silent' ? false : { level: config.logLevel, redact: ['req.headers.authorization', 'req.headers.cookie', 'req.headers["x-agent-hub-session"]', 'req.headers["x-conclave-enrol-code"]', 'req.headers["x-conclave-relay-secret"]'] }, bodyLimit: 2 * 1024 * 1024, trustProxy: config.trustProxy ?? 'loopback' });
+  const fastify = Fastify({
+    logger: config.logLevel === 'silent' ? false : {
+      level: config.logLevel,
+      redact: ['req.headers.authorization', 'req.headers.cookie', 'req.headers["x-agent-hub-session"]', 'req.headers["x-conclave-enrol-code"]', 'req.headers["x-conclave-relay-secret"]'],
+      serializers: {
+        // Use the registered route template so search terms and path parameters stay out of request logs.
+        req: (req: FastifyRequest) => ({
+          method: req.method,
+          url: req.routeOptions?.url,
+          remoteAddress: req.ip,
+          remotePort: req.socket?.remotePort,
+        }),
+      },
+    },
+    bodyLimit: 2 * 1024 * 1024,
+    trustProxy: config.trustProxy ?? 'loopback',
+  });
   fastify.addHook('onClose', async () => { if (rollupTimer) clearTimeout(rollupTimer); });
   // The Assistant calls the console's routes in-process (docs/assistant.md): nothing leaves the hub.
   assistant.core.inject = async (o) => { const r = await fastify.inject(o); return { statusCode: r.statusCode, payload: r.payload, headers: r.headers as Record<string, unknown> }; };
@@ -564,7 +607,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   });
 
   // The services an MCP server of one request gets (POST /mcp below).
-  const mcpDeps = { db, keys, audit, guard, vault, store, loginLimit, setup, links, messaging, teams, messagesPerHour: config.messagesPerHour ?? 120, shares, channels, access, lockdown, alerts, graph, feedback, decisions, requests, directives, blueprint, checkouts, ownerScope, attachments: taskAttachments, modules, assistant };
+  const mcpDeps = { connector, db, keys, audit, guard, vault, store, loginLimit, setup, links, messaging, teams, messagesPerHour: config.messagesPerHour ?? 120, shares, channels, access, lockdown, alerts, graph, feedback, decisions, requests, directives, blueprint, checkouts, ownerScope, attachments: taskAttachments, modules, assistant };
   // Switching modules (Hub settings → Modules): a switch starts or stops the module's start jobs (one that protects data
   // keeps running), and the registry learns the tool names from one MCP server built without a session.
   modules.teamModules = new TeamModules({ db, audit, modules, teamExists: (id) => !!teams.team(id), members: (id) => teams.members(id).map((m) => m.agent_id), notify: (agentId, kind, text) => keys.notify(agentId, kind, text), probeTools: () => { void buildMcpServer(mcpDeps, { id: 'module-probe' } as never, null).close(); } });

@@ -222,9 +222,11 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       const post = async (path, body) => {
         const r = await request(c.hub, 'POST', path, { body, headers: auth });
         if (r.status !== 200) throw new Error(`the hub answered ${r.status}`);
+        const rejected = Array.isArray(r.json?.rejected) ? r.json.rejected.length : 0;
+        if (rejected) log(`hub ${h.hub_id}: kept valid usage for ${body.day}; the hub rejected ${rejected} row(s)`);
       };
       try { const sent = await sendUsage(home, h, post); if (sent.length) log(`hub ${h.hub_id}: usage sent for ${sent.length} day(s)`); }
-      catch (e) { log(`hub ${h.hub_id}: usage not sent (${e.reason ?? e.message})`); failed = true; } // the next hubs still get theirs
+      catch (e) { log(`hub ${h.hub_id}: ${e.reason ?? e.message}`); failed = true; } // the next hubs still get theirs
     }
     if (!failed) backfilled = true; // a hub that missed its 30 days gets them on the next pass
     return !failed;
@@ -307,6 +309,10 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         const outcome=measured.has(hubKey) ? {state:'failed',result:{status:'refused'}} : await containers.work(hubKey,payload,section.hub_id);
         await result(hubKey,hub,auth,raw.id,outcome.state,outcome.result);
       } else if (kind !== 'update' && measured.has(hubKey)) await result(hubKey, hub, auth, raw.id, 'failed', { reason: ORDER_REASONS.measure_only });
+      else if (kind === 'check' && payload.operation === 'work_access') {
+        const code = await wake.checkWorkAccess({ hubKey, section, hub, auth }, payload);
+        await result(hubKey, hub, auth, raw.id, 'done', { code: !payload.detailed_reasons && code.startsWith('work_') ? 'unmanaged_permissions' : code });
+      }
       else if (kind === 'check' && payload.operation === 'open_console') {
         const now = Date.now(), expires = Number(payload.expires_at);
         let opened = { ok: false, reason: 'The request to open the console expired.' };
@@ -340,7 +346,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         if (r.state === 'failed') await result(hubKey, hub, auth, raw.id, 'failed', { reason: r.reason, code: r.code });
       } else if (kind === 'deliver' && payload.reason === 'stop') {
         // The operator's Stop (audited by the hub): the run ends, its session is kept.
-        const stopped = await wake.stop({ hubKey, section, hub, auth }, payload.agent_id).catch(() => false);
+        const stopped = await wake.stop({ hubKey, section, hub, auth }, payload.agent_id, payload.run).catch(() => false);
         await result(hubKey, hub, auth, raw.id, stopped ? 'done' : 'failed', stopped ? null : { reason: ORDER_REASONS.no_run });
       } else if (kind === 'deliver') {
         // The wake (wake.mjs): a turn starts, the running turn takes the item as a notice, or the order says why not.

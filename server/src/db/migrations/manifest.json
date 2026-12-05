@@ -13,5 +13,9 @@
   "0241_assistant_conversations.sql": "a637133c440f754ebcbd4bd8118668da3faa76f8248e4361846e8037a6ea41b1",
   "0242_request_dismissed.sql": "c8b87e85e94f5bdac6857bdc8390f78895e91002a4ef3a4aa7daf9983b5389bf",
   "0243_directive_overrides.sql": "47f5029a4b0713be9c1af2221be242448993c3cc258585d20a7f36d537dea522",
-  "0244_coordinator_stale_questions.sql": "e7d8dab198403b6d5cab48c4b66022201825a00106ec939f9246dc95875f843c"
+  "0244_coordinator_stale_questions.sql": "e7d8dab198403b6d5cab48c4b66022201825a00106ec939f9246dc95875f843c",
+  "0245_request_submission_receipts.sql": "e0765e8def4449845413781303effac2c38b2c3ba9336862f8e723c0f464ed20",
+  "0246_task_required_artifacts.sql": "8e88bdeb8e08a6c9fedf1649579d956a2ca96a378355ff43095fc5d2026d46d0",
+  "0247_task_creation_receipts.sql": "8a3bc926cb487787c680e0a835b0f68910023e409b690f98300553fe7a3bf11a",
+  "0248_retired_wake_attempts.sql": "581407f5d8f3aeead75a13e2715e4f7412b1a10da28fd970cafbdfeaa2264cab"
 }

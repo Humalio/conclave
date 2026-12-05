@@ -46,6 +46,7 @@ function world(provider) {
   const req = async (_h, _m, path, o = {}) => {
     if (path === '/connector/v1/turn-tokens') return { status: 200, json: { token: 'ah_turn_x', agent_id: 'agent-dev' } };
     if (path === '/connector/v1/wake/check') return { status: 200, json: { held: [], task_open: true, paused: false } };
+    if (path.endsWith('/wake/validate')) return { status: 200, json: { state: 'ready' } };
     if (path === '/connector/v1/agent-model') { hub.asked.push(o.body); return { status: hub.status, json: hub.answer }; }
     return { status: 200, json: {} };
   };

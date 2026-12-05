@@ -1,6 +1,7 @@
 # Conclave documentation
 
 - [Specification](specification.md) · [Design decisions](decisions/README.md) · [Modules](modules.md)
+- [Reliability implementation verification](reliability-follow-up.md)
 - [Install and run your first task](first-run.md) · [Deployment reference](getting-started.md) · [Try the demo](showcase.md) · [Connect a computer](onboarding.md)
 
 ## Use Conclave

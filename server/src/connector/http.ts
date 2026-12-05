@@ -14,7 +14,7 @@ import { LONG_POLL_MAX_S } from './stream.js';
 import { SUSPENDED_PC_LINE } from './identity.js';
 import type { TransferPacks } from '../checkout/packs.js';
 import { PACK_CHUNK_MAX, PACK_CHUNKS_MAX, PACK_MEMBER_MAX, PACK_ERRORS } from '../checkout/packs.js';
-import { Connector, CLIENTS, WAKE_PROBLEMS, DELIVER_REASONS, DELIVER_VIA, WAKE_STATES, ISOLATION, LEFTOVER_KIND_WORDS, KEY_STORES, DESTINATION_RE, PC_REPORTED, RESET_RESULT_CODES, VERSION_RE, MODULE_SWITCH_RE } from './connector.js';
+import { Connector, CLIENTS, WAKE_PROBLEMS, DELIVER_REASONS, DELIVER_VIA, WORK_ACCESS_CODES, WAKE_STATES, ISOLATION, LEFTOVER_KIND_WORDS, KEY_STORES, DESTINATION_RE, PC_REPORTED, RESET_RESULT_CODES, VERSION_RE, MODULE_SWITCH_RE } from './connector.js';
 
 const STATUS: Record<string, number> = { invalid_argument: 400, contains_key: 400, forbidden: 403, not_found: 404, conflict: 409, invalid_state: 409, too_large: 413, lockdown: 423 };
 const version = z.string().max(40).regex(VERSION_RE);
@@ -86,7 +86,7 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   // A delivery order's result: done means a turn started; failed carries the fixed code (and its sentence) for why none did.
   // team_paused: Stop team dropped the waiting work (docs/connector.md, "Reason orders"); it is not a delivery state of a task turn.
   // The reason is longer than a `line`: released connectors say why a wake was held in 257 characters, and a refused answer is lost.
-  const DeliverResult = z.object({ reason: z.string().max(1000).optional(), code: z.enum([...DELIVER_REASONS, ...DELIVER_VIA, ...connector.contrib.deliveryReasons, ...RESET_RESULT_CODES, 'team_paused']).optional() }).strict();
+  const DeliverResult = z.object({ reason: z.string().max(1000).optional(), code: z.enum([...DELIVER_REASONS, ...DELIVER_VIA, ...connector.contrib.deliveryReasons, ...RESET_RESULT_CODES, 'team_paused', 'stale_work']).optional() }).strict();
   // A genuine app key (its secret matched) that has expired is told so, so the connector never pairs it again with a new PC code
   // (docs/onboarding.md, "Pairing"); anything else gets the one answer. Still 401, so every caller that counts a refusal keeps doing so.
   // A suspended PC or key is told so on the setup check instead, with 423 (`suspensionHolds` below).
@@ -219,6 +219,7 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
       z.null().optional().parse(b.result);
       return connector.reportOrder(pc, id, 'done', null);
     }
+    if (kind === 'work_access' && b.state === 'done') return connector.reportOrder(pc, id, 'done', z.object({ code: z.enum(WORK_ACCESS_CODES) }).strict().parse(b.result));
     if (kind === 'transfer_key') return connector.reportOrder(pc, id, b.state, TransferKeyResult.parse(b.result ?? {}));
     if (kind === 'pack') {
       if (b.state === 'failed') return connector.reportOrder(pc, id, 'failed', PackFailed.parse(b.result ?? {}));
@@ -281,8 +282,16 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   f.post('/connector/v1/folders', withPc((pc, req) => connector.proposeFolders(pc, z.object({ folders: z.array(z.object({ agent: z.string().max(100), agent_id: z.string().max(100).optional(), path: z.string().max(600) }).strict()).max(200) }).strict().parse(req.body ?? {}).folders)));
   // The wake: a run's state (a heartbeat rides on it) and the completion check after it (docs/connector.md, "The wake").
   const wakeId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
-  f.post('/connector/v1/wake/report', withPc((pc, req) => connector.wakeReport(pc, z.object({ agent_id: wakeId, state: z.enum(WAKE_STATES), run: wakeId.optional(), task: wakeId.optional(), session_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/).optional(), last_activity: count.optional(), resumes_at: count.optional(), waiting_on: wakeId.optional(), problem: z.enum(WAKE_PROBLEMS).optional() }).strict().parse(req.body ?? {}))));
+  f.post('/connector/v1/wake/report', withPc((pc, req) => connector.wakeReport(pc, z.object({ agent_id: wakeId, state: z.enum(WAKE_STATES), run: wakeId.optional(), turn: wakeId.optional(), task: wakeId.optional(), session_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/).optional(), last_activity: count.optional(), resumes_at: count.optional(), waiting_on: wakeId.optional(), problem: z.enum(WAKE_PROBLEMS).optional(), denial: z.object({ tool: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/), path: z.string().max(200).optional() }).strict().optional() }).strict().parse(req.body ?? {}))));
   f.post('/connector/v1/wake/check', withPc((pc, req) => { const b = z.object({ agent_id: wakeId, task: wakeId.optional() }).strict().parse(req.body ?? {}); return connector.wakeCheck(pc, b.agent_id, b.task); }));
+  f.post('/connector/v1/wake/validate', withPc((pc, req) => connector.wakeValidate(pc,
+    z.object({ agent_id: wakeId, task: wakeId, turn: wakeId.optional(), order: wakeId.optional() }).strict().parse(req.body ?? {}))));
+  f.post('/connector/v1/agent-work-files', withPc((pc, req) => {
+    const b = z.union([z.object({ agent_id: wakeId, task_id: wakeId, turn_token: z.string().max(100), task_turn: wakeId.optional() }).strict(),
+      z.object({ agent_id: wakeId, team_id: wakeId }).strict()]).parse(req.body ?? {});
+    return connector.agentWorkFiles(pc, b.agent_id, 'task_id' in b
+      ? { taskId: b.task_id, turnToken: b.turn_token, taskTurn: b.task_turn } : { teamId: b.team_id });
+  }));
   f.post('/connector/v1/agent-model', withPc((pc, req) => connector.agentModel(pc, z.object({ agent_id: wakeId }).strict().parse(req.body ?? {}).agent_id)));
   f.post('/connector/v1/agent-role', withPc((pc, req) => connector.agentRole(pc, z.object({ agent_id: wakeId }).strict().parse(req.body ?? {}).agent_id, (id) => roles?.roleFile(id) ?? null)));
   f.get('/connector/v1/versions/approved', withPc(() => ({ versions: connector.approvedVersions() })));
@@ -306,9 +315,12 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   }));
   f.post('/connector/v1/usage', withPc((pc, req) => {
     const row = z.object({ agent_id: z.string().max(100), client: z.enum(CLIENTS), model: z.string().max(100), input_tokens: count, output_tokens: count,
-      cache_read_tokens: count, cache_write_tokens: count, sessions: count, turns: count.optional() }).strict();
-    const b = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), rows: z.array(row).max(500) }).strict().parse(req.body ?? {});
-    return connector.reportUsage(pc, b.day, b.rows);
+      cache_read_tokens: count, cache_write_tokens: count, sessions: count, turns: count.nullish() }).strict();
+    const b = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), rows: z.array(z.unknown()).max(500) }).strict().parse(req.body ?? {});
+    return connector.reportUsage(pc, b.day, b.rows.map((value) => {
+      const parsed = row.safeParse(value);
+      return parsed.success ? parsed.data : null;
+    }));
   }));
 
   // Disconnect: the receipt credential only, which works after the PC's own keys are dead.

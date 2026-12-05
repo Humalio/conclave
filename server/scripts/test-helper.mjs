@@ -23,7 +23,9 @@ if (files[0] === '--all') {
   files = [...found.map((f) => join(repo, f)), ...files.slice(1)];
 }
 const run = startRun();
-const child = spawn(process.execPath, ['--test', '--test-timeout=120000', ...files], { stdio: 'inherit', env: process.env });
+// Several connector suites start Git and PowerShell children. Unbounded Windows test workers starve those children.
+const parallelism = process.platform === 'win32' ? ['--test-concurrency=2'] : [];
+const child = spawn(process.execPath, ['--test', '--test-timeout=120000', ...parallelism, ...files], { stdio: 'inherit', env: process.env });
 const forward = (sig) => () => { try { child.kill(sig); } catch { /* already gone */ } };
 process.on('SIGINT', forward('SIGINT'));
 process.on('SIGTERM', forward('SIGTERM'));

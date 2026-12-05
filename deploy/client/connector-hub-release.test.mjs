@@ -22,7 +22,7 @@ import { readRelease, checkRelease } from './install.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const tmp = [];
 const mk = (p = 'conclave-hubrel-') => { const d = mkdtempSync(join(tmpdir(), p)); tmp.push(d); return d; };
-after(() => { for (const d of tmp) rmSync(d, { recursive: true, force: true }); });
+after(() => { for (const d of tmp) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
 const der = publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
