@@ -83,7 +83,20 @@ describe('what a delivery shows on the PC', () => {
   });
   test('names a request from the operator in its own words (1.0.11)', () => {
     assert.equal(validateOrder({ id: 'pca_rq1', kind: 'deliver', payload: { agent_id: 'agent-abc12', items: [{ notice: 'request' }] } }).ok, true);
-    assert.match(deliveryLine([{ notice: 'request' }, { notice: 'request' }]), /2 requests from the operator/);
+    assert.equal(deliveryLine([{ notice: 'request' }, { notice: 'request' }]),
+      'Conclave: waiting for you: 2 requests from the operator. Check `request_list`.');
+  });
+  test('recovers the task id for the next prompt and falls back when part of an order is unknown', () => {
+    const home = mk(), hubKey = 'hub@abc', agentId = 'agent-a';
+    recordDelivery(home, hubKey, { payload: { agent_id: agentId, items: [{ notice: 'review_requested', task: 'task_fixture1' }] } });
+    const items = takeFor(home, hubKey, agentId);
+    assert.match(deliveryLine(items), /Check `task_list \{task_id: "task_fixture1"\}`\.$/);
+    assert.match(deliveryLine(items, { exactTask: false }), /Check `task_list`\.$/);
+    assert.match(deliveryLine([{ notice: 'task_assigned', task: '../fixture' }, { notice: 'request' }]),
+      /Check `task_list` and `message_read` and `request_list`\.$/);
+    assert.match(deliveryLine([...items, { notice: 'task_assigned', task: 'task_fixture2' }]), /Check `task_list`\.$/);
+    assert.match(deliveryLine(Array.from({ length: 20 }, () => ({ notice: 'message' }))),
+      /Check `task_list` and `message_read` and `request_list`\.$/);
   });
 });
 

@@ -35,6 +35,7 @@ describe('the packaged core baseline', () => {
         expect.objectContaining({ module: '', version: 241, name: '0241_assistant_conversations.sql' }),
         expect.objectContaining({ module: '', version: 242, name: '0242_request_dismissed.sql' }),
         expect.objectContaining({ module: '', version: 243, name: '0243_directive_overrides.sql' }),
+        expect.objectContaining({ module: '', version: 244, name: '0244_coordinator_stale_questions.sql' }),
       ]);
       db.exec("INSERT INTO machines(id,name,created_at) VALUES ('test-pc','Test PC',1)");
       migrate(db);
@@ -217,6 +218,7 @@ describe('a release 2.0.0 database', () => {
         expect.objectContaining({ module: '', version: 241 }),
         expect.objectContaining({ module: '', version: 242 }),
         expect.objectContaining({ module: '', version: 243 }),
+        expect.objectContaining({ module: '', version: 244 }),
         { module: 'orchard', version: 1, name: 'orchard/0001_notes.sql', checksum: 'a'.repeat(64) },
       ]);
       expect(db.prepare('SELECT id FROM machines').all()).toEqual([{ id: 'orchard-pc' }]);
@@ -262,7 +264,7 @@ describe('a release 2.0.0 database', () => {
       expect(rows.map((r) => r.adopt_rowid)).toEqual([1, 4, 3]);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1);
-      expect(db.prepare("SELECT version FROM schema_migrations WHERE module='' ORDER BY version").all()).toEqual([{ version: 230 }, { version: 231 }, { version: 232 }, { version: 233 }, { version: 234 }, { version: 235 }, { version: 236 }, { version: 237 }, { version: 238 }, { version: 239 }, { version: 240 }, { version: 241 }, { version: 242 }, { version: 243 }]);
+      expect(db.prepare("SELECT version FROM schema_migrations WHERE module='' ORDER BY version").all()).toEqual([{ version: 230 }, { version: 231 }, { version: 232 }, { version: 233 }, { version: 234 }, { version: 235 }, { version: 236 }, { version: 237 }, { version: 238 }, { version: 239 }, { version: 240 }, { version: 241 }, { version: 242 }, { version: 243 }, { version: 244 }]);
     } finally { db.close(); }
   });
 
@@ -270,7 +272,7 @@ describe('a release 2.0.0 database', () => {
     const db = release20({ moduleLedger: false });
     try {
       migrate(db);
-      expect((ledger(db) as { module: string; version: number }[]).map((r) => `${r.module}:${r.version}`)).toEqual([':230', ':231', ':232', ':233', ':234', ':235', ':236', ':237', ':238', ':239', ':240', ':241', ':242', ':243']);
+      expect((ledger(db) as { module: string; version: number }[]).map((r) => `${r.module}:${r.version}`)).toEqual([':230', ':231', ':232', ':233', ':234', ':235', ':236', ':237', ':238', ':239', ':240', ':241', ':242', ':243', ':244']);
     } finally { db.close(); }
   });
 

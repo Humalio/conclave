@@ -1804,7 +1804,7 @@ function relaySheet(r) {
 }
 
 /* Vault → Knowledge. Keep public hash routes stable when changing the displayed tab names. */
-const KG_TABS = [['health', 'Overview'], ['entities', 'Entities'], ['coverage', 'Coverage'], ['flags', 'Inconsistencies'], ['jobs', 'Processing'], ['settings', 'Settings']];
+const KG_TABS = [['health', 'Overview'], ['entities', 'Entities'], ['coverage', 'Coverage'], ['flags', 'Inconsistencies'], ['merges', 'Merges'], ['jobs', 'Processing'], ['settings', 'Settings']];
 const KG_F = { q: '', flag: 'open', kind: '', review: '', job: 'queued' };
 const KG_JOB = [['queued', 'Queued'], ['leased', 'Working'], ['parked', 'Parked'], ['done', 'Done']];
 const KG_JOBTYPE = { index_note: 'Index note', impact_check: 'Impact check', verify_sample: 'Verify sample', entity_merge: 'Merge entities', refresh_summary: 'Refresh summary', summarize_community: 'Summarize community' };
@@ -1824,11 +1824,11 @@ async function knowledgeView(arg) {
   const tab = kgTab(page);
   const h = await api('/graph/health');
   const q = h.queue || {};
-  const counts = { flags: h.open_inconsistency_groups ?? (h.stale_flags_open || 0) + (h.contradictions_open || 0), jobs: (q.queued || 0) + (q.leased || 0) + (q.parked || 0) };
+  const counts = { flags: h.open_inconsistency_groups ?? (h.stale_flags_open || 0) + (h.contradictions_open || 0), merges: h.pending_merges || 0, jobs: (q.queued || 0) + (q.leased || 0) + (q.parked || 0) };
   const tabs = `<nav class="tabs kg-tabs" role="tablist" aria-label="Knowledge sections">${KG_TABS.map(([k, l]) => `<button type="button" role="tab" aria-selected="${k === tab}" class="${k === tab ? 'on' : ''}" data-kg-tab="${k}">${l}${counts[k] ? `<span class="cnt">${counts[k]}</span>` : ''}</button>`).join('')}</nav>`;
-  const body = tab === 'health' ? await kgOverview(h, entity) : await ({ entities: kgEntities, coverage: kgCoverage, flags: kgFlags, jobs: kgJobs, settings: kgSettings })[tab](h);
+  const body = tab === 'health' ? await kgOverview(h, entity) : await ({ entities: kgEntities, coverage: kgCoverage, flags: kgFlags, merges: kgMerges, jobs: kgJobs, settings: kgSettings })[tab](h);
   const canRecompute = tab === 'health' && (h.notes > 0 || h.claims > 0 || h.communities > 0);
-  const canReload = tab === 'jobs' || tab === 'flags';
+  const canReload = tab === 'jobs' || tab === 'flags' || tab === 'merges';
   const doRefresh = () => run(async () => { const r = await post('/graph/refresh'); toast(`Refreshed: ${r.communities} ${r.communities === 1 ? 'community' : 'communities'}`); kgReopen(tab); });
   return {
     t: `${ic('graph')}Knowledge`,
@@ -2046,6 +2046,39 @@ async function kgFlagSheet(group, anchor) {
   const resolve = (status) => run(async () => { await post('/graph/flags/' + encodeURIComponent(f.id) + '/resolve', { status, related: group.slice(1).map(flag => flag.id) }); closeSheet(); toast(status === 'fixed' ? 'Marked fixed' : 'Dismissed'); kgReopen('flags'); });
   arm($('#kgDis', sh), () => resolve('dismissed'), 'Dismiss flag');
   $('#kgFix', sh).onclick = () => resolve('fixed');
+}
+
+/* Knowledge → Merges: entity merges waiting for a decision. A review task in a team with a reviewer decides most of them;
+   the operator decides any here, and must when no team can (Needs you lists those). Names and claims are note text: escaped. */
+async function kgMerges() {
+  const L = (await api('/graph/merges')).merges;
+  const name = (e) => e.name || 'Entity no longer available';
+  const rowH = (m, i) => row({ lead: `<span class="av lg">${ic('graph')}</span>`, title: `${name(m.drop)} → ${name(m.keep)}`,
+    meta: [m.task ? [m.task.team, m.task.assignee].filter(Boolean).join(' · ') || 'Review task open' : 'No team can decide it', `proposed ${ago(m.created_at)} ago`].join(' · '),
+    trail: pill(m.task ? 'With a reviewer' : 'Needs you', m.task ? 'idle' : 'warn'), chev: true, attrs: { 'data-kg-merge': i } });
+  return {
+    b: `<div class="pcard">${L.length ? L.map(rowH).join('') : none('check', 'No entity merges are waiting.')}</div>`,
+    after() { $$('[data-kg-merge]').forEach((x) => (x.onclick = () => kgMergeSheet(L[Number(x.dataset.kgMerge)], x))); },
+  };
+}
+/* One merge: both entities with their evidence, the curator's reason, and the decision. Merge folds the second into the first. */
+function kgMergeSheet(m, anchor) {
+  if (!m) return;
+  const side = (label, e) => `<section class="kg-merge-side"><h3>${esc(label)} · ${esc(e.name || 'Entity no longer available')}</h3>
+    ${e.claims.length ? `<div class="kg-flag-evidence">${e.claims.map(kgClaimEvidence).join('')}</div>` : '<p class="meta">No live claims.</p>'}</section>`;
+  const task = m.task ? kv('Review task', esc([m.task.team, m.task.assignee].filter(Boolean).join(' · ') || 'Open')) + `<button class="btn sm" type="button" data-task="${esc(m.task.team_id + '|' + m.task.id)}">Open task</button>` : '';
+  const sh = openSheet({ title: 'Entity merge', anchor, cls: 'form', html: `<div class="sheet-form kg-sheet">
+    ${m.reason ? `<p class="kg-reason">${esc(m.reason)}</p>` : ''}${side('Keep', m.keep)}${side('Merge into it', m.drop)}
+    <div>${kv('Proposed', esc(dt(m.created_at)) + (m.proposed_by ? ' · ' + esc(agLabel(m.proposed_by)) : ''))}${task}</div>
+    <div class="sheet-acts"><button type="button" class="btn lg" id="kgMgReject">${ic('ban')}Keep apart</button><button type="button" class="btn ok lg" id="kgMgApprove">${ic('check')}Merge</button></div></div>` });
+  const decide = (decision) => run(async () => {
+    const r = await post('/graph/merges/' + encodeURIComponent(m.id) + '/decide', { decision });
+    closeSheet();
+    toast(r.obsolete ? 'Closed: one entity was already merged' : decision === 'approve' ? 'Merged' : 'Kept apart');
+    kgReopen('merges');
+  });
+  arm($('#kgMgApprove', sh), () => decide('approve'), 'Yes, merge them');
+  $('#kgMgReject', sh).onclick = () => decide('reject');
 }
 
 async function kgJobs(h) {
@@ -15613,7 +15646,7 @@ const coAlertTeam = (a, d) => alertTeam(a, d) || S.teams.find((x) => x.id === d.
    click attribute: data-ny here, data-mu-ny in the member console). */
 const NY_KIND = { assistant_card: ['Assistant asks you', 'bot'], folders: ['Folder to approve', 'warn'], connector_version: ['Connector version to approve', 'warn'], task_question_undelivered: ['Question not delivered', 'clock'], connector_old: ['Old connector', 'up'], undelivered: ['Not delivered yet', 'clock'], overdue: ['Past its check-in time', 'warn'], question: ['Question for you', 'dec'], relayed_answer: ['Relayed answer', 'dec'], design: ['Design to decide', 'dec'], access_request: ['Access request', 'key'], checkpoint: ['Waits for your approval', 'check'], task_review: ['Waits for your review', 'eye'],
   run_failed: ['Run failed', 'warn'], unblock: ['Task blocked', 'ban'], refine_waiting: ['Refining requirements', 'graph'], proposal: ['Blueprint change', 'graph'], backlog: ['New brief', 'note'], onboarding: ['Team request', 'team'], checkout: ['Checkout step', 'pc'],
-  directive: ['Directive to review', 'sl'], directive_suggestion: ['Suggestion from an agent', 'sl'], feedback: ['New feedback', 'bug'], vault_conflict: ['Vault conflict', 'note'], unclear: ['Unclear requirement', 'info'],
+  directive: ['Directive to review', 'sl'], directive_suggestion: ['Suggestion from an agent', 'sl'], feedback: ['New feedback', 'bug'], vault_conflict: ['Vault conflict', 'note'], merge_review: ['Entity merge', 'graph'], unclear: ['Unclear requirement', 'info'],
   team_pause: ['Team paused', 'pause'], setup: ['Team setup', 'team'], team_paused: ['Team paused', 'pause'],
   stalled: ['Member stalled', 'clock'], hub_certificate: ['Hub certificate', 'warn'], missed_milestone: ['Milestone missed', 'warn'], claim_not_supported: ['Claim not supported', 'warn'], keys_not_collected: ['Keys not collected', 'key'], paired: ['Paired just now', 'pc'], key_handover: ['Waiting for the PC user', 'key'], key_leak_unfinished: ['Leak rotation not finished', 'warn'], rules_applied: ['Applied by rules', 'check'], blocking_work: ['Blocks work', 'warn'], proposal_admin: ['Blueprint change', 'graph'],
   requirement: ['Requirement', 'info'], task: ['Task', 'note'] };
@@ -15640,6 +15673,7 @@ function nyOpenAttr(o) {
     case 'directive_report': return 'data-go="directives"';
     case 'feedback': return `data-fb="${e(o.id)}"`;
     case 'conflict': return 'data-go="vault" data-arg="conf"';
+    case 'merge': return 'data-go="knowledge" data-arg="merges"';
     case 'item': return `data-bp="${e(bpItemArg(o.project_id, o.id))}"`;
     case 'agent': return `data-ses="${e(o.id)}"`;
     case 'team': return `data-team="${e(o.id)}"`;

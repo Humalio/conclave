@@ -267,7 +267,7 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   f.post('/connector/v1/turn-tokens', withPc((pc, req) => {
     const b = z.object({ session_key: z.string().min(10).max(200), run: z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/) }).strict().parse(req.body ?? {});
     return connector.issueTurn(pc, b.session_key, b.run);
-  }));
+  }, false, true)); // a suspended PC hears so (423 suspended), so its chats can say it rather than blame the key
   f.post('/connector/v1/turn-tokens/renew', withPc((pc, req) => connector.renewTurn(pc, z.object({ token: z.string().max(100) }).strict().parse(req.body ?? {}).token)));
   f.post('/connector/v1/turn-tokens/revoke', withPc((pc, req) => {
     const b = z.object({ token: z.string().max(100), reason: z.enum(['turn_ended', 'leak_found']).optional() }).strict().parse(req.body ?? {});

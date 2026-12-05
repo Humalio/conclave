@@ -47,6 +47,15 @@ export function registerGraphAdmin(api: FastifyInstance, d: { db: Db; audit: Aud
     for (const flag of flags) audit.event(a, 'graph.flag_resolve', { kind: 'graph', id: flag.id }, { status: b.status });
     return { flag: flags[0] };
   });
+  // Knowledge → Merges: the pending entity merges, and the operator's decision on one (the way out when no team can decide).
+  api.get('/api/graph/merges', async () => ({ merges: graph.ext.consoleMerges() }));
+  api.post('/api/graph/merges/:id/decide', async (req) => {
+    const { id } = flagId.parse(req.params);
+    const { decision } = z.object({ decision: z.enum(['approve', 'reject']) }).strict().parse(req.body);
+    const r = graph.ext.decideConsoleMerge(id, decision);
+    audit.event(actor(req), 'graph.merge_decide', { kind: 'graph', id }, { decision, state: r.state, ...(r.obsolete ? { obsolete: true } : {}) });
+    return r;
+  });
   api.get('/api/graph/jobs', async (req) => {
     const q = z.object({ state: z.enum(['queued', 'leased', 'done', 'parked']).optional(), type: z.string().max(40).optional(), limit: z.coerce.number().int().min(1).max(500).optional() }).parse(req.query);
     return { jobs: graph.ext.jobs(q) };

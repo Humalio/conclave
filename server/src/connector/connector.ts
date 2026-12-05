@@ -479,11 +479,17 @@ export class Connector {
     const app = this.keys.machineAppCredential(machineId);
     if (!app) throw fail('forbidden', 'This PC has no active app key.');
     const { token, credential } = this.keys.login(app, sessionKey, { turn: { runRef } });
+    const end = (reason: string) => { if (this.keys.revokeTurn(app, token, reason)) this.audit.event({ kind: 'system', id: null }, 'connector.turn_token_end', { kind: 'agent', id: credential.agent_id! }, { pc: machineId, reason }); };
     // A paused team gets no new turn, a team paused for a move included; only the move's own turns (handout, resume) run then.
+    // The refusal names the team, when it was paused and by whom, so the agent's chat can say so (docs/connector.md, "A paused team").
     if (this.turns?.paused?.(credential.agent_id!) && !this.moveOpen?.(credential.agent_id!)) {
-      if (this.keys.revokeTurn(app, token, 'paused')) this.audit.event({ kind: 'system', id: null }, 'connector.turn_token_end', { kind: 'agent', id: credential.agent_id! }, { pc: machineId, reason: 'paused' });
-      throw fail('paused', 'The team is paused: no turn starts until it resumes.');
+      end('paused');
+      const t = this.turns.pausedTeam?.(credential.agent_id!) ?? null;
+      throw new KeyError('paused', `The team is paused${t ? ` (${t.name})` : ''}: no turn starts until it resumes.`, t ? { team: t.name, paused_at: t.paused_at, paused_by: t.by } : undefined);
     }
+    // A lockdown of the agent or its PC refuses the turn at once, as it refuses the renewal.
+    const hold = this.turnHold?.(credential.agent_id!, machineId) ?? null;
+    if (hold?.code === 'lockdown') { end('lockdown'); throw fail('lockdown', 'A lockdown holds this agent or its PC: no turn starts until it is lifted.'); }
     this.audit.event({ kind: 'system', id: null }, 'connector.turn_token', { kind: 'agent', id: credential.agent_id! }, { pc: machineId, run: runRef });
     return { token, agent_id: credential.agent_id!, label: this.keys.agent(credential.agent_id!)?.label ?? null, expires_at: Date.now() + 15 * 60_000 };
   }
@@ -629,7 +635,7 @@ export class Connector {
 
   // ───── the wake (docs/connector.md, "The wake") ─────
   /** Set in app.ts: the task turns the hub keeps (who each task waits on), read-only, for the completion check. */
-  turns: { held(agentId: string): { task_id: string; phase: string }[]; open(taskId: string): boolean; paused?(agentId: string): boolean; delivered?(taskId: string, agentId: string): boolean } | null = null;
+  turns: { held(agentId: string): { task_id: string; phase: string }[]; open(taskId: string): boolean; paused?(agentId: string): boolean; pausedTeam?(agentId: string): { name: string; paused_at: number | null; by: 'operator' | 'coordinator' | null } | null; delivered?(taskId: string, agentId: string): boolean } | null = null;
   /** Set in app.ts: whether standby holds an agent's wakes (teams/dynamics.ts). A reset and a stop still go. */
   wakeHold: ((agentId: string) => 'stopping' | 'standby' | null) | null = null;
   /** Set in app.ts: whether a checkout or transfer of the agent, or of its team, is open. */

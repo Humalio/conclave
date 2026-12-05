@@ -171,6 +171,7 @@ const READ_REQUEST = list(`
   GET /api/decisions/:id/mockup/:n
   GET /api/feedback/export
   GET /api/graph/flags/:id/evidence
+  GET /api/graph/merges
   GET /api/projects/:id/designs/:key/mockup/:n
   GET /api/projects/:id/export.json
   GET /api/projects/:id/export.md
@@ -293,6 +294,7 @@ const NEVER = list(`
   PUT /api/graph/flag-routing
   POST /api/graph/flags/:id/resolve
   POST /api/graph/flags/:id/route
+  POST /api/graph/merges/:id/decide
   PUT /api/graph/priority-folders
   POST /api/graph/refresh
   PUT /api/graph/tier

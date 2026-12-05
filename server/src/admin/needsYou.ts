@@ -142,7 +142,7 @@ export const TIER: Record<string, Tier> = {
   folders: 1, connector_version: 1, paired: 1, connector_old: 1,
   question: 2, relayed_answer: 2, unblock: 2, checkpoint: 2, task_review: 2, team_pause: 2, undelivered: 2, overdue: 2, run_failed: 2, access_request: 2,
   attachments_full: 2, setup: 2, onboarding: 2, checkout: 2, task_question_undelivered: 2,
-  proposal: 3, design: 3, unclear: 3, backlog: 3, directive: 3, directive_suggestion: 3, feedback: 3, vault_conflict: 3,
+  proposal: 3, design: 3, unclear: 3, backlog: 3, directive: 3, directive_suggestion: 3, feedback: 3, vault_conflict: 3, merge_review: 3,
 };
 /**
  * The main action of every Needs you row kind, in the same one table as its tier (docs/dashboard-ux.md, Needs you actions). A string is the
@@ -158,6 +158,7 @@ export const QUICK: Record<string, string | { open: string }> = {
   attachments_full: 'raise', setup: { open: 'A setup step has its own screen' }, onboarding: 'approve', checkout: 'review',
   proposal: { open: 'The change is read before it is applied' }, design: { open: 'A design is read before it is decided' }, unclear: 'clarify', backlog: { open:'Open Preparation' },
   directive: 'review', directive_suggestion: 'adopt', feedback: 'accept', vault_conflict: 'resolve',
+  merge_review: { open: 'Both entities and their evidence are read before deciding' },
   folders: { open: 'Each folder is read in full and approved or rejected on its own line' }, connector_version: 'approve',
 };
 /** The rows that hold something back on a PC until the operator approves it: listed before every other row, whatever its tier. */
@@ -713,6 +714,15 @@ export class NeedsYou {
       out.push({ id: `conflict:${x.id}`, kind: 'vault_conflict', source: { kind: 'file_conflict', id: x.id, version: 'open' }, scope: { project_id: null, team_id: null },
         title: x.path ?? 'A vault file', reason: 'Choose the version to keep', open: { kind: 'conflict', id: x.id }, summary: null,
         actions: [{ id: 'resolve', label: 'Choose', path: `/api/vault/conflicts/${enc(x.id)}/resolve`, input: true }], at: x.created_at });
+    }
+    // An entity merge no team can decide (no reviewer to hold graph.review): the operator decides it in Knowledge → Merges.
+    type Mg = { id: string; created_at: number; keep_name: string | null; drop_name: string | null };
+    if (want('merge')) for (const x of this.db.prepare(`SELECT m.id, m.created_at, ek.name keep_name, ed.name drop_name FROM kg_merge_proposals m LEFT JOIN tasks tk ON tk.id=m.task_id
+      LEFT JOIN kg_entities ek ON ek.id=m.keep_id LEFT JOIN kg_entities ed ON ed.id=m.drop_id
+      WHERE m.state='pending' AND (tk.id IS NULL OR tk.status IN ('done','cancelled','discarded')) ORDER BY m.created_at, m.id`).all() as Mg[]) {
+      out.push({ id: `merge:${x.id}`, kind: 'merge_review', source: { kind: 'merge', id: x.id, version: 'pending' }, scope: { project_id: null, team_id: null },
+        title: x.keep_name && x.drop_name ? `Merge ${x.drop_name} into ${x.keep_name}?` : 'Entity merge to decide', reason: 'No team has a reviewer who can decide it · approve or reject it in Knowledge', open: { kind: 'merge', id: x.id }, summary: null,
+        actions: [{ id: 'review', label: 'Review', path: `/api/graph/merges/${enc(x.id)}/decide`, input: true }], at: x.created_at });
     }
     // A legacy unclear requirement (marked with no question): the admin asks the team, or edits or drops it with the usual admin writes.
     type U = { project_id: string; key: string; title: string; body: string | null; fields: string; team_id: string | null; rev: number; updated_at: number; unclear_ask: string | null };

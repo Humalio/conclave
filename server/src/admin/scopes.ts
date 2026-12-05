@@ -150,6 +150,8 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'POST /api/graph/flags/:id/resolve': 'admin',
   'GET /api/graph/health': 'admin',
   'GET /api/graph/jobs': 'admin',
+  'GET /api/graph/merges': 'admin',
+  'POST /api/graph/merges/:id/decide': 'admin',
   'GET /api/graph/neighborhood': 'admin',
   'PUT /api/graph/priority-folders': 'admin',
   'POST /api/graph/refresh': 'admin',

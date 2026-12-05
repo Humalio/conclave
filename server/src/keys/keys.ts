@@ -514,12 +514,13 @@ export class Keys {
     if (!c) {
       // A revoked key the Revoked keys rule removed is still refused as revoked, so its reuse raises the same alert.
       const t = this.db.prepare('SELECT kind, verifier, credential_id, machine_id, label, status_reason, revoked_at FROM key_tombstones WHERE key_id=?').get(m[2]!) as { kind: KeyKind; verifier: string; credential_id: string; machine_id: string | null; label: string | null; status_reason: string | null; revoked_at: number | null } | undefined;
-      if (t && t.kind === kind && kind === expect && safeEqualHex(t.verifier, this.verifier(m[3]!))) { this.revokedUse({ credential_id: t.credential_id, label: t.label, kind: t.kind, machine_id: t.machine_id, reason: t.status_reason, revoked_at: t.revoked_at }, true); throw new KeyError('revoked', 'key is revoked'); }
+      if (t && t.kind === kind && kind === expect && safeEqualHex(t.verifier, this.verifier(m[3]!))) { this.revokedUse({ credential_id: t.credential_id, label: t.label, kind: t.kind, machine_id: t.machine_id, reason: t.status_reason, revoked_at: t.revoked_at }, true); throw new KeyError('revoked', 'key is revoked', t.status_reason === 'archived' ? { removed: true } : undefined); }
     }
     if (!c || c.kind !== kind || kind !== expect || !safeEqualHex(c.verifier, this.verifier(m[3]!))) throw new KeyError('unknown', 'unknown key');
     const st = this.effectiveStatus(c);
     if (st === 'revoked') this.revokedUse({ credential_id: c.id, label: c.label, kind: c.kind, machine_id: c.machine_id ?? c.bound_machine_id ?? null, reason: c.status_reason ?? null, revoked_at: c.revoked_at ?? null }, false);
-    if (st !== 'active') throw new KeyError(st, `key is ${st}`);
+    // A key revoked because its agent was archived says so, so the agent's PC can say the agent was removed (docs/connector.md).
+    if (st !== 'active') throw new KeyError(st, `key is ${st}`, st === 'revoked' && c.status_reason === 'archived' ? { removed: true } : undefined);
     if (c.machine_id) {
       const pc = this.machine(c.machine_id);
       if (pc && pc.status !== 'active') throw new KeyError('suspended', 'this PC is suspended');

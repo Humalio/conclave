@@ -407,8 +407,19 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     const sources = a.task_id && r.tasks.some((task) => task.id === a.task_id) ? opts.knowledgeSources?.(a.task_id, who(ctx)) ?? [] : [];
     const fullLine = (t: TaskRow) => line(t) + (files.get(t.id)?.text ?? '') + fromText(from.get(t.id) ?? [])
       + (sources.length ? '\n  Vault source references (L2 data): ' + JSON.stringify(sources) : '');
-    return { text: r.tasks.length ? r.tasks.map(full ? fullLine : line).join('\n') + more : 'No tasks.', data: { tasks: r.tasks.map((t) => (full ? { ...view(t), ...turnOf(t), ...(files.get(t.id)?.data ?? {}), ...(from.get(t.id)?.length ? { from_feedback: from.get(t.id) } : {}), ...(sources.length ? { knowledge_sources: sources } : {}) } : brief(t))), next_cursor: r.next_cursor, total: r.total } };
+    // A coordinator's list (not one task read in full) ends with how many of its team's questions wait for the operator,
+    // only when some do, so its wake reads team_decisions only then and withdraws the stale ones (the coordinator playbook).
+    const asking = !a.task_id ? openQuestionsOf(who(ctx).agentId, a.team_id) : [];
+    const asks = asking.map((q) => `\nOpen questions for the operator in ${q.team}: ${q.open}. Read them with team_decisions {team_id: "${q.team_id}"} and withdraw any that finished work settled or that no longer fits the plan.`).join('');
+    return { text: (r.tasks.length ? r.tasks.map(full ? fullLine : line).join('\n') + more : 'No tasks.') + asks, data: { tasks: r.tasks.map((t) => (full ? { ...view(t), ...turnOf(t), ...(files.get(t.id)?.data ?? {}), ...(from.get(t.id)?.length ? { from_feedback: from.get(t.id) } : {}), ...(sources.length ? { knowledge_sources: sources } : {}) } : brief(t))), next_cursor: r.next_cursor, total: r.total, ...(asking.length ? { open_questions: asking } : {}) } };
   });
+  /** The teams the agent coordinates (one, with teamId) that have questions waiting for the operator, with how many. */
+  const openQuestionsOf = (agentId: string, teamId?: string): { team_id: string; team: string; open: number }[] => {
+    if (!opts.decisions) return [];
+    const counts = opts.decisions.openCounts();
+    return teams.teamsOf(agentId).filter((t) => t.my_role === 'coordinator' && (!teamId || t.id === teamId) && (counts[t.id] ?? 0) > 0)
+      .map((t) => ({ team_id: t.id, team: t.name, open: counts[t.id]! }));
+  };
   reg('task_assign', 'Coordinator: open -> assigned to a worker; optionally name the reviewer (must not be the assignee). Also reassigns a task still waiting on or started by its worker (assigned, changes_requested, in_progress) to another worker: the previous one is told to stop. Nothing returns to open by itself: queued work has no deadline and stays assigned until the worker starts it or you reassign it. The result names the hand-off (handoff); it holds the wake line to pass to whoever runs that worker.', {
     task_id: taskId, agent_id: z.string().max(100), reviewer: z.string().max(100).optional(),
   }, true, async (ctx, a) => handedOff('Assigned', () => teams.assign(who(ctx), a)));
@@ -549,8 +560,9 @@ ${BLOCK_ASK_HINT}` } : o;
       opts.requests?.link('question', d.id, rq);
       return { text: `Asked (${d.id}). The operator answers in the console; the answer comes back as a notice.${d.task_id ? ` Task ${d.task_id} waits until then.` : ''}`, data: decData(d) };
     });
-    reg('team_ask_update', 'Your own open question: add information (also the reply when the operator needs more) or withdraw it. Withdrawing gives a blocked task back to its assignee. Correct the options or the recommendation with options and/or recommended (the asker, or the team\'s coordinator, while it is unanswered): every version is kept and the operator sees the new one. Coordinator: when the operator answered an open question of your team outside the hub (in chat), record it with relayed_answer (their words), chosen (an option key, if any) and source (where it was given). It unblocks the task like an answer but stays relayed (L1) until the operator confirms or overturns it; Blueprint decisions wait for the confirmation.', {
+    reg('team_ask_update', 'Your own open question: add information (also the reply when the operator needs more) or withdraw it. Withdrawing gives a blocked task back to its assignee. Coordinator: withdraw a stale question of a teammate with withdraw and a reason; the asker is told. Correct the options or the recommendation with options and/or recommended (the asker, or the team\'s coordinator, while it is unanswered): every version is kept and the operator sees the new one. Coordinator: when the operator answered an open question of your team outside the hub (in chat), record it with relayed_answer (their words), chosen (an option key, if any) and source (where it was given). It unblocks the task like an answer but stays relayed (L1) until the operator confirms or overturns it; Blueprint decisions wait for the confirmation.', {
       decision_id: z.string().max(100), context: z.string().max(4000).optional().describe(forOperator('What you add, or your reply to the operator.')), withdraw: z.boolean().optional(),
+      reason: z.string().max(300).optional().describe(forOperator('With withdraw: why. Required when a coordinator withdraws the question of a teammate.')),
       relayed_answer: z.string().max(4000).optional().describe('Coordinator: the answer the operator gave outside the hub, in their words'),
       chosen: z.string().max(8).optional().describe('With relayed_answer: the option key the operator chose'),
       source: z.string().max(200).optional().describe('With relayed_answer: where it was given, e.g. "chat with operator, 15 Nov"'),

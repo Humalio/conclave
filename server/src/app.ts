@@ -220,7 +220,8 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   connector.moveOpen = (agentId) => teams.dynamics.moving(agentId);
   connector.pauseHold = (agentId, task) => teams.wakePaused(agentId, task);
   teams.onResumeWake = (agentId, items) => { for (const i of items) connector.deliver(agentId, i); };
-  connector.turns = { held: (a) => teams.turns.held(a).map((h) => ({ task_id: h.task_id, phase: h.turn.phase })), open: (t) => teams.turns.current(t) !== null, paused: (a) => teams.pausedTeamOf(a) !== null, delivered: (t, a) => teams.turns.delivered(t, a) };
+  connector.turns = { held: (a) => teams.turns.held(a).map((h) => ({ task_id: h.task_id, phase: h.turn.phase })), open: (t) => teams.turns.current(t) !== null, paused: (a) => teams.pausedTeamOf(a) !== null,
+    pausedTeam: (a) => { const t = teams.pausedTeamOf(a); return t ? { name: t.name, paused_at: t.paused_at, by: t.paused_reason === 'admin' ? 'operator' : t.paused_reason === 'coordinator' ? 'coordinator' : null } : null; }, delivered: (t, a) => teams.turns.delivered(t, a) };
   // Notices follow the owner, and an owner whose account ends tells their agents at once (docs/authorization.md#owner-enforcement).
   keys.noticeFilter = (agentId, ref) => ownerScope.maySeeNotice(agentId, ref);
   users.onOwnerAccess = (userId, why) => {
@@ -307,6 +308,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   teams.questions = taskQuestions;
   teams.reach = { why: (agentId, taskId) => deliveryWhy(db, agentId, taskId), online: (agentId) => pcOnline(db, agentId), wakeRefused: (agentId) => connector.wakeRefusedOf(agentId) };
   const decisions = new Decisions(db, keys, teams, audit, store, vault);
+  teams.onTaskEnded = (taskId, status) => { decisions.closeForTask(taskId, status); };
   // Requests (docs/workflow-reference.md, "Requests"): one thread per operator ask; a paused team keeps them for its resume.
   const requests = new Requests(db, keys, teams, audit);
   teams.requestsWaiting = (teamId, agentId, since) => requests.waitingSince(teamId, agentId, since);
@@ -422,7 +424,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
     catch (error) { fastify.log.error(error); rollupTimer = setTimeout(updateRollup, 30_000); rollupTimer.unref(); }
   };
   if (config.maintenanceSeconds !== 0) { rollupTimer = setTimeout(updateRollup, 0); rollupTimer.unref(); }
-  const upkeep = setInterval(() => { try { teams.tick(true); chiefOfStaff.sync(); channels.sweep(); users.sweepExpired(); for (const j of modules.jobs('upkeep')) j.run(hub); handovers.sweep(); onboarding.expireCodes(); taskAttachments.sweep(); connector.tick(); } catch (e) { fastify.log.error(e); } }, 30_000);
+  const upkeep = setInterval(() => { try { teams.tick(true); chiefOfStaff.sync(); channels.sweep(); users.sweepExpired(); for (const j of modules.jobs('upkeep')) j.run(hub); decisions.settleEnded(); handovers.sweep(); onboarding.expireCodes(); taskAttachments.sweep(); connector.tick(); } catch (e) { fastify.log.error(e); } }, 30_000);
   upkeep.unref();
   const pairLimit = new RateLimit(db, 10, 10 * 60 * 1000);
   const sys = { kind: 'system' as const, id: null };

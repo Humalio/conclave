@@ -2,7 +2,8 @@
  * The fixed reasons the connector gives when a folder cannot sign in, and what to run. They are fixed sentences: no hub
  * text, no key and no path is ever put into them, so the line is safe to show on this PC and in the console.
  * `conclave check` reports the first reason that applies, in ORDER, with its line. A chat never shows that line: its user
- * may not be technical, so `conclave mcp` says the one plain sentence `plain()` gives for the reason.
+ * may not be technical, so `conclave mcp` says the one plain sentence `plain()` gives for the reason. The one piece of hub text in
+ * any sentence is a paused team's name, in the chat's sentence only, cut to plain words.
  */
 export const REASONS = {
   keyfile_unreadable: { why: "This PC's Conclave key file cannot be read.", run: 'conclave check' },
@@ -24,6 +25,11 @@ export const REASONS = {
   tls_refused: { why: "The hub's certificate is not the one this PC trusts: its pinned CA, or the public certificate authorities for a hub paired in Public mode.", run: 'conclave check' },
   hub_unreachable: { why: 'The hub could not be reached.', run: 'conclave check --probe' },
   login_refused: { why: "The hub refused this agent's key (revoked, rotated, or issued by another hub).", run: 'conclave check --probe' },
+  // The hub refused the turn and said why (docs/connector.md, "A paused team"): nothing on this PC is broken, or only the hub can lift it.
+  paused_team: { why: "This agent's team is paused by the operator, so no turn starts until the team is resumed. Nothing on this PC needs fixing.", run: 'conclave check --probe' },
+  lockdown: { why: 'A lockdown on the hub holds this agent or this PC. The operator lifts it on the hub.', run: 'conclave check --probe' },
+  key_suspended: { why: "The hub suspended this agent's key or this PC. The operator turns it back on on the hub.", run: 'conclave check --probe' },
+  agent_removed: { why: 'This agent was removed from the hub, so its key no longer works. Set the agent up again if it is still needed.', run: 'conclave check --probe' },
   entry_stale: { why: "This folder's Conclave entry points to a Node or connector file that has moved.", run: 'conclave repair' },
   trust_withdrawn: { why: 'Folder trust for this agent was turned off.', run: 'conclave repair' },
   old_layout: { why: 'This folder still uses the old Conclave setup (the headers helper or the Codex bridge); `conclave migrate` moves it to the connector.', run: 'conclave migrate' },
@@ -59,13 +65,32 @@ export const PLAIN = {
   allow_again: "Conclave is waiting for you to click Allow again on this PC's Conclave screen, because this folder's settings changed.",
   denied: 'Conclave was not allowed for this chat on this PC.',
   attention: "Conclave can't connect from this folder, and whoever set Conclave up on this PC needs to look at it.",
+  paused_team: 'Your team was paused by the operator; nothing is broken, there is no work for you until the team is resumed, and your tasks and messages wait for you.',
+  lockdown: "The operator put this agent or this PC under a lockdown, so Conclave is closed to it until the lockdown is lifted; whoever set Conclave up on this PC needs to look at it.",
+  key_suspended: "This agent's Conclave key or this PC was suspended by the operator, so Conclave can't connect until it is turned back on; whoever set Conclave up on this PC needs to look at it.",
+  agent_removed: "This agent was removed from Conclave, so it can't connect any more; whoever set Conclave up on this PC needs to look at it.",
 };
+/** A team name from the hub, as words only: no line breaks or markup, and short. */
+const words = (v) => (typeof v === 'string' ? v.replace(/[\x00-\x1f\x7f*_`<>[\]]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) : '');
+/** "23 Nov at 14:05", in this PC's time. */
+const when = (ms) => {
+  const d = new Date(ms);
+  return `${d.getDate()} ${d.toLocaleString('en-GB', { month: 'short' })} at ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
+/** The paused-team sentence with the team's name and when it was paused, when the hub said them. */
+function pausedLine(detail) {
+  const team = words(detail?.team);
+  const since = Number.isFinite(detail?.since) && detail.since > 0 ? ` on ${when(detail.since)}` : '';
+  if (!team && !since) return PLAIN.paused_team;
+  return `Your team${team ? ` "${team}"` : ''} was paused by the operator${since}; nothing is broken, there is no work for you until the team is resumed, and your tasks and messages wait for you.`;
+}
 /** The reasons that pass by themselves: the connector or the hub is starting, restarting or out of reach. */
 const PASSING = new Set(['connecting', 'connector_not_running', 'hub_unreachable', 'keystore_unavailable', 'vault_unavailable', 'broker_unverified', 'broker_error']);
 
-/** The plain sentence of a reason code (or of a PLAIN key itself). */
-export function plain(code) {
+/** The plain sentence of a reason code (or of a PLAIN key itself). `detail` is what the hub said with a paused team: `{team, since}`. */
+export function plain(code, detail = null) {
   if (!code || PASSING.has(code)) return PLAIN.wait;
+  if (code === 'paused_team') return pausedLine(detail);
   if (code === 'needs_click') return PLAIN.allow;
   if (code === 'allowance_changed') return PLAIN.allow_again;
   return Object.hasOwn(PLAIN, code) ? PLAIN[code] : PLAIN.attention;

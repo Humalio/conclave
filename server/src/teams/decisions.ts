@@ -133,6 +133,36 @@ export class Decisions {
     return !!this.db.prepare("SELECT 1 FROM decisions WHERE task_id=? AND status IN ('open','needs_info') LIMIT 1").get(taskId);
   }
 
+  /**
+   * A question about a task closes with it (docs/decisions.md, "When the task ends"): once the task is done, cancelled or
+   * discarded, its open questions are withdrawn by the hub with a reason the operator sees, and each asker is told once.
+   * Runs in the transaction that ends the task (Teams.onTaskEnded), and from upkeep for questions left open before.
+   * Questions with no task are never touched. Returns how many closed.
+   */
+  closeForTask(taskId: string, ended: string, now = Date.now()): number {
+    const open = this.db.prepare("SELECT * FROM decisions WHERE task_id=? AND status IN ('open','needs_info')").all(taskId) as unknown as DecisionRow[];
+    if (!open.length) return 0;
+    const how = ended === 'done' ? 'finished' : ended === 'discarded' ? 'discarded' : 'cancelled';
+    let closed = 0;
+    const reason = `Closed: its task was ${how}.`, title = this.teams.task(taskId)?.title ?? taskId, sys = { kind: 'system' as const, id: null };
+    for (const d of open) {
+      // The status guard keeps it to one close (and one notice) if the question settled meanwhile.
+      if (!this.db.prepare("UPDATE decisions SET status='withdrawn', blocks_task=0, answer_text=?, updated_at=? WHERE id=? AND status IN ('open','needs_info')").run(reason, now, d.id).changes) continue;
+      closed++;
+      this.audit.event(sys, 'decision.withdraw', { kind: 'decision', id: d.id }, { task: taskId, task_status: ended, reason });
+      this.keys.notify(d.agent_id, 'decision', `Your question ${d.id} (${l2(d.question)}) was closed by the hub: its task ${l2(title)} (${taskId}) was ${how}, so it no longer waits for the operator. Ask again with team_ask if it still needs a decision.`);
+    }
+    return closed;
+  }
+  /** Upkeep: open questions whose task already ended (raised before questions closed with their task). */
+  settleEnded(): number {
+    const rows = this.db.prepare(`SELECT DISTINCT d.task_id, t.status FROM decisions d JOIN tasks t ON t.id=d.task_id
+      WHERE d.status IN ('open','needs_info') AND t.status IN ('done','cancelled','discarded')`).all() as { task_id: string; status: string }[];
+    let n = 0;
+    for (const r of rows) n += tx(this.db, () => this.closeForTask(r.task_id, r.status));
+    return n;
+  }
+
   // ───── the agent side ─────
   ask(w: Who, a: { team_id: string; question: string; context?: string; options?: DecisionOption[]; recommended?: string; task_id?: string; refs?: string[]; needed_by?: number; decision?: boolean; project?: string }): DecisionView {
     const team = this.teams.checkAsk(w, a.team_id);
@@ -201,20 +231,35 @@ export class Decisions {
     this.audit.event({ kind: 'agent', id: agentId }, 'decision.ask', { kind: 'decision', id }, { team: team.name, task: taskId });
     try { this.onAsked?.(id, team.id); } catch { /* routing records must never fail a question */ }
   }
-  /** The asker adds information (also the reply to "needs info") or withdraws the question. */
-  update(w: Who, a: { decision_id: string; context?: string; withdraw?: boolean; relayed_answer?: string; chosen?: string; source?: string; options?: DecisionOption[]; recommended?: string }): DecisionView {
+  /**
+   * The asker adds information (also the reply to "needs info") or withdraws the question. A coordinator of the asking
+   * team may withdraw a teammate's question too (one that went stale), with a reason the asker and the operator see.
+   */
+  update(w: Who, a: { decision_id: string; context?: string; withdraw?: boolean; reason?: string; relayed_answer?: string; chosen?: string; source?: string; options?: DecisionOption[]; recommended?: string }): DecisionView {
     const d = this.must(a.decision_id);
     if (a.relayed_answer !== undefined || a.chosen !== undefined || a.source !== undefined) return this.relay(w, d, a);
     if (a.options !== undefined || a.recommended !== undefined) return this.correct(w, d, a);
-    if (d.agent_id !== w.agentId) throw err('denied', NOT_ALLOWED);
+    const asker = d.agent_id === w.agentId;
+    if (!asker && !(a.withdraw && this.teams.roleOf(d.team_id, w.agentId) === 'coordinator')) {
+      throw err('denied', a.withdraw ? 'Only the agent who asked, or a coordinator of its team, can withdraw the question.' : NOT_ALLOWED);
+    }
+    if (!asker) this.teams.checkAsk(w, d.team_id);
     if (!OPEN.includes(d.status)) throw err('invalid_state', `The question is ${d.status}.`);
+    const reason = a.reason?.trim() || null;
+    if (a.reason !== undefined && !a.withdraw) throw err('invalid_argument', 'reason goes with withdraw: true.');
     const now = Date.now(), me = { kind: 'agent' as const, id: w.agentId };
     if (a.withdraw) {
+      if (!asker && !reason) throw err('invalid_argument', 'Say why you withdraw a teammate\'s question: reason is required.');
+      if (a.context !== undefined) throw err('invalid_argument', 'Withdraw on its own: no context in the same call.');
       tx(this.db, () => {
-        this.db.prepare("UPDATE decisions SET status='withdrawn', blocks_task=0, updated_at=? WHERE id=?").run(now, d.id);
+        this.db.prepare("UPDATE decisions SET status='withdrawn', blocks_task=0, answer_text=?, updated_at=? WHERE id=?").run(reason, now, d.id);
         if (d.task_id && d.blocks_task) this.teams.unblockAfterDecision(d.task_id, d.id, 'question withdrawn', me);
-        this.audit.event(me, 'decision.withdraw', { kind: 'decision', id: d.id }, { task: d.task_id, unblocked: !!(d.task_id && d.blocks_task) });
+        this.audit.event(me, 'decision.withdraw', { kind: 'decision', id: d.id }, { task: d.task_id, unblocked: !!(d.task_id && d.blocks_task), ...(asker ? {} : { asker: d.agent_id, by: 'coordinator' }), ...(reason ? { reason: reason.slice(0, 500) } : {}) });
       });
+      if (!asker) {
+        const by = this.keys.agent(w.agentId)?.label ?? w.agentId;
+        this.keys.notify(d.agent_id, 'decision', `${by}, your team's coordinator, withdrew your question ${d.id} (${l2(d.question)}). Reason: ${l2(reason!)}. Read it with team_decisions {decision_id: "${d.id}"}.`);
+      }
       return this.get(d.id);
     }
     const add = a.context?.trim();

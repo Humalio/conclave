@@ -385,6 +385,7 @@ export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
   'graph.flag_resolve': 'vault',
   'graph.flag_route': 'vault',
   'graph.flag_routing': 'vault',
+  'graph.merge_decide': 'vault',
   'graph.priority_folders': 'vault',
   'graph.refresh': 'vault',
   'graph.tier': 'vault',

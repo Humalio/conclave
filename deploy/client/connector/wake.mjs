@@ -28,7 +28,7 @@ import { programFor } from './entries.mjs';
 import { runEnv as profileEnv, profileOf as profileOfBinding } from './profiles.mjs';
 import { killTree, startTimeOf, recordStarted, forgetStarted } from './processes.mjs';
 import { runningAgents, alive } from './run.mjs';
-import { recordDelivery, deliveryLine } from './deliveries.mjs';
+import { recordDelivery, deliveryLine, inboxReads, deliveryMayBeTruncated } from './deliveries.mjs';
 import { sweepSkills, changedSkills } from './skills.mjs';
 import { request } from './hubclient.mjs';
 import { sendResult } from './outbox.mjs';
@@ -201,16 +201,25 @@ const knowledgeOnly = (items) => !!items?.length && items.every((i) => i.notice 
 const KNOWLEDGE_PROMPT = 'Conclave woke you: knowledge jobs wait for you. Call team_info for your playbook, then call work_next and do each knowledge job it hands you until it says idle, then end your turn.';
 /** What the prompt says to read: only what waits (a task item its task, a message the messages, a decision the decision log), never a read nothing waits on. */
 const readsFor = (items, task) => {
+  const readItems = items.map(i => i.notice === 'retry' && !i.task && task ? { ...i, task } : i);
+  const targeted = inboxReads(readItems);
+  if (targeted) return targeted;
   const kinds = new Set(items.map((i) => i.notice)), reads = [];
-  if (task || [...kinds].some((k) => TASK_NOTICES.has(k))) reads.push(task ? `task_list {task_id: "${task}"}` : 'task_list');
-  if (kinds.has('message')) reads.push('message_read');
+  const partial = deliveryMayBeTruncated(items);
+  const taskItems = readItems.filter(i => TASK_NOTICES.has(i.notice));
+  if (task || taskItems.length || partial) {
+    const taskReads = inboxReads(taskItems);
+    // The order's own task still names it when its items carry no id (a question's notice, an item without its task).
+    reads.push(partial ? 'task_list' : taskReads?.[0] ?? (task ? `task_list {task_id: "${task}"}` : 'task_list'));
+  }
+  if (kinds.has('message') || partial) reads.push('message_read');
+  // A request is answered with the real thing (a task, a question, a report) carrying its request_id: request_list names it.
+  if (kinds.has('request') || partial) reads.push('request_list (each request says what the operator asked and how to answer)');
   // A question's notice carries no task id: the notice text names the task.
   if (kinds.has('task_question')) reads.push('task_question_read (session_whoami lists the notice that names the task)');
   if (kinds.has('decision') || kinds.has('decision_asked') || kinds.has('decision_needs_info')) reads.push('team_decisions');
   // An update request is answered with a report: its notice says what the operator asked.
   if (kinds.has('status_request')) reads.push('session_whoami (the notice says what the operator asked; answer with bp_report)');
-  // A request is answered with the real thing (a task, a question, a report) carrying its request_id: request_list names it.
-  if (kinds.has('request')) reads.push('request_list (each request says what the operator asked and how to answer)');
   if (kinds.has('knowledge_jobs')) reads.push('work_next (until it says idle)');
   // A kind this connector does not know yet (a newer hub's): the agent's notices say what it is.
   if ([...kinds].some((k) => !Object.hasOwn(WORDS, k))) reads.push('session_whoami (its notices say what else waits)');
@@ -794,7 +803,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
    * (`open_session`); anything else holds the items for the chat's next prompt and answers `chat_in_use`, as without it.
    */
   async function openChat(ctx, order, reasons, agentId, label, work) {
-    const line = deliveryLine(work.items) ?? deliveryLine([{ notice: 'message' }]);
+    const line = deliveryLine(work.items) ?? deliveryLine([{ notice: 'unknown' }]);
     let outcome = 'failed';
     try { outcome = await broker.nudge(ctx.hubKey, agentId, line); } catch { /* held below */ }
     const out = { home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log };

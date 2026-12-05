@@ -1947,6 +1947,8 @@ button.av{cursor:pointer}
 .kg-flag-evidence .kg-evidence{margin:0}
 .kg-case-review,.kg-case-route{display:grid;gap:var(--s2)}
 .kg-case-review h3,.kg-case-route p{margin:0}
+.kg-merge-side{display:grid;gap:var(--s2)}
+.kg-merge-side h3{margin:0}
 .kg-case-task{padding:var(--s2) var(--s3);border:1px solid var(--line);border-radius:var(--r-lg)}
 .kg-case-task>.btn,.kg-case-route>.btn{justify-self:start}
 .kg-case-task>.btn{margin-top:var(--s2)}
