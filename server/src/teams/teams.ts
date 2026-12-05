@@ -22,6 +22,8 @@ import { newId } from '../util/ids.js';
 import { randomToken } from '../util/crypto.js';
 import { openRequests, type RequestRow } from '../blueprint/requests.js';
 /** A status request seen by a coordinator but not answered this long after reads "No reply" (docs/blueprint.md §6). */
+/** How long a task_create creation_key is kept after its task was created (pruneCreationReceipts). */
+export const CREATION_RECEIPT_KEEP_MS = 30 * 86_400_000;
 export const STATUS_NO_REPLY_MS = 30 * 60_000;
 /** A status request no coordinator has fetched, with no coordinator connected since, reads "Not delivered" after this long. */
 export const STATUS_UNSEEN_MS = 10 * 60_000;
@@ -2438,6 +2440,15 @@ export class Teams {
     return this.task(saved.task_id);
   }
 
+  /**
+   * The timer's upkeep: a creation key is kept CREATION_RECEIPT_KEEP_MS after its task was created, long past any retry of a lost
+   * reply, and then forgotten, so the table does not grow by one row per keyed creation for good. A key used again after that
+   * creates a new task.
+   */
+  pruneCreationReceipts(now = Date.now()): number {
+    return Number(this.db.prepare('DELETE FROM task_creation_receipts WHERE task_id IN (SELECT id FROM tasks WHERE created_at < ?)').run(now - CREATION_RECEIPT_KEEP_MS).changes);
+  }
+
   createTaskAtomically(w: Who, teamId: string, receipt: { key: string; fingerprint: string } | null,
     create: () => TaskRow): { task: TaskRow; replayed: boolean } {
     const outcome = tx<{ task: TaskRow; replayed: boolean } | { limit: KeyError }>(this.db, () => {
@@ -3133,6 +3144,8 @@ export class Teams {
     if (!ids.length) return { state: 'not_delivered', seen_at: null, problem: null, last_seen_at: null };
     const q = ids.map(() => '?').join(',');
     const via = this.deliveryVia(ids, kind, since);
+    // A request's notice is matched to the request's current attempt (REQUEST_NOTICE_ATTEMPT_SQL: its reopened_at), not by time: that is
+    // what `since` stands for here, and a time filter would add nothing but could drop the notice written in the same millisecond.
     const { at: seen } = (kind === 'request'
       ? this.db.prepare(`SELECT MIN(n.delivered_at) AS at FROM requests r JOIN agent_notices n ON ${REQUEST_NOTICE_ATTEMPT_SQL}
           WHERE r.id=? AND n.agent_id IN (${q})`).get(marker, ...ids)
@@ -3559,6 +3572,7 @@ export class Teams {
    */
   tick(stalls = false): void {
     const now = Date.now();
+    if (stalls) this.pruneCreationReceipts(now);
     this.onTick?.(now);
     this.dynamics.sweep(now);
     this.endPauses(now);

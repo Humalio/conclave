@@ -113,11 +113,11 @@ For long work, call `task_progress` with `until`, in epoch milliseconds and in t
 
 The scripted [one-request build check](workflow-reference.md#one-request-build-check) exercises `request_list`, `task_create`, `task_assign`, `task_start`, `task_submit`, `task_review`, `task_complete` and `request_reply` over MCP with test turn tokens.
 
-The connector’s local `work_files {action, path, text?}` tool is available to a woken Claude Code worker while assigned. Use `list`, `read` or `write` with a path relative to `work/`. For a write, give replacement UTF-8 text up to 8 KiB. File contents pass through the local connector, and local paths for review can be included in the submission.
+A woken Claude Code worker edits files with Claude Code's own tools, in its own folder and the work folders the PC user approved for it on the connector screen (connector 1.0.20; [Work folders](connector.md#the-wake)). Shell commands are off unless the PC user sets the agent to Files and commands. The worker attaches the files to its submission for the reviewer with the usual attachment tools.
 
 When a Claude Code wake ends at a permission prompt, connector 1.0.17 records the run and its refused tool in the hub audit. A file tool can include a redacted path. The MCP task tools grant no PC permissions.
 
-`team_check_work_access {team_id, agent_id, folder}` lets a coordinator ask the worker’s connector about a full local folder without waking a model. `write` and `commands` are `false` when that connector cannot wake the agent, and `null` when it cannot verify permission. Connector 1.0.18 returns `write: true` for the worker’s managed `work/` folder when the hub authorizes its file tool. A match on the agent’s registered folder itself, or on another folder, cannot verify native client permissions.
+`team_check_work_access {team_id, agent_id, folder}` lets a coordinator ask the worker’s connector about a full local folder without waking a model. `write` and `commands` are `false` when that connector cannot wake the agent, and `null` when it cannot verify permission. From connector 1.0.20, the agent's own folder or a work folder approved for it returns `write: true` after a small test write, with `commands: false`, or `true` when the PC user turned on Files and commands (`reason: files_and_commands_allowed`). Any other folder is `folder_mismatch`: the PC user approves it on that PC's connector screen first. An older connector answers `commands: null`.
 
 `team_info` includes the current coordinator instructions, including the folder check before the first assignment outside a worker's folder. If the check is unavailable, the coordinator treats access as unverified.
 

@@ -52,6 +52,7 @@ import { clientFor } from './clients/index.mjs';
 import { checksOff, setChecksOff } from './settings.mjs';
 import { readReachLog } from './reach.mjs';
 import { signInProblems } from './signin.mjs';
+import { listWorkFolders, addWorkFolder, removeWorkFolder, commandsOn, setCommands, WORK_FOLDER_LINES } from './workaccess.mjs';
 
 export const IDLE_MS = 60 * 60_000;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -279,6 +280,29 @@ function restoreFoldersBody(home, hubKey) {
   return h + `<form method="post" action="/destination-add" class="row"><input type="hidden" name="hub" value="${esc(hubKey ?? '')}"><input type="text" name="path" required placeholder="Folder, e.g. ${esc(WIN ? 'C:\\Users\\you\\Conclave' : '/home/you/conclave')}"><input type="text" name="label" placeholder="Name (optional)"><button>Approve this folder</button></form>`;
 }
 
+/** The woken Claude agents of this PC, whose runs edit files with Claude Code's own tools (workaccess.mjs). */
+const claudeAgents = (home, gone = new Set()) => wakeAgents(home).filter((b) => !gone.has(b.agent_id) && clientFor(b.provider).kind === 'claude');
+const COMMANDS_ASK = WIN
+  ? 'Let this agent run shell commands in its woken turns? On Windows a command is not confined to the approved folders: it can read and change anything your Windows account can. Turn it on only for an agent you trust with this PC.'
+  : 'Let this agent run shell commands in its woken turns? A command is not confined to the approved folders: it can read and change anything your account can. Turn it on only for an agent you trust with this PC.';
+
+/**
+ * Work folders: a woken Claude agent edits its own folder with Claude Code's own tools, with no step here. A project folder elsewhere
+ * is approved once for that agent; shell commands stay off until the agent is set to Files and commands (a typed word).
+ */
+function workFoldersBody(home, names = new Map(), gone = new Set()) {
+  const agents = claudeAgents(home, gone);
+  let h = '<p class="muted">A woken Claude agent edits files with Claude Code’s own tools, only in its own folder and the work folders you approve for it here. Anything else it tries ends the turn and shows in the console under Needs you. Shell commands stay off unless you set the agent to Files and commands. The hub never sees these folders.</p>';
+  if (!agents.length) return h + '<p class="muted">No Claude agent is registered on this PC yet.</p>';
+  for (const b of agents) {
+    const name = names.get(b.agent_id) ?? b.agent, on = commandsOn(home, b), id = { hub_id: b.hub_id, label: b.agent };
+    h += `<div class="row between"><b>${hub(name)}</b><span class="muted">${on ? 'Files and commands' : 'Files only'}</span>${switchForm('/work-commands', id, on, `Files and commands for ${name}`, { ask: `Turn shell commands off for ${name}? Its woken turns then edit files only.`, askOn: COMMANDS_ASK, type: 'commands' })}</div>`;
+    for (const f of listWorkFolders(home, b)) h += `<div class="row"><code>${esc(f.path)}</code>${f.live ? '' : '<span class="muted">The folder is gone or was replaced since you approved it. Approve it again below.</span>'}${form('/work-folder-remove', { ...id, path: f.path }, 'Remove')}</div>`;
+    h += `<form method="post" action="/work-folder-add" class="row"><input type="hidden" name="hub_id" value="${esc(b.hub_id)}"><input type="hidden" name="label" value="${esc(b.agent)}"><input type="text" name="path" required placeholder="Project folder, e.g. ${esc(WIN ? 'C:\\Workspace\\project' : '/home/you/project')}"><button>Approve for ${esc(name)}</button></form>`;
+  }
+  return h;
+}
+
 const PROFILE_LINES = { invalid_name: 'A profile name is letters, digits, spaces, dash or underscore, up to 40 characters.', email_shaped: 'A profile name cannot look like an email address.', key_shaped: 'A profile name cannot look like a key.', exists: 'A profile with that name already exists.', dir_not_absolute: 'Give the full path of the folder.', dir_unusable: 'That folder cannot be used.', dir_is_connector_folder: 'That is the connector own folder.', invalid_kind: 'Pick Claude or Codex.', too_many: 'That is the most profiles this PC keeps.', no_such_profile: 'No such profile.', wrong_kind: 'That profile is for the other program (Claude or Codex).', not_registered: 'That agent folder is not registered.', identity_changed: 'That agent folder changed; repair it first.', config_changed: 'The agent settings of that folder changed since they were recorded; run conclave repair first.', config_changed_team: 'The agent settings of one folder in this team changed since they were recorded, so nothing was bound. Run conclave repair first.', wrong_kind_team: 'No agent of this team runs that program (Claude or Codex).', no_such_team: 'No folder of that team is registered on this PC.' };
 
 /** Account profiles: local names for Claude config folders and Codex homes. The hub sees only a name, and not at all while it is hidden. */
@@ -341,7 +365,7 @@ function wakeBody(home, names = new Map(), { notice = true, gone = new Set() } =
   const agents = wakeAgents(home).filter((b) => !gone.has(b.agent_id)), s = wakeSettings(home);
   let h = '';
   if (s.notice && notice) h += `<div class="row between"><span><b>${esc(s.notice.text)}</b></span>${form('/wake-dismiss', {}, 'OK')}</div>`;
-  h += '<p class="muted">Waking is on for every agent on this PC, however it was added, until you turn it off here. A woken turn is one fresh session in the agent\'s folder for each task, with nobody here. It has the permissions of its own folder plus this connector\'s hub tools only: a tool that needs your approval ends the turn, and the console says so. It never holds a long-lived key. The same as <code>conclave wake on|off</code>.</p>';
+  h += '<p class="muted">Waking is on for every agent on this PC, however it was added, until you turn it off here. A woken turn is one fresh session in the agent\'s folder for each task, with nobody here. A Claude agent edits files only in its own folder and the work folders you approve for it under Work folders, with no shell unless you allow it there, plus this connector’s hub tools: anything else needs your approval, which ends the turn, and the console says so. It never holds a long-lived key. The same as <code>conclave wake on|off</code>.</p>';
   if (!agents.length) h += '<p class="muted">No agent folder is registered on this PC yet.</p>';
   h += '<ul class="list">';
   for (const b of agents) {
@@ -525,6 +549,11 @@ function appsFound(home) {
 }
 
 /** The Settings card: one row per setting, each an icon, a title, one muted line and a switch, button or link. */
+function workFoldersLine(home, gone) {
+  const agents = claudeAgents(home, gone), extra = agents.reduce((n, b) => n + listWorkFolders(home, b).length, 0), cmd = agents.filter((b) => commandsOn(home, b)).length;
+  return `Woken agents edit their own folder${extra ? ` and ${plural(extra, 'approved folder')}` : ''} · ${cmd ? `commands on for ${plural(cmd, 'agent')}` : 'commands off'}`;
+}
+
 export function settingsHtml(home, { hubState = [], names = new Map(), gone = new Set(), firstHubKey = null, hubs = [], wakeNoticeShown = false } = {}) {
   const row = (ic, title, line, ctl = '', more = '', cls = '') => `<div class="srow${cls ? ' ' + cls : ''}">${icon(ic)}<div class="grow"><div class="t">${title}</div><div class="muted">${line}</div></div><div class="ctl">${ctl}</div>${more}</div>`;
   const more = (key, label, body) => `<details class="more" data-box="${esc(`set:${key}`)}"><summary>${label}</summary><div class="panel">${body}</div></details>`;
@@ -544,6 +573,7 @@ export function settingsHtml(home, { hubState = [], names = new Map(), gone = ne
     row('network', 'Check machines on this network', 'A hub may ask whether machines here answer; it gets only yes or no for each.', set('checks', !checksOff(home), 'Check machines on this network', 'Stop checking machines from this PC? A hub then can no longer ask whether machines on this network answer.'), more('checks', 'Last checks', checksBody(home))),
     row('hardware', 'Share this PC\'s hardware', 'CPU, memory and GPU use once a minute, numbers only, for a hub that runs work on this PC.', set('hardware', hardwareOptIn(home), 'Share this PC\'s hardware', 'Stop sharing this PC\'s hardware use? A hub then cannot see how busy it is.')),
     row('usage', 'Report token usage', 'Totals per agent, never the text.', set('usage', usageOptIn(home), 'Report token usage', 'Stop reporting token usage? The hub then cannot show what this PC\'s agents used.')),
+    ...(claudeAgents(home, gone).length ? [row('folder', 'Work folders', workFoldersLine(home, gone), '', more('Work folders', 'Choose folders', workFoldersBody(home, names, gone)))] : []),
     row('folder', 'Restore folders', dests.length ? `${plural(dests.length, 'folder')} approved for a restored team` : 'A restore from the console goes only into a folder you approve here.', '', more('Restore folders', dests.length ? 'Show folders · Add folder' : 'Add folder', restoreFoldersBody(home, firstHubKey))),
     row('profile', 'Account profiles', ps.length ? `${plural(ps.length, 'profile')}: ${ps.map((p) => esc(p.name)).join(', ')}` : 'Separate Claude or Codex logins for some agents.', '', more('Account profiles', ps.length ? 'Show profiles · Add profile' : 'Add profile', profilesBody(home, hubs))),
     row('apps', 'Coding apps', `${found.length ? `Found ${found.map((a) => esc(a.label)).join(', ')}` : 'None found'}${missing.length ? ` · not found: ${missing.map((a) => esc(a.label)).join(', ')}` : ''}`, '', more('apps', 'Change', appsBody)),
@@ -658,6 +688,20 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
       if (!b) return back(res, { bad: true, text: 'That agent is not registered on this PC.' });
       setWake(home, b, f.get('on') === '1');
       return back(res, { text: f.get('on') === '1' ? `Wake is on for ${l}.` : `Wake is off for ${l}.` });
+    }
+    if (u.pathname === '/work-folder-add' || u.pathname === '/work-folder-remove' || u.pathname === '/work-commands') {
+      const l = String(f.get('label') ?? ''), h = String(f.get('hub_id') ?? '');
+      const b = claudeAgents(home).find((x) => x.agent === l && x.hub_id === h);
+      if (!b) return back(res, { bad: true, text: 'That Claude agent is not registered on this PC.' });
+      if (u.pathname === '/work-folder-add') {
+        const r = addWorkFolder(home, b, f.get('path'));
+        return back(res, r.ok ? { text: `${l} may now edit files in ${r.path} in its woken turns.` } : { bad: true, text: `${WORK_FOLDER_LINES[r.reason] ?? 'That folder cannot be a work folder.'} Nothing was changed.` });
+      }
+      if (u.pathname === '/work-folder-remove') return back(res, removeWorkFolder(home, b, String(f.get('path') ?? '')) ? { text: `${l} can no longer edit that folder in its woken turns.` } : { bad: true, text: 'That folder was not approved for this agent.' });
+      const on = f.get('on') === '1';
+      if (on && String(f.get('confirm') ?? '').trim().toLowerCase() !== 'commands') return back(res, { bad: true, text: 'Nothing was changed. To let this agent run commands, type commands when the screen asks.' });
+      setCommands(home, b, on);
+      return back(res, { text: on ? `${l} may now run shell commands in its woken turns, from its next turn.` : `${l} edits files only from its next turn.` });
     }
     if (u.pathname === '/wake-dismiss') { dismissWakeNotice(home); return back(res, { text: 'OK.' }); }
     if (u.pathname === '/wake-messages') { setAgentMessages(home, f.get('on') === '1'); return back(res, { text: f.get('on') === '1' ? 'Agent messages can now wake an agent.' : 'Agent messages no longer wake an agent.' }); }

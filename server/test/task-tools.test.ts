@@ -332,35 +332,6 @@ describe('the reviewer hears about a submission', () => {
   });
 });
 
-describe('worker work files policy', () => {
-  it('only authorizes the assigned worker on its bound PC and ends access on reassignment', async () => {
-    const X = await team();
-    const pc = app.keys.createMachine('files-pc', null, sys).id;
-    const foreign = app.keys.createMachine('other-files-pc', null, sys).id;
-    app.keys.createAppKey({ machineId: pc, appName: 'conclave-connector', maxLiveSessions: 10 }, sys);
-    const key = app.keys.createSessionKey({ agentId: X.w1.id, label: 'bound', machineId: pc }, sys);
-    app.keys.createSessionKey({ agentId: X.r.id, label: 'reviewer', machineId: pc }, sys);
-    const turnToken = app.connector.issueTurn(pc, key.secret, 'run-worker').token;
-    const task = await mkTask(X);
-    expect(app.connector.agentWorkFiles(pc, X.w1.id, { teamId: X.tid })).toEqual({ allowed: true });
-    expect(app.connector.agentWorkFiles(pc, X.r.id, { teamId: X.tid })).toEqual({ allowed: false });
-    expect(app.connector.agentWorkFiles(pc, X.w1.id, { taskId: task.id, turnToken })).toEqual({ allowed: false });
-    expect(code(await X.C('task_assign', { task_id: task.id, agent_id: X.w1.id }))).toBe('ok');
-    expect(app.connector.agentWorkFiles(pc, X.w1.id, { taskId: task.id, turnToken })).toEqual({ allowed: true });
-    app.lockdown.set('team', X.tid, true, null);
-    try {
-      expect(app.connector.agentWorkFiles(pc, X.w1.id, { taskId: task.id, turnToken })).toEqual({ allowed: false });
-      expect(app.connector.agentWorkFiles(pc, X.w1.id, { teamId: X.tid })).toEqual({ allowed: false });
-    } finally { app.lockdown.set('team', X.tid, false, null); }
-    expect(app.connector.agentWorkFiles(pc, X.r.id, { taskId: task.id, turnToken })).toEqual({ allowed: false });
-    expect(() => app.connector.agentWorkFiles(foreign, X.w1.id, { taskId: task.id, turnToken })).toThrow(/Agent not found/);
-    expect(code(await X.C('task_assign', { task_id: task.id, agent_id: X.w2.id }))).toBe('ok');
-    expect(app.connector.agentWorkFiles(pc, X.w1.id, { taskId: task.id, turnToken })).toEqual({ allowed: false });
-    app.connector.revokeTurn(pc, turnToken);
-    expect(() => app.connector.agentWorkFiles(pc, X.w1.id, { taskId: task.id, turnToken })).toThrow(/login ended/);
-  });
-});
-
 describe('team_check_work_access', () => {
   it('only lets a coordinator check a team member and takes its answer from the bound PC', async () => {
     const X = await team(), Y = await team();
@@ -400,6 +371,30 @@ describe('team_check_work_access', () => {
     expect(order?.payload).toMatchObject({ operation: 'work_access', team_id: X.tid, agent_id: X.w1.id });
     app.connector.reportOrder(pc, order!.id, 'done', { code: 'files_allowed' });
     expect((await files).structuredContent).toMatchObject({ write: true, commands: null, reason: 'files_allowed' });
+
+    // From 1.0.20 the connector says whether commands are on: files_allowed then means they are off.
+    app.connector.checkIn(pc, { version: '1.0.20' });
+    const answer = async (code: string) => {
+      const pending = X.C('team_check_work_access', args);
+      let o: typeof order;
+      for (let attempt = 0; !o && attempt < 40; attempt++) {
+        o = app.connector.fetchOrders(pc).find(x => x.payload.operation === 'work_access');
+        if (!o) await delay(25);
+      }
+      app.connector.reportOrder(pc, o!.id, 'done', { code });
+      return (await pending).structuredContent;
+    };
+    expect(await answer('files_allowed')).toMatchObject({ write: true, commands: false, reason: 'files_allowed' });
+    const both = await answer('files_and_commands_allowed');
+    expect(both).toMatchObject({ write: true, commands: true, reason: 'files_and_commands_allowed' });
+
+    // The connector's old file tool is gone: an older connector asking for it hears that it must update.
+    const old = await fetch(base + '/connector/v1/agent-work-files', {
+      method: 'POST', headers: { authorization: 'Bearer ' + device.secret, 'content-type': 'application/json' },
+      body: JSON.stringify({ agent_id: X.w1.id, team_id: X.tid }),
+    });
+    expect(old.status).toBe(410);
+    expect(await old.json()).toMatchObject({ error: 'connector_outdated', message: expect.stringMatching(/^Update your connector/) });
   });
 });
 

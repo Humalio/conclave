@@ -33,7 +33,6 @@ import { scanTranscript } from './leak.mjs';
 import { lineForLocal } from './hook.mjs';
 import { readIsolation } from './isolation.mjs';
 import { askVault } from './vaultclient.mjs';
-import { fileRequest, workFileAsync } from './workfiles.mjs';
 
 /** Renew a turn token this often (it lives 15 minutes unless renewed). */
 export { brokerAddress, askBroker } from './brokerclient.mjs';
@@ -85,16 +84,6 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
   const isAlive = deps.alive ?? alive;
   const runs = new Map(); // pid -> run
   const launcherRuns = deps.launcherRuns ?? new Set();
-  const workRuns = new Map();
-  const activeWork = run => run.work && workRuns.get(run.folderKey) === run.work && launcherRuns.has(run.folderKey) && isAlive(run.pid);
-  async function filesAllowed(run) {
-    if (!activeWork(run) || run.work.agentId !== run.agentId) return false;
-    const r = await request(run.hub, 'POST', '/connector/v1/agent-work-files', {
-      body: { agent_id: run.agentId, task_id: run.work.task, turn_token: run.token, ...(run.work.turn ? { task_turn: run.work.turn } : {}) },
-      headers: auth(run), timeoutMs: 4000,
-    }).catch(() => null);
-    return r?.status === 200 && r.json?.allowed === true && runs.get(run.pid) === run && activeWork(run);
-  }
   const auth = (run) => ({ Authorization: `Bearer ${run.appKey}` });
   const fresh = () => `r-${randomBytes(6).toString('hex')}`;
   // Into the open chat: the one open `listen` of each signed-in relay (pid -> answer), and each nudge waiting for its relay (id -> settle).
@@ -178,7 +167,7 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
       return { ok: false, reason: 'allowance_changed', ...(w ? { blocked: `Blocked: ${w}` } : {}) };
     }
     const have = runs.get(q.pid);
-    if (have && !q.fresh && have.folderKey === pathKey(ctx.folder)) return { ...answer(have), ...(have.work ? { work_files: await filesAllowed(have) } : {}) };
+    if (have && !q.fresh && have.folderKey === pathKey(ctx.folder)) return answer(have);
     if (have) await endRun(have, 'turn_ended', { timeoutMs: REPLACE_REVOKE_MS });
     for (let attempt = 0; attempt < 2; attempt++) {
       const asked = Date.now();
@@ -186,11 +175,9 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
       ms.token = Date.now() - asked;
       if (r.status === 200 && typeof r.json?.token === 'string') {
         const run = { pid: q.pid, folder: ctx.folder, folderKey: pathKey(ctx.folder), label: bound.agent, hubKey: ctx.hubKey, hub: ctx.hub, caPem: ctx.caPem, appKey: ctx.appKey, sessionKey: ctx.sessionKey, token: r.json.token, agentId: r.json.agent_id ?? null, agentLabel: r.json.label ?? null, expires_at: r.json.expires_at ?? null, transcript: null, startedAt: Date.now() };
-        const work = workRuns.get(run.folderKey);
-        if (typeof q.work_ref === 'string' && work?.ref === q.work_ref && work.agentId === run.agentId) run.work = work;
         run.unmark = markRunning(home, ctx.hubKey, bound.agent, run.agentId, q.pid, process.env, ...relayProgram(q));
         runs.set(q.pid, run);
-        return { ...answer(run), ms, ...(run.work ? { work_files: await filesAllowed(run) } : {}) };
+        return { ...answer(run), ms };
       }
       if (r.status === 0) return { ok: false, reason: r.reason ?? 'hub_unreachable', ms };
       if (passing(r.status)) return { ok: false, reason: 'hub_unreachable', ms };
@@ -209,12 +196,6 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
   async function handle(q) {
     switch (q?.op) {
       case 'turn': return turn(q);
-      case 'work_files': {
-        const run = runs.get(q.pid), args = fileRequest(q.args);
-        if (!args) return { ok: false, reason: 'invalid_file_request' };
-        if (!run?.work || run.work.ref !== q.work_ref || !activeWork(run)) return { ok: false, reason: 'work_files_unavailable' };
-        return workFileAsync(home, run.folder, run.work.identity, args, () => filesAllowed(run));
-      }
       case 'probe': {
         // `conclave check --probe`: can this folder's agent sign in? One turn token is issued and revoked at once; nothing is kept.
         if (typeof q.folder !== 'string') return { ok: false, reason: 'bad_request' };
@@ -322,7 +303,7 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
 
   // `onRefused(run)` is set by the worker: it stops the wake's run in that folder and answers true when there was one.
   const api = {
-    address, runs, endRun, renewAll, launcherRuns, workRuns, onRefused: deps.onRefused ?? null,
+    address, runs, endRun, renewAll, launcherRuns, onRefused: deps.onRefused ?? null,
     /**
      * Asks the open chat of that agent to post `line` into its own session. Resolves `turn_started`, `not_confirmed`, `failed`,
      * `no_listener` (no signed-in relay of the agent is listening: an older connector or Claude Code, another client, or none) or

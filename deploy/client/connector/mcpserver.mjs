@@ -33,7 +33,6 @@ import { TOOL as COMMIT_TOOL, TOOL_NAME as COMMIT, commitFiles, commitAnswer } f
 import { clientFor } from './clients/index.mjs';
 import { retryable } from './faults.mjs';
 import { listenForNudges } from './openchat.mjs';
-import { fileRequest, WORK_FILES_TOOL } from './workfiles.mjs';
 
 export const VERSION = '1';
 const CALL_TIMEOUT_MS = 10 * 60_000; // poll calls wait up to 45 s; tool calls can take longer
@@ -110,8 +109,6 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
   // Identity comes from the connector's registry (no key in it). The session holds a turn token and nothing else: no session key, no app key.
   let reg = resolveFolder(home, folderArg);
   let folder = reg.ok ? reg.folder : folderArg;
-  const workRef = process.env.CONCLAVE_WORK_REF;
-  let workFiles = false;
   let token = null, hub = null, mode = 'speak', reason = null, agentLabel = null, agentId = null, blocked = null;
   // What the hub said with a paused team (its name and when), kept for this agent's sentence until the next sign-in works.
   let detail = null;
@@ -126,7 +123,7 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
   /** Asks the connector's broker for this folder's turn token (a new one when `fresh`). `{ok: true}` or `{ok: false, reason}`. */
   const getToken = async (fresh, ms = {}) => {
     const asked = Date.now();
-    const r = await askBroker(home, { op: 'turn', folder, pid: process.pid, program: process.execPath, script: process.argv[1] ?? null, ...(workRef ? { work_ref: workRef } : {}), ...(fresh ? { fresh: true } : {}) });
+    const r = await askBroker(home, { op: 'turn', folder, pid: process.pid, program: process.execPath, script: process.argv[1] ?? null, ...(fresh ? { fresh: true } : {}) });
     ms.broker = Date.now() - asked;
     ms.keys = r.ms?.keys; ms.token = r.ms?.token;
     if (!r.ok) return { ok: false, reason: typeof r.reason === 'string' ? r.reason : 'connector_not_running', blocked: typeof r.blocked === 'string' ? r.blocked : null, detail: r.detail && typeof r.detail === 'object' ? r.detail : null };
@@ -136,7 +133,6 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
     if (reg.binding.origin && r.origin !== reg.binding.origin) return { ok: false, reason: 'ca_changed' };
     const c = connect({ origin: reg.binding.origin ?? r.origin, ca_pem: r.ca_pem, ca_sha256: reg.binding.ca_sha256 });
     if (!c.ok) return { ok: false, reason: c.reason };
-    workFiles = !!workRef && r.work_files === true;
     hub = c.hub; token = r.token; agentLabel = r.label ?? null; agentId = r.agent_id ?? null;
     return { ok: true };
   };
@@ -265,19 +261,6 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
       logLine(`commit ${r.ok ? `ok ${r.commit.slice(0, 12)} on ${r.branch}, ${r.files.length} file(s)` : 'refused'} folder=${folder}`);
       return write({ jsonrpc: '2.0', id, result: commitAnswer(r) });
     }
-    if (call && msg.params?.name === WORK_FILES_TOOL.name) {
-      if (!asks(msg)) return;
-      const args = fileRequest(msg.params.arguments);
-      const r = !workFiles ? { ok: false, reason: 'work_files_unavailable' }
-        : !args ? { ok: false, reason: 'invalid_file_request' }
-        : await askBroker(home, { op: 'work_files', pid: process.pid, work_ref: workRef, args });
-      const text = r.ok ? r.text ?? (r.entries ? JSON.stringify(r.entries) : 'Saved in work/.')
-        : r.reason === 'missing_work_file' ? 'This path does not exist in work/ yet.'
-        : r.reason === 'invalid_file_request' ? 'Use a valid relative path in work/ and keep writes within 8 KiB.'
-        : r.reason === 'file_too_large' ? 'This file is larger than the 64 KiB read limit.'
-        : 'The work file is unavailable. Check that you still hold the task and that the path is a plain file or folder in work/.';
-      return write({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], structuredContent: r, ...(!r.ok ? { isError: true } : {}) } });
-    }
     // The status tool stays local, but checks a read-only tool list before reporting a live connection.
     const body = JSON.stringify(status ? { jsonrpc: '2.0', id, method: 'tools/list' } : withRequestId(msg));
     const send = () => post(hub, body, headers(), (call && !status) || !one ? CALL_TIMEOUT_MS : HUB_MS, { connectMs: CONNECT_MS });
@@ -330,7 +313,6 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
         return;
       }
       for (const m of r.messages) {
-        if (workFiles && listing && m?.id === id && Array.isArray(m?.result?.tools) && !msg.params?.cursor && !m.result.tools.some(t => t?.name === WORK_FILES_TOOL.name)) m.result.tools = [...m.result.tools, WORK_FILES_TOOL];
         if (codexFolder && listing && m?.id === id && Array.isArray(m?.result?.tools) && !msg.params?.cursor && !m.result.tools.some((t) => t?.name === COMMIT)) m.result.tools = [...m.result.tools, COMMIT_TOOL];
         if (codexClient && !lineDone && call && m?.id === id && Array.isArray(m?.result?.content) && !m.result.isError) {
           lineDone = true;

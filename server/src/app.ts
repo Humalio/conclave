@@ -225,14 +225,6 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   teams.onWired = () => chiefOfStaff.sync();
   // Reset (connector design 3c): a coordinator resets its own team's agents through the connector service, audited there.
   teams.onAgentReset = (agentId, actor) => connector.resetAgent(agentId, actor);
-  connector.workerFilesAllowed = (agentId, target) => {
-    if (lockdown.writes()) return false;
-    const worker = (teamId: string) => !lockdown.team(teamId) && teams.team(teamId)?.status === 'running' && teams.roleOf(teamId, agentId) === 'worker';
-    if ('teamId' in target) return worker(target.teamId);
-    const task = teams.task(target.taskId);
-    return !!task?.team_id && task.assignee_agent_id === agentId &&
-      ['assigned', 'in_progress', 'changes_requested'].includes(task.status) && worker(task.team_id);
-  };
   connector.wakeHold = (agentId) => teams.dynamics.wakeHold(agentId);
   connector.moveOpen = (agentId) => teams.dynamics.moving(agentId);
   connector.pauseHold = (agentId, task, team) => teams.wakePaused(agentId, task, team);

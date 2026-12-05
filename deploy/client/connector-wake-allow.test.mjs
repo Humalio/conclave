@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { clientFor } from './connector/clients/index.mjs';
-import { approveInSettings } from './connector/clients/claude.mjs';
+import { approveInSettings, rulePath } from './connector/clients/claude.mjs';
 const claude = clientFor(null);
 
 const tmp = [];
@@ -43,10 +43,33 @@ describe('a woken run may use the hub tools, and nothing else', () => {
     assert.ok(a.includes('--session-id') && !a.includes('--resume'));
     assert.deepEqual(claude.wakeArgs({ prompt: 'p', session: 's', resume: true }).slice(-2), ['--allowedTools', 'mcp__conclave']);
   });
-  test('no wider permission: no shell, no file tool, no other server, no skipped checks', () => {
-    const a = claude.wakeArgs({ prompt: 'p', session: 's', resume: false }).join(' ');
+  test('no wider permission: the shell refused, no file tool, no other server, no skipped checks', () => {
+    const args = claude.wakeArgs({ prompt: 'p', session: 's', resume: false }), a = args.join(' ');
     assert.equal((a.match(/--allowedTools/g) ?? []).length, 1);
-    for (const bad of ['Bash', 'Edit', 'Write', 'mcp__*', '--dangerously-skip-permissions', '--permission-mode', 'bypassPermissions', '--disallowedTools']) assert.ok(!a.includes(bad), bad);
+    assert.deepEqual(args.slice(args.indexOf('--disallowedTools'), args.indexOf('--disallowedTools') + 2), ['--disallowedTools', 'Bash']);
+    for (const bad of ['Edit', 'Write', 'mcp__*', '--dangerously-skip-permissions', '--permission-mode', 'bypassPermissions', '--add-dir']) assert.ok(!a.includes(bad), bad);
+  });
+  test('a Windows folder is written in the POSIX form Claude Code matches', () => {
+    assert.equal(rulePath(['C:', 'Work', 'agent', ''].join(String.fromCharCode(92))), '//c/Work/agent');
+    assert.equal(rulePath('/home/u/agent'), '//home/u/agent');
+  });
+  test('native edits: accept edits only inside the given folders, the shell still refused', () => {
+    const args = claude.wakeArgs({ prompt: 'p', session: 's', resume: false, dirs: ['/a/agent', '/b/project'] });
+    assert.deepEqual(args.slice(args.indexOf('--permission-mode'), args.indexOf('--permission-mode') + 2), ['--permission-mode', 'acceptEdits']);
+    assert.deepEqual(args.slice(args.indexOf('--add-dir') + 1, args.indexOf('--add-dir') + 3), ['/a/agent', '/b/project']);
+    const deny = args.slice(args.indexOf('--disallowedTools') + 1, args.indexOf('--allowedTools'));
+    assert.equal(deny[0], 'Bash');
+    // The settings a run in either folder obeys (hooks, servers, permissions) are not the run's to edit.
+    for (const d of ['//a/agent', '//b/project']) for (const t of ['Edit', 'Write']) for (const p of ['**/.claude/**', '**/.mcp.json', '**/.codex/**']) assert.ok(deny.includes(`${t}(${d}/${p})`), `${t} ${d} ${p}`);
+    assert.deepEqual(args.slice(-2), ['--allowedTools', 'mcp__conclave']);
+    assert.ok(!args.join(' ').match(/bypassPermissions|dangerously/));
+  });
+  test('Files and commands: the shell is allowed, the folder settings still refused', () => {
+    const args = claude.wakeArgs({ prompt: 'p', session: 's', resume: false, dirs: ['/a/agent'], commands: true });
+    const deny = args.slice(args.indexOf('--disallowedTools') + 1, args.indexOf('--allowedTools'));
+    assert.ok(!deny.includes('Bash'));
+    assert.ok(deny.includes('Edit(//a/agent/**/.claude/**)'));
+    assert.deepEqual(args.slice(-3), ['--allowedTools', 'mcp__conclave', 'Bash']);
   });
   test('the hub tools run without a denial, every other tool is still refused', () => {
     const r = run(claude.wakeArgs({ prompt: 'work', session: 's', resume: false }));

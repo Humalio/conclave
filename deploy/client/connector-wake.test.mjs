@@ -108,29 +108,6 @@ describe('a turn starts for the agent', () => {
     } finally { await w.wake.stop(w.ctx, 'agent-dev'); }
   });
 
-  test('restart ends a live task process whose temporary file grant was lost', async () => {
-    const broker = { launcherRuns: new Set(), workRuns: new Map() };
-    const w = world({ mode: 'hang' });
-    const original = createWake({ home: w.home, broker, deps: {
-      request: async (_h, _m, path) => ({ status: 200, json: path.endsWith('/wake/validate') ? { state: 'ready', turn: 'turn_restart' }
-        : path.endsWith('/turn-tokens') ? { token: 'turn_fixture', agent_id: 'agent-dev' } : {} }),
-      bin: () => process.execPath, args: () => ['-e', 'setInterval(() => {}, 1_000)'],
-    } });
-    const reports = [];
-    try {
-      await original.onDeliver(w.ctx, w.order('grant-restart', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
-      const running = original.state('hk').agents['agent-dev'].run;
-      assert.equal(running.workScoped, true);
-      assert.equal(broker.workRuns.size, 1);
-      const replacement = createWake({ home: w.home, broker: { launcherRuns: new Set(), workRuns: new Map() }, deps: {
-        startTime: () => running.started, request: async (_h, _m, path, o) => { if (path.endsWith('/wake/report')) reports.push(o.body); return { status: 200, json: {} }; },
-      } });
-      await replacement.adopt(w.ctx);
-      assert.equal(replacement.state('hk').agents['agent-dev'].run, null);
-      assert.ok(replacement.state('hk').agents['agent-dev'].sessions[TASK_A]);
-      assert.ok(reports.some((body) => body.run === running.id && body.state === 'stopped' && body.problem === 'work_scope_lost'));
-    } finally { await original.stop(w.ctx, 'agent-dev'); }
-  });
   test('a check-in and more deliveries during spawn keep one launch and preserve both agents’ work', async () => {
     let firstSpawn;
     const entered = new Promise((resolve) => { firstSpawn = resolve; });
@@ -478,6 +455,15 @@ else setInterval(() => {}, 1000);
     assert.deepEqual(await next(w, 2), ['exec', 'resume', 'thr_1', '--json']);
   });
 
+  test('stopped after Codex named an inbox thread: the next inbox turn resumes that one', async () => {
+    const w = codexWorld('hang', true);
+    await w.send(1);
+    await w.until(() => w.lines().length === 1);
+    assert.equal(await w.wake.stop(w.ctx, 'agent-dev'), true);
+    assert.equal(w.kept()?.id, 'thr_1');
+    assert.deepEqual(await next(w, 2), ['exec', 'resume', 'thr_1', '--json']);
+  });
+
   test('a record with no id, as an older connector kept it, is not resumed', async () => {
     const w = codexWorld('quick');
     await w.send(1); await w.idle();
@@ -534,8 +520,20 @@ describe('when a turn ends', () => {
     const { canonicalFolder, pathKey } = await import('./connector/paths.mjs');
     const digest = createHash('sha256').update(pathKey(canonicalFolder(w.folder))).digest('hex');
     const check = (folder_digest) => w.wake.checkWorkAccess(w.ctx, { agent_id: 'agent-dev', folder_digest });
-    assert.equal(await check(digest), 'unmanaged_permissions');
+    // The agent's own folder: one small write proves it, and nothing is left behind.
+    assert.equal(await check(digest), 'files_allowed');
+    assert.deepEqual(readdirSync(w.folder).filter((n) => n.startsWith('.conclave-check-')), []);
     assert.equal(await check('0'.repeat(64)), 'folder_mismatch');
+    // A work folder is known only once the PC user approved it, and Files and commands says so.
+    const { addWorkFolder, setCommands, folderDigest } = await import('./connector/workaccess.mjs');
+    const project = mkdtempSync(join(tmpdir(), 'cn-project-'));
+    assert.equal(await check(folderDigest(canonicalFolder(project))), 'folder_mismatch');
+    const bind = { hub_id: w.ctx.section.hub_id, agent: 'dev' };
+    assert.equal(addWorkFolder(w.home, bind, project).ok, true);
+    assert.equal(await check(folderDigest(canonicalFolder(project))), 'files_allowed');
+    setCommands(w.home, bind, true);
+    assert.equal(await check(folderDigest(canonicalFolder(project))), 'files_and_commands_allowed');
+    rmSync(project, { recursive: true, force: true });
     setWake(w.home, 'dev', false);
     assert.equal(await check(digest), 'wake_disabled');
     assert.equal(w.started().length, 0);

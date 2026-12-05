@@ -28,7 +28,9 @@ export const ORDER_TTL_MS = 24 * 3600_000;
 const OPEN_CONSOLE_TTL_MS = 60_000;
 const OPEN_CONSOLE_VERSION = '1.0.10';
 const WORK_ACCESS_WAIT_MS = 12_000;
-export const WORK_ACCESS_CODES = ['wake_disabled', 'folder_missing', 'folder_mismatch', 'unmanaged_permissions', 'files_allowed',
+/** The first connector whose woken Claude runs edit with their own tools in approved folders, shell off unless turned on. */
+const NATIVE_EDITS_VERSION = '1.0.20';
+export const WORK_ACCESS_CODES = ['wake_disabled', 'folder_missing', 'folder_mismatch', 'unmanaged_permissions', 'files_allowed', 'files_and_commands_allowed',
   'work_provider_unsupported', 'work_runtime_unavailable', 'work_read_only', 'work_storage_full'] as const;
 export const DISCONNECT_TTL_MS = 7 * 86400_000;
 export const VERSION_RE = /^\d+\.\d+\.\d+(-[a-z0-9.]+)?$/;
@@ -806,24 +808,6 @@ export class Connector {
     const a = this.keys.agent(agentId);
     return { chosen: a?.model_chosen_at != null, model: a?.model_chosen_at != null ? a.model_choice ?? null : null };
   }
-  /** The file tool checks this before listing itself and before every operation. */
-  workerFilesAllowed: (agentId: string, target: { taskId: string } | { teamId: string }) => boolean = () => false;
-  agentWorkFiles(machineId: string, agentId: string, target: { taskId: string; turnToken: string; taskTurn?: string } | { teamId: string }): { allowed: boolean } {
-    if (this.pcOfAgent(agentId) !== machineId) throw fail('not_found', 'Agent not found on this PC');
-    if ('taskId' in target) {
-      const app = this.keys.machineAppCredential(machineId);
-      const turn = app ? this.keys.resolveToken(app, target.turnToken) : null;
-      if (turn?.scope !== 'turn' || turn.agent.id !== agentId) return { allowed: false };
-      if (target.taskTurn) {
-        const current = this.heldTurn(target.taskId, agentId);
-        if (!current || !this.sameAssignment(target.taskId, agentId, target.taskTurn, current)) return { allowed: false };
-      }
-    }
-    const allowed = this.keys.agent(agentId)?.status === 'active' && this.keys.machine(machineId)?.status === 'active' &&
-      !this.disconnected(machineId) && !this.measureOnly(machineId) && !this.isLocked(machineId) && !this.turnHold?.(agentId, machineId) &&
-      !this.wakeHold?.(agentId) && this.workerFilesAllowed(agentId, target);
-    return { allowed };
-  }
   /**
    * The role file's text for an agent of this PC as the hub holds it now, asked by `conclave repair`; null when the hub has
    * none for it. Read only.
@@ -1279,9 +1263,10 @@ export class Connector {
         if (items.length === payload.items.length) return [r];
         if (!items.length) {
           this.db.prepare("UPDATE pc_actions SET state='expired', finished_at=?, result=? WHERE id=?")
-            .run(now, JSON.stringify({ reason: 'The request was closed or reopened before delivery.' }), r.id);
+            .run(now, JSON.stringify({ code: 'request_closed', reason: 'The request was closed or reopened before delivery.' }), r.id);
           return [];
         }
+        // Inside the fetch's BEGIN IMMEDIATE transaction (tx above): two overlapping fetches cannot both rewrite or hand out a stale payload.
         const next = JSON.stringify({ ...payload, items });
         this.db.prepare('UPDATE pc_actions SET payload=? WHERE id=?').run(next, r.id);
         return [{ ...r, payload: next }];
@@ -1563,7 +1548,9 @@ export class Connector {
       if (row.state === 'done') {
         if (this.pcOfAgent(agentId) !== pc || !eligible()) return unavailable('pc_changed');
         const { code } = parse(row.result, {} as { code?: string });
-        if (code === 'files_allowed') return { write: true, commands: null, reason: code };
+        // From 1.0.20 the connector says whether the agent's runs may use the shell: files_allowed then means commands are off.
+        if (code === 'files_and_commands_allowed') return { write: true, commands: true, reason: code };
+        if (code === 'files_allowed') return { write: true, commands: cmpVersion(status.version, NATIVE_EDITS_VERSION) >= 0 ? false : null, reason: code };
         if (code === 'wake_disabled' || code === 'folder_missing') return { write: false, commands: false, reason: code };
         if (code === 'work_read_only' || code === 'work_storage_full') return { write: false, commands: null, reason: code };
         return unavailable(code && (WORK_ACCESS_CODES as readonly string[]).includes(code) ? code : 'check_failed');

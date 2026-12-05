@@ -140,7 +140,7 @@ const LATER_SLACK_MS = 5 * 60_000;
  */
 export const TIER: Record<string, Tier> = {
   folders: 1, connector_version: 1, paired: 1, connector_old: 1,
-  question: 2, relayed_answer: 2, unblock: 2, checkpoint: 2, task_review: 2, team_pause: 2, undelivered: 2, overdue: 2, run_failed: 2, access_request: 2,
+  question: 2, relayed_answer: 2, unblock: 2, checkpoint: 2, task_review: 2, team_pause: 2, undelivered: 2, overdue: 2, run_failed: 2, run_refused: 2, access_request: 2,
   attachments_full: 2, setup: 2, onboarding: 2, checkout: 2, task_question_undelivered: 2,
   proposal: 3, design: 3, unclear: 3, backlog: 3, directive: 3, directive_suggestion: 3, feedback: 3, vault_conflict: 3, merge_review: 3,
 };
@@ -155,6 +155,7 @@ export const QUICK: Record<string, string | { open: string }> = {
   task_question_undelivered: { open: 'The task page shows why the question did not arrive' },
   undelivered: { open: 'Reassign needs you to pick who gets it' }, overdue: { open: 'Reassign needs you to pick who gets it' },
   run_failed: { open: 'The fix is a different model, chosen on the agent page' }, access_request: 'approve',
+  run_refused: { open: 'The folder is approved on the PC itself, on its connector screen' },
   attachments_full: 'raise', setup: { open: 'A setup step has its own screen' }, onboarding: 'approve', checkout: 'review',
   proposal: { open: 'The change is read before it is applied' }, design: { open: 'A design is read before it is decided' }, unclear: 'clarify', backlog: { open:'Open Preparation' },
   directive: 'review', directive_suggestion: 'adopt', feedback: 'accept', vault_conflict: 'resolve',
@@ -167,7 +168,7 @@ export const TIER_NAMES: Record<Tier, string> = { 1: 'Safety and reach', 2: 'Wor
 /** A row kind that waits on one agent (its task, question or message): reach 1, and what the why line says about it. */
 const ONE_AGENT: Record<string, string> = {
   question: 'waits for your answer', relayed_answer: 'waits for you to confirm its answer', design: 'waits for your decision', unblock: "can't go on: its task is blocked",
-  task_question_undelivered: "hasn't received your question", checkpoint: 'waits for your approval', task_review: 'waits for your review', undelivered: "hasn't received its task", overdue: 'is past its check-in time', run_failed: "can't run",
+  task_question_undelivered: "hasn't received your question", checkpoint: 'waits for your approval', task_review: 'waits for your review', undelivered: "hasn't received its task", overdue: 'is past its check-in time', run_failed: "can't run", run_refused: 'stopped at a refused step',
 };
 /** The why of a row that stops no agent, by kind; a kind without one says its tier. */
 const NO_REACH: Record<string, string> = {
@@ -608,11 +609,42 @@ export class NeedsYou {
     }
   }
 
+  /**
+   * A woken run that ended at a step its PC does not allow (docs/connector.md, "Work folders"): an edit outside the agent's folder and its
+   * approved work folders, or a shell command while the agent is set to files only. Only the PC user can allow it, on the connector screen,
+   * so the row offers Open. What was refused comes from the run's audit entry; the row clears when the agent's next run reports.
+   */
+  private refusedRunRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }) {
+    type R = { agent_id: string; updated_at: number; team_id: string | null; details: string | null; pc: string | null };
+    for (const w of this.db.prepare(`SELECT w.agent_id, w.updated_at, m.name AS pc,
+        (SELECT tm.team_id FROM team_members tm WHERE tm.agent_id=w.agent_id AND tm.removed_at IS NULL LIMIT 1) AS team_id,
+        (SELECT e.details FROM audit_events e WHERE e.action='connector.wake_needs_approval' AND e.target_kind='agent' AND e.target_id=w.agent_id ORDER BY e.id DESC LIMIT 1) AS details
+        FROM wake_runs w JOIN agents a ON a.id=w.agent_id LEFT JOIN machines m ON m.id=w.machine_id
+        WHERE w.state='needs_approval' AND a.status<>'archived'`).all() as unknown as R[]) {
+      const who = this.agentName(w.agent_id), pc = w.pc ?? 'its PC';
+      let denial: { tool?: string; path?: string } = {};
+      try { denial = (JSON.parse(w.details ?? '{}') as { denial?: typeof denial }).denial ?? {}; } catch { /* an entry without a denial */ }
+      const tool = typeof denial.tool === 'string' ? denial.tool : null, path = typeof denial.path === 'string' ? denial.path : null;
+      const command = tool === 'Bash';
+      // FolderSettings: the connector held the wake itself, because what a run in the folder obeys (hooks, servers, settings) changed or was never allowed; `path` then names what changed.
+      const settings = tool === 'FolderSettings';
+      out.push({ id: `runrefused:${w.agent_id}`, kind: 'run_refused', source: { kind: 'agent', id: w.agent_id, version: `needs_approval:${w.updated_at}` }, scope: scope(w.team_id),
+        title: settings ? `${who}'s runs wait for its folder to be allowed again` : `${who}'s run stopped at a step its PC does not allow`,
+        reason: settings ? (path ?? "Its folder's settings need the PC user's allowance") : command ? 'It tried to run a shell command' : path ? `It tried to change ${path}` : tool ? `Its PC refused ${tool}` : 'Its PC refused a step',
+        open: { kind: 'agent', id: w.agent_id, team_id: w.team_id }, by: who, actions: [], at: w.updated_at,
+        summary: settings
+          ? `Its folder's hooks, MCP servers or settings changed since they were allowed or since its last run, and nobody on ${pc} allowed that. Its woken runs wait until the PC's user checks them and allows the folder on ${pc}'s connector screen.`
+          : command
+          ? `Its woken runs edit files only. If it should run commands, set it to Files and commands on ${pc}'s connector screen, under Work folders. Its next run clears this.`
+          : `A woken run edits only its own folder and the work folders approved for it. If it should work there, approve that folder on ${pc}'s connector screen, under Work folders. Its next run clears this.` });
+    }
+  }
+
   /** The admin's own queues: the active backlog, onboarding, checkout steps, teams paused by the operator or a limit, directives, feedback, vault conflicts and unclear requirements. */
   private async adminRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }, want: (src: string) => boolean) {
     this.waitingRows(out, want);
     if (want('task')) this.deliveryRows(out, scope);
-    if (want('agent')) this.failedRunRows(out, scope);
+    if (want('agent')) { this.failedRunRows(out, scope); this.refusedRunRows(out, scope); }
     const kit = this.moduleKit(Date.now());
     for (const s of this.contrib.needsSources) {
       if (!want(s.source)) continue;

@@ -23,16 +23,24 @@ async function script(client) {
     return result.structuredContent;
   }
   const { tools } = await client.listTools();
-  assert.equal(tools.some(tool => tool.name === 'work_files'), role === 'worker');
+  // No connector file tool: a woken run edits with its client's own tools, in folders the PC user approved.
+  assert.equal(tools.some(tool => tool.name === 'work_files'), false);
   const { teams: [team] } = await call('team_info', {});
   const { tasks } = await call('task_list', { team_id: team.team_id, detail: 'full' });
   if (role === 'coordinator') {
+    // A task the operator opened goes to the worker, with the reviewer.
+    const opened = tasks.find(task => task.status === 'open');
+    if (opened) {
+      const worker = team.members.find(member => member.role === 'worker'), reviewer = team.members.find(member => member.role === 'reviewer');
+      await call('task_assign', { task_id: opened.id, agent_id: worker.agent_id, reviewer: reviewer.agent_id });
+      return;
+    }
     const approved = tasks.find(task => task.status === 'approved');
     const finished = !approved && !tasks.length
       ? (await call('task_list', { team_id: team.team_id, status: 'done' })).tasks[0]
       : null;
     const { requests } = await call('request_list', {});
-    const request = requests.find(item => item.text === prompt);
+    const request = requests.find(item => item.text.startsWith(prompt));
     if (approved || finished) {
       if (!request) return;
       if (approved) {
@@ -55,7 +63,8 @@ async function script(client) {
     assert.ok(task);
     assert.equal(task.description, prompt);
     await call('task_start', { task_id: task.id });
-    await build(work, (path, text) => call('work_files', { action: 'write', path, text }));
+    // Straight into the approved work folder, as Claude Code's own edit tools would.
+    await build(work);
     const attachments = await Promise.all(requiredPaths.map(async path => ({ path, content: await readFile(join(work, path), 'utf8') })));
     await call('task_submit', { task_id: task.id, summary: 'Built the app, README and tests.', attachments });
   } else if (role === 'reviewer') {
@@ -88,7 +97,6 @@ try {
         args: [fileURLToPath(new URL('./release-build-relay.mjs', import.meta.url)), home],
         // The MCP SDK starts with a minimal environment. Keep the broker's socket directory for long connector paths.
         env: { CONCLAVE_KEY_STORE: 'file',
-          ...(process.env.CONCLAVE_WORK_REF ? { CONCLAVE_WORK_REF: process.env.CONCLAVE_WORK_REF } : {}),
           ...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}),
         },
       }));

@@ -31,13 +31,14 @@ const WORK_ACCESS_TEXT: Record<string, string> = {
   connector_too_old: 'Update the connector before checking work access.',
   wake_disabled: 'The PC has waking turned off for this agent.',
   folder_missing: 'The agent has no registered folder on its PC.',
-  folder_mismatch: 'The requested folder did not match the agent’s registered folder. Its permissions could not be verified.',
+  folder_mismatch: 'The folder is neither the agent’s own folder nor a work folder approved for it on its PC. Approve it on that PC’s connector screen, under Work folders.',
   unmanaged_permissions: 'The folder matched, but the client’s file and command permissions are unverified.',
-  files_allowed: 'The connector verified a small write in the assigned worker’s work/ folder. Command access is unverified.',
-  work_provider_unsupported: 'This provider does not offer the connector-managed work file tool.',
+  files_allowed: 'The agent’s woken runs may edit files in this folder: the connector verified a small write there. Shell commands are off unless the PC user sets the agent to Files and commands (shown as unknown for a connector older than 1.0.20).',
+  files_and_commands_allowed: 'The agent’s woken runs may edit files in this folder (the connector verified a small write) and run shell commands, which the PC user turned on. On Windows those commands are not confined to the folder.',
+  work_provider_unsupported: 'Only Claude Code agents edit files in their woken runs. This agent runs another program.',
   work_runtime_unavailable: 'The configured runtime could not be found on this PC.',
-  work_read_only: 'The connector could not write to the registered workspace because it is read-only or access was refused.',
-  work_storage_full: 'The connector could not write to the registered workspace because storage or quota is exhausted.'
+  work_read_only: 'The connector could not write to the folder because it is read-only or access was refused.',
+  work_storage_full: 'The connector could not write to the folder because storage or quota is exhausted.'
 };
 
 const notesArg = z.array(z.string().max(500)).max(10);
@@ -339,7 +340,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     notes: notesArg.optional().describe(NOTES_DESC),
     fixes: z.string().max(100).optional().describe('A done task of the same project that this task fixes (its id); both tasks show the link'),
     request_id: operatorRequest,
-    creation_key: z.string().min(1).max(100).optional().describe('Stable key for one task creation. Retry with the identical arguments and key to retrieve the existing task.'),
+    creation_key: z.string().min(1).max(100).optional().describe('Stable key for one task creation. Retry with the identical arguments and key to retrieve the existing task. The hub keeps a key for 30 days after its task was created.'),
     record_done: z.object({
       summary: z.string().min(1).max(20000).describe(forOperator('What was done, how it was checked, and where it lives.')),
       refs: z.array(z.string().max(16)).max(20).optional().describe('Blueprint keys the work served (live keys only)'),
@@ -491,7 +492,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     return teams.teamsOf(agentId).filter((t) => t.my_role === 'coordinator' && (!teamId || t.id === teamId) && (counts[t.id] ?? 0) > 0)
       .map((t) => ({ team_id: t.id, team: t.name, open: counts[t.id]! }));
   };
-  reg('team_check_work_access', 'Coordinator: check a team member’s wake settings on its PC before assigning work. Give an absolute PC-local folder. A null result means the permission is unverified. Starts no model.', {
+  reg('team_check_work_access', 'Coordinator: check, before assigning work, whether a team member’s woken runs may edit files in a folder on its PC (its own folder, or a work folder the PC user approved for it on the connector screen) and run shell commands. Give an absolute PC-local folder. write true means the connector verified a small write there; a null result means the permission is unverified. Starts no model.', {
     team_id: teamId, agent_id: z.string().min(1).max(100), folder: z.string().min(1).max(600),
   }, true, async (ctx, a) => {
     await run(() => teams.workAccessGate(who(ctx), a.team_id, a.agent_id));

@@ -1,3 +1,8 @@
+/**
+ * A lab trial, never part of the suite (docs/connector.md, "Codex wake"): a disposable loopback hub, a connector and its own agent
+ * folders, with the real Codex CLI the PC is signed in to as coordinator and worker. It costs real model usage. From server/:
+ * node --import tsx test/lab/real-codex-trial.mts <codex executable> <scratch parent folder>
+ */
 import { createServer } from 'node:https';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -6,19 +11,19 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
-import { buildApp } from '../src/app.js';
-import { testConfig } from '../test/hub.js';
-import { testCa } from '../test/test-ca.mjs';
-import { startBroker } from '../../deploy/client/connector/broker.mjs';
-import { connect, request as hubRequest } from '../../deploy/client/connector/hubclient.mjs';
-import { putAgentKey, putHub } from '../../deploy/client/connector/keyfile.mjs';
-import { bindFolder } from '../../deploy/client/connector/registry.mjs';
-import { approveFolderByConnector } from '../../deploy/client/connector/approvals.mjs';
-import { codex, codexToml, overrideText } from '../../deploy/client/connector/clients/codex.mjs';
-import { createWake, setWake } from '../../deploy/client/connector/wake.mjs';
-import { CONNECTOR_VERSION } from '../../deploy/client/connector/version.mjs';
-import { ORDER_REASONS } from '../../deploy/client/connector/orders.mjs';
-import { runningAgents } from '../../deploy/client/connector/run.mjs';
+import { buildApp } from '../../src/app.js';
+import { testConfig } from '../hub.js';
+import { testCa } from '../test-ca.mjs';
+import { startBroker } from '../../../deploy/client/connector/broker.mjs';
+import { connect, request as hubRequest } from '../../../deploy/client/connector/hubclient.mjs';
+import { putAgentKey, putHub } from '../../../deploy/client/connector/keyfile.mjs';
+import { bindFolder } from '../../../deploy/client/connector/registry.mjs';
+import { approveFolderByConnector } from '../../../deploy/client/connector/approvals.mjs';
+import { codex, codexToml, overrideText } from '../../../deploy/client/connector/clients/codex.mjs';
+import { createWake, setWake } from '../../../deploy/client/connector/wake.mjs';
+import { CONNECTOR_VERSION } from '../../../deploy/client/connector/version.mjs';
+import { ORDER_REASONS } from '../../../deploy/client/connector/orders.mjs';
+import { runningAgents } from '../../../deploy/client/connector/run.mjs';
 
 const [program, scratch] = process.argv.slice(2);
 if (!program || !scratch) throw new Error('Provide the existing Codex executable and a scratch parent directory. This uses the signed-in model account.');

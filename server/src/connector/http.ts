@@ -286,11 +286,11 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   f.post('/connector/v1/wake/check', withPc((pc, req) => { const b = z.object({ agent_id: wakeId, task: wakeId.optional() }).strict().parse(req.body ?? {}); return connector.wakeCheck(pc, b.agent_id, b.task); }));
   f.post('/connector/v1/wake/validate', withPc((pc, req) => connector.wakeValidate(pc,
     z.object({ agent_id: wakeId, task: wakeId, turn: wakeId.optional(), order: wakeId.optional() }).strict().parse(req.body ?? {}))));
-  f.post('/connector/v1/agent-work-files', withPc((pc, req) => {
-    const b = z.union([z.object({ agent_id: wakeId, task_id: wakeId, turn_token: z.string().max(100), task_turn: wakeId.optional() }).strict(),
-      z.object({ agent_id: wakeId, team_id: wakeId }).strict()]).parse(req.body ?? {});
-    return connector.agentWorkFiles(pc, b.agent_id, 'task_id' in b
-      ? { taskId: b.task_id, turnToken: b.turn_token, taskTurn: b.task_turn } : { teamId: b.team_id });
+  // The connector's own file tool is gone since 1.0.20: a woken Claude run edits with its own tools in folders the PC user approved
+  // (docs/connector.md, "Work folders"). An older connector still asking hears plainly that it must update.
+  f.post('/connector/v1/agent-work-files', withPc((_pc, _req, _credential, reply) => {
+    reply.code(410);
+    return { error: 'connector_outdated', message: 'Update your connector: the work file tool was replaced by work folders on the connector screen.' };
   }));
   f.post('/connector/v1/agent-model', withPc((pc, req) => connector.agentModel(pc, z.object({ agent_id: wakeId }).strict().parse(req.body ?? {}).agent_id)));
   f.post('/connector/v1/agent-role', withPc((pc, req) => connector.agentRole(pc, z.object({ agent_id: wakeId }).strict().parse(req.body ?? {}).agent_id, (id) => roles?.roleFile(id) ?? null)));

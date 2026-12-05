@@ -123,11 +123,11 @@ A team task moves through these statuses. The requirements behind them are `FR-T
 
 ### One-request build check
 
-On the test server, run `npm run test:release-build` in `server/`. The scripted test starts a fresh loopback hub, creates a coordinator, worker and reviewer, and sends one build request. The worker creates the app with its connector’s `work_files` tool. The test checks that the task and request close, that the app starts from its README, and that its automated tests pass without an operator answer. The core suite runs this check on every `npm test`.
+On the test server, run `npm run test:release-build` in `server/`. The scripted test starts a fresh loopback hub, creates a coordinator, worker and reviewer, and sends one build request. The worker writes the app into a project folder approved for it on the connector screen, as Claude Code's own edit tools would. The test checks that the task and request close, that the app starts from its README, and that its automated tests pass without an operator answer, and that every woken run gets only its own folders and no shell. The core suite runs this check on every `npm test`. With `REAL_CLAUDE=1` it also runs a lab variant whose worker is the real Claude Code ([details](connector.md#scripted-release-build-check)).
 
-On a Claude Code wake, a worker can create text files under `work/` in its own registered folder with `work_files`. The hub checks the assignment before each file operation. Attach the resulting files to the submission for the reviewer.
+On a Claude Code wake, a worker edits files with Claude Code's own tools in its own folder and in the work folders approved for it on its PC's connector screen. Shell commands are off unless the PC user sets it to Files and commands. Attach the resulting files to the submission for the reviewer.
 
-Before assigning work outside an agent’s folder, use `team_check_work_access`. Treat an unverified answer as a reason to check access before proceeding.
+Before assigning work outside an agent’s folder, use `team_check_work_access`. `write: true` means the folder is the agent's own or approved for it; `folder_mismatch` means the PC user must approve it on that PC's connector screen, under Work folders, first. Treat an unverified answer as a reason to check access before proceeding.
 
 ### Task turns and deadlines
 

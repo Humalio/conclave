@@ -23,7 +23,7 @@ import { spawn as spawnDefault } from 'node:child_process';
 import { openSync, closeSync, readFileSync, statSync, mkdirSync, existsSync, rmSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readJson, atomicWrite, pathKey, canonicalFolder, folderIdentity } from './paths.mjs';
-import { probeWorkWrite, WORK_ROOT } from './workfiles.mjs';
+import { runFolders, commandsOn, folderForDigest, probeWrite, wakeBaseline, setWakeBaseline } from './workaccess.mjs';
 import { foldersOfHub, resolveFolder, allBindings, markPickup } from './registry.mjs';
 import { programFor } from './entries.mjs';
 import { runEnv as profileEnv, profileOf as profileOfBinding } from './profiles.mjs';
@@ -31,6 +31,8 @@ import { killTree, startTimeOf, recordStarted, forgetStarted } from './processes
 import { runningAgents, alive } from './run.mjs';
 import { recordDelivery, deliveryLine, inboxReads, deliveryMayBeTruncated } from './deliveries.mjs';
 import { sweepSkills, changedSkills } from './skills.mjs';
+import { folderApproved, allowanceChanges, requestFolder } from './approvals.mjs';
+import { guardHash, guardItems, guardChanges, changesLine } from './guard.mjs';
 import { request } from './hubclient.mjs';
 import { sendResult } from './outbox.mjs';
 import { setWakeOwnsSession, resetIfIdle } from './reset.mjs';
@@ -391,7 +393,8 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
 
   // The program is found by absolute path, never from the agent's folder (entries.mjs, clientProgram); `deps.bin` is for tests.
   const program = (provider, folder) => { const b = deps.bin?.(provider); return b ? { file: b, prefix: [] } : (deps.program ? deps.program(provider, { folder }) : programFor(home, provider, folder)); };
-  const argsFor = (provider, { prompt, session, resume, title }) => deps.args?.(provider, { prompt, session, resume, title }) ?? clientFor(provider).wakeArgs({ prompt, session, resume, title });
+  // A Claude Code run edits with its own tools, confined to the agent's folder and its approved work folders (workaccess.mjs).
+  const argsFor = (provider, o) => deps.args?.(provider, o) ?? clientFor(provider).wakeArgs(o);
 
   // The reset seam (reset.mjs): the wake holds an agent's session when it is on and has run, so a reset waits for the turn to end.
   setWakeOwnsSession((h, k, agentId) => { const a = load(h, k).agents[agentId], ctx = hubs.get(k), b = a && ctx ? folderOf(ctx, a.label) : null; return !!b && wakeEnabled(h, b); });
@@ -487,10 +490,26 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
   /** What a kept session is compared by before it is resumed: its client, model and settings. */
   const sessionFacts = (run) => ({ provider: run.provider, ...('model' in run ? { model: run.model } : {}), ...(run.stamp ? { stamp: run.stamp } : {}) });
 
+  /**
+   * Why a Claude Code wake in this folder must wait for the PC user, or null (what changed is named, as a chat's refusal names it, in at
+   * most 200 characters). A folder the PC user allowed is held to that allowance; one never allowed is held to what it was at the wake's
+   * last run there (workaccess.mjs wakeBaseline), so a folder as it was set up needs no click (Add PC is enough).
+   */
+  const settingsHeld = (provider, folder, bind) => {
+    if (provider !== 'claude' || folderApproved(home, folder, bind)) return null;
+    const changes = allowanceChanges(home, folder, bind);
+    if (changes) return { why: "its folder's settings changed since the PC's user allowed it", what: changesLine(changes, { limit: 200 }) };
+    const base = wakeBaseline(home, folder);
+    if (base && base.guard_sha256 !== guardHash(folder, home)) {
+      const named = base.guard_items && typeof base.guard_items === 'object' ? changesLine(guardChanges(base.guard_items, guardItems(folder, home)), { limit: 200 }) : null;
+      return { why: "its folder's settings changed since its last woken run", what: named };
+    }
+    return null;
+  };
+
   const clearLaunch = (folder) => {
     const key = pathKey(folder);
     broker?.launcherRuns.delete(key);
-    broker?.workRuns?.delete(key);
   };
 
   /** Starts one turn. Returns the new state, or false if it could not start. */
@@ -503,6 +522,18 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     sweepSkills(home, folder);
     const changed = changedSkills(home, folder);
     if (changed.length) return cannotStart(ctx, agentId, `wake: the turn for ${a.label} waits: the skill ${changed.join(', ')} was changed on this PC and could not be moved aside`);
+    // What a run there obeys before any tool check (hooks, MCP servers, settings: guard.mjs) is held to the PC user's word. A woken run cannot
+    // change it (wakeArgs); if it changed anyway, or the folder holds more than the connector's own entries and nobody allowed that, the turn
+    // waits for the PC user to allow the folder on the connector screen, and the hub shows it under Needs you (said once, as the log line is).
+    const held = settingsHeld(provider, folder, bind);
+    if (held) {
+      const line = `wake: the turn for ${a.label} waits: ${held.why}; it starts once the folder is allowed again on the connector screen`;
+      if (load(home, ctx.hubKey).agents[agentId]?.blocked !== line) {
+        requestFolder(home, folder, bind);
+        await report(ctx, agentId, a, 'needs_approval', { denial: { tool: 'FolderSettings', ...(held.what ? { path: held.what } : {}) } });
+      }
+      return cannotStart(ctx, agentId, line);
+    }
     // Looked for first: with no program, nothing else is asked of the hub or written for this attempt.
     const prog = program(provider, folder);
     if (!prog) return cannotStart(ctx, agentId, `wake: the turn for ${a.label} could not start (${client.label} was not found on this PC); it stays waiting`);
@@ -544,21 +575,19 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     mkdirSync(dirOf(home), { recursive: true });
     const out = join(dirOf(home), `run-${createHash('sha256').update(ctx.hubKey + agentId).digest('hex').slice(0, 12)}-${now()}-${++runSeq}.jsonl`);
     const fd = openSync(out, 'a');
-    let child, workScoped = false;
+    let child;
     children.delete(`${ctx.hubKey}|${agentId}`); // an exit seen for an earlier run is not this one's
     try {
       // The broker knows this folder as a launcher run (no click) for as long as the run lives, and not a moment longer: a chat a
       // person opens by hand afterwards waits for its click again. Nothing is written to approvals.json for it.
       broker?.launcherRuns.add(pathKey(folder));
       client.beforeRun?.(folder); // a Hermes agent home's .env is derived again from the user's own before every start
-      const workRef = provider === 'claude' && taskWork && bind.identity && broker?.workRuns ? randomUUID() : null;
-      workScoped = !!workRef;
-      if (workRef) broker.workRuns.set(pathKey(folder), { ref: workRef, task: work.task, turn: work.turn, agentId, identity: bind.identity });
-      const base = promptFor(work.items, work.task, work.reason);
-      const prompt = workRef ? base + ' If the Conclave work_files tool is listed, use it for project files under work/.' : base;
+      const prompt = promptFor(work.items, work.task, work.reason);
+      const access = provider === 'claude' ? { dirs: runFolders(home, bind), commands: commandsOn(home, bind) } : {};
+      // What the run starts with is what the next one is held to (settingsHeld).
+      if (provider === 'claude') setWakeBaseline(home, folder, { guard_sha256: guardHash(folder, home), guard_items: guardItems(folder, home) });
       const env = withShimOnPath(runEnvironment(process.env, { ...runEnv(home, folder), ...(clientFor(provider).runEnv?.(folder) ?? {}) }, deps.env), deps.shim);
-      if (workRef) env.CONCLAVE_WORK_REF = workRef;
-      child = spawnFn(prog.file, [...prog.prefix, ...argsFor(provider, { prompt, session, resume, title })], { cwd: folder, env, stdio: ['ignore', fd, fd], detached: true, windowsHide: true, shell: false });
+      child = spawnFn(prog.file, [...prog.prefix, ...argsFor(provider, { prompt, session, resume, title, ...access })], { cwd: folder, env, stdio: ['ignore', fd, fd], detached: true, windowsHide: true, shell: false });
     } catch (e) { closeSync(fd); dropOutput(out); clearLaunch(folder); return cannotStart(ctx, agentId, `wake: the turn for ${a.label} could not start (${e.message})`); }
     closeSync(fd);
     // A launch is delivered only after the `spawn` event: a program that cannot start (not found, not allowed) emits `error` instead, and a
@@ -579,7 +608,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     a = d.agents[agentId];
     a.queue.shift();
     if (noResume || newModel || newSettings) { if (work.task) delete a.sessions[work.task]; else delete a.inbox; }
-    a.run = { pid: child.pid, id: randomUUID(), ...(work.turn ? { turn: work.turn } : {}), workScoped,
+    a.run = { pid: child.pid, id: randomUUID(), ...(work.turn ? { turn: work.turn } : {}),
       started: startTime(child.pid) ?? now(), began: now(), out, task: work.task ?? null, session, ...(session ? {} : { title }), provider, tries: work.tries ?? 0, items: work.items.length, work: work.items.slice(0, 20), ...(work.reason ? { reason: work.reason } : {}), ...(work.again ? { again: true } : {}), inbox: work.task || work.reason || solo ? null : (resume ? 'resumed' : 'fresh'), ...(resume ? { resumed: true } : {}), ...(chosen ? { model: chosen.model } : {}), ...(newModel ? { new_session: 'model_changed' } : newSettings ? { new_session: 'settings_changed' } : {}), ...(stamp ? { stamp } : {}), profile: profileOf(home, folder), folder };
     delete a.blocked;
     save(home, ctx.hubKey, d);
@@ -992,21 +1021,19 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       return { state: load(home, ctx.hubKey).agents[agentId]?.run ? 'reported' : 'open' };
     },
 
-    async checkWorkAccess(ctx, { agent_id, folder_digest, team_id }) {
+    async checkWorkAccess(ctx, { agent_id, folder_digest }) {
       const label = await labelOf(ctx, agent_id, load(home, ctx.hubKey));
       const binding = label && folderOf(ctx, label);
       const folder = binding && canonicalFolder(binding.path);
       if (!folder) return 'folder_missing';
       if (!wakeEnabled(home, binding)) return 'wake_disabled';
-      const digest = target => createHash('sha256').update(pathKey(target).replace(/\/+$/, '')).digest('hex');
-      if (digest(folder) === folder_digest) return 'unmanaged_permissions';
-      if (digest(join(folder, WORK_ROOT)) !== folder_digest) return 'folder_mismatch';
-      if (!team_id) return 'unmanaged_permissions';
+      // The folder the hub means: the agent's own or one the PC user approved for it on the connector screen (workaccess.mjs).
+      const target = folderForDigest(home, binding, folder_digest);
+      if (!target) return 'folder_mismatch';
       if (clientFor(binding.provider).kind !== 'claude') return 'work_provider_unsupported';
-      if (!program('claude', folder)) return 'work_runtime_unavailable';
-      const answer = await req(ctx.hub, 'POST', '/connector/v1/agent-work-files', { headers: ctx.auth, body: { agent_id, team_id }, timeoutMs: 4000 }).catch(() => null);
-      if (answer?.status !== 200 || answer.json?.allowed !== true) return 'unmanaged_permissions';
-      return probeWorkWrite(home, folder, binding.identity);
+      try { if (!program('claude', folder)) return 'work_runtime_unavailable'; } catch { return 'work_runtime_unavailable'; }
+      const written = await probeWrite(target);
+      return written === 'files_allowed' && commandsOn(home, binding) ? 'files_and_commands_allowed' : written;
     },
 
     /** Each check-in: finds runs that ended (including ones this process did not start), heartbeats, resumes paused work. */
@@ -1040,12 +1067,6 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
         if (!a.run) continue;
         const same = isAlive(a.run.pid) && Math.abs((startTime(a.run.pid) ?? 0) - a.run.started) < 2000;
         if (same) {
-          const grant = broker?.workRuns?.get(pathKey(a.run.folder));
-          const hadScope = a.run.workScoped ?? (a.run.provider === 'claude' && !!a.run.task && !!broker?.workRuns);
-          if (hadScope && (!grant || grant.agentId !== agentId || grant.task !== a.run.task)) {
-            await api.stop(ctx, agentId, a.run.id, 'work_scope_lost');
-            continue;
-          }
           broker?.launcherRuns.add(pathKey(a.run.folder));
           log(`wake: ${a.label}: a running turn was taken up again`);
           await report(ctx, agentId, a, 'running');
@@ -1072,6 +1093,9 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       // the run's output as it starts, or by its title where the client finds a session by that (Hermes).
       const id = run.session ?? readRun(run.out, now()).session;
       if (run.task && (id || clientFor(run.provider).resumesByTitle)) a.sessions[run.task] ??= { id, at: now(), ...sessionFacts(run), ...(run.title ? { title: run.title } : {}) };
+      // A Stop keeps a thread the client already named, also for an inbox run (no task): endRun's rule for a fresh Codex thread that never
+      // started a turn does not apply, since a stopped run is not finished there (a.run is cleared here first).
+      else if (!run.task && run.inbox && id) a.inbox = { id, at: now(), ...sessionFacts(run) };
       a.run = null;
       save(home, ctx.hubKey, d);
       log(`wake: ${a.label}: ${problem ? 'the run ended after a connector restart without its work file grant' : 'the run was stopped by the operator'}`);

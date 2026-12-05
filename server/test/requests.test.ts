@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { buildApp, type App } from '../src/app.js';
+import { CREATION_RECEIPT_KEEP_MS } from '../src/teams/teams.js';
 import { intakeOpen } from './intake.js';
 import { testConfig, adminLogin } from './hub.js';
 import { scopeOf } from '../src/admin/scopes.js';
@@ -199,6 +200,10 @@ describe('request retries and changes of attempt', () => {
     await api('POST', `/asks/${second.id}/close`);
     makeDue();
     expect(app.connector.fetchOrders(pc).filter(order => order.kind === 'deliver')).toEqual([]);
+    // The order ends as expired with a fixed code beside its sentence.
+    const ended = app.db.prepare('SELECT state, result FROM pc_actions WHERE id=?').get(orders[0]!.id) as { state: string; result: string };
+    expect(ended.state).toBe('expired');
+    expect(JSON.parse(ended.result)).toEqual({ code: 'request_closed', reason: 'The request was closed or reopened before delivery.' });
   });
 
   it('creates and links one task while two sessions retry the same creation', async () => {
@@ -213,6 +218,20 @@ describe('request retries and changes of attempt', () => {
     expect(results.filter((value) => value.replayed)).toHaveLength(1);
     expect((await get(request.id)).items).toMatchObject([{ type: 'task', id: results[0].task.id }]);
     expect((await first('task_create', { ...args, title: 'Different task' })).isError).toBe(true);
+  });
+
+  it('forgets a creation key 30 days after its task was created, and keeps a newer one', async () => {
+    const X = await team();
+    const turn = await X.turn();
+    const make = async (key: string) => ok(await turn('task_create', { team_id: X.id, creation_key: key, title: 'Keyed ' + key })).task.id as string;
+    const old = await make('old-key'), fresh = await make('fresh-key');
+    const keys = () => (app.db.prepare('SELECT mutation_key FROM task_creation_receipts WHERE team_id=? ORDER BY mutation_key').all(X.id) as { mutation_key: string }[]).map((r) => r.mutation_key);
+    expect(keys()).toEqual(['fresh-key', 'old-key']);
+    app.db.prepare('UPDATE tasks SET created_at=? WHERE id=?').run(Date.now() - CREATION_RECEIPT_KEEP_MS - 1000, old);
+    app.teams.tick(true);
+    expect(keys()).toEqual(['fresh-key']);
+    expect(app.teams.task(old)).toBeTruthy();
+    expect(app.teams.task(fresh)).toBeTruthy();
   });
 
   it('refuses to link a staged task to a request reopened before the attachment finished staging', async () => {
@@ -639,6 +658,20 @@ describe('requests', () => {
     expect(app.requests.list({ teams: [X.id] }).requests.map((x) => x.id)).toEqual([a.id]);
     expect(app.requests.list({ teams: [] }).counts.all).toBe(0);
     expect(() => app.requests.get(b.id, [X.id])).toThrow(/request not found/);
+  });
+
+  it('a dismiss that closes an open request comes after the close, even within the same millisecond', async () => {
+    const X = await team();
+    bindAll(X.all.map((m) => m.cred));
+    const open = await ask(X.id, 'Close and dismiss at once');
+    const requests = app.requests as unknown as { now: () => number };
+    const was = requests.now, fixed = Date.now() + 10_000;
+    requests.now = () => fixed;
+    try {
+      expect((await api('POST', `/asks/${open.id}/dismiss`)).body.request).toMatchObject({ state: 'done', closed: true });
+    } finally { requests.now = was; }
+    const row = app.db.prepare('SELECT closed_at, dismissed_at FROM requests WHERE id=?').get(open.id) as { closed_at: number; dismissed_at: number };
+    expect(row.dismissed_at).toBeGreaterThan(row.closed_at);
   });
 
   it('dismiss takes a request out of the list and its counts, closing it first when open; restore brings it back; nothing is deleted', async () => {

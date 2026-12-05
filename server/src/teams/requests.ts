@@ -190,7 +190,9 @@ export class Requests {
       if (r.dismissed_at) return { ...this.view(r), closed: !!r.dismissed_closed };
       const closed = this.view(r).state !== 'done';
       if (closed) this.close(id, actor);
-      const now = Math.max(this.now(), r.updated_at + 1);
+      // The dismissal comes after the close it may have just made: read the row again, so dismissed_at is never equal to closed_at.
+      const cur = this.must(id);
+      const now = Math.max(this.now(), cur.updated_at + 1, (cur.closed_at ?? 0) + 1);
       this.db.prepare('UPDATE requests SET dismissed_at=?, dismissed_by=?, dismissed_closed=?, updated_at=? WHERE id=?')
         .run(now, actor.id ?? actor.kind, closed ? 1 : 0, now, id);
       this.audit.event(actor, 'request.dismiss', { kind: 'request', id }, { closed });

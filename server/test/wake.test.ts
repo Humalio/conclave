@@ -71,6 +71,33 @@ describe('a run the connector started', () => {
     const event = app.db.prepare("SELECT details FROM audit_events WHERE target_id=? AND action='connector.wake_needs_approval'").get(a) as { details: string };
     expect(JSON.parse(event.details)).toMatchObject({ task: run.task, session: run.session_id, denial: denied.denial });
   });
+  it('a refused step shows on Needs you with what was refused and where it is allowed, until the next run reports', async () => {
+    const w = await world('wake-refused-pc'), a = w.agent('refused worker');
+    const rows = async () => ((await api('GET', '/needs-you?limit=200')).body.items as any[]).filter((r) => r.kind === 'run_refused' && r.source.id === a);
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_r', session_id: 's-r' });
+    expect(await rows()).toEqual([]);
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'needs_approval', task: 'task_r', session_id: 's-r', denial: { tool: 'Write', path: 'C:/Elsewhere/notes.md' } });
+    const [row] = await rows();
+    expect(row).toMatchObject({ kind: 'run_refused', reason: 'It tried to change C:/Elsewhere/notes.md', open: { kind: 'agent', id: a } });
+    expect(row.summary).toContain("wake-refused-pc's connector screen, under Work folders");
+    // A shell command says so, and points at Files and commands.
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_r', session_id: 's-r' });
+    expect(await rows()).toEqual([]);
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'needs_approval', task: 'task_r', session_id: 's-r', denial: { tool: 'Bash' } });
+    const [cmd] = await rows();
+    expect(cmd.reason).toBe('It tried to run a shell command');
+    expect(cmd.summary).toContain('Files and commands');
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'ended', task: 'task_r', session_id: 's-r' });
+    expect(await rows()).toEqual([]);
+    // A wake the connector held because the folder's settings changed (no run, no task): it names what changed and where to allow it.
+    const changed = 'a hook on `SessionStart` in .claude/settings.json was added since you allowed this folder.';
+    expect((await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'needs_approval', denial: { tool: 'FolderSettings', path: changed } })).status).toBe(200);
+    const [held] = await rows();
+    expect(held).toMatchObject({ title: "refused worker's runs wait for its folder to be allowed again", reason: changed });
+    expect(held.summary).toContain("wake-refused-pc's connector screen");
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_r2', session_id: 's-r2' });
+    expect(await rows()).toEqual([]);
+  });
   it('keeps a run problem (Hermes: credentials, rate limit) in fixed words until a report without one clears it', async () => {
     const w = await world('wake-problem'), a = w.agent('hermes agent');
     expect((await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'ended', task: 'task_p', problem: 'model_credentials' })).status).toBe(200);
