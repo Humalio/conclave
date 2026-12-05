@@ -158,6 +158,27 @@ export function codexFiles(codexHome, sessionId) {
   return out;
 }
 
+/** Latest cumulative token checkpoint for the exact Codex thread launched in this folder. */
+export async function codexCheckpoint(sessionId, folder, env = process.env) {
+  for (const path of codexFiles(codexHomeDir(env), sessionId)) {
+    let matches = false, rejected = false, latest = null;
+    await eachRow(path, row => {
+      const p = row.payload;
+      if (row.type === 'session_meta') {
+        matches = p?.id === sessionId && sameFolder(p.cwd, folder) && !p.forked_from_id;
+        if (!matches) rejected = true;
+      }
+      if (!matches || rejected || row.type !== 'event_msg' || p?.type !== 'token_count') return;
+      const u = p.info?.total_token_usage;
+      const all = n(u?.input_tokens), read = n(u?.cached_input_tokens ?? 0), write = n(u?.cache_write_input_tokens ?? 0), output = n(u?.output_tokens);
+      if ([all, read, write, output].includes(null) || read + write > all) return;
+      latest = { input: all - read - write, cache_read: read, cache_write: write, output, reasoning: n(u.reasoning_output_tokens) };
+    });
+    if (latest && !rejected) return latest;
+  }
+  return null;
+}
+
 const blank = () => ({ input: 0, output: 0, cache_read: 0, cache_write: 0, turns: 0 });
 function add(byKey, day, model, u) {
   const k = `${day}\n${model}`;

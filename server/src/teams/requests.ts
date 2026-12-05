@@ -78,7 +78,7 @@ export class Requests {
   private label(agentId: string): string | null { return this.keys.agent(agentId)?.label ?? null; }
 
   /** The operator asks: the recipient (the team's coordinator unless another member is named) is woken at once with the words. */
-  create(a: { team_id: string; agent_id?: string; text: string; submission_key?: string }, actor: Actor): RequestView {
+  create(a: { team_id: string; agent_id?: string; text: string; submission_key?: string; answer_only?: boolean }, actor: Actor): RequestView {
     const text = a.text.trim();
     if (!text) throw fail('invalid_argument', 'Write what you ask.');
     if (text.length > MAX_TEXT) throw fail('invalid_argument', `A request holds at most ${MAX_TEXT} characters.`);
@@ -88,7 +88,8 @@ export class Requests {
         const receipt = this.db.prepare('SELECT * FROM requests WHERE author=? AND submission_key=?')
           .get(author, a.submission_key) as unknown as RequestRow | undefined;
         if (receipt) {
-          if (receipt.team_id !== a.team_id || receipt.text !== text || (a.agent_id && receipt.agent_id !== a.agent_id))
+          if (receipt.team_id !== a.team_id || receipt.text !== text || (a.agent_id && receipt.agent_id !== a.agent_id) ||
+              !!(receipt as RequestRow & { answer_only?: number }).answer_only !== !!a.answer_only)
             throw fail('conflict', 'This submission key already belongs to a different request.');
           return this.view(receipt);
         }
@@ -97,7 +98,7 @@ export class Requests {
     });
   }
 
-  private createRequest(a: { team_id: string; agent_id?: string; submission_key?: string }, actor: Actor, author: string, text: string): RequestView {
+  private createRequest(a: { team_id: string; agent_id?: string; submission_key?: string; answer_only?: boolean }, actor: Actor, author: string, text: string): RequestView {
     const team = this.teams.team(a.team_id);
     if (!team) throw fail('not_found', 'team not found');
     if (team.status !== 'running' && team.status !== 'paused') throw fail('invalid_state', 'A request goes to a running or paused team: start this team first.');
@@ -108,11 +109,46 @@ export class Requests {
     if (!member) throw fail('invalid_argument', 'Ask a member of this team.');
     if (member.role !== 'coordinator') this.mustRun(team, member);
     const id = `req_${randomToken(10)}`, now = this.now();
-    this.db.prepare('INSERT INTO requests(id,project_id,team_id,agent_id,author,text,created_at,updated_at,submission_key) VALUES (?,?,?,?,?,?,?,?,?)')
-      .run(id, team.project_id ?? null, team.id, agent, author, text, now, now, a.submission_key ?? null);
+    this.db.prepare('INSERT INTO requests(id,project_id,team_id,agent_id,author,text,created_at,updated_at,submission_key,answer_only) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(id, team.project_id ?? null, team.id, agent, author, text, now, now, a.submission_key ?? null, a.answer_only ? 1 : 0);
     this.audit.event(actor, 'request.create', { kind: 'request', id }, { team: team.id, agent });
     this.wake(id);
     return this.view(this.must(id));
+  }
+
+  setAnswerOnly(team: string, enabled: boolean, actor: Actor): void {
+    if (!this.teams.team(team)) throw fail('not_found', 'Team not found.');
+    tx(this.db, () => {
+      if (enabled) this.db.prepare('INSERT OR IGNORE INTO team_answer_only(team_id) VALUES(?)').run(team);
+      else this.db.prepare('DELETE FROM team_answer_only WHERE team_id=?').run(team);
+      this.audit.event(actor, 'team.answer_only', { kind: 'team', id: team }, { enabled });
+    });
+  }
+
+  answerPlan(id: string, agent: string, attempt: number): { id: string; attempt: number; text: string } | null {
+    const r = this.row(id) as (RequestRow & { answer_only?: number }) | undefined;
+    if (!r?.answer_only || r.agent_id !== agent || (r.reopened_at ?? 0) !== attempt || r.closed_at !== null || r.dismissed_at !== null ||
+        !this.db.prepare("SELECT 1 FROM team_answer_only a JOIN teams t ON t.id=a.team_id WHERE a.team_id=? AND t.status='running'").get(r.team_id)) return null;
+    const view = this.view(r);
+    return view.state === 'sent' || view.state === 'seen' ? { id, attempt, text: r.text } : null;
+  }
+
+  finishAnswer(id: string, agent: string, attempt: number, answer: string) {
+    return tx(this.db, () => {
+      const current = this.row(id);
+      if (!current || current.agent_id !== agent || (current.reopened_at ?? 0) !== attempt || current.closed_at !== null || current.dismissed_at !== null)
+        throw fail('conflict', 'This answer belongs to an earlier request attempt.');
+      const saved = this.db.prepare(`SELECT r.text FROM answer_only_receipts a JOIN request_replies r ON r.id=a.reply_id
+        WHERE a.request_id=? AND a.attempt=?`).get(id, attempt) as { text: string } | undefined;
+      if (saved?.text === answer) return { ok: true, replayed: true };
+      if (saved || !this.answerPlan(id, agent, attempt)) throw fail('conflict', 'This request no longer accepts an automatic answer.');
+      const at = Math.max(this.now(), this.view(current).last_item_at + 1), reply = `rqr_${randomToken(10)}`;
+      this.db.prepare('INSERT INTO request_replies(id,request_id,agent_id,text,final,created_at) VALUES (?,?,?,?,1,?)').run(reply, id, agent, answer, at);
+      this.db.prepare('UPDATE requests SET updated_at=? WHERE id=?').run(at, id);
+      this.db.prepare('INSERT INTO answer_only_receipts(request_id,attempt,reply_id) VALUES (?,?,?)').run(id, attempt, reply);
+      this.audit.event({ kind: 'agent', id: agent }, 'request.answer_only', { kind: 'request', id }, { attempt, reply });
+      return { ok: true, replayed: false };
+    });
   }
 
   /**
@@ -420,7 +456,9 @@ export class Requests {
   /** Links a task, question or report to a request (after it was made; resolve() checked the request first). */
   link(kind: 'task' | 'question' | 'report', id: string, requestId: string | null, projectId?: string | null): void {
     if (!requestId) return;
-    if (kind === 'task') this.db.prepare('UPDATE tasks SET request_id=? WHERE id=?').run(requestId, id);
+    if (kind === 'task') this.db.prepare(`UPDATE tasks SET request_id=?,
+      operator_brief=(SELECT text FROM requests WHERE id=? AND team_id=tasks.team_id)
+      WHERE id=?`).run(requestId, requestId, id);
     else if (kind === 'question') this.db.prepare('UPDATE decisions SET request_id=? WHERE id=?').run(requestId, id);
     else this.db.prepare("UPDATE bp_items SET request_id=? WHERE project_id=? AND key=? AND kind='report'").run(requestId, projectId ?? null, id);
     this.db.prepare('UPDATE requests SET updated_at=? WHERE id=?').run(this.now(), requestId);

@@ -36,6 +36,23 @@ describe('the packaged core baseline', () => {
     } finally { db.close(); }
   });
 
+  it('backfills an original brief only from a linked request in the same team', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec(`CREATE TABLE requests (id TEXT PRIMARY KEY, team_id TEXT, text TEXT);
+        CREATE TABLE tasks (id TEXT PRIMARY KEY, team_id TEXT, request_id TEXT, description TEXT);
+        INSERT INTO requests VALUES ('req_fixture', 'team_a', 'Exact field: at');
+        INSERT INTO tasks VALUES ('linked', 'team_a', 'req_fixture', 'Editable notes'),
+          ('other-team', 'team_b', 'req_fixture', 'Other task'), ('unlinked', 'team_a', NULL, 'Unlinked task');`);
+      db.exec(readFileSync(join(shipped, '0250_task_operator_brief.sql'), 'utf8'));
+      expect(db.prepare('SELECT operator_brief FROM tasks ORDER BY id').all()).toEqual([
+        { operator_brief: 'Exact field: at' }, { operator_brief: null }, { operator_brief: null },
+      ]);
+      db.prepare("UPDATE tasks SET description='New notes' WHERE id='linked'").run();
+      expect(() => db.prepare("UPDATE tasks SET operator_brief=NULL WHERE id='linked'").run()).toThrow(/immutable/);
+    } finally { db.close(); }
+  });
+
   it('initializes a fresh database and preserves its ledger and data on the next start', () => {
     const db = new DatabaseSync(':memory:');
     try {
@@ -62,6 +79,9 @@ describe('the packaged core baseline', () => {
         expect.objectContaining({ module: '', version: 247, name: '0247_task_creation_receipts.sql' }),
         expect.objectContaining({ module: '', version: 248, name: '0248_retired_wake_attempts.sql' }),
         expect.objectContaining({ module: '', version: 249, name: '0249_request_dismiss_receipts.sql' }),
+        expect.objectContaining({ module: '', version: 250, name: '0250_task_operator_brief.sql' }),
+        expect.objectContaining({ module: '', version: 251, name: '0251_wake_budget.sql' }),
+        expect.objectContaining({ module: '', version: 252, name: '0252_answer_only.sql' }),
       ]);
       db.exec("INSERT INTO machines(id,name,created_at) VALUES ('test-pc','Test PC',1)");
       migrate(db);
@@ -250,6 +270,9 @@ describe('a release 2.0.0 database', () => {
         expect.objectContaining({ module: '', version: 247 }),
         expect.objectContaining({ module: '', version: 248 }),
         expect.objectContaining({ module: '', version: 249 }),
+        expect.objectContaining({ module: '', version: 250 }),
+        expect.objectContaining({ module: '', version: 251 }),
+        expect.objectContaining({ module: '', version: 252 }),
         { module: 'orchard', version: 1, name: 'orchard/0001_notes.sql', checksum: 'a'.repeat(64) },
       ]);
       expect(db.prepare('SELECT id FROM machines').all()).toEqual([{ id: 'orchard-pc' }]);
@@ -291,11 +314,11 @@ describe('a release 2.0.0 database', () => {
       expect(rows.find((r) => r.id === 'task_orchard_backlog')).toMatchObject({ status: 'backlog', prep_stage: null, prep_rank: null, prep_stage_at: null });
       migrate(db);
       expect(schema(db)).toEqual(want);
-      expect(all()).toEqual(rows.map(({ idea_id: _, origin_owner_id: __, ...r }) => ({ ...r, request_id: null, required_artifacts: '[]' })));
+      expect(all()).toEqual(rows.map(({ idea_id: _, origin_owner_id: __, ...r }) => ({ ...r, request_id: null, required_artifacts: '[]', operator_brief: null })));
       expect(rows.map((r) => r.adopt_rowid)).toEqual([1, 4, 3]);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1);
-      expect(db.prepare("SELECT version FROM schema_migrations WHERE module='' ORDER BY version").all()).toEqual(Array.from({ length: 20 }, (_, i) => ({ version: 230 + i })));
+      expect(db.prepare("SELECT version FROM schema_migrations WHERE module='' ORDER BY version").all()).toEqual(Array.from({ length: 23 }, (_, i) => ({ version: 230 + i })));
     } finally { db.close(); }
   });
 
@@ -303,7 +326,7 @@ describe('a release 2.0.0 database', () => {
     const db = release20({ moduleLedger: false });
     try {
       migrate(db);
-      expect((ledger(db) as { module: string; version: number }[]).map((r) => `${r.module}:${r.version}`)).toEqual(Array.from({ length: 20 }, (_, i) => `:${230 + i}`));
+      expect((ledger(db) as { module: string; version: number }[]).map((r) => `${r.module}:${r.version}`)).toEqual(Array.from({ length: 23 }, (_, i) => `:${230 + i}`));
     } finally { db.close(); }
   });
 
@@ -482,13 +505,14 @@ describe('core migration 0238', () => {
       expect(db.prepare("SELECT module, row_key, value FROM module_parking WHERE table_name='tasks' AND column_name='origin_owner_id' ORDER BY row_key").all())
         .toEqual([{ module: 'users', row_key: 'task_plant', value: 'adm_op' }, { module: 'users', row_key: 'task_prune', value: 'usr_robin' }]);
       // Every row as it was, less the column: the rows were copied with no trigger firing, so the backlog rank stays 99.
-      expect(all()).toEqual(rows.map(({ origin_owner_id: _, idea_id: __, ...r }) => ({ ...r, request_id: null, required_artifacts: '[]' })));
+      expect(all()).toEqual(rows.map(({ origin_owner_id: _, idea_id: __, ...r }) => ({ ...r, request_id: null, required_artifacts: '[]', operator_brief: null })));
       const schema = (d: DatabaseSync) => d.prepare("SELECT type, name, sql FROM sqlite_master WHERE tbl_name='tasks' ORDER BY type, name").all();
       const fresh = new DatabaseSync(':memory:');
       migrate(fresh);
       expect(schema(db)).toEqual(schema(fresh));
       fresh.close();
-      expect(schema(db).filter((o) => (o as { type: string }).type === 'trigger')).toHaveLength(3);
+      expect(schema(db).filter((o) => o.type === 'trigger').map((o) => o.name))
+        .toEqual(['prep_backlog_enter', 'prep_backlog_exit', 'prep_backlog_insert', 'task_operator_brief_immutable']);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       // The triggers came back: a new backlog task gets its preparation stage and rank.
       db.prepare("INSERT INTO tasks(id,team_id,title,status,created_at,updated_at) VALUES ('task_graft','team_orchard','Graft','backlog',5,5)").run();

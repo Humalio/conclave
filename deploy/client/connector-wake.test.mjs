@@ -21,7 +21,7 @@ import { waiting } from './connector/deliveries.mjs';
 import { ORDER_REASONS, validateOrder } from './connector/orders.mjs';
 import { pathKey, canonicalFolder, folderIdentity } from './connector/paths.mjs';
 import { collectUsage } from './connector/usage.mjs';
-import { usageOf } from './connector/wake.mjs';
+import { turnUsage, usageOf } from './connector/wake.mjs';
 
 const SHA = 'b'.repeat(64);
 const tmp = [];
@@ -61,6 +61,9 @@ function world({ mode = 'quick', hub = {}, start = 1_800_000_000_000, log = () =
     calls.push({ path, body: o.body });
     if (path === '/connector/v1/turn-tokens') { const label = o.body.session_key === 'k-dev' ? 'dev' : 'dev2'; return { status: 200, json: { token: 'ah_turn_x', agent_id: `agent-${label}` } }; }
     if (path === '/connector/v1/wake/check') return { status: 200, json: { held: state.held, pending: state.pending ?? 0, task_open: state.open, paused: state.paused } };
+    if (path === '/connector/v1/wake/admit') return { status: 200, json: (o.body.answer_only ? state.answerBudget : state.budget) ?? { state: 'unmetered' } };
+    if (path === '/connector/v1/wake/answer-plan') return { status: 200, json: { plan: state.answerPlan ?? null } };
+    if (path === '/connector/v1/wake/answer-result') return state.answerResult ?? { status: 200, json: { ok: true } };
     if (path.endsWith('/wake/validate')) return state.validation ?? { status: 200, json: { state: 'ready', turn: 'turn_fixture' } };
     return { status: 200, json: {} };
   };
@@ -82,6 +85,83 @@ const TASK_A = 'task_aaaa1111', TASK_B = 'task_bbbb2222';
 const item = (task, notice = 'task_assigned') => ({ notice, ...(task ? { task } : {}) });
 
 describe('a turn starts for the agent', () => {
+  for (const [notice, provider] of [['task_assigned', 'codex'], ['review_requested', 'claude']]) {
+    test(`passes the exact operator brief to a ${notice} wake`, async () => {
+      const w = world({ provider });
+      const brief = 'Use `at` and `amount`.\r\n\r\n  Keep spacing and \"quotes\".';
+      w.state.validation = { status: 200, json: { state: 'ready', turn: 'turn_fixture', operator_brief: brief } };
+      await w.wake.onDeliver(w.ctx, w.order('original-brief', 'agent-dev', [item(TASK_A, notice)]), ORDER_REASONS);
+      await w.idle();
+      const prompt = w.started()[0]?.argv.at(-1);
+      assert.match(prompt, /the operator’s original brief/i);
+      assert.ok(prompt.endsWith(brief));
+    });
+  }
+
+  test('subtracts the previous Codex thread totals and refuses an unknown resume baseline', () => {
+    const prev = { input: 22090, cache_read: 242944, cache_write: 0, output: 1600 };
+    const next = { input: 43871, cache_read: 494944, cache_write: 0, output: 4000 };
+    assert.deepEqual(turnUsage(next, prev, true), { input: 21781, cache_read: 252000, cache_write: 0, output: 2400, reasoning: null });
+    assert.equal(turnUsage(next, null, true), null);
+  });
+
+  test('stops a running Codex wake on its live counter and settles the observed usage', async () => {
+    const session = '12345678-1234-1234-1234-123456789abc';
+    const counters = { input: 25, output: 1, cache_read: 0, cache_write: 0, reasoning: null };
+    const w = world({ provider: 'codex', mode: 'hang', hub: {
+      budgetPollMs: 20,
+      codexCheckpoint: async () => counters,
+      args: () => [FAKE, 'hang', session, join(w.home, 'args.log'), 'fresh'],
+    } });
+    w.ctx.wakeBudget = true;
+    w.state.budget = { state: 'admitted', input_cap: 20, deadline: w.state.t + 5000 };
+    try {
+      await w.wake.onDeliver(w.ctx, w.order('budget-stop', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+      await w.until(() => w.sent('/wake/settle').length > 0);
+      assert.deepEqual(w.sent('/wake/settle')[0].body.counters, counters);
+      assert.equal(w.sent('/wake/settle')[0].body.budget_stop, true);
+      assert.equal(w.wake.state('hk').agents['agent-dev'].run, null);
+    } finally { await w.wake.stop(w.ctx, 'agent-dev'); }
+  });
+
+  test('retries the same answer after a lost response without launching a second model', async () => {
+    let runs = 0;
+    const w = world({ provider: 'codex', hub: { answerOnly: async ({ observe }) => {
+      runs++;
+      observe(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 15, cached_input_tokens: 10, output_tokens: 2 } }));
+      return '42';
+    } } });
+    w.state.answerPlan = { id: 'req_example', attempt: 0, text: 'Which total is greater, 42 or 0?' };
+    w.state.answerBudget = { state: 'admitted', input_cap: null, deadline: null };
+    w.state.answerResult = { status: 503, json: {} };
+    const order = w.order('typed-ask', 'agent-dev', [item(null, 'request')]);
+    await w.wake.onDeliver(w.ctx, order, ORDER_REASONS);
+    expectOnce();
+    w.state.answerResult = { status: 200, json: { ok: true, replayed: true } };
+    await w.wake.tick(w.ctx);
+    expectOnce();
+    assert.equal(w.sent('/wake/answer-result').length, 2);
+    assert.deepEqual(w.sent('/wake/answer-result')[0].body, w.sent('/wake/answer-result')[1].body);
+    assert.equal(w.sent('/wake/admit').length, 1);
+    assert.equal(w.sent('/wake/settle').length, 1);
+    assert.deepEqual(w.sent('/wake/settle')[0].body.counters, { input: 5, cache_read: 10, cache_write: 0, output: 2, reasoning: null });
+    function expectOnce() { assert.equal(runs, 1); assert.equal(w.started().length, 0); }
+  });
+
+  test('an answer-only request on a budgeted team must pass ordinary wake admission', async () => {
+    let runs = 0;
+    const w = world({ provider: 'codex', hub: { answerOnly: async () => { runs++; return '42'; } } });
+    w.ctx.wakeBudget = true;
+    w.state.answerPlan = { id: 'req_example', attempt: 0, text: 'Which total is greater, 42 or 0?' };
+    w.state.answerBudget = { state: 'standard_wake' };
+    w.state.budget = { state: 'held', reason: 'input_budget' };
+    await w.wake.onDeliver(w.ctx, w.order('budgeted-ask', 'agent-dev', [item(null, 'request')]), ORDER_REASONS);
+    assert.deepEqual(w.sent('/wake/admit').map(call => call.body.answer_only), [true, undefined]);
+    assert.equal(runs, 0);
+    assert.equal(w.started().length, 0);
+    assert.equal(w.wake.state('hk').agents['agent-dev'].queue.length, 1);
+  });
+
   test('a stale assignment is reported without launching a model', async () => {
     const w = world();
     w.state.validation = { status: 200, json: { state: 'stale' } };

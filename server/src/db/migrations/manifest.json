@@ -18,5 +18,8 @@
   "0246_task_required_artifacts.sql": "8e88bdeb8e08a6c9fedf1649579d956a2ca96a378355ff43095fc5d2026d46d0",
   "0247_task_creation_receipts.sql": "8a3bc926cb487787c680e0a835b0f68910023e409b690f98300553fe7a3bf11a",
   "0248_retired_wake_attempts.sql": "581407f5d8f3aeead75a13e2715e4f7412b1a10da28fd970cafbdfeaa2264cab",
-  "0249_request_dismiss_receipts.sql": "c91f5ee06ad96f84056ec8085ea5cbd0897f0ef03b37416e0358854b46a60e17"
+  "0249_request_dismiss_receipts.sql": "c91f5ee06ad96f84056ec8085ea5cbd0897f0ef03b37416e0358854b46a60e17",
+  "0250_task_operator_brief.sql": "38f08f257bbd7328b4c2b0290e1014fa147abed42bf099f35c32d545fc111f76",
+  "0251_wake_budget.sql": "a48664ca8ed157f691003112c269e0bff9170b8608b6d574d1249ef0f4047b6f",
+  "0252_answer_only.sql": "2bd3808982db7d97bdff3f68c2a405ef2d27ae20585959c6cfa0bbbcadf9a5a1"
 }

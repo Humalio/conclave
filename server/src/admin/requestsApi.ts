@@ -20,8 +20,15 @@ export function registerRequestsApi(api: FastifyInstance, d: { requests: Request
   api.post('/api/asks', async (req) => {
     const a = admin(req);
     const b = z.object({ team_id: z.string().min(1).max(100), agent_id: z.string().min(1).max(100).optional(),
-      text: z.string().trim().min(1).max(4000), submission_key: z.string().trim().min(1).max(100).optional() }).parse(req.body ?? {});
+      text: z.string().trim().min(1).max(4000), submission_key: z.string().trim().min(1).max(100).optional(),
+      answer_only: z.boolean().optional() }).parse(req.body ?? {});
     return { request: requests.create(b, a) };
+  });
+  api.put('/api/teams/:id/answer-only', async (req) => {
+    const actor = admin(req);
+    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(req.body ?? {});
+    requests.setAnswerOnly(idOf(req), enabled, actor);
+    return { enabled };
   });
   api.get('/api/asks', async (req) => {
     const q = z.object({ state: z.enum(['done_today', 'waiting', 'sent', 'seen', 'working', 'needs_you', 'done']).optional(), team: z.string().max(100).optional(), limit: z.coerce.number().int().min(1).max(500).optional(), dismissed: z.enum(['0', '1']).optional() }).parse(req.query ?? {});

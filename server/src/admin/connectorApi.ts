@@ -7,6 +7,7 @@ import type { Keys } from '../keys/keys.js';
 import { ACTION_KINDS, DESTINATION_RE, type Connector } from '../connector/connector.js';
 import type { Messaging } from '../messaging/messaging.js';
 import { PRICES_DATE, EUR_PER_USD } from '../connector/prices.js';
+import { configSchema } from '../connector/wakeBudget.js';
 import type { HubReleases, HubReleaseInfo } from '../connector/hubReleases.js';
 import type { MachineWork } from '../teams/machineWork.js';
 
@@ -99,6 +100,19 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
     const members = cn.teamAgents(idOf(req));
     if (!members) throw new KeyError('not_found', 'Team not found');
     return cn.usageOf(members, days(req), 'agent');
+  });
+  api.get('/api/teams/:id/wake-budget', async (req) => {
+    const id = idOf(req);
+    if (!cn.teamAgents(id)) throw new KeyError('not_found', 'Team not found');
+    const q = z.object({ day: z.iso.date().optional() }).strict().parse(req.query ?? {});
+    return cn.wakeBudget.view(id, q.day ? Date.parse(q.day) : undefined);
+  });
+  api.put('/api/teams/:id/wake-budget', async (req) => {
+    const id = idOf(req);
+    if (!cn.teamAgents(id)) throw new KeyError('not_found', 'Team not found');
+    const b = z.object({ budget: configSchema.nullable() }).strict().parse(req.body ?? {});
+    cn.wakeBudget.set(id, b.budget);
+    return cn.wakeBudget.view(id);
   });
 
   // The estimated cost of the last 7 days in euros for every team and agent in one call (operator only); the console shows it on the team page, Home's Teams card and the agent Overview.

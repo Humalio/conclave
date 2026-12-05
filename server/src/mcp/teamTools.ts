@@ -451,13 +451,18 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     };
     return handedOff('Updated', () => opts.feedback!.apply(ctx, edits ? () => teams.update_task(who(ctx), rest) : current, add, remove));
   });
-  reg('task_list', 'Tasks of my team(s), most recently changed first, one line each (id, title, status, version, assignee, reviewer, updated_at, refs, tags, and the turn: who the task waits on, its place in their queue, unseen, due). Backlog tasks (waiting for the operator to accept them) are listed; done, cancelled and discarded tasks are left out unless status names them or is "all". Filter by status, assignee or tag; limit (default 50) and cursor page. task_id, or detail "full", adds descriptions, summaries and review comments.', {
+  reg('task_list', 'Tasks of my team(s), most recently changed first, one line each (id, title, status, version, assignee, reviewer, updated_at, refs, tags, and the turn: who the task waits on, its place in their queue, unseen, due). Backlog tasks (waiting for the operator to accept them) are listed; done, cancelled and discarded tasks are left out unless status names them or is "all". Filter by status, assignee or tag; limit (default 50) and cursor page. task_id, or detail "full", adds descriptions, summaries and review comments. A single task may include the original operator_brief (L1).', {
     team_id: teamId.optional(), status: z.string().max(30).optional().describe('A task status (backlog, open, assigned, in_progress, in_review, changes_requested, approved, blocked, done, cancelled, discarded), or "all" (default: every status but done, cancelled and discarded)'),
     assignee: z.string().max(100).optional().describe('"me", an agent id, a role (e.g. "worker") or a member\'s name; a value matching no member is refused'), tag: z.string().max(64).optional().describe('Only tasks carrying this tag'), task_id: taskId.optional().describe('One task, in full'), detail: z.enum(['line', 'full']).optional(),
     limit: z.number().int().min(1).max(200).optional(), cursor: z.string().max(100).optional(),
   }, true, async (ctx, a) => {
     const r = await run(() => teams.list_tasks(who(ctx), a));
     const full = a.detail === 'full' || !!a.task_id;
+    const me = who(ctx).agentId;
+    const operatorBrief = (t: TaskRow) => t.id === a.task_id && t.operator_brief && (
+      t.assignee_agent_id === me || t.reviewer_agent_id === me || t.created_by_agent === me ||
+      (t.team_id && teams.roleOf(t.team_id, me) === 'coordinator')
+    ) ? { operator_brief: t.operator_brief } : {};
     // Reading one task in full marks its turn seen when the caller holds it; a list, even with detail "full", does not.
     if (a.task_id && r.tasks.some((t) => t.id === a.task_id)) teams.turns.read(a.task_id, who(ctx).agentId);
     const turns = teams.turns.views(r.tasks.map((t) => t.id));
@@ -465,7 +470,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     const policies = new Map<string, ReturnType<typeof teams.reviewPolicy>>();
     const view = (t: TaskRow) => {
       if (t.team_id && !policies.has(t.team_id)) policies.set(t.team_id, teams.reviewPolicy(t.team_id));
-      return teams.taskView(t, t.team_id ? policies.get(t.team_id) : undefined);
+      return { ...teams.taskView(t, t.team_id ? policies.get(t.team_id) : undefined), ...operatorBrief(t) };
     };
     const brief = (t: TaskRow) => ({ id: t.id, team_id: t.team_id, title: t.title, status: t.status, version: t.version, assignee: t.assignee_agent_id, reviewer: t.reviewer_agent_id,
       updated_at: t.updated_at, refs: teams.refsOf(t), ...(teams.pendingRefsOf(t).length ? { pending_refs: teams.pendingRefsOf(t) } : {}), tags: parseTags(t.tags), ...turnOf(t) });

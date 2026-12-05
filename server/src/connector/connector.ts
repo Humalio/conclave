@@ -8,6 +8,8 @@ import { posix, win32 } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
+import { WakeBudget, type WakeCounters } from './wakeBudget.js';
+import type { Requests } from '../teams/requests.js';
 import type { Audit, Actor } from '../audit/audit.js';
 import { hmacHex, randomToken, safeEqualHex, sha256Hex } from '../util/crypto.js';
 import { KeyError } from '../keys/keys.js';
@@ -91,7 +93,7 @@ export const REHAND_MS = 2 * 60_000;
 /** What a delivery order's result may say when no turn started. */
 export const WAKE_QUIET_MS = 30 * 60_000;
 /** Why a woken run could not go on, in fixed words: the model ones come from Hermes runs, `claude_signed_out` from Claude Code runs. */
-export const WAKE_PROBLEMS = ['model_credentials', 'rate_limited', 'model_unavailable', 'claude_signed_out', 'work_scope_lost'] as const;
+export const WAKE_PROBLEMS = ['model_credentials', 'rate_limited', 'model_unavailable', 'claude_signed_out', 'work_scope_lost', 'team_budget'] as const;
 export const WAKE_STATES = ['running', 'waiting', 'paused_usage', 'needs_approval', 'ended', 'stopped'] as const;
 /** The states of a run that still lives, which Stop can end. */
 const WAKE_LIVE: readonly string[] = ['running', 'waiting', 'paused_usage'];
@@ -254,7 +256,10 @@ export class Connector {
   /** The loaded modules' notices, order kinds and delivery reasons (set in app.ts). */
   contrib: Contributions = NO_CONTRIBUTIONS;
   restrictsConnector: (pc: string) => boolean = () => false;
+  readonly wakeBudget: WakeBudget;
+
   constructor(private db: Db, private keys: Keys, private audit: Audit, private pepper: string, private prices: Record<string, ModelPrice> = {}, private now: () => number = Date.now) {
+    this.wakeBudget = new WakeBudget(db, now);
     this.streams = new Streams(now);
     this.upSince = now();
     // A second stream from another installation or address may be a copied app key pushing the real connector off: the console alerts.
@@ -655,6 +660,7 @@ export class Connector {
   pauseHold: ((agentId: string, task?: string, team?: string) => boolean) | null = null;
   /** Accepted operator requests still awaiting pickup, after filtering their team and workflow state. */
   pendingRequests: ((agentId: string) => { team_id: string }[]) | null = null;
+  answerOnlyRequests: Requests | null = null;
   /** Set by the Assistant: whether the agent holds the role. The holder's Assistant wake passes standby (docs/assistant.md#standby). */
   holdsAssistant: ((agentId: string) => boolean) | null = null;
   /** Set by the Assistant: told when a turn of an agent ended (docs/assistant.md#requests). */
@@ -775,7 +781,73 @@ export class Connector {
     }
     if (this.wakeHold?.(agent)) return { state: 'held', reason: 'wake_held' } as const;
     if (this.pauseHold?.(agent, task)) return { state: 'held', reason: 'team_paused' } as const;
-    return { state: 'ready', turn: current.id } as const;
+    const taskRow = this.db.prepare('SELECT operator_brief FROM tasks WHERE id=?').get(task) as { operator_brief: string | null } | undefined;
+    return { state: 'ready', turn: current.id, ...(taskRow?.operator_brief ? { operator_brief: taskRow.operator_brief } : {}) } as const;
+  }
+
+  admitWake(machine: string, b: { agent_id: string; run: string; task?: string; order?: string; answer_only?: boolean }) {
+    const agent = b.agent_id;
+    if (!this.ownAgents(machine).has(agent) || this.pcOfAgent(agent) !== machine) throw fail('not_found', 'Agent not found on this PC');
+    let task: string | null = null, request: string | null = null, team: string | undefined;
+    if (b.task) {
+      if (!this.heldTurn(b.task, agent)) return { state: 'stale' } as const;
+      const row = this.db.prepare('SELECT team_id,request_id FROM tasks WHERE id=?').get(b.task) as { team_id: string | null; request_id: string | null } | undefined;
+      if (row?.team_id) { task = b.task; request = row.request_id; team = row.team_id; }
+    } else if (b.order) {
+      const order = this.db.prepare("SELECT payload FROM pc_actions WHERE id=? AND machine_id=? AND agent_id=? AND kind='deliver' AND state IN ('fetched','done')")
+        .get(b.order, machine, agent) as { payload: string } | undefined;
+      if (order) {
+        const refs = parse(order.payload, { items: [] as DeliveryItem[] }).items.flatMap(item => item.request ? [item.request] : []);
+        const lookup = this.db.prepare('SELECT team_id FROM requests WHERE id=? AND agent_id=? AND COALESCE(reopened_at,0)=? AND closed_at IS NULL AND dismissed_at IS NULL');
+        const active = refs.flatMap(ref => {
+          const row = lookup.get(ref.id, agent, ref.attempt) as { team_id: string } | undefined;
+          return row ? [{ id: ref.id, team: row.team_id }] : [];
+        });
+        if (refs.length && !active.length) return { state: 'stale' } as const;
+        const teams = new Set(active.map(x => x.team));
+        if (teams.size > 1 && [...teams].some(id => this.wakeBudget.config(id))) return { state: 'unscoped' } as const;
+        if (teams.size === 1) { team = active[0]!.team; request = active.length === 1 ? active[0]!.id : null; }
+      }
+    }
+    if (!team) {
+      const rows = this.db.prepare(`SELECT DISTINCT m.team_id FROM team_members m JOIN teams t ON t.id=m.team_id
+        WHERE m.agent_id=? AND m.removed_at IS NULL AND t.status='running'`).all(agent) as { team_id: string }[];
+      if (rows.length === 1) team = rows[0]!.team_id;
+      else if (rows.some(row => this.wakeBudget.config(row.team_id))) return { state: 'unscoped' } as const;
+    }
+    if (!team) return { state: 'unmetered' } as const;
+    // The full wake supervises the process and can stop it at the team's turn limit.
+    if (b.answer_only && this.wakeBudget.config(team)) return { state: 'standard_wake' } as const;
+    return this.wakeBudget.admit({ id: b.run, machine, agent, team, task, request }, this.status(machine).usage_opt_in === true);
+  }
+
+  settleWake(machine: string, b: { agent_id: string; run: string; counters: WakeCounters | null; cancelled?: boolean; budget_stop?: boolean }) {
+    if (!this.ownAgents(machine).has(b.agent_id)) throw fail('not_found', 'Agent not found on this PC');
+    this.wakeBudget.settle(machine, b.agent_id, b.run, this.status(machine).usage_opt_in === true ? b.counters : null, b.cancelled === true, b.budget_stop === true);
+    return { ok: true };
+  }
+
+  private answerOnlyRef(machine: string, agent: string, order: string) {
+    if (!this.ownAgents(machine).has(agent) || this.pcOfAgent(agent) !== machine || this.wakeHold?.(agent) || this.isLocked(machine))
+      return null;
+    const row = this.db.prepare("SELECT payload FROM pc_actions WHERE id=? AND machine_id=? AND agent_id=? AND kind='deliver' AND state IN ('fetched','done')")
+      .get(order, machine, agent) as { payload: string } | undefined;
+    const items = row ? parse(row.payload, { items: [] as DeliveryItem[] }).items : [];
+    return items.length === 1 ? items[0]?.request ?? null : null;
+  }
+
+  answerOnlyPlan(machine: string, agent: string, order: string) {
+    const ref = this.answerOnlyRef(machine, agent, order);
+    return { plan: ref ? this.answerOnlyRequests?.answerPlan(ref.id, agent, ref.attempt) ?? null : null };
+  }
+
+  finishAnswerOnly(machine: string, b: { agent_id: string; order: string; request_id: string; attempt: number; answer: string }) {
+    const ref = this.answerOnlyRef(machine, b.agent_id, b.order);
+    if (!ref || ref.id !== b.request_id || ref.attempt !== b.attempt || !this.answerOnlyRequests)
+      throw fail('conflict', 'This answer no longer belongs to the delivered request.');
+    const answer = this.pcText(machine, b.answer).trim();
+    if (!answer) throw fail('invalid_argument', 'The answer is empty.');
+    return this.answerOnlyRequests.finishAnswer(ref.id, b.agent_id, ref.attempt, answer);
   }
   /** The completion check after a run: the open turns the agent still holds (a queued one was not acted on) and whether a task is still open. */
   wakeCheck(machineId: string, agentId: string, task?: string) {

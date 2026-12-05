@@ -7,6 +7,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { buildApp, type App } from '../src/app.js';
@@ -89,6 +90,70 @@ beforeAll(async () => {
 afterAll(async () => { await app?.close(); });
 
 describe('request retries and changes of attempt', () => {
+  it('attributes the first request-only wake and reserves capacity before admitting another', async () => {
+    const X = await team();
+    app.connector.checkIn(connPc, { version: '1.0.20', usage_opt_in: true });
+    const request = await ask(X.id, 'Review the current report.');
+    const order = app.connector.fetchOrders(connPc).find(row => row.kind === 'deliver' && row.payload.agent_id === X.c.id)!;
+    const budget = app.connector.wakeBudget;
+    budget.set(X.id, { daily_input: 100, reserve_input: 60, max_launches: 3, max_turn_ms: 60_000 });
+    const first = { agent_id: X.c.id, run: randomUUID(), order: order.id };
+    const second = { ...first, run: randomUUID() };
+    expect(app.connector.admitWake(connPc, first)).toMatchObject({ state: 'admitted', input_cap: 60 });
+    expect(app.connector.admitWake(connPc, first)).toMatchObject({ state: 'admitted' });
+    expect(app.connector.admitWake(connPc, second)).toMatchObject({ state: 'held', reason: 'input_budget' });
+    expect(budget.view(X.id)).toMatchObject({ reserved: 60, launches: 1, runs: [{ task_id: null, request_id: request.id }] });
+    const counters = { input: 20, cache_read: 10, cache_write: 0, output: 4, reasoning: null };
+    app.connector.settleWake(connPc, { ...first, counters });
+    app.connector.settleWake(connPc, { ...first, counters: { ...counters, input: 99 } });
+    expect(app.connector.admitWake(connPc, second)).toMatchObject({ state: 'admitted' });
+    expect(budget.view(X.id)).toMatchObject({ input: 30, reserved: 60, launches: 2 });
+  });
+
+  it('admits ordinary work without caps when its team has no budget and usage is off', async () => {
+    const X = await team();
+    app.connector.checkIn(connPc, { version: '1.0.21', usage_opt_in: false });
+    await ask(X.id, 'Review the current report.');
+    const order = app.connector.fetchOrders(connPc).find(row => row.kind === 'deliver' && row.payload.agent_id === X.c.id)!;
+    for (let i = 0; i < 3; i++) {
+      expect(app.connector.admitWake(connPc, { agent_id: X.c.id, order: order.id, run: randomUUID() }))
+        .toEqual({ state: 'admitted', input_cap: null, deadline: null });
+    }
+    expect(app.connector.wakeBudget.view(X.id)).toMatchObject({ config: null, launches: 0 });
+  });
+
+  it('allows one explicitly enabled connector answer and rejects an old attempt even after a lost response', async () => {
+    const X = await team();
+    app.connector.checkIn(connPc, { version: '1.0.20' });
+    const created = await api('POST', '/asks', { team_id: X.id, text: 'Which total is greater, 3 or 2?', answer_only: true });
+    const id = created.body.request.id;
+    const find = (except?: string) => app.connector.fetchOrders(connPc)
+      .find(row => row.kind === 'deliver' && row.payload.agent_id === X.c.id && row.id !== except)!;
+    const order = find();
+    expect(app.connector.answerOnlyPlan(connPc, X.c.id, order.id)).toEqual({ plan: null });
+    expect((await api('PUT', '/teams/' + X.id + '/answer-only', { enabled: true })).status).toBe(200);
+    const plan = app.connector.answerOnlyPlan(connPc, X.c.id, order.id).plan!;
+    expect(plan).toMatchObject({ id, text: 'Which total is greater, 3 or 2?', attempt: 0 });
+    expect(app.connector.answerOnlyPlan(connPc, X.w.id, order.id)).toEqual({ plan: null });
+    await ask(X.id, 'Use the ordinary wake.');
+    const ordinary = find(order.id);
+    expect(app.connector.answerOnlyPlan(connPc, X.c.id, ordinary.id)).toEqual({ plan: null });
+    app.connector.wakeBudget.set(X.id, { daily_input: 100, reserve_input: 60, max_launches: 3, max_turn_ms: 60_000 });
+    expect(app.connector.admitWake(connPc, { agent_id: X.c.id, order: order.id, run: randomUUID(), answer_only: true }))
+      .toEqual({ state: 'standard_wake' });
+    expect(app.connector.wakeBudget.view(X.id).launches).toBe(0);
+    app.connector.wakeBudget.set(X.id, null);
+    const msg = { agent_id: X.c.id, order: order.id, request_id: id, attempt: 0, answer: '3' };
+    expect(app.connector.finishAnswerOnly(connPc, msg)).toEqual({ ok: true, replayed: false });
+    expect(app.connector.finishAnswerOnly(connPc, msg)).toEqual({ ok: true, replayed: true });
+    expect((await get(id)).items.filter(item => item.type === 'reply')).toHaveLength(1);
+    expect((await api('POST', '/asks/' + id + '/reopen')).status).toBe(200);
+    expect(() => app.connector.finishAnswerOnly(connPc, msg)).toThrow(/earlier request attempt|no longer belongs/);
+    const fresh = app.connector.fetchOrders(connPc).find(row => row.kind === 'deliver'
+      && row.payload.agent_id === X.c.id && row.id !== order.id && row.id !== ordinary.id)!;
+    expect(app.connector.answerOnlyPlan(connPc, X.c.id, fresh.id).plan?.attempt).toBeGreaterThan(0);
+  });
+
   it.each([17, 1271, 31279])('delivers the current file across retries and a second operator view (seed %i)', async (seed) => {
     let random = seed;
     // Shuffle only events that can legitimately arrive in any order. Keep the seed in the test name.
@@ -522,6 +587,38 @@ describe('requests', () => {
     const Y = await team();
     const other = await ask(Y.id, 'Elsewhere');
     expect(text(await X.c.call('task_create', { team_id: X.id, title: 'Wrong', request_id: other.id }))).toMatch(/No request with this id/);
+  });
+
+  it('keeps the original operator text beside editable notes and returns it only for current task wakes', async () => {
+    const X = await team();
+    const pc = bindAll(X.all.map((member) => member.cred), '1.0.20');
+    const words = 'Decode the exact fields `at` and `amount`.\r\n\r\n  Preserve field names.\t';
+    const request = await ask(X.id, words);
+    const original = app.requests.get(request.id).text;
+    const task = ok(await X.c.call('task_create', { team_id: X.id, request_id: request.id, title: 'Reconcile events',
+      description: 'Implementation notes', reviewer: X.r.id, operator_request: { source: 'Requests', start_now: true } })).task;
+    expect(app.teams.task(task.id)?.operator_brief).toBe(original);
+    expect(original).toBe(words.trim());
+    ok(await X.c.call('task_update', { task_id: task.id, version: task.version, description: 'New implementation notes' }));
+    expect(app.teams.task(task.id)).toMatchObject({ description: 'New implementation notes', operator_brief: original });
+    expect(() => app.db.prepare('UPDATE tasks SET operator_brief=? WHERE id=?').run('changed', task.id)).toThrow(/immutable/);
+
+    ok(await X.c.call('task_assign', { task_id: task.id, agent_id: X.w.id }));
+    const workerTurn = app.teams.turns.current(task.id)!.id;
+    expect(app.connector.wakeValidate(pc, { agent_id: X.w.id, task: task.id, turn: workerTurn }))
+      .toEqual({ state: 'ready', turn: workerTurn, operator_brief: original });
+    expect(app.connector.wakeValidate(connPc, { agent_id: X.w.id, task: task.id, turn: workerTurn })).toEqual({ state: 'stale' });
+    expect(app.connector.wakeValidate(pc, { agent_id: X.r.id, task: task.id })).toEqual({ state: 'stale' });
+    const detail = ok(await X.w.call('task_list', { task_id: task.id })).tasks[0];
+    expect(detail).toMatchObject({ description: 'New implementation notes', operator_brief: original });
+    expect(ok(await X.w.call('task_list', { team_id: X.id, detail: 'full' })).tasks[0]).not.toHaveProperty('operator_brief');
+
+    ok(await X.w.call('task_start', { task_id: task.id }));
+    ok(await X.w.call('task_submit', { task_id: task.id, summary: 'Ready to review' }));
+    const reviewTurn = app.teams.turns.current(task.id)!.id;
+    expect(app.connector.wakeValidate(pc, { agent_id: X.r.id, task: task.id, turn: reviewTurn }))
+      .toEqual({ state: 'ready', turn: reviewTurn, operator_brief: original });
+    expect(app.connector.wakeValidate(pc, { agent_id: X.w.id, task: task.id, turn: workerTurn })).toEqual({ state: 'stale' });
   });
 
   it('a turn links one open request automatically and requires a choice when two are open', async () => {

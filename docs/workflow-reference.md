@@ -29,11 +29,19 @@ The console says this where each is written (the assign step, New task, the room
 
 ## Requests
 
+**What changes for teams with connector 1.0.21.** Workers and reviewers get the operator's exact brief on linked tasks. The team's usage includes the coordinator's first request wake when the PC shares usage. Existing teams keep launching as usual. An operator can add a wake budget or opt in to answer-only dispatch for simple questions.
+
+Operators can set a wake budget with `PUT /api/teams/:id/wake-budget` and inspect the team's current UTC day with `GET` on the same path. Send `{budget: {daily_input, reserve_input, max_launches, max_turn_ms}}`, or `{budget: null}` to remove it. The hub counts active reservations and measured input before allowing another wake. An interrupted or unmetered run keeps its reservation for that day. A request-only coordinator wake is attributed from the delivery order even if its task does not exist yet. Upgrade all connectors for a budgeted team before enabling it.
+
+For simple questions that can be answered from the provided facts, an operator can enable answer-only dispatch with `PUT /api/teams/:id/answer-only {enabled:true}` and choose it on a request with `POST /api/asks {answer_only:true}`. Teams with a wake budget and requests without their own opt-in use ordinary wakes. Replies are recorded as the assigned agent, with one durable receipt per request attempt. A Reopen requires a new answer.
+
 A request is one thread for one thing the operator asks a team. The operator writes it to a running or paused team; it goes to the coordinator unless the operator names another member. A request to one member other than the coordinator needs that agent running in the team now: the team running, not paused, and the agent and its team key active. Otherwise it is refused in plain words, never dropped (ADR-028); a request to the coordinator is held while the team is paused instead. Every answer comes back linked to it, so the operator follows one ask from start to finish in one place.
 
 **The wake.** Creating a request wakes the recipient at once. The wake carries the words, the request's id and how to answer. A paused team holds its own requests. When the last linked task finishes and still needs an answer, the hub wakes the recipient to send the result, including teams that close on approval. The console keeps an unsent team draft for the current operator and recipient in the browser tab across reloads. A lost confirmation can be retried with the same submission key. If the confirmation arrives after the popup has reopened, it clears the accepted draft only while the matching text is still there.
 
 Close settles the old instructions, and Reopen sends the new attempt's instructions. If the recipient PC polls after Close, the hub skips the closed request's reminder and keeps other active requests sharing that order. A turn already handed out can still start and then see the current Requests list.
+
+A linked task keeps the original operator text as its acceptance brief. The coordinator adds implementation notes in the task description. Assignee and reviewer wakes carry the original text verbatim, so both can check the same requirements.
 
 **How an agent answers.** With the real thing, carrying `request_id`:
 

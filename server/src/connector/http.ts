@@ -11,6 +11,7 @@ import type { Setup } from '../setup/setup.js';
 import type { Db } from '../db/db.js';
 import type { ConnectorCall, ConnectorRoute } from '../modules/contributions.js';
 import { LONG_POLL_MAX_S } from './stream.js';
+import { counterSchema } from './wakeBudget.js';
 import { SUSPENDED_PC_LINE } from './identity.js';
 import type { TransferPacks } from '../checkout/packs.js';
 import { PACK_CHUNK_MAX, PACK_CHUNKS_MAX, PACK_MEMBER_MAX, PACK_ERRORS } from '../checkout/packs.js';
@@ -159,7 +160,7 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   }));
   f.post('/connector/v1/check-in', withPc((pc, req, cred) => {
     const { body, switches } = takeSwitches(req.body ?? {});
-    return connector.checkIn(pc, { ...CheckInBody.parse(body), switches }, cred);
+    return { ...connector.checkIn(pc, { ...CheckInBody.parse(body), switches }, cred), token_wake_budget: true };
   }, true));
   // Key handovers waiting for this app key (docs/connector.md, "Receiving a rotated key or a recruit"): descriptions and public key ids, no secret.
   // The app key only: a bridge key or a turn token gets nothing here.
@@ -286,6 +287,19 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   f.post('/connector/v1/wake/check', withPc((pc, req) => { const b = z.object({ agent_id: wakeId, task: wakeId.optional() }).strict().parse(req.body ?? {}); return connector.wakeCheck(pc, b.agent_id, b.task); }));
   f.post('/connector/v1/wake/validate', withPc((pc, req) => connector.wakeValidate(pc,
     z.object({ agent_id: wakeId, task: wakeId, turn: wakeId.optional(), order: wakeId.optional() }).strict().parse(req.body ?? {}))));
+  f.post('/connector/v1/wake/admit', withPc((pc, req) => connector.admitWake(pc, z.object({
+    agent_id: wakeId, run: z.uuid(), task: wakeId.optional(), order: wakeId.optional(), answer_only: z.boolean().optional(),
+  }).strict().parse(req.body ?? {}))));
+  f.post('/connector/v1/wake/settle', withPc((pc, req) => connector.settleWake(pc, z.object({
+    agent_id: wakeId, run: z.uuid(), counters: counterSchema.nullable(), cancelled: z.boolean().optional(), budget_stop: z.boolean().optional(),
+  }).strict().parse(req.body ?? {}))));
+  f.post('/connector/v1/wake/answer-plan', withPc((pc, req) => {
+    const b = z.object({ agent_id: wakeId, order: wakeId }).strict().parse(req.body ?? {});
+    return connector.answerOnlyPlan(pc, b.agent_id, b.order);
+  }));
+  f.post('/connector/v1/wake/answer-result', withPc((pc, req) => connector.finishAnswerOnly(pc, z.object({
+    agent_id: wakeId, order: wakeId, request_id: wakeId, attempt: count, answer: z.string().trim().min(1).max(4000),
+  }).strict().parse(req.body ?? {}))));
   // The connector's own file tool is gone since 1.0.20: a woken Claude run edits with its own tools in folders the PC user approved
   // (docs/connector.md, "Work folders"). An older connector still asking hears plainly that it must update.
   f.post('/connector/v1/agent-work-files', withPc((_pc, _req, _credential, reply) => {

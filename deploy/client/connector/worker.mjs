@@ -233,6 +233,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   }
   const interval = deps.intervalMs ?? CHECK_IN_MS;
   const bridges = new Map();
+  const budgetHubs = new Set();
   // Vault sync (docs/vault-sync.md): the mirrors of this PC, one loop each, nudged by the stream's `vault_changed`.
   const syncHost = createSyncHost({ home, log: (m) => log(m), ...(deps.syncHost ?? {}) });
   // The context reader's state per session the connector started, kept in memory: each check-in reads only what was added.
@@ -350,7 +351,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         await result(hubKey, hub, auth, raw.id, stopped ? 'done' : 'failed', stopped ? null : { reason: ORDER_REASONS.no_run });
       } else if (kind === 'deliver') {
         // The wake (wake.mjs): a turn starts, the running turn takes the item as a notice, or the order says why not.
-        const r = await wake.onDeliver({ hubKey, section, hub, auth }, v.order, ORDER_REASONS);
+        const r = await wake.onDeliver({ hubKey, section, hub, auth, wakeBudget: budgetHubs.has(hubKey) }, v.order, ORDER_REASONS);
         if (r.state === 'done') await result(hubKey, hub, auth, raw.id, 'done', null);
         else if (r.state === 'failed') await result(hubKey, hub, auth, raw.id, 'failed', { reason: r.reason, code: r.code });
       } else if (kind === 'release') {
@@ -634,7 +635,8 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     // Skills (skillsync.mjs) come before the wake, so an agent's next turn sees what the console turned on. An older hub sends no `skills`.
     if (!measured.has(hubKey) && r.json?.skills) await skills(section, hub, auth, r.json.skills);
     if (!measured.has(hubKey)) {
-      const wctx = { hubKey, section, hub, auth };
+      if (r.json?.token_wake_budget === true) budgetHubs.add(hubKey); else budgetHubs.delete(hubKey);
+      const wctx = { hubKey, section, hub, auth, wakeBudget: budgetHubs.has(hubKey) };
       if (!adopted.has(hubKey)) { adopted.add(hubKey); await wake.adopt(wctx).catch((e) => log(`wake: ${e.message}`)); }
       await wake.tick(wctx).catch((e) => log(`wake: ${e.message}`));
     }

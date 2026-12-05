@@ -135,6 +135,12 @@ When a Claude Code wake ends at a permission prompt, connector 1.0.17 records th
 - **No agent reviewer:** when no member of the team other than you can review and the team has a Decider, `task_submit` succeeds with no reviewer: the task waits for a person in the console, there is no wake line and nobody needs waking. The verdict reaches you as usual (`changes_requested` hands the task back; an approval sends a `task_done` or `task_approved` notice). With no Decider either, the call is `invalid_state`: "This team has no reviewer. Add a reviewer agent or a Decider."
 - **Work done before the hub:** Record work done before the hub in the Blueprint, as the item's status (Built or Verified) with evidence, not as tasks. Put the evidence under the item's Records heading, for example "done before the hub: commit abc123"; the status change goes through like any other `bp_write` (applied or proposed), and the item's change log shows who recorded it.
 
+**Original operator brief.** A task linked to an operator request keeps the request text in a read-only `operator_brief` field. A single-task `task_list {task_id}` returns it as L1 to the assignee, reviewer, creator, and coordinators. Put implementation notes in the editable `description`. Bulk task lists omit the original text.
+
+Wake budgets are enforced by the hub and connector. MCP tools still use the same task and request IDs. A wake held for budget is shown in Needs you, and a run report with unavailable counters is recorded as incomplete.
+
+Answer-only operator requests use the same request and final reply records as ordinary MCP work. A team wake budget sends the request to the ordinary session, where the connector can enforce the cap. The ordinary session also wakes if the fast turn needs tools or clarification, and it can use `request_list` and the normal task tools.
+
 ## Tool inventory
 
 The hub registers 113 tools; the [showcase](showcase.md) coverage gate checks that list against the server.

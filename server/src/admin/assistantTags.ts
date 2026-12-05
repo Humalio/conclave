@@ -144,6 +144,7 @@ const READ = list(`
   GET /api/teams/:id/tasks/:taskId
   GET /api/teams/:id/tasks/:taskId/questions
   GET /api/teams/:id/usage
+  GET /api/teams/:id/wake-budget
   GET /api/telemetry
   GET /api/templates
   GET /api/topology
@@ -224,6 +225,8 @@ const CONFIRM = list(`
 `);
 
 const NEVER = list(`
+  PUT /api/teams/:id/wake-budget
+  PUT /api/teams/:id/answer-only
   POST /api/agent-owners/claim
   POST /api/agent-owners/:id/reassign
   POST /api/agents

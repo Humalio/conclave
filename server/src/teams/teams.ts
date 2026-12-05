@@ -138,6 +138,7 @@ export type FindingSource = 'team' | 'feedback' | 'message' | 'share' | 'hub';
 
 export interface TaskRow {
   request_id?: string | null;
+  operator_brief?: string | null;
   /** Only on create_task's answer: why the new task waits in the backlog. Not a column. */
   backlog_reason?: string;
   id: string; team_id: string | null; room_id: string | null; title: string; description: string | null; status: string; review_rounds: number; claimable: number;

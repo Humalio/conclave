@@ -331,6 +331,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
     }
   };
   connector.pendingRequests = (agentId) => requests.awaitingWake(agentId);
+  connector.answerOnlyRequests = requests;
   teams.requestsWaiting = (teamId, agentId) => requests.awaitingWake(agentId).filter((r) => r.team_id === teamId).length;
   // Team approvals (docs/modules.md, "Team approvals"): who besides the operator approves a team's items. Core alone: nobody.
   const approvals = users.approvals({ audit, alias: vault.alias, enabled: additionalAccounts });

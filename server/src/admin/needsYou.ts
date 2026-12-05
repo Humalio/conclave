@@ -705,6 +705,19 @@ export class NeedsYou {
         title: `${t.name} is paused`, reason: pauseLabel(t), open: { kind: 'team', id: t.id, team_id: t.id },
         actions: [{ id: 'resume', label: 'Resume', path: `/api/teams/${enc(t.id)}/resume`, tone: 'ok' }], at: t.paused_at ?? t.updated_at, until: t.paused_until });
     }
+    if (want('pause')) {
+      const now = Date.now(), day = now - now % 86_400_000;
+      const held = this.db.prepare(`SELECT t.id,t.name,b.denied_at,b.denial FROM team_wake_budgets b JOIN teams t ON t.id=b.team_id
+        WHERE t.status='running' AND b.denied_at>=?`).all(day) as { id: string; name: string; denied_at: number; denial: string }[];
+      for (const t of held) {
+        const reason = t.denial === 'usage_disabled' ? 'The budget needs usage reporting on the agent’s PC.'
+          : t.denial === 'launch_budget' ? 'The daily wake launch limit was reached.'
+            : t.denial === 'turn_limit' ? 'A running wake was stopped at its turn budget.' : 'The next wake would exceed the daily input token budget.';
+        out.push({ id: `budget:${t.id}`, kind: 'team_pause', source: { kind: 'team', id: t.id, version: String(t.denied_at) },
+          scope: scope(t.id), title: `${t.name} has a wake on hold`, reason,
+          open: { kind: 'team', id: t.id, team_id: t.id }, actions: [], at: t.denied_at, until: day + 86_400_000 });
+      }
+    }
     // A team's attachments at 80 % of their limit wait for the operator to raise it (team settings) or remove old ones.
     if (want('attachments') && this.d.attachments) for (const x of this.d.attachments.nearFull()) {
       const gb = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.ceil(n / 1024 ** 2)} MB`);
