@@ -15,6 +15,27 @@ const shipped = fileURLToPath(new URL('../src/db/migrations/', import.meta.url))
 const baseline = '0230_core_baseline.sql';
 
 describe('the packaged core baseline', () => {
+  it('recovers the latest Undo intent for requests dismissed before the receipt column existed', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec(`
+        CREATE TABLE requests (id TEXT PRIMARY KEY, dismissed_at INTEGER);
+        CREATE TABLE audit_events (id INTEGER PRIMARY KEY, target_kind TEXT, target_id TEXT, action TEXT, details TEXT);
+        INSERT INTO requests VALUES ('opened', 1), ('already-done', 2), ('audit-expired', 3), ('visible', NULL);
+        INSERT INTO audit_events VALUES
+          (1, 'request', 'opened', 'request.dismiss', '{"closed":false}'),
+          (2, 'request', 'opened', 'request.dismiss', '{"closed":true}'),
+          (3, 'request', 'already-done', 'request.dismiss', '{"closed":false}'),
+          (4, 'request', 'visible', 'request.dismiss', '{"closed":true}');
+      `);
+      db.exec(readFileSync(join(shipped, '0249_request_dismiss_receipts.sql'), 'utf8'));
+      expect(db.prepare('SELECT id, dismissed_closed FROM requests ORDER BY id').all()).toEqual([
+        { id: 'already-done', dismissed_closed: 0 }, { id: 'audit-expired', dismissed_closed: 0 },
+        { id: 'opened', dismissed_closed: 1 }, { id: 'visible', dismissed_closed: 0 },
+      ]);
+    } finally { db.close(); }
+  });
+
   it('initializes a fresh database and preserves its ledger and data on the next start', () => {
     const db = new DatabaseSync(':memory:');
     try {
@@ -40,6 +61,7 @@ describe('the packaged core baseline', () => {
         expect.objectContaining({ module: '', version: 246, name: '0246_task_required_artifacts.sql' }),
         expect.objectContaining({ module: '', version: 247, name: '0247_task_creation_receipts.sql' }),
         expect.objectContaining({ module: '', version: 248, name: '0248_retired_wake_attempts.sql' }),
+        expect.objectContaining({ module: '', version: 249, name: '0249_request_dismiss_receipts.sql' }),
       ]);
       db.exec("INSERT INTO machines(id,name,created_at) VALUES ('test-pc','Test PC',1)");
       migrate(db);
@@ -227,6 +249,7 @@ describe('a release 2.0.0 database', () => {
         expect.objectContaining({ module: '', version: 246 }),
         expect.objectContaining({ module: '', version: 247 }),
         expect.objectContaining({ module: '', version: 248 }),
+        expect.objectContaining({ module: '', version: 249 }),
         { module: 'orchard', version: 1, name: 'orchard/0001_notes.sql', checksum: 'a'.repeat(64) },
       ]);
       expect(db.prepare('SELECT id FROM machines').all()).toEqual([{ id: 'orchard-pc' }]);
@@ -272,7 +295,7 @@ describe('a release 2.0.0 database', () => {
       expect(rows.map((r) => r.adopt_rowid)).toEqual([1, 4, 3]);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1);
-      expect(db.prepare("SELECT version FROM schema_migrations WHERE module='' ORDER BY version").all()).toEqual(Array.from({ length: 19 }, (_, i) => ({ version: 230 + i })));
+      expect(db.prepare("SELECT version FROM schema_migrations WHERE module='' ORDER BY version").all()).toEqual(Array.from({ length: 20 }, (_, i) => ({ version: 230 + i })));
     } finally { db.close(); }
   });
 
@@ -280,7 +303,7 @@ describe('a release 2.0.0 database', () => {
     const db = release20({ moduleLedger: false });
     try {
       migrate(db);
-      expect((ledger(db) as { module: string; version: number }[]).map((r) => `${r.module}:${r.version}`)).toEqual(Array.from({ length: 19 }, (_, i) => `:${230 + i}`));
+      expect((ledger(db) as { module: string; version: number }[]).map((r) => `${r.module}:${r.version}`)).toEqual(Array.from({ length: 20 }, (_, i) => `:${230 + i}`));
     } finally { db.close(); }
   });
 

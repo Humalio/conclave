@@ -37,7 +37,10 @@ export function registerRequestsApi(api: FastifyInstance, d: { requests: Request
     return { request: requests.reopen(idOf(req), admin(req), b.done_at) };
   });
   // Dismiss takes a request out of the list (closing it first when still open); restore brings it back, reopening it on Undo.
-  api.post('/api/asks/:id/dismiss', async (req) => ({ request: requests.dismiss(idOf(req), admin(req)) }));
+  api.post('/api/asks/:id/dismiss', async (req) => {
+    const b = z.object({ reopened_at: z.number().int().positive().nullable().optional() }).parse(req.body ?? {});
+    return { request: requests.dismiss(idOf(req), admin(req), b.reopened_at) };
+  });
   api.post('/api/asks/:id/restore', async (req) => {
     const b = z.object({ reopen: z.boolean().optional(), dismissed_at: z.number().int().positive().optional() }).strict().parse(req.body ?? {});
     return { request: requests.restore(idOf(req), admin(req), b) };

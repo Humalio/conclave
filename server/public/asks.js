@@ -464,27 +464,35 @@ export function createAsksView(ui) {
     return sh;
   }
 
-  async function load(team) {
+  async function load(team, active = () => true) {
     try {
       const tq = team ? '&team=' + encodeURIComponent(team) : '';
       const r = await api(`/asks?limit=200${tq}`);
+      if (!active()) return;
+      const dismissed = st.showD ? ((await api(`/asks?limit=200&dismissed=1${tq}`)).requests || []) : [];
+      if (!active()) return;
       st.hub = true; st.L = r.requests || []; st.counts = r.counts || null; st.dn = r.dismissed || 0;
-      st.D = st.showD ? ((await api(`/asks?limit=200&dismissed=1${tq}`)).requests || []) : [];
+      st.D = dismissed;
     } catch (e) {
+      if (!active()) return;
       if (e.status === 404) { st.hub = false; st.L = []; st.counts = null; st.D = []; st.dn = 0; } else throw e;
     }
-    await loadAsst();
+    await loadAsst(active);
   }
   /* The Assistant's role, its open conversation and that conversation's messages; the earlier chats only while Who is
      Assistant. An administrator's only: the console asks only when the Assistant module is on for this one. */
-  async function loadAsst() {
+  async function loadAsst(active = () => true) {
+    if (!active()) return;
     st.A.on = !!ui.asstOn?.();
     if (!st.A.on) return;
     try {
       const [s, c, cur] = await Promise.all([api('/assistant'), api('/assistant/conversation'), api('/assistant/requests?scope=current')]);
+      if (!active()) return;
+      const earlier = st.who === 'asst' ? ((await api('/assistant/requests?scope=earlier')).requests || []) : [];
+      if (!active()) return;
       st.A.role = s.role || null; st.A.conv = c.conversation || null; st.A.reqs = cur.requests || [];
-      st.A.earlier = st.who === 'asst' ? ((await api('/assistant/requests?scope=earlier')).requests || []) : [];
-    } catch { st.A.role = null; st.A.conv = null; st.A.reqs = []; st.A.earlier = []; }
+      st.A.earlier = earlier;
+    } catch { if (active()) { st.A.role = null; st.A.conv = null; st.A.reqs = []; st.A.earlier = []; } }
   }
   const parse = (arg, scoped) => { const p = String(arg || '').split('|'); return scoped ? { team: p[0], f: p[1] || '' } : { team: '', f: p[0] || '' }; };
 
@@ -536,7 +544,7 @@ export function createAsksView(ui) {
     const form = $('#rqAsk'), txt = $('#rqText'), go = () => form?.querySelector('#rqGo');
     if (form) {
       let sending = false;
-      const grow = () => { txt.style.height = 'auto'; txt.style.height = Math.min(txt.scrollHeight, 200) + 'px'; const b = go(); if (b) b.disabled = sending || !txt.value.trim() || !canSend(st.to); };
+      const grow = () => { if (!root.isConnected) return; txt.style.height = 'auto'; txt.style.height = Math.min(txt.scrollHeight, 200) + 'px'; const b = go(); if (b) b.disabled = sending || !txt.value.trim() || !canSend(st.to); };
       const saveText = () => {
         const key = draftKey(st.to), before = readDraft(key);
         saveDraft(key, txt.value ? { text: txt.value, submission_key: before?.text.trim() === txt.value.trim() ? before.submission_key : null } : null);
@@ -572,19 +580,37 @@ export function createAsksView(ui) {
               // This page puts the page's name in front of the words so every device shows the mode.
               const ctx = modeNow() === 'page' ? pageCtx() : null;
               try { await post('/assistant/requests', { text: rqCtxText(text, ctx), allow_changes: !!st.A.allow, ...(st.A.conv?.id ? { conversation_id: st.A.conv.id } : {}) }); }
-              catch (x) { if (x.status === 409) { await loadAsst(); st.key = ''; redraw(f, team); } throw x; }
-              st.A.allow = false; txt.value = ''; drawFoot();
+              catch (x) {
+                if (x.status === 409 && root.isConnected) {
+                  await loadAsst(() => root.isConnected);
+                  if (root.isConnected) { st.key = ''; redraw(f, team); }
+                }
+                throw x;
+              }
+              if (root.isConnected && st.to?.asst) {
+                st.A.allow = false;
+                if (txt.value.trim() === text) txt.value = '';
+                drawFoot();
+              }
               toast('Sent to the Assistant');
             } else {
               const key = draftKey(to), cached = readDraft(key);
               const submission_key = (cached?.text.trim() === text && cached.submission_key) || newSubmissionKey();
               saveDraft(key, { text: txt.value, submission_key });
               await post('/asks', { team_id: to.team, agent_id: to.agent, text, submission_key });
-              if (readDraft(key)?.submission_key === submission_key) saveDraft(key, null);
-              if (key === draftKey(st.to) && txt.value.trim() === text) txt.value = '';
+              if (readDraft(key)?.submission_key === submission_key) {
+                saveDraft(key, null);
+                // The popup may have been closed and opened again while Send was waiting.
+                const current = $('#rqText');
+                if (key === draftKey(st.to) && current?.value.trim() === text) {
+                  current.value = '';
+                  current.dispatchEvent(new Event('input'));
+                }
+              }
               toast(pzToast('Request sent', teams().find((x) => x.id === to.team)));
             }
-            await load(team); st.key = ''; redraw(f, team);
+            if (root.isConnected) await load(team, () => root.isConnected);
+            if (root.isConnected) { st.key = ''; redraw(f, team); }
           } finally { sending = false; grow(); }
         }); };
       // Words to begin with (Chat with coordinator), the cursor after them.
@@ -654,7 +680,7 @@ export function createAsksView(ui) {
     run(async () => {
       b.disabled = true;
       let r;
-      try { r = (await post(`/asks/${encodeURIComponent(id)}/dismiss`, {})).request; } catch (x) { b.disabled = false; throw x; }
+      try { r = (await post(`/asks/${encodeURIComponent(id)}/dismiss`, q ? { reopened_at: q.reopened_at } : {})).request; } catch (x) { b.disabled = false; throw x; }
       st.L = st.L.filter((x) => x.id !== id); st.dn += 1; st.key = ''; redraw(f, team);
       toast(r.closed ? 'Request closed and dismissed' : 'Request dismissed', false, { label: 'Undo', fn: () => restore(null, id, !!r.closed, f, team, r.dismissed_at) });
       await load(team); st.key = ''; redraw(f, team);

@@ -31,7 +31,9 @@ The console says this where each is written (the assign step, New task, the room
 
 A request is one thread for one thing the operator asks a team. The operator writes it to a running or paused team; it goes to the coordinator unless the operator names another member. A request to one member other than the coordinator needs that agent running in the team now: the team running, not paused, and the agent and its team key active. Otherwise it is refused in plain words, never dropped (ADR-028); a request to the coordinator is held while the team is paused instead. Every answer comes back linked to it, so the operator follows one ask from start to finish in one place.
 
-**The wake.** Creating a request wakes the recipient at once. The wake carries the words, the request's id and how to answer. A paused team holds its own requests. When the last linked task finishes and still needs an answer, the hub wakes the recipient to send the result, including teams that close on approval. The console keeps an unsent team draft for the current operator and recipient in the browser tab across reloads. A lost confirmation can be retried with the same submission key.
+**The wake.** Creating a request wakes the recipient at once. The wake carries the words, the request's id and how to answer. A paused team holds its own requests. When the last linked task finishes and still needs an answer, the hub wakes the recipient to send the result, including teams that close on approval. The console keeps an unsent team draft for the current operator and recipient in the browser tab across reloads. A lost confirmation can be retried with the same submission key. If the confirmation arrives after the popup has reopened, it clears the accepted draft only while the matching text is still there.
+
+Close settles the old instructions, and Reopen sends the new attempt's instructions. If the recipient PC polls after Close, the hub skips the closed request's reminder and keeps other active requests sharing that order. A turn already handed out can still start and then see the current Requests list.
 
 **How an agent answers.** With the real thing, carrying `request_id`:
 
@@ -55,7 +57,7 @@ A request is one thread for one thing the operator asks a team. The operator wri
 
 **Close and reopen.** The operator closes a request when they are done with it. Reopening asks again: the recipient is woken, and what came before no longer makes it done. Only tasks made since the reopen count toward done.
 
-**Dismiss and restore.** The operator can dismiss a request to take it out of the list. Nothing is deleted: the request keeps a dismissed flag, and the audit records `request.dismiss`. Dismissing a request that is still open (Waiting, Working or Needs you) closes it first, and the console says so before it goes ahead. The console then shows an Undo, which restores the request and reopens it if the dismiss closed it (`request.restore`). Dismissed requests are left out of the list and its counts, and sit behind a quiet "Show dismissed" link at the end of the list, where each can be restored.
+**Dismiss and restore.** The operator can dismiss a request to take it out of the list. Nothing is deleted: the request keeps a dismissed flag, and the audit records `request.dismiss`. Dismissing a request that is still open (Waiting, Working or Needs you) closes it first, and the console says so before it goes ahead. The console then shows an Undo, which restores the request and reopens it if the dismiss closed it (`request.restore`). Retrying the same dismissal returns the same choice for Undo, including after a lost response. Dismissed requests are left out of the list and its counts, and sit behind a quiet "Show dismissed" link at the end of the list, where each can be restored.
 
 **Who sees what.** An administrator sees and writes every request. A member sees the requests of teams granted to them with tasks. Creating, closing, reopening, dismissing and restoring are the administrator's.
 
@@ -65,7 +67,7 @@ The console's routes are under `/api/asks`, because `/api/requests` is the acces
 - `GET /api/asks` lists them. It takes `state`, `team`, `limit` and `dismissed` (`1` lists only the dismissed ones; by default they are left out). The answer carries the counts per state, which leave dismissed requests out, how many are dismissed, each request with its latest items, and whether each team shown is paused.
 - `GET /api/asks/:id` gives the request with all its items in time order.
 - `POST /api/asks/:id/close` and `/reopen` close and reopen one. Clients can include the last observed `reopened_at` or `done_at`, respectively, to reject a stale action.
-- `POST /api/asks/:id/dismiss` dismisses one, closing it first when still open. `POST /api/asks/:id/restore` brings it back. The console sends the observed `dismissed_at` with Undo so it can only reverse that dismissal.
+- `POST /api/asks/:id/dismiss` dismisses one, closing it first when still open. The console sends the observed `reopened_at`, including `null` for the first attempt, so an older action cannot dismiss a reopened request. `POST /api/asks/:id/restore` brings it back. The console sends the observed `dismissed_at` with Undo so it can only reverse that dismissal.
 
 A linked question is answered with `POST /api/decisions/:id/answer`. Each needs-you entry carries the `options_version` that route checks. For a question the coordinator answered on the operator's behalf (relayed), the entry's `relayed` field holds what was recorded: the option and its label, the text, where it was given, and who recorded it. The operator confirms or overturns it with the decisions routes.
 

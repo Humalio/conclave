@@ -60,6 +60,7 @@ const bindAll = (creds: string[], version = '1.0.10') => {
   app.db.prepare("INSERT OR IGNORE INTO machines (id, name, status, created_at) VALUES (?, ?, 'active', ?)").run(pc, pc, Date.now());
   app.db.prepare('INSERT OR REPLACE INTO connector_reports (machine_id, version, first_check_in_at, last_check_in_at) VALUES (?, ?, ?, ?)').run(pc, version, Date.now(), Date.now());
   for (const c of creds) app.db.prepare('UPDATE credentials SET bound_machine_id=? WHERE id=?').run(pc, c);
+  return pc;
 };
 const notices = (agent: string, kind: string) => (app.db.prepare('SELECT body FROM agent_notices WHERE agent_id=? AND kind=? ORDER BY rowid').all(agent, kind) as { body: string }[]).map((x) => x.body);
 const ask = async (team_id: string, words: string, agent_id?: string) => {
@@ -170,6 +171,34 @@ describe('request retries and changes of attempt', () => {
     const distinct = await api('POST', '/asks', { ...intent, submission_key: 'intentional-second-request' });
     expect(distinct.status).toBe(200);
     expect(distinct.body.request.id).not.toBe(id);
+  });
+
+  it('does not wake a returning PC for an ask the operator already closed', async () => {
+    const X = await team();
+    const pc = bindAll(X.all.map(({ cred }) => cred), '1.0.19');
+    const closed = await ask(X.id, 'Review the outdated report.');
+    await api('POST', `/asks/${closed.id}/close`);
+    expect(app.connector.fetchOrders(pc).filter(order => order.kind === 'deliver')).toEqual([]);
+    expect((await api('POST', `/asks/${closed.id}/reopen`)).status).toBe(200);
+    expect(app.connector.fetchOrders(pc).filter(order => order.kind === 'deliver').map(order => order.payload.items))
+      .toEqual([[{ notice: 'request' }]]);
+  });
+
+  it('keeps the active ask in a folded order and stops handing it out after both asks close', async () => {
+    const X = await team();
+    const pc = bindAll(X.all.map(({ cred }) => cred), '1.0.19');
+    const first = await ask(X.id, 'Review the first report.');
+    const second = await ask(X.id, 'Review the second report.');
+    const orders = app.connector.fetchOrders(pc).filter(order => order.kind === 'deliver');
+    expect(orders).toHaveLength(1);
+    expect(orders[0]!.payload.items).toEqual([{ notice: 'request' }]);
+    const makeDue = () => app.db.prepare('UPDATE pc_actions SET handed_at=? WHERE id=?').run(Date.now() - 180_000, orders[0]!.id);
+    await api('POST', `/asks/${first.id}/close`);
+    makeDue();
+    expect(app.connector.fetchOrders(pc).filter(order => order.kind === 'deliver')).toEqual(orders);
+    await api('POST', `/asks/${second.id}/close`);
+    makeDue();
+    expect(app.connector.fetchOrders(pc).filter(order => order.kind === 'deliver')).toEqual([]);
   });
 
   it('creates and links one task while two sessions retry the same creation', async () => {
@@ -372,19 +401,19 @@ describe('requests', () => {
 
   it('wakes the coordinator at once with the words and how to answer: plan_request on connector 1.0.10, request on 1.0.11', async () => {
     const X = await team();
-    bindAll([X.c.cred]);
+    const oldPc = bindAll([X.c.cred]);
     const r = await ask(X.id, 'Where is the release?');
     expect(r.agent_id).toBe(X.c.id);
     expect(r.state).toBe('sent');
-    expect(orders(X.c.id)).toEqual([[{ notice: 'plan_request' }]]);
+    expect(app.connector.fetchOrders(oldPc).map(order => order.payload.items)).toEqual([[{ notice: 'plan_request' }]]);
     const body = notices(X.c.id, 'request').at(-1)!;
     expect(body).toContain('"Where is the release?"');
     expect(body).toContain(`request_reply {request_id: "${r.id}"`);
 
     const Y = await team();
-    bindAll([Y.w.cred], '1.0.11');
+    const newPc = bindAll([Y.w.cred], '1.0.11');
     await ask(Y.id, 'Can you check the logs?', Y.w.id);
-    expect(orders(Y.w.id)).toEqual([[{ notice: 'request' }]]);
+    expect(app.connector.fetchOrders(newPc).map(order => order.payload.items)).toEqual([[{ notice: 'request' }]]);
     // The wake reaches the agent on its next call: the request is seen, and request_list shows it.
     const list = ok(await Y.w.call('request_list'));
     expect(list.requests.map((x: { text: string }) => x.text)).toEqual(['Can you check the logs?']);
@@ -629,8 +658,9 @@ describe('requests', () => {
     // An open request: closed first, so it waits on nobody; closed says so, for the console's Undo.
     const d2 = (await api('POST', `/asks/${open.id}/dismiss`)).body.request;
     expect(d2).toMatchObject({ id: open.id, state: 'done', done_by: 'closed', closed: true });
-    // Dismissing twice changes nothing.
-    expect((await api('POST', `/asks/${open.id}/dismiss`)).body.request.closed).toBe(false);
+    // The operator lost the first response and retries. The receipt must still offer the right Undo.
+    const retried = (await api('POST', `/asks/${open.id}/dismiss`)).body.request;
+    expect(retried).toMatchObject({ closed: true, dismissed_at: d2.dismissed_at });
 
     const list = (await api('GET', `/asks?team=${X.id}`)).body;
     expect(list.requests).toEqual([]);
@@ -647,7 +677,7 @@ describe('requests', () => {
 
     // Undo after a dismiss that closed it: back in the list and asked again (the recipient is woken).
     const woken = notices(X.c.id, 'request').length;
-    const u = (await api('POST', `/asks/${open.id}/restore`, { reopen: true })).body.request;
+    const u = (await api('POST', `/asks/${open.id}/restore`, { reopen: retried.closed, dismissed_at: retried.dismissed_at })).body.request;
     expect(u.dismissed_at).toBeNull();
     expect(u.state).not.toBe('done');
     expect(notices(X.c.id, 'request')).toHaveLength(woken + 1);
@@ -655,6 +685,35 @@ describe('requests', () => {
     expect((await api('POST', `/asks/${done.id}/restore`, {})).body.request).toMatchObject({ state: 'done', dismissed_at: null });
     expect((await api('GET', `/asks?team=${X.id}`)).body).toMatchObject({ dismissed: 0, counts: { all: 2 } });
     expect((app.db.prepare("SELECT COUNT(*) n FROM audit_events WHERE action='request.restore' AND target_id IN (?, ?)").get(open.id, done.id) as { n: number }).n).toBe(2);
+  });
+
+  it('refuses a delayed Dismiss from before the operator reopened the request', async () => {
+    const X = await team();
+    const request = await ask(X.id, 'Review the revised report.');
+    const path = `/asks/${request.id}`;
+    const first = (await api('GET', path)).body.request;
+    const closed = (await api('POST', path + '/close', { reopened_at: first.reopened_at })).body.request;
+    const current = (await api('POST', path + '/reopen', { done_at: closed.done_at })).body.request;
+    expect(current.reopened_at).toBeGreaterThan(closed.done_at);
+    expect(await api('POST', path + '/dismiss', { reopened_at: first.reopened_at })).toMatchObject({ status: 409 });
+    expect((await api('GET', path)).body.request).toMatchObject({ reopened_at: current.reopened_at, dismissed_at: null, closed_at: null });
+    expect((await api('GET', `/asks?team=${X.id}`)).body.requests.map((row: { id: string }) => row.id)).toEqual([request.id]);
+  });
+
+  it('refuses the first Undo after a second Dismiss in the same millisecond', async () => {
+    const X = await team();
+    const request = await ask(X.id, 'File the finished report.');
+    const path = `/asks/${request.id}`;
+    const frozen = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      const first = (await api('POST', path + '/dismiss')).body.request;
+      const restored = await api('POST', path + '/restore', { dismissed_at: first.dismissed_at });
+      expect(restored.status).toBe(200);
+      const second = (await api('POST', path + '/dismiss')).body.request;
+      expect(second.dismissed_at).toBeGreaterThan(first.dismissed_at);
+      expect((await api('POST', path + '/restore', { dismissed_at: first.dismissed_at, reopen: true })).status).toBe(409);
+      expect((await api('GET', path)).body.request.dismissed_at).toBe(second.dismissed_at);
+    } finally { frozen.mockRestore(); }
   });
 
   it("dismiss and restore are the operator's alone: admin routes, never open to the Assistant, and no agent tool", async () => {

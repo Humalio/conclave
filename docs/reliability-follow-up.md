@@ -1,5 +1,15 @@
 # Reliability implementation verification
 
+## Interruptions and retries in Requests
+
+Chrome reproduced a duplicate from closing and reopening the phone-sized Requests popup while a successful Send response was delayed. The original request already existed, but its text remained ready to send. The repaired composer clears the accepted text only if the visible draft still matches the receipt. Switching teams while waiting preserves the other team's draft and list. A focused console test also checks that a successful Assistant send preserves the next message typed while it was waiting.
+
+Dismiss now returns the same result on retry, so Undo knows whether to reopen a request. A Dismiss from a stale view is rejected after the request is reopened. Migration 0249 preserves the original dismissal result for older records with a retained audit entry. The API tests cover a lost Dismiss response and an Undo delayed past a second dismissal, including timestamps in the same millisecond.
+
+Closing an Ask settles its old inline instructions. A reopened Ask carries its attempt explicitly so an agent's first login can see it and link work even if Close and Reopen happen in the same millisecond. The hub removes newly tagged stale requests from connector polls without dropping active requests that share the order. The connector's request format did not change. Orders already handed out can still start a turn.
+
+Two follow-up passes found no new reproducible failures. The focused Windows pass had 158 passing checks and included separate Chrome probes for reopening the composer and switching teams mid-send. The full Ubuntu WSL run on `f4abd42` passed 4,622 tests, skipped 82, and completed all four scripted release journeys with the existing budget. Both older and current connector wake payloads are covered by the server checks.
+
 ## Real Codex connector trial
 
 The [local trial runner](../server/scripts/real-codex-trial.mts) creates a disposable loopback hub, a connector and dedicated agent folders. It uses the Codex account already signed in on the PC. It does not import provider credentials or modify the user's Codex configuration. Run it from `server/` with Node 26 and installed dependencies, passing the executable and a scratch parent directory. For example, in PowerShell:

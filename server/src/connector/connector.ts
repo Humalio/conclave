@@ -95,7 +95,7 @@ export const WAKE_STATES = ['running', 'waiting', 'paused_usage', 'needs_approva
 const WAKE_LIVE: readonly string[] = ['running', 'waiting', 'paused_usage'];
 const RETIRED_WAKE_ATTEMPTS = 64;
 export const DELIVER_REASONS = ['pc_offline', 'chat_in_use', 'wake_held', 'agent_unknown'] as const;
-interface DeliveryItem { notice: string; task?: string; turn?: string }
+interface DeliveryItem { notice: string; task?: string; turn?: string; request?: { id: string; attempt: number } }
 /** Where a delivered item went (docs/connector.md, Delivery orders): a run the wake started, or the chat that was already open. */
 export const DELIVER_VIA = ['new_session', 'open_session'] as const;
 /**
@@ -1270,14 +1270,36 @@ export class Connector {
         OR (state='fetched' AND COALESCE(handed_at, fetched_at, 0)<=? AND (kind IN ('restore','release','pack') OR fetched_at>?)))
         AND (kind<>'check' OR COALESCE(json_extract(payload,'$.operation'),'') NOT IN ('open_console','work_access') OR expires_at>?)
         AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY created_at`).all(machineId, now, now, now - REHAND_MS, now - FETCHED_TTL_MS, now, ...kinds) as unknown as ActionRow[];
-      const out = rows.filter((r) => !this.standbyHolds(r) && !this.keyAway(r));
+      const currentRequest = this.db.prepare('SELECT 1 FROM requests WHERE id=? AND agent_id=? AND COALESCE(reopened_at,0)=? AND closed_at IS NULL AND dismissed_at IS NULL');
+      const out = rows.filter((r) => !this.standbyHolds(r) && !this.keyAway(r)).flatMap((r) => {
+        if (r.kind !== 'deliver') return [r];
+        const payload = parse(r.payload, { items: [] as DeliveryItem[] });
+        if (!Array.isArray(payload.items)) return [r];
+        const items = payload.items.filter(i => !i.request || currentRequest.get(i.request.id, r.agent_id, i.request.attempt));
+        if (items.length === payload.items.length) return [r];
+        if (!items.length) {
+          this.db.prepare("UPDATE pc_actions SET state='expired', finished_at=?, result=? WHERE id=?")
+            .run(now, JSON.stringify({ reason: 'The request was closed or reopened before delivery.' }), r.id);
+          return [];
+        }
+        const next = JSON.stringify({ ...payload, items });
+        this.db.prepare('UPDATE pc_actions SET payload=? WHERE id=?').run(next, r.id);
+        return [{ ...r, payload: next }];
+      });
       for (const r of out) this.db.prepare("UPDATE pc_actions SET state='fetched', fetched_at=COALESCE(fetched_at,?), handed_at=? WHERE id=?").run(now, now, r.id);
       // `assistant` is the hub's own mark: a connector refuses a payload key it does not know. An agent's message goes after the
       // rest, so a task due with it starts the turn, and the running turn takes the message.
       return out.map((r) => {
         const { assistant: _, ...payload } = parse(r.payload, {} as Record<string, unknown>);
-        // Exact task turn receipts stay on the hub; the connector validates them by order ID before it launches work.
-        if (r.kind === 'deliver' && Array.isArray(payload.items)) payload.items = (payload.items as DeliveryItem[]).map(({ notice, task }) => ({ notice, ...(task ? { task } : {}) }));
+        // Request and task attempt IDs stay on the hub. Several active asks can share a single wake reminder.
+        if (r.kind === 'deliver' && Array.isArray(payload.items)) {
+          const reminders = new Set<string>();
+          payload.items = (payload.items as DeliveryItem[]).flatMap(({ notice, task, request }) => {
+            if (request && reminders.has(notice)) return [];
+            if (request) reminders.add(notice);
+            return [{ notice, ...(task ? { task } : {}) }];
+          });
+        }
         return { id: r.id, kind: r.kind, payload };
       })
         .sort((a, b) => Number(!!a.payload.agent_msg) - Number(!!b.payload.agent_msg));
@@ -1572,7 +1594,7 @@ export class Connector {
    * or disconnected PC, or an agent with no PC. Messages from agents make at most one order per agent per ten minutes; nothing
    * else is held back.
    */
-  deliver(agentId: string, item: { notice: string; task?: string; team?: string; from?: 'agent' | 'operator'; assistant?: boolean }): { order: string; folded: boolean; held?: true } | null {
+  deliver(agentId: string, item: { notice: string; task?: string; team?: string; request?: DeliveryItem['request']; from?: 'agent' | 'operator'; assistant?: boolean }): { order: string; folded: boolean; held?: true } | null {
     const why = REASON_NOTICES[item.notice];
     if (why) { const r = this.deliverReason(agentId, why); return r.order ? { order: r.order, folded: r.already } : null; }
     if (!TURN_NOTICES.has(item.notice) && !this.contrib.notices.get(item.notice)?.wake && item.notice !== 'message') return null;
@@ -1590,7 +1612,7 @@ export class Connector {
     const v = this.reportedVersion(pc), native = v !== null && cmpVersion(v, NOTICE_NATIVE_FROM) >= 0;
     const turn = item.task ? this.heldTurn(item.task, agentId)?.id : undefined;
     const entry: DeliveryItem = { notice: (!native && NOTICE_WIRE[item.notice]) || item.notice,
-      ...(item.task ? { task: item.task } : {}), ...(turn ? { turn } : {}) };
+      ...(item.task ? { task: item.task } : {}), ...(turn ? { turn } : {}), ...(item.request ? { request: item.request } : {}) };
     if (!this.takesNotice(pc, item.notice)) {
       if (this.reportedVersion(pc) !== null) { try { this.onDelivery?.(agentId, [entry], { delivered: false, reason: 'connector_too_old' }); } catch { /* the console view never blocks the notice */ } }
       return null;
@@ -1615,7 +1637,8 @@ export class Connector {
         .all(pc, now, agentId, assistant ? 1 : 0, agentMsg ? 1 : 0) as { id: string; payload: string; release_at: number | null }[])
         .map((o) => ({ ...o, order: parse(o.payload, { agent_id: agentId, items: [] as DeliveryItem[] }) }))
         .filter((o) => o.order.items.every((i) => i.task === entry.task && i.turn === entry.turn));
-      const duplicate = candidates.find((o) => o.order.items.some((i) => i.notice === entry.notice));
+      const duplicate = candidates.find((o) => o.order.items.some((i) => i.notice === entry.notice &&
+        i.request?.id === entry.request?.id && i.request?.attempt === entry.request?.attempt));
       const open = duplicate ?? candidates.find((o) => o.order.items.length < DELIVER_ITEMS_MAX);
       if (open) {
         if (!duplicate) {

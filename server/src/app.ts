@@ -193,7 +193,8 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
     // Completion asks for a request reply, not another turn on the finished task.
     const completion = kind === 'request_completion';
     const task = !completion && ref?.kind === 'task' ? ref.id : undefined;
-    connector.deliver(agentId, { notice: completion ? 'request' : kind, task, team });
+    const request = ref?.kind === 'request' ? { id: ref.id, attempt: Number(ref.state ?? 0) } : undefined;
+    connector.deliver(agentId, { notice: completion ? 'request' : kind, task, team, request });
   };
   keys.onAccessEnded = (e) => { if (e.machine) connector.accessEnded(e.machine); if (e.credential) connector.streams.closeCredential(e.credential); };
   const messaging = new Messaging(db, keys, links);

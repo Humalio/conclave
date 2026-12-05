@@ -7,6 +7,7 @@
  */
 import { requestSource } from './requestSource.js';
 import { plainNotice } from '../notices/l2.js';
+import { CURRENT_REQUEST_NOTICE_SQL } from '../notices/operatorRequest.js';
 import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
 import { hmacHex, randomToken, safeEqualHex, sha256Hex } from '../util/crypto.js';
@@ -71,7 +72,7 @@ export const TOKEN_IDLE_MS = 60 * 60 * 1000;
 /** A turn token lives this long unless the connector renews it (docs/connector.md, "Isolation levels"). */
 export const TURN_TOKEN_MS = 15 * 60 * 1000;
 /** What a notice is about (agent_notices.ref_kind, 0106): its settler says when it stops describing the current state. */
-export type NoticeRefKind = 'task' | 'feedback' | 'directive' | 'directive_stop' | 'checkout';
+export type NoticeRefKind = 'task' | 'feedback' | 'directive' | 'directive_stop' | 'checkout' | 'request';
 /** notify()'s ref: the one shape, or the two older ones (`{task, state}`, `{feedback, rev}`) that callers still pass. */
 export type NoticeRef = { kind: NoticeRefKind; id: string; state?: string | number | null } | { task: string; state: string } | { feedback: string; rev: number };
 /**
@@ -101,6 +102,7 @@ export const NOTICE_SETTLERS: Record<NoticeRefKind, string> = {
   directive_stop: 'NOT EXISTS (SELECT 1 FROM directive_reads r WHERE r.agent_id=n.agent_id AND r.read_at>n.created_at)',
   // "Stop taking new work" (checkout_requested) holds only until the move starts: a restored agent never gets it again.
   checkout: "EXISTS (SELECT 1 FROM checkouts c WHERE c.id=n.ref_id AND c.status IN ('collecting','ready','rendered'))",
+  request: CURRENT_REQUEST_NOTICE_SQL,
 };
 const REF_KINDS = Object.keys(NOTICE_SETTLERS) as NoticeRefKind[];
 /**
@@ -111,7 +113,8 @@ const LEGACY_SETTLERS = `(n.ref_kind IS NULL AND n.ref_task_id IS NOT NULL AND E
   OR (n.ref_kind IS NULL AND n.ref_task_id IS NULL AND n.ref_feedback_id IS NOT NULL
     AND EXISTS (SELECT 1 FROM feedback_reports f WHERE f.id=n.ref_feedback_id AND CAST(f.status_rev AS TEXT)=n.ref_state))`;
 /** SQL condition on agent_notices n: no ref (or a kind this hub does not know), or its settler says it is still current. */
-const currentNotice = (ownerGrant?: OwnerReach) => `((n.ref_kind IS NULL AND n.ref_task_id IS NULL AND n.ref_feedback_id IS NULL)
+const currentNotice = (ownerGrant?: OwnerReach) => `((n.ref_kind IS NULL AND n.ref_task_id IS NULL AND n.ref_feedback_id IS NULL
+  AND (n.kind<>'request' OR ${CURRENT_REQUEST_NOTICE_SQL}))
   OR n.ref_kind NOT IN (${REF_KINDS.map((k) => `'${k}'`).join(',')})
   OR ${LEGACY_SETTLERS}
   OR ${REF_KINDS.map((k) => {
@@ -1009,11 +1012,12 @@ export class Keys {
     // The new login's delivered position starts at the last confirmed one. message_read confirms what it returns, so a message read
     // once is not delivered again, even if that session ended before acting on it; it stays in the message history. A since that
     // jumps over messages the login has not had is only a look: it moves no position, so the next read starts where the login was.
-    // An agent's first login skips the hub's own setup notices but still gets the operator's directives and messages.
+    // An agent's first login skips the hub's own setup notices but still gets the operator's directives, messages and active asks.
     const prev = (this.db.prepare('SELECT MAX(t.notice_acked_seq) s FROM session_tokens t JOIN credentials c ON c.id=t.session_credential_id WHERE c.agent_id=?').get(ses.agent_id!) as { s: number | null }).s;
-    const firstDirective = (this.db.prepare("SELECT MIN(seq) s FROM agent_notices WHERE agent_id=? AND kind IN ('directive','message')").get(ses.agent_id!) as { s: number | null }).s;
+    const firstOperatorNotice = (this.db.prepare(`SELECT MIN(seq) s FROM agent_notices n WHERE n.agent_id=?
+      AND (n.kind IN ('directive','message') OR (n.kind='request' AND ${CURRENT_REQUEST_NOTICE_SQL}))`).get(ses.agent_id!) as { s: number | null }).s;
     const newest = (this.db.prepare('SELECT COALESCE(MAX(seq),0) s FROM agent_notices WHERE agent_id=?').get(ses.agent_id!) as { s: number }).s;
-    const acked = prev !== null ? Math.min(prev, newest) : firstDirective !== null ? firstDirective - 1 : newest;
+    const acked = prev !== null ? Math.min(prev, newest) : firstOperatorNotice !== null ? firstOperatorNotice - 1 : newest;
     tx(this.db, () => {
       this.db.prepare('INSERT INTO session_tokens(token_hash,app_credential_id,session_credential_id,notice_acked_seq,created_at,last_used_at,expires_at,compact,scope,run_ref) VALUES (?,?,?,?,?,?,?,?,?,?)')
         .run(hash, app.id, ses.id, acked, now, now, now + (opts.turn ? TURN_TOKEN_MS : TOKEN_IDLE_MS), opts.compact ? 1 : 0, opts.turn ? 'turn' : 'login', opts.turn?.runRef ?? null);
@@ -1136,7 +1140,7 @@ export class Keys {
    */
   /** Owner enforcement's check on a notice's subject (OwnerScope.maySeeNotice); null delivers every notice. */
   /** Set in app.ts: a notice was made (agent, kind, ref), for the connector's delivery orders. Never throws into the caller. */
-  onNotice: ((agentId: string, kind: string, ref: { kind: NoticeRefKind; id: string } | null, teamId?: string) => void) | null = null;
+  onNotice: ((agentId: string, kind: string, ref: { kind: NoticeRefKind; id: string; state: string | null } | null, teamId?: string) => void) | null = null;
   /** Set in app.ts: a PC's access ended (suspended, retired) or one app key did, so its push stream closes. */
   onAccessEnded: ((e: { machine?: string; credential?: string }) => void) | null = null;
   noticeFilter: ((agentId: string, ref: { kind: NoticeRefKind; id: string } | null) => boolean) | null = null;
@@ -1152,7 +1156,7 @@ export class Keys {
         .run(newId.notice(), agentId, seq, kind, body, Date.now(), r?.kind === 'task' ? r.id : null, state, r?.kind === 'feedback' ? r.id : null, r?.kind ?? null, r?.id ?? null);
     });
     if (dispatch) {
-      try { this.onNotice?.(agentId, kind, r ? { kind: r.kind, id: r.id } : null, teamId); } catch { /* a delivery order never blocks the notice */ }
+      try { this.onNotice?.(agentId, kind, r ? { kind: r.kind, id: r.id, state } : null, teamId); } catch { /* a delivery order never blocks the notice */ }
     }
   }
   /** Notices after this login's cursor, without settled ones (NOTICE_SETTLERS).
@@ -1189,7 +1193,7 @@ export class Keys {
   compact(tokenHash: string): boolean {
     return !!(this.db.prepare('SELECT compact FROM session_tokens WHERE token_hash=?').get(tokenHash) as { compact: number } | undefined)?.compact;
   }
-  /** Whether a stored notice is still current: not settled (always true for notices without a ref). */
+  /** Whether a stored notice still describes current work. */
   noticeCurrent(noticeId: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM agent_notices n WHERE n.id=? AND ${currentNotice(this.ownerGrantSql())}`).get(noticeId);
   }

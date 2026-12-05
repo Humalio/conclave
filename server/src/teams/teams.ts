@@ -1,5 +1,6 @@
 /** Autonomous teams (SPECIFICATION F4): wiring, task workflow, leases, work queue, guardrails. All state lives in SQLite. */
 import { l2, splitNotice, l2Block } from '../notices/l2.js';
+import { REQUEST_NOTICE_ATTEMPT_SQL } from '../notices/operatorRequest.js';
 import { NOT_ALLOWED } from '../policy/engine.js';
 import { EventEmitter } from 'node:events';
 import type { Db } from '../db/db.js';
@@ -3132,7 +3133,11 @@ export class Teams {
     if (!ids.length) return { state: 'not_delivered', seen_at: null, problem: null, last_seen_at: null };
     const q = ids.map(() => '?').join(',');
     const via = this.deliveryVia(ids, kind, since);
-    const seen = (this.db.prepare(`SELECT MIN(delivered_at) AS at FROM agent_notices WHERE agent_id IN (${q}) AND kind=? AND created_at>=? AND delivered_at IS NOT NULL AND instr(body, ?)>0`).get(...ids, kind, since, marker) as { at: number | null }).at;
+    const { at: seen } = (kind === 'request'
+      ? this.db.prepare(`SELECT MIN(n.delivered_at) AS at FROM requests r JOIN agent_notices n ON ${REQUEST_NOTICE_ATTEMPT_SQL}
+          WHERE r.id=? AND n.agent_id IN (${q})`).get(marker, ...ids)
+      : this.db.prepare(`SELECT MIN(delivered_at) AS at FROM agent_notices WHERE agent_id IN (${q}) AND kind=? AND created_at>=? AND delivered_at IS NOT NULL AND instr(body, ?)>0`)
+          .get(...ids, kind, since, marker)) as { at: number | null };
     const last = (this.db.prepare(`SELECT MAX(last_seen_at) AS at FROM agents WHERE id IN (${q})`).get(...ids) as { at: number | null }).at;
     if (seen) return { state: now - seen >= STATUS_NO_REPLY_MS ? 'no_reply' : 'seen', seen_at: seen, problem: null, last_seen_at: last, via };
     const t = this.team(teamId);

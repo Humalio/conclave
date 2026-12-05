@@ -17,5 +17,6 @@
   "0245_request_submission_receipts.sql": "e0765e8def4449845413781303effac2c38b2c3ba9336862f8e723c0f464ed20",
   "0246_task_required_artifacts.sql": "8e88bdeb8e08a6c9fedf1649579d956a2ca96a378355ff43095fc5d2026d46d0",
   "0247_task_creation_receipts.sql": "8a3bc926cb487787c680e0a835b0f68910023e409b690f98300553fe7a3bf11a",
-  "0248_retired_wake_attempts.sql": "581407f5d8f3aeead75a13e2715e4f7412b1a10da28fd970cafbdfeaa2264cab"
+  "0248_retired_wake_attempts.sql": "581407f5d8f3aeead75a13e2715e4f7412b1a10da28fd970cafbdfeaa2264cab",
+  "0249_request_dismiss_receipts.sql": "c91f5ee06ad96f84056ec8085ea5cbd0897f0ef03b37416e0358854b46a60e17"
 }

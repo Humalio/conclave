@@ -11,6 +11,7 @@ import type { Teams, Who, DeliveryVia } from './teams.js';
 import { tx } from '../db/db.js';
 import { randomToken } from '../util/crypto.js';
 import { KeyError } from '../keys/keys.js';
+import { REQUEST_NOTICE_ATTEMPT_SQL } from '../notices/operatorRequest.js';
 
 export type RequestState = 'waiting' | 'sent' | 'seen' | 'working' | 'needs_you' | 'done';
 export const REQUEST_STATES: readonly RequestState[] = ['waiting', 'sent', 'seen', 'working', 'needs_you', 'done'];
@@ -32,7 +33,7 @@ export interface RequestItem {
   type: 'task' | 'question' | 'report' | 'reply'; id: string; title: string; status: string; created_at: number; updated_at: number;
   assignee?: string | null; assignee_label?: string | null; phase?: string | null; health?: string | null; text?: string; final?: boolean; agent_id?: string; agent_label?: string | null;
 }
-interface RequestRow { id: string; project_id: string | null; team_id: string; agent_id: string; author: string; text: string; created_at: number; updated_at: number; closed_at: number | null; closed_by: string | null; reopened_at: number | null; dismissed_at?: number | null; dismissed_by?: string | null }
+interface RequestRow { id: string; project_id: string | null; team_id: string; agent_id: string; author: string; text: string; created_at: number; updated_at: number; closed_at: number | null; closed_by: string | null; reopened_at: number | null; dismissed_at?: number | null; dismissed_by?: string | null; dismissed_closed?: number }
 interface RequestActivity extends Pick<RequestRow, 'id' | 'team_id' | 'agent_id' | 'created_at' | 'updated_at' | 'closed_at' | 'reopened_at'> {
   last_item_at: number | null;
   last_created_at: number | null;
@@ -134,7 +135,8 @@ export class Requests {
     const r = this.must(id), team = this.teams.team(r.team_id);
     this.keys.notify(r.agent_id, 'request', `The operator asks you (request ${r.id}, team "${team?.name ?? r.team_id}"): "${r.text}" `
       + 'Answer with the real thing, giving request_id: a task for work (task_create), a question when you need a decision (team_ask), a report for status (bp_report). '
-      + `Use request_reply {request_id: "${r.id}", text${r.reopened_at ? `, reopened_at: ${r.reopened_at}` : ''}} only for a short answer, with final: true once the ask is answered.`, undefined, r.team_id);
+      + `Use request_reply {request_id: "${r.id}", text${r.reopened_at ? `, reopened_at: ${r.reopened_at}` : ''}} only for a short answer, with final: true once the ask is answered.`,
+    { kind: 'request', id: r.id, state: r.reopened_at ?? 0 }, r.team_id);
   }
 
   /** The last completed task can need a final reply even when no agent was asked to close it. */
@@ -168,7 +170,7 @@ export class Requests {
       throw fail('conflict', 'This request finished again since you last saw it. Refresh before reopening it.');
     const now = Math.max(this.now(), current.last_item_at + 1);
     return tx(this.db, () => {
-      this.db.prepare('UPDATE requests SET closed_at=NULL, closed_by=NULL, dismissed_at=NULL, dismissed_by=NULL, reopened_at=?, updated_at=? WHERE id=?').run(now, now, id);
+      this.db.prepare('UPDATE requests SET closed_at=NULL, closed_by=NULL, dismissed_at=NULL, dismissed_by=NULL, dismissed_closed=0, reopened_at=?, updated_at=? WHERE id=?').run(now, now, id);
       this.audit.event(actor, 'request.reopen', { kind: 'request', id }, {});
       this.wake(id);
       return this.view(this.must(id));
@@ -180,15 +182,20 @@ export class Requests {
    * and the audit records it. A request still open is closed first (the close is audited as one), so a dismissed request never
    * waits on anyone; `closed` says so, and the console's Undo reopens it.
    */
-  dismiss(id: string, actor: Actor): RequestView & { closed: boolean } {
-    const r = this.must(id);
-    if (r.dismissed_at) return { ...this.view(r), closed: false };
-    const closed = this.view(r).state !== 'done';
-    if (closed) this.close(id, actor);
-    const now = Math.max(this.now(), (r.updated_at ?? 0) + 1);
-    this.db.prepare('UPDATE requests SET dismissed_at=?, dismissed_by=?, updated_at=? WHERE id=?').run(now, actor.id ?? actor.kind, now, id);
-    this.audit.event(actor, 'request.dismiss', { kind: 'request', id }, { closed });
-    return { ...this.view(this.must(id)), closed };
+  dismiss(id: string, actor: Actor, expectedAttempt?: number | null): RequestView & { closed: boolean } {
+    return tx(this.db, () => {
+      const r = this.must(id);
+      if (expectedAttempt !== undefined && r.reopened_at !== expectedAttempt)
+        throw fail('conflict', 'This request was reopened since you last saw it. Refresh before dismissing it.');
+      if (r.dismissed_at) return { ...this.view(r), closed: !!r.dismissed_closed };
+      const closed = this.view(r).state !== 'done';
+      if (closed) this.close(id, actor);
+      const now = Math.max(this.now(), r.updated_at + 1);
+      this.db.prepare('UPDATE requests SET dismissed_at=?, dismissed_by=?, dismissed_closed=?, updated_at=? WHERE id=?')
+        .run(now, actor.id ?? actor.kind, closed ? 1 : 0, now, id);
+      this.audit.event(actor, 'request.dismiss', { kind: 'request', id }, { closed });
+      return { ...this.view(this.must(id)), closed };
+    });
   }
   /** Bring a dismissed request back into the list. With reopen (the console's Undo after a dismiss closed it) it is asked again. */
   restore(id: string, actor: Actor, o: { reopen?: boolean; dismissed_at?: number } = {}): RequestView {
@@ -197,7 +204,8 @@ export class Requests {
       if (!r.dismissed_at) return this.view(r);
       if (o.dismissed_at !== undefined && r.dismissed_at !== o.dismissed_at)
         throw fail('conflict', 'This request was dismissed again. Refresh before restoring it.');
-      this.db.prepare('UPDATE requests SET dismissed_at=NULL, dismissed_by=NULL, updated_at=? WHERE id=?').run(this.now(), id);
+      this.db.prepare('UPDATE requests SET dismissed_at=NULL, dismissed_by=NULL, dismissed_closed=0, updated_at=? WHERE id=?')
+        .run(Math.max(this.now(), r.updated_at + 1), id);
       this.audit.event(actor, 'request.restore', { kind: 'request', id }, { reopen: !!o.reopen });
       return o.reopen ? this.reopen(id, actor) : this.view(this.must(id));
     });
@@ -391,15 +399,19 @@ export class Requests {
     }
     const t = this.db.prepare("SELECT created_at, scope FROM session_tokens WHERE token_hash=?").get(w.tokenHash) as { created_at: number; scope: string } | undefined;
     if (!t || t.scope !== 'turn') return null;
-    const open = (this.db.prepare('SELECT * FROM requests WHERE agent_id=? AND team_id=? AND closed_at IS NULL AND MAX(created_at, COALESCE(reopened_at,0))<=?').all(w.agentId, teamId, t.created_at) as unknown as RequestRow[])
+    // reopened_at is a logical attempt ID: a rapid reopen can advance it past the wall clock used for turn tokens.
+    const open = (this.db.prepare(`SELECT r.* FROM requests r WHERE r.agent_id=? AND r.team_id=? AND r.closed_at IS NULL AND r.created_at<=?
+      AND (r.reopened_at IS NULL OR EXISTS (SELECT 1 FROM agent_notices n WHERE n.created_at<=? AND ${REQUEST_NOTICE_ATTEMPT_SQL}))`)
+      .all(w.agentId, teamId, t.created_at, t.created_at) as unknown as RequestRow[])
       .filter((r) => this.view(r).state !== 'done');
     if (open.length > 1) throw fail('conflict', 'More than one request is open for this team. Include the intended request_id, or use an ordinary session for unrelated work.');
     if (open.length === 0) return null;
     // Only a turn the request woke: its own wake (since it was last opened) reached the agent in this turn, or has not reached
     // it yet. A request the agent already saw in an earlier turn is not what a turn for a review or a message is about.
     const r = open[0]!;
-    const wake = this.db.prepare("SELECT 1 FROM agent_notices WHERE agent_id=? AND kind='request' AND created_at>=? AND instr(body, ?)>0 AND (delivered_at IS NULL OR delivered_at>=?) LIMIT 1")
-      .get(w.agentId, Math.max(r.created_at, r.reopened_at ?? 0), r.id, t.created_at);
+    const wake = this.db.prepare(`SELECT 1 FROM requests r JOIN agent_notices n ON ${REQUEST_NOTICE_ATTEMPT_SQL}
+      WHERE r.id=? AND n.created_at<=? AND (n.delivered_at IS NULL OR n.delivered_at>=?) LIMIT 1`)
+      .get(r.id, t.created_at, t.created_at);
     return wake ? r.id : null;
   }
 
@@ -419,8 +431,7 @@ export class Requests {
       JOIN agent_notices n ON n.agent_id=r.agent_id AND (n.delivered_at IS NULL OR n.kind='request_completion')
       LEFT JOIN tasks k ON n.kind='request_completion' AND k.id=n.ref_task_id
       WHERE r.agent_id=? AND r.closed_at IS NULL AND r.dismissed_at IS NULL AND t.status='running'
-        AND ((n.kind='request' AND instr(n.body, '(request ' || r.id || ',')>0
-          AND (r.reopened_at IS NULL OR instr(n.body, 'reopened_at: ' || r.reopened_at || '}')>0))
+        AND (${REQUEST_NOTICE_ATTEMPT_SQL}
           OR (k.request_id=r.id AND k.status='done' AND k.created_at>=COALESCE(r.reopened_at,0)))
       GROUP BY r.id ORDER BY r.created_at, r.id`).all(agentId) as unknown as (RequestRow & { completion_pending: number })[];
     return rows.flatMap((row) => {
