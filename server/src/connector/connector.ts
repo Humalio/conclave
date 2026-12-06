@@ -9,7 +9,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
 import { WakeBudget, type WakeCounters } from './wakeBudget.js';
+import { SoloJobs, soloResult } from './soloJobs.js';
+import { reportedWorkClient, type WorkDestination } from './workDestination.js';
+export { DESTINATION_RE } from './workDestination.js';
 import type { Requests } from '../teams/requests.js';
+import type { Teams } from '../teams/teams.js';
 import type { Audit, Actor } from '../audit/audit.js';
 import { hmacHex, randomToken, safeEqualHex, sha256Hex } from '../util/crypto.js';
 import { KeyError } from '../keys/keys.js';
@@ -200,7 +204,7 @@ export interface CheckIn {
   isolation?: (typeof ISOLATION)[number] | null; key_store?: (typeof KEY_STORES)[number] | null;
   agents?: { agent_id: string; state: (typeof PC_REPORTED)[number]; profile?: string; profile_hidden?: true }[];
   /** Restore destinations the PC's user approved on the PC: an id and a label, never a path. */
-  destinations?: { id: string; label: string }[];
+  destinations?: { id: string; label: string; approval?: string; source_read?: true; source_approval?: string }[];
   /** True while the PC still holds pieces of the old setup (rollback copies, the old CA setting). A flag only: no path, no name. */
   legacy_leftovers?: boolean | null;
   /** Which kinds: fixed words, in `LEFTOVER_KIND_WORDS`. */
@@ -217,10 +221,9 @@ export const CORE_SWITCHES = ['usage_opt_in'] as const;
 export const ISOLATION = ['standard', 'hardened'] as const;
 export const LEFTOVER_KIND_WORDS = ['unfinished_move', 'ca_setting', 'old_keys', 'bridge_pieces'] as const;
 export const KEY_STORES = ['dpapi', 'keychain', 'secret_service', 'file', 'service'] as const;
-export const DESTINATION_RE = /^dst_[a-z0-9]{6,32}$/;
 interface ReportRow {
   machine_id: string; version: string | null; platform: string | null; node: string | null; git: string | null; clients: string;
-  auto_update: number | null; remote_cleanup: number | null; remove_with_last_hub: number | null; usage_opt_in: number | null;
+  auto_update: number | null; remote_cleanup: number | null; solo_file_jobs: number; solo_claude_jobs: number; solo_hermes_jobs: number; solo_ssh_jobs: number; remove_with_last_hub: number | null; usage_opt_in: number | null;
   agents: string; destinations: string | null; isolation: string | null; key_store: string | null; legacy_leftovers: number | null; legacy_leftover_kinds: string | null; hermes_models: string | null; first_check_in_at: number; last_check_in_at: number;
 }
 interface ActionRow {
@@ -233,7 +236,8 @@ export interface UsageRow { agent_id: string; client: string; model: string; inp
 const bool = (v: number | null) => (v === null ? null : v === 1);
 const toInt = (v: boolean | null | undefined) => (v === undefined || v === null ? null : v ? 1 : 0);
 const parse = <T>(s: string | null, d: T): T => { if (s === null) return d; try { return JSON.parse(s) as T; } catch { return d; } };
-const pcActionKind = (kind: string, operation?: string) => kind === 'check' && (operation === 'open_console' || operation === 'work_access') ? operation : kind;
+const pcActionKind = (kind: string, operation?: string) => kind === 'check' && operation &&
+  ['open_console', 'work_access', 'solo_start', 'solo_cleanup'].includes(operation) ? operation : kind;
 const cmpVersion = (a: string, b: string) => {
   const pa = a.split('-')[0]!.split('.').map(Number), pb = b.split('-')[0]!.split('.').map(Number);
   for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i]! - pb[i]!;
@@ -257,10 +261,25 @@ export class Connector {
   contrib: Contributions = NO_CONTRIBUTIONS;
   restrictsConnector: (pc: string) => boolean = () => false;
   readonly wakeBudget: WakeBudget;
+  readonly soloJobs: SoloJobs;
+
+  validateWorkDestination(target: WorkDestination): void {
+    const { machine_id: pc, destination_id, approval, client } = target;
+    if (this.keys.machine(pc)?.status !== 'active' || this.isLocked(pc) || this.measureOnly(pc))
+      throw new KeyError('invalid_state', 'That PC cannot take temporary work.');
+    const state = this.status(pc);
+    if (!state.online || state.remote_cleanup !== true)
+      throw new KeyError('invalid_state', 'The PC must be online with remote cleanup allowed.');
+    if (!state.clients.some(info => (info as { client?: string }).client === reportedWorkClient[client]))
+      throw new KeyError('invalid_state', 'The PC has not reported that coding client.');
+    if (!state.destinations?.some(d => d.id === destination_id && d.approval === approval))
+      throw new KeyError('invalid_state', 'The PC no longer reports that destination approval.');
+  }
 
   constructor(private db: Db, private keys: Keys, private audit: Audit, private pepper: string, private prices: Record<string, ModelPrice> = {}, private now: () => number = Date.now) {
     this.wakeBudget = new WakeBudget(db, now);
     this.streams = new Streams(now);
+    this.soloJobs = new SoloJobs(db, now, pc => this.streams.signal(pc));
     this.upSince = now();
     // A second stream from another installation or address may be a copied app key pushing the real connector off: the console alerts.
     this.streams.onReplaced = (pc, was, to) => this.audit.alert('warning', 'connector_stream_replaced', pc, { pc, was, now: to });
@@ -344,6 +363,8 @@ export class Connector {
       // The app key it checked in with is the one a key handover for this PC is bound to (a bridge key leaves it as it was).
       if (had) this.db.prepare('UPDATE connector_reports SET version=?,platform=?,node=?,git=?,clients=?,auto_update=?,remote_cleanup=?,remove_with_last_hub=?,usage_opt_in=?,agents=?,destinations=?,isolation=?,key_store=?,legacy_leftovers=?,last_check_in_at=?,app_credential_id=COALESCE(?, app_credential_id) WHERE machine_id=?').run(...vals, now, appCredentialId, machineId);
       else this.db.prepare('INSERT INTO connector_reports(version,platform,node,git,clients,auto_update,remote_cleanup,remove_with_last_hub,usage_opt_in,agents,destinations,isolation,key_store,legacy_leftovers,first_check_in_at,last_check_in_at,app_credential_id,machine_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(...vals, now, now, appCredentialId, machineId);
+      this.db.prepare('UPDATE connector_reports SET solo_file_jobs=?,solo_claude_jobs=?,solo_hermes_jobs=?,solo_ssh_jobs=? WHERE machine_id=?').run(
+        r.switches?.solo_files_opt_in === true ? 1 : 0, r.switches?.solo_claude_opt_in === true ? 1 : 0, r.switches?.solo_hermes_opt_in === true ? 1 : 0, r.switches?.solo_ssh_opt_in === true ? 1 : 0, machineId);
       // Each loaded module keeps its own switches, as this check-in reports them (null: not reported); core keeps none.
       for (const m of this.contrib.checkInSwitches) m.report({ db: this.db, now }, machineId, Object.fromEntries(m.fields.map((f) => [f, r.switches?.[f] ?? null])));
       this.db.prepare('UPDATE connector_reports SET legacy_leftover_kinds=? WHERE machine_id=?').run(r.legacy_leftover_kinds === undefined || r.legacy_leftover_kinds === null ? null : JSON.stringify(r.legacy_leftover_kinds), machineId);
@@ -983,7 +1004,7 @@ export class Connector {
     const held = this.disconnected(machineId) ? 'disconnected' as const : this.keys.machine(machineId)?.status === 'suspended' ? 'suspended' as const : null;
     if (!r) {
       return { online: false, status: held ?? 'never' as const, first_check_in_at: null, last_check_in_at: null, version: null, platform: null, node: null, git: null, clients: [],
-        auto_update: null, remote_cleanup: null, remove_connector_with_last_hub: null, usage_opt_in: null, destinations: null, isolation: null, key_store: null, legacy_leftovers: null, legacy_leftover_kinds: null, hermes_models: [], version_status: null, update_available: null, update_needed: false, can_open_console: false, run_problems: this.runProblems(machineId), last_update: this.lastUpdate(machineId) };
+        auto_update: null, remote_cleanup: null, solo_file_jobs: false, solo_claude_jobs: false, solo_hermes_jobs: false, solo_ssh_jobs: false, remove_connector_with_last_hub: null, usage_opt_in: null, destinations: null, isolation: null, key_store: null, legacy_leftovers: null, legacy_leftover_kinds: null, hermes_models: [], version_status: null, update_available: null, update_needed: false, can_open_console: false, run_problems: this.runProblems(machineId), last_update: this.lastUpdate(machineId) };
     }
     const online = !held && this.now() - r.last_check_in_at < ONLINE_MS;
     const vs = r.version ? (this.db.prepare('SELECT status FROM connector_versions WHERE version=?').get(r.version) as { status: string } | undefined)?.status ?? null : null;
@@ -991,8 +1012,8 @@ export class Connector {
     return {
       online, status: held ?? (online ? 'online' as const : 'offline' as const), first_check_in_at: r.first_check_in_at, last_check_in_at: r.last_check_in_at,
       version: r.version, platform: r.platform, node: r.node, git: r.git, clients: parse(r.clients, [] as unknown[]),
-      auto_update: bool(r.auto_update), remote_cleanup: bool(r.remote_cleanup), remove_connector_with_last_hub: bool(r.remove_with_last_hub), usage_opt_in: bool(r.usage_opt_in),
-      destinations: parse(r.destinations, null as { id: string; label: string }[] | null), isolation: r.isolation, key_store: r.key_store, legacy_leftovers: bool(r.legacy_leftovers), legacy_leftover_kinds: parse(r.legacy_leftover_kinds, null as string[] | null), hermes_models: parse(r.hermes_models, [] as string[]),
+      auto_update: bool(r.auto_update), remote_cleanup: bool(r.remote_cleanup), solo_file_jobs: r.solo_file_jobs === 1, solo_claude_jobs: r.solo_claude_jobs === 1, solo_hermes_jobs: r.solo_hermes_jobs === 1, solo_ssh_jobs: r.solo_ssh_jobs === 1, remove_connector_with_last_hub: bool(r.remove_with_last_hub), usage_opt_in: bool(r.usage_opt_in),
+      destinations: parse(r.destinations, null as { id: string; label: string; approval?: string; source_read?: true; source_approval?: string }[] | null), isolation: r.isolation, key_store: r.key_store, legacy_leftovers: bool(r.legacy_leftovers), legacy_leftover_kinds: parse(r.legacy_leftover_kinds, null as string[] | null), hermes_models: parse(r.hermes_models, [] as string[]),
       version_status: vs, update_available: newer.length ? newer[newer.length - 1]! : null, update_needed: vs === 'retired' || newer.length > 0,
       can_open_console: Boolean(online && r.isolation === 'standard' && r.version && cmpVersion(r.version, OPEN_CONSOLE_VERSION) >= 0
         && !this.measureOnly(machineId) && !this.isLocked(machineId)),
@@ -1157,6 +1178,33 @@ export class Connector {
     return { action: id, agents: entries.length };
   }
 
+  placedRecruits(teamId: string): string[] {
+    return (this.db.prepare(`SELECT s.agent_id FROM onboarding_slots s JOIN onboarding_requests r ON r.id=s.request_id
+      JOIN agents a ON a.id=s.agent_id WHERE r.team_id=? AND a.recruited_team_id=r.team_id AND r.handover='recruit'
+      AND r.state='collected' AND s.status='confirmed' AND json_extract(r.approved_body,'$.recruit.destination') IS NOT NULL`).all(teamId) as { agent_id: string }[]).map(r => r.agent_id);
+  }
+
+  retirePlacedRecruit(teamId: string, agentId: string, teams: Teams, actor: Actor) {
+    return tx(this.db, () => {
+      if (!this.placedRecruits(teamId).includes(agentId)) throw fail('not_found', 'Temporary recruit not found.');
+      const tag = 'retired_recruit_' + sha256Hex(JSON.stringify([teamId, agentId])).slice(0, 20);
+      const existing = this.db.prepare("SELECT id,state FROM pc_actions WHERE kind='release' AND json_extract(payload,'$.checkout_id')=? AND state IN ('queued','fetched','done') ORDER BY created_at DESC LIMIT 1").get(tag) as { id: string; state: string } | undefined;
+      if (existing) return { action: existing.id, state: existing.state };
+      const memberships = this.db.prepare('SELECT team_id,credential_id FROM team_members WHERE agent_id=? AND removed_at IS NULL').all(agentId) as { team_id: string; credential_id: string }[];
+      const [membership] = memberships;
+      if (memberships.length !== 1 || membership?.team_id !== teamId)
+        throw fail('invalid_state', 'The recruit must belong only to the team that recruited it.');
+      const key = this.keys.credential(membership.credential_id), pc = key?.bound_machine_id;
+      if (!key?.key_id || !pc || this.disconnected(pc) || !this.takes(pc, 'release'))
+        throw fail('invalid_state', 'The recruit’s PC cannot take a cleanup order.');
+      teams.removeMember(teamId, agentId, actor);
+      if (this.keys.agent(agentId)?.status !== 'archived') this.keys.archiveAgent(agentId, actor);
+      const action = this.queueRelease(pc, tag, [{ agent_id: agentId, credential_id: key.id, key_id: key.key_id }]);
+      if (!action) throw fail('invalid_state', 'The recruit’s PC cannot take a cleanup order.');
+      return { action, state: 'queued' };
+    });
+  }
+
   // ───── PC actions ─────
   private view(a: ActionRow) {
     const { receipt_key_id: _k, receipt_verifier: _v, payload, result, agent_id: _a, order_reason: _r, release_at: _l, handed_at: _h, ...rest } = a;
@@ -1184,8 +1232,9 @@ export class Connector {
     // Orders of a locked-down PC wait: they are handed out after the lockdown, so none expires by the clock meanwhile.
     const held = (this.db.prepare("SELECT DISTINCT machine_id m FROM pc_actions WHERE state='queued'").all() as { m: string }[]).map((r) => r.m).filter((m) => this.isLocked(m));
     this.db.prepare("UPDATE pc_actions SET state='expired', finished_at=? WHERE kind NOT IN ('disconnect','restore','release','transfer_key','pack') AND state='queued' AND expires_at<=?" + (held.length ? ` AND machine_id NOT IN (${held.map(() => '?').join(',')})` : '')).run(now, now, ...held);
-    this.db.prepare("UPDATE pc_actions SET state='expired', finished_at=?, result=? WHERE kind NOT IN ('disconnect','restore','release','transfer_key','pack') AND state='fetched' AND fetched_at<=?")
+    this.db.prepare("UPDATE pc_actions SET state='expired', finished_at=?, result=? WHERE kind NOT IN ('disconnect','restore','release','transfer_key','pack') AND COALESCE(json_extract(payload,'$.operation'),'') NOT IN ('solo_start','solo_cleanup') AND state='fetched' AND fetched_at<=?")
       .run(now, JSON.stringify({ reason: 'The connector took this order but did not report a result within 24 hours.' }), now - FETCHED_TTL_MS);
+    this.soloJobs.orderExpired();
     // A module's order that is worth nothing late (a check of machines): fetched with no result that long after its own expiry, it expires.
     for (const [kind, { fetched }] of this.contrib.orderKinds) {
       if (fetched) this.db.prepare("UPDATE pc_actions SET state='expired', finished_at=?, result=? WHERE kind=? AND state='fetched' AND expires_at<=?")
@@ -1308,7 +1357,8 @@ export class Connector {
   /** The operator cancels an open order of a PC (check, restore or update; never a disconnect or a delivery). It ends as expired, with the reason. */
   cancelAction(machineId: string, id: string, actor: Actor) {
     const a = this.db.prepare("SELECT * FROM pc_actions WHERE id=? AND machine_id=?").get(id, machineId) as unknown as ActionRow | undefined;
-    if (!a || !['check', 'restore', 'update'].includes(a.kind)) throw fail('not_found', 'Order not found');
+    if (!a || !['check', 'restore', 'update'].includes(a.kind)
+        || ['solo_start', 'solo_cleanup'].includes(pcActionKind(a.kind, parse(a.payload, {} as { operation?: string }).operation))) throw fail('not_found', 'Order not found');
     if (a.state !== 'queued' && a.state !== 'fetched') throw fail('invalid_state', 'This order is not open any more.');
     this.db.prepare("UPDATE pc_actions SET state='expired', finished_at=?, result=? WHERE id=?").run(this.now(), JSON.stringify({ reason: 'Cancelled by the operator.' }), id);
     this.audit.event(actor, 'pc.action_cancel', { kind: 'pc', id: machineId }, { action: id, kind: a.kind });
@@ -1323,7 +1373,7 @@ export class Connector {
       // The queued orders (a held one waits for its release_at), then the fetched ones whose result has not come: they are handed out again
       // every REHAND_MS, so an order lost in a crash on the PC is never lost for good. The connector skips what it already handled.
       const rows = this.db.prepare(`SELECT * FROM pc_actions WHERE machine_id=? AND kind<>'disconnect' AND ((state='queued' AND expires_at>? AND COALESCE(release_at,0)<=?)
-        OR (state='fetched' AND COALESCE(handed_at, fetched_at, 0)<=? AND (kind IN ('restore','release','pack') OR fetched_at>?)))
+        OR (state='fetched' AND COALESCE(handed_at, fetched_at, 0)<=? AND (kind IN ('restore','release','pack') OR json_extract(payload,'$.operation') IN ('solo_start','solo_cleanup') OR fetched_at>?)))
         AND (kind<>'check' OR COALESCE(json_extract(payload,'$.operation'),'') NOT IN ('open_console','work_access') OR expires_at>?)
         AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY created_at`).all(machineId, now, now, now - REHAND_MS, now - FETCHED_TTL_MS, now, ...kinds) as unknown as ActionRow[];
       const currentRequest = this.db.prepare('SELECT 1 FROM requests WHERE id=? AND agent_id=? AND COALESCE(reopened_at,0)=? AND closed_at IS NULL AND dismissed_at IS NULL');
@@ -1806,6 +1856,30 @@ export class Connector {
     const a = this.db.prepare("SELECT * FROM pc_actions WHERE id=? AND machine_id=? AND kind<>'disconnect'").get(id, machineId) as unknown as ActionRow | undefined;
     // One result per order, only from its own PC: anything else is not_found.
     if (!a || a.state !== 'fetched') throw fail('not_found', 'Order not found');
+    const action = pcActionKind(a.kind, parse(a.payload, {} as { operation?: string }).operation);
+    if (action === 'solo_start' || action === 'solo_cleanup') {
+      let clean;
+      try { clean = soloResult.parse(this.pcText(machineId, result ?? null)); }
+      catch (error) {
+        if (!(action === 'solo_start' && error instanceof KeyError && error.code === 'contains_key')) throw error;
+        state = 'failed';
+        const typed = soloResult.safeParse(result);
+        const files = typed.success && typed.data && 'outputs' in typed.data ? typed.data.outputs : undefined;
+        // The rejected preview and the cleanup catalog have independent trust boundaries.
+        clean = { problem: 'no_answer' as const };
+        if (files) {
+          try { clean = soloResult.parse(this.pcText(machineId, { ...clean, outputs: files })); }
+          catch (catalogError) {
+            if (!(catalogError instanceof KeyError && catalogError.code === 'contains_key')) throw catalogError;
+          }
+        }
+      }
+      return tx(this.db, () => {
+        this.soloJobs.receive(machineId, id, state, clean);
+        this.db.prepare('UPDATE pc_actions SET state=?, finished_at=? WHERE id=?').run(state, this.now(), id);
+        return { ok: true };
+      });
+    }
     const packKind = (PACK_KINDS as readonly string[]).includes(a.kind);
     // A key or pack result keeps only its typed fields (ids, numbers, a public key, fixed words, plain file names), then the leak guard.
     const via = (result as { code?: unknown } | null)?.code;
@@ -1863,6 +1937,7 @@ export class Connector {
       if (pc.status === 'active') this.keys.setMachineStatus(machineId, 'suspended', actor);
       this.db.prepare("UPDATE bridge_keys SET status='revoked', revoked_at=? WHERE machine_id=? AND status<>'revoked'").run(now, machineId);
       // Revoke any other open order: nothing else reaches this PC now.
+      this.soloJobs.pcDisconnected(machineId);
       this.db.prepare(`UPDATE pc_actions SET state='expired', finished_at=? WHERE machine_id=? AND kind<>'disconnect' AND state IN ('queued','fetched')`).run(now, machineId);
       this.db.prepare("INSERT INTO pc_actions(id,machine_id,kind,state,payload,created_at,created_by,expires_at) VALUES (?,?,'disconnect','access_revoked',?,?,?,?)")
         .run(id, machineId, JSON.stringify({ remote_cleanup }), now, who(actor), now + DISCONNECT_TTL_MS);

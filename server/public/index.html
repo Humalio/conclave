@@ -141,6 +141,7 @@
       <button type="button" role="tab" data-go="usage">Usage</button>
     </nav>
     <button type="button" class="btn sm ws-grant" id="homeNew" hidden><svg class="i"><use href="#i-chat"/></svg>Ask</button>
+    <button type="button" class="btn pri sm ws-grant" id="soloJobNew" hidden><svg class="i"><use href="#i-plus"/></svg>New job</button>
   </section>
   <section class="workspace-bar section-bar" id="securityBar" aria-labelledby="securityTitle" hidden>
     <h2 id="securityTitle"><svg class="i"><use href="#i-gear"/></svg>Settings</h2>
@@ -210,6 +211,10 @@
     <article class="card bl-card w-bl" id="blCard" aria-labelledby="blH" hidden>
       <div class="hd"><h2 id="blH">Needs you</h2><span class="meta" id="blN"></span><div class="seg ny-seg" id="nycSeg" role="group" aria-label="Needs you list"></div><div class="grow"></div><span id="blTag"></span></div>
       <div id="blL"></div>
+    </article>
+    <article class="card w-jobs" id="soloJobsCard" aria-labelledby="soloJobsH" hidden>
+      <div class="hd"><h2 id="soloJobsH">Active jobs</h2><span class="meta" id="soloJobsCount" role="status"></span></div>
+      <div id="soloJobsList"></div>
     </article>
     <article class="card w-motion" id="wmCard" aria-labelledby="wmH">
       <div class="hd"><h2 id="wmH">Work in progress</h2><div class="grow"></div><button type="button" class="pill-btn" id="wmNew" hidden></button><button type="button" class="btn sm ic" id="wmPause" aria-pressed="false" aria-label="Pause the list"><svg class="i"><use href="#i-pause"/></svg></button></div>

@@ -225,6 +225,11 @@ const CONFIRM = list(`
 `);
 
 const NEVER = list(`
+  GET /api/solo-jobs
+  POST /api/solo-jobs
+  POST /api/solo-jobs/:id/accept
+  POST /api/solo-jobs/:id/folder-decision
+  POST /api/solo-jobs/:id/retry-ssh
   PUT /api/teams/:id/wake-budget
   PUT /api/teams/:id/answer-only
   POST /api/agent-owners/claim
@@ -408,6 +413,7 @@ const NEVER = list(`
   PUT /api/teams/:id/decision-log
   POST /api/teams/:id/dynamic
   POST /api/teams/:id/members
+  POST /api/teams/:id/members/:agentId/finish-recruit
   DELETE /api/teams/:id/members/:agentId
   PATCH /api/teams/:id/members/:agentId
   PUT /api/teams/:id/modules/:module

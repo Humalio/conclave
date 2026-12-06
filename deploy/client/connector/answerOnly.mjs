@@ -29,7 +29,7 @@ export function typedAnswer(stdout, client) {
   } catch { return null; }
 }
 
-export async function answerOnly({ home, client, program, model, text, env, observe }) {
+export async function answerOnly({ home, client, program, model, text, env, observe, signal }) {
   if (!['claude', 'codex'].includes(client)) return null;
   const base = join(home, 'answer-only');
   await mkdir(base, { recursive: true });
@@ -48,7 +48,7 @@ export async function answerOnly({ home, client, program, model, text, env, obse
         '--strict-mcp-config', '--setting-sources', 'project', '--no-session-persistence', ...(model ? ['--model', model] : [])];
     }
     const processResult = exec(program.file, [...program.prefix, ...args], { cwd: folder,
-      env: { ...env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }, timeout: 45_000, maxBuffer: 1024 * 1024, windowsHide: true });
+      env: { ...env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }, signal, timeout: 45_000, maxBuffer: 1024 * 1024, windowsHide: true });
     processResult.child.stdin?.end();
     const result = await processResult;
     await observe?.(result.stdout);

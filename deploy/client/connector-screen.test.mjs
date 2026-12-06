@@ -14,6 +14,7 @@ import { wakeEnabled } from './connector/wake.mjs';
 import { startBroker, askBroker } from './connector/broker.mjs';
 import { line as reasonLine, REASONS } from './connector/reasons.mjs';
 import { startScreen, createConsoleOpener, ago, teamCounts, needsHtml, statusHtml, settingsHtml } from './connector/screen.mjs';
+import { commandsOn } from './connector/workaccess.mjs';
 import { validateOrder } from './connector/orders.mjs';
 import { canonicalFolder, folderIdentity, pathKey } from './connector/paths.mjs';
 import { writeMarker } from './connector/isolation.mjs';
@@ -205,7 +206,7 @@ describe('the screen', () => {
       assert.doesNotMatch(page, /Needs you/, 'only when something waits');
       assert.match(page, /<h2>Teams<\/h2><p class="muted">Names and notes come from your hub\.<\/p>/);
       const rows = [...page.matchAll(/<div class="t">([^<]*)<\/div>/g)].map((m) => m[1]);
-      assert.deepEqual(rows, ['Wake agents for new work', 'Update by itself', 'Check machines on this network', "Share this PC's hardware", 'Report token usage', 'Restore folders', 'Account profiles', 'Coding apps', 'Keys protected', 'Hubs', 'Disconnect this PC']);
+      assert.deepEqual(rows, ['Wake agents for new work', 'Update by itself', 'Check machines on this network', "Share this PC's hardware", 'Report token usage', 'Approved folders', 'Account profiles', 'Coding apps', 'Keys protected', 'Hubs', 'Disconnect this PC']);
       assert.doesNotMatch(page, /Allow all/i);
     } finally { s.close(); await s.closed; }
   });
@@ -357,11 +358,60 @@ describe('the screen', () => {
   });
 });
 
+test('team command approval is local, scoped to the roster, and does not carry to a changed binding', async () => {
+  const home = mk();
+  keys(home);
+  const bindTeamMember = (name, team, provider = 'claude') => bindFolder(home, folderOf(home, name), {
+    hubId: 'hub-scr', caSha256: caFingerprint(pki.caPem), agent: name, agentId: name, provider, team: { id: team, name: team },
+  });
+  const a = bindTeamMember('one', 'fixture-team'), b = bindTeamMember('two', 'fixture-team');
+  const other = bindTeamMember('outside', 'other-team');
+  const codex = bindTeamMember('codex', 'fixture-team', 'codex');
+  const screen = await startScreen(home, { io: { readAgentRows: async () => ({ agents: [], git: {} }) } });
+  try {
+    const origin = `http://127.0.0.1:${screen.port}`;
+    const cookie = (await fetch(screen.url, { redirect: 'manual' })).headers.get('set-cookie').split(';')[0];
+    const page = async () => (await fetch(origin, { headers: { cookie } })).text();
+    const roster = async () => /action="\/team-commands"[^>]+><input type="hidden" name="team" value="[^"]+fixture-team[^"]+"><input type="hidden" name="roster" value="([a-f0-9]+)"/.exec(await page())?.[1];
+    const key = JSON.stringify([a.hub_id, a.ca_sha256, a.team]);
+    const submit = (revision, on, confirm) => fetch(origin + '/team-commands', { method: 'POST', redirect: 'manual',
+      headers: { cookie, origin }, body: new URLSearchParams({ team: key, roster: revision, on, confirm }) });
+    const first = await roster();
+    assert.ok(first);
+    await submit(first, '1', '');
+    assert.equal(commandsOn(home, a), false);
+    const newcomer = bindTeamMember('three', 'fixture-team');
+    await submit(first, '1', 'commands');
+    assert.equal(commandsOn(home, a), false);
+    const next = await roster();
+    assert.ok(next && next !== first);
+    await submit(next, '1', 'commands');
+    assert.equal(commandsOn(home, a), true);
+    assert.equal(commandsOn(home, b), true);
+    assert.equal(commandsOn(home, newcomer), true);
+    assert.equal(commandsOn(home, other), false);
+    assert.equal(commandsOn(home, codex), false);
+    assert.equal(commandsOn(home, { ...a, team: 'another-team' }), false);
+    await submit(next, '0', '');
+    assert.equal(commandsOn(home, a), false);
+  } finally { screen.close(); await screen.closed; }
+});
+
 describe('refresh and the browser', () => {
-  test('the page reloads itself while something waits, and not otherwise; the reload does not keep the screen open', async () => {
+  test('a slow opened page stays alive, and only waiting rows refresh without extending idle time', async () => {
     const home = mk();
     keys(home);
-    const s = await startScreen(home, { win: false, io: { reveal() {} }, idleMs: 400 });
+    const idleMs = 400;
+    let first = true;
+    const s = await startScreen(home, { win: false, idleMs, io: {
+      async readAgentRows() {
+        if (first) {
+          first = false;
+          await new Promise(resolve => setTimeout(resolve, idleMs + 100));
+        }
+        return { agents: [], git: {} };
+      },
+    } });
     try {
       const cookie = (await fetch(s.url, { redirect: 'manual' })).headers.get('set-cookie').split(';')[0];
       const base = `http://127.0.0.1:${s.port}`;

@@ -2,6 +2,7 @@
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { sleepSync } from './paths.mjs';
 
 const id=/^[A-Za-z0-9_-]{1,100}$/;
 const host=/^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/;
@@ -61,7 +62,19 @@ function cleanup(dir) {
   const st=optional(()=>lstatSync(dir));
   if(!st?.isDirectory()||st.isSymbolicLink()) return;
   for(const name of names) optional(()=>unlinkSync(join(dir,name)));
-  try{rmdirSync(dir);}catch(e){if(e.code!=='ENOTEMPTY'&&e.code!=='ENOENT')throw e;}
+  // This directory may contain files we do not own. Keep removal non-recursive.
+  for (let retries = process.platform === 'win32' ? 3 : 0; ; retries--) {
+    try { rmdirSync(dir); return; }
+    catch (error) {
+      if (error.code === 'ENOENT') return;
+      if (retries && ['ENOTEMPTY', 'EBUSY', 'EPERM'].includes(error.code)) {
+        sleepSync(50);
+        continue;
+      }
+      if (error.code === 'ENOTEMPTY') return;
+      throw error;
+    }
+  }
 }
 export function pruneShortLogins(home, now = Date.now()) {
   const root = localRoot(home);

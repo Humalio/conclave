@@ -43,6 +43,8 @@ function stub(pki) {
   return new Promise((ok) => server.listen(0, '127.0.0.1', () => { st.origin = `https://127.0.0.1:${server.address().port}`; ok({ server, st }); }));
 }
 
+const removeFixture = path => rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+
 describe('Public trust mode', () => {
   let pki, other, hub, evil;
   before(async () => { pki = testCa(); other = testCa(); hub = await stub(pki); evil = await stub(other); });
@@ -60,7 +62,7 @@ describe('Public trust mode', () => {
     assert.ok(isPublic(sec));
     assert.ok(findHub(readKeyFile(home).data, HUB_ID, PUBLIC_CA).ok);
     assert.deepEqual(findHub(readKeyFile(home).data, HUB_ID, caFingerprint(pki.caPem)), { ok: false, reason: 'ca_changed' });
-    rmSync(home, { recursive: true, force: true });
+    removeFixture(home);
   });
 
   test('a certificate no public root vouches for is refused before the code leaves, with a line of its own', async () => {
@@ -72,7 +74,7 @@ describe('Public trust mode', () => {
     assert.equal(hub.st.pairBodies.length, n, 'no code was sent');
     assert.ok(PAIR_LINES.public_untrusted);
     assert.deepEqual(readKeyFile(home).data.hubs, {});
-    rmSync(home, { recursive: true, force: true });
+    removeFixture(home);
   });
 
   test('a root added through NODE_EXTRA_CA_CERTS is not trusted', async () => {
@@ -89,7 +91,7 @@ describe('Public trust mode', () => {
     ].join('\n'));
     const o = await promisify(execFile)(process.execPath, [script], { env: { ...process.env, NODE_EXTRA_CA_CERTS: f }, encoding: 'utf8' });
     assert.equal(o.stdout.trim(), '"public_untrusted"', o.stderr);
-    rmSync(dir, { recursive: true, force: true });
+    removeFixture(dir);
   });
 
   test("a Private pairing refuses another CA's valid certificate and never falls back to the public roots", async () => {
@@ -100,14 +102,14 @@ describe('Public trust mode', () => {
     const c = connect({ origin: evil.st.origin, ca_pem: pki.caPem, ca_sha256: caFingerprint(pki.caPem) });
     assert.equal(c.ok, true);
     await assert.rejects(() => request(c.hub, 'GET', '/connector/v1/hub', { timeoutMs: 5000 }), (e) => e.reason === 'tls_refused');
-    rmSync(home, { recursive: true, force: true });
+    removeFixture(home);
   });
 
   test('a wrong check is refused as bad_check, never read as Public', async () => {
     setPublicRootsForTest([pki.caPem]);
     const home = tmp();
     for (const check of ['', 'zz', 'abc']) assert.deepEqual(await checkHub(home, { origin: hub.st.origin, check }), { ok: false, reason: 'bad_check' }, JSON.stringify(check));
-    rmSync(home, { recursive: true, force: true });
+    removeFixture(home);
   });
 
   test('changing the mode needs the user to confirm and replaces the old section', async () => {
@@ -125,7 +127,7 @@ describe('Public trust mode', () => {
     // and back: a pinned check against a Public section needs the confirmation too
     const back = await checkHub(home, { origin: hub.st.origin, check: check16(caFingerprint(pki.caPem)) });
     assert.equal(back.reason, 'ca_changed');
-    rmSync(home, { recursive: true, force: true });
+    removeFixture(home);
   });
 
   test('a Public section holding a CA is refused when it is connected to', () => {

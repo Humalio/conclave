@@ -140,7 +140,7 @@ const LATER_SLACK_MS = 5 * 60_000;
  */
 export const TIER: Record<string, Tier> = {
   folders: 1, connector_version: 1, paired: 1, connector_old: 1,
-  question: 2, relayed_answer: 2, unblock: 2, checkpoint: 2, task_review: 2, team_pause: 2, undelivered: 2, overdue: 2, run_failed: 2, run_refused: 2, access_request: 2,
+  solo_ssh_access: 2, solo_folder_access: 2, question: 2, relayed_answer: 2, unblock: 2, checkpoint: 2, task_review: 2, team_pause: 2, undelivered: 2, overdue: 2, run_failed: 2, run_refused: 2, access_request: 2,
   attachments_full: 2, setup: 2, onboarding: 2, checkout: 2, task_question_undelivered: 2,
   proposal: 3, design: 3, unclear: 3, backlog: 3, directive: 3, directive_suggestion: 3, feedback: 3, vault_conflict: 3, merge_review: 3,
 };
@@ -156,6 +156,8 @@ export const QUICK: Record<string, string | { open: string }> = {
   undelivered: { open: 'Reassign needs you to pick who gets it' }, overdue: { open: 'Reassign needs you to pick who gets it' },
   run_failed: { open: 'The fix is a different model, chosen on the agent page' }, access_request: 'approve',
   run_refused: { open: 'The folder is approved on the PC itself, on its connector screen' },
+  solo_ssh_access: { open: 'Review and retry the connection from the assigned PC' },
+  solo_folder_access: { open: 'Review the exact project path and access before approving it for this job' },
   attachments_full: 'raise', setup: { open: 'A setup step has its own screen' }, onboarding: 'approve', checkout: 'review',
   proposal: { open: 'The change is read before it is applied' }, design: { open: 'A design is read before it is decided' }, unclear: 'clarify', backlog: { open:'Open Preparation' },
   directive: 'review', directive_suggestion: 'adopt', feedback: 'accept', vault_conflict: 'resolve',
@@ -362,6 +364,23 @@ export class NeedsYou {
         title: `${this.agentName(r.agent_id)} asks to ${r.actions.join(', ')}`, reason: bad.length ? `Access request on ${r.resource}. ${bad.join(', ')} ${bad.length > 1 ? 'are not actions' : 'is not an action'} and would have no effect` : `Access request on ${r.resource}`, by: this.agentName(r.agent_id), summary: `On ${r.resource}${r.asked_via === 'turn' ? ` · asked from a connector turn${pc ? ` on ${pc}` : ''}` : ''}`, open: { kind: 'request', id: r.id, team_id: r.team_id },
         actions: [...(bad.length ? [] : [{ id: 'approve', label: 'Approve', path: `/api/requests/${enc(r.id)}/approve`, tone: 'ok' as const, confirm: `Approve ${this.agentName(r.agent_id)} to ${r.actions.join(', ')} on ${r.resource}?`, done: `${this.agentName(r.agent_id)} may now ${r.actions.join(', ')} on ${r.resource}` }]), { id: 'deny', label: 'Deny', path: `/api/requests/${enc(r.id)}/deny`, tone: 'bad' }], at: r.created_at,
       });
+    }
+
+    if (v.isAdmin && want('request')) {
+      const ssh = this.db.prepare(`SELECT j.id, j.order_id, j.ssh_target, j.created_at, m.name AS pc
+        FROM solo_jobs j LEFT JOIN machines m ON m.id=j.machine_id
+        WHERE j.state='failed' AND j.ssh_target IS NOT NULL AND substr(j.problem,1,4)='ssh_'`).all() as { id: string; order_id: string; ssh_target: string; created_at: number; pc: string | null }[];
+      for (const j of ssh) out.push({ id: `solo-ssh:${j.id}`, kind: 'solo_ssh_access', source: { kind: 'solo_ssh_access', id: j.id, version: j.order_id },
+        scope: scope(null), title: 'SSH access for a job', reason: `Check SSH on ${j.pc ?? 'the selected PC'}`, summary: j.ssh_target,
+        open: { kind: 'solo_ssh_access', id: j.id }, actions: [], at: j.created_at, holds: true });
+      const folders = this.db.prepare(`SELECT j.id, j.order_id, j.folder_request, j.created_at, m.name AS pc
+        FROM solo_jobs j LEFT JOIN machines m ON m.id=j.machine_id WHERE j.state='running' AND j.folder_request IS NOT NULL AND j.folder_grant IS NULL`).all() as { id: string; order_id: string; folder_request: string; created_at: number; pc: string | null }[];
+      for (const j of folders) {
+        const ask = JSON.parse(j.folder_request) as { path: string; reason: string };
+        out.push({ id: `solo-folder:${j.id}`, kind: 'solo_folder_access', source: { kind: 'solo_folder_access', id: j.id, version: j.order_id },
+          scope: scope(null), title: 'Folder access for a job', reason: `Read a project folder on ${j.pc ?? 'the selected PC'}`,
+          summary: ask.path, open: { kind: 'solo_folder_access', id: j.id }, actions: [], at: j.created_at, holds: true });
+      }
     }
 
     // Human checkpoints (approved and waiting for the approver's approval), eligible unblocks (not held by a question, nor an

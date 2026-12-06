@@ -21,5 +21,14 @@
   "0249_request_dismiss_receipts.sql": "c91f5ee06ad96f84056ec8085ea5cbd0897f0ef03b37416e0358854b46a60e17",
   "0250_task_operator_brief.sql": "38f08f257bbd7328b4c2b0290e1014fa147abed42bf099f35c32d545fc111f76",
   "0251_wake_budget.sql": "a48664ca8ed157f691003112c269e0bff9170b8608b6d574d1249ef0f4047b6f",
-  "0252_answer_only.sql": "2bd3808982db7d97bdff3f68c2a405ef2d27ae20585959c6cfa0bbbcadf9a5a1"
+  "0252_answer_only.sql": "2bd3808982db7d97bdff3f68c2a405ef2d27ae20585959c6cfa0bbbcadf9a5a1",
+  "0253_solo_jobs.sql": "3e68646d38fb3e5945ebaed0b175e5cc578a2eedbf80a9f2bd5c20fe4dd19210",
+  "0254_solo_file_jobs.sql": "22ea96dac492fa893f785c79dea27d31a00353cc381383f543933cb14f05b918",
+  "0255_solo_folder_access.sql": "e4b020925017e847bb18997b1138362d5e4adc9942ade53850dfae28ce171684",
+  "0256_solo_project_review.sql": "3a15aae73de5f1336122fe003f305ad044ec5eace01e5d594f03fab83d6d1ef1",
+  "0257_solo_claude_jobs.sql": "c83eb43dd94f797ea00141e851cf11365da2a82dac55d73e0fca4e6ee483a717",
+  "0258_solo_hermes_jobs.sql": "dde72de73eba807d243cd5db9873b2112d2f0c6919ed7d56603860eb2ac67a77",
+  "0259_solo_team_jobs.sql": "066963f0f5b5e8b11c3c30045f8573c10ee8c3284cec8ce41b0067265b86b36f",
+  "0260_solo_apply_project.sql": "f294e8754cdaf069fd5f8a865dc2287e4e4c1767e771e8a294fee17762d48715",
+  "0261_solo_ssh_access.sql": "327d2651e1747fa14b1947213466817317cd03db059a7c51ff5e77abc467f0de"
 }

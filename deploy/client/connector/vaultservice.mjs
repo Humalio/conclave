@@ -225,8 +225,10 @@ export async function installVault(home, o = {}) {
   const rollback = async (why) => {
     try { rmSync(markerPath(home), { force: true }); } catch { /* nothing was written */ }
     if (service) { runAll(spec.remove, exec); if (spec.afterRemove) runAll(spec.afterRemove, exec); }
-    for (const d of [place.root]) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
-    return { ...why, ok: false, rolled_back: true };
+    let folderRemoved = true;
+    try { rmSync(place.root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); }
+    catch { folderRemoved = false; }
+    return { ...why, ok: false, rolled_back: folderRemoved };
   };
   try {
     mkdirSync(place.dir, { recursive: true }); mkdirSync(join(place.view, '..'), { recursive: true });

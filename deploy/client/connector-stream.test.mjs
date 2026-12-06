@@ -106,6 +106,7 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
   const NEW_KEY = 'ah_ses_FAKEnewAgentKEYfromTheCLI01';
   const s = { tokenAsks: [], openTimes: [], streams: [], opens: 0, checkIns: 0, polls: 0, results: [], installs: new Set(), plain: 0 };
   let retryAfter = 0, queue = [], mode = 'stream', measureOnly = false, resultFail = 0, resultStatus = 200;
+  let jobPlan = null;
 
   const serve = (p) => https.createServer({ key: p.key, cert: p.cert }, (req, res) => {
     let raw = '';
@@ -114,7 +115,8 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
       const json = (st, b) => { res.writeHead(st, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)); };
       if (req.headers.authorization !== `Bearer ${APP}`) return json(401, { error: 'unauthorized' });
       const url = new URL(req.url, 'https://x');
-      if (url.pathname === '/connector/v1/check-in') { s.checkIns++; return json(200, { ok: true, orders: 0, ignored_agents: 0, ...(measureOnly ? { measure_only: true } : {}) }); }
+      if (url.pathname === '/connector/v1/check-in') { s.checkIns++; return json(200, { ok: true, orders: jobPlan ? queue.length : 0, ignored_agents: 0, ...(jobPlan ? { solo_jobs: true } : {}), ...(measureOnly ? { measure_only: true } : {}) }); }
+      if (url.pathname === '/connector/v1/solo-job/plan' && jobPlan) return json(200, jobPlan);
       if (url.pathname === '/connector/v1/stream') {
         s.opens++; s.installs.add(url.searchParams.get('installation'));
         if (mode === 'blocked') return; // a proxy that never lets the stream open
@@ -186,6 +188,26 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
     assert.equal(waiting(home, hubKey)['agent-live1'].length, 1);
     assert.equal(s.installs.size, 1);
     await w.stop();
+  });
+
+  test('a running job leaves periodic check-in and ordinary orders responsive', async () => {
+    reset();
+    const id = 'job_checkinfixture';
+    jobPlan = { operation: 'solo_start', job_id: id };
+    const job = { id: 'pca_job', kind: 'check', payload: jobPlan };
+    queue = [job];
+    let launches = 0, finish;
+    const completion = new Promise(resolve => { finish = resolve; });
+    const w = run(freshHome(), { noStream: true, intervalMs: 30, runSoloJob: async () => { launches++; return completion; } });
+    try {
+      assert.ok(await waitFor(() => launches === 1), 'the tick started the job');
+      const checkIns = s.checkIns;
+      queue = [job, deliver('pca_during_job')];
+      assert.ok(await waitFor(() => s.checkIns > checkIns && s.results.some(r => r.id === 'pca_during_job')));
+      assert.equal(launches, 1, 'a repeated fetch did not run the job twice');
+      finish({ state: 'done', result: { answer: 'fixture' } });
+      assert.ok(await waitFor(() => s.results.some(r => r.id === 'pca_job')));
+    } finally { finish({ state: 'failed', result: { problem: 'interrupted' } }); await w.stop(); jobPlan = null; }
   });
 
   test('a reach order runs the fixed check and reports typed results only; with checks off it is refused', async () => {
@@ -304,18 +326,29 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
     await w.stop();
   });
 
-  test('a 429 on the stream backs off: the Retry-After the hub sends is obeyed, and without one the wait grows from the base', async () => {
+  test('a 429 on the stream backs off: the Retry-After the hub sends is obeyed, and without one the wait grows from the base', async (t) => {
     reset(); mode = 'ratelimit'; retryAfter = 1;
     let home = freshHome(), w = run(home, { longPollWait: 1, random: () => 0.5 });
-    assert.ok(await waitFor(() => s.openTimes.length >= 2, 6000), 'it tried again');
-    assert.ok(s.openTimes[1] - s.openTimes[0] >= 950, 'not before the second the hub named (' + (s.openTimes[1] - s.openTimes[0]) + ' ms)');
-    await w.stop();
+    try {
+      assert.ok(await waitFor(() => s.openTimes.length >= 2, 6000), 'it tried again');
+      assert.ok(s.openTimes[1] - s.openTimes[0] >= 950, 'not before the second the hub named');
+    } finally { await w.stop(); }
     reset(); mode = 'ratelimit';
-    home = freshHome(); w = run(home, { longPollWait: 1, random: () => 0.5 });
-    assert.ok(await waitFor(() => s.openTimes.length >= 3, 6000));
-    const g1 = s.openTimes[1] - s.openTimes[0], g2 = s.openTimes[2] - s.openTimes[1];
-    assert.ok(g1 >= 90 && g2 > g1, 'the wait doubles from the base: ' + g1 + ' then ' + g2 + ' ms');
-    await w.stop();
+    // Observe the two retry timers themselves. HTTPS requests and process
+    // scheduling can add unrelated time between the server's timestamps.
+    const streamBackoffMs = 137;
+    const steps = [2 * streamBackoffMs, 4 * streamBackoffMs];
+    const scheduled = [];
+    const realSetTimeout = globalThis.setTimeout;
+    t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+      if (steps.includes(ms)) scheduled.push(ms);
+      return realSetTimeout(callback, ms, ...args);
+    });
+    home = freshHome(); w = run(home, { longPollWait: 1, random: () => 0.5, streamBackoffMs });
+    try {
+      assert.ok(await waitFor(() => s.openTimes.length >= 3, 6000));
+      assert.deepEqual(scheduled, steps);
+    } finally { await w.stop(); }
   });
 
   test('after the long poll window the stream is tried again, and orders then come by the stream', async () => {

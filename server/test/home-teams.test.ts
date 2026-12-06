@@ -278,7 +278,7 @@ describe('HOME-2: declared Home layout and card registry', () => {
   });
 
   it('the cards in the Home grid are HOME_CARDS, in the same order, after the alerts and key figures (5.A1)', () => {
-    expect(CARDS.map((c) => c.id)).toEqual(['blCard', 'wmCard', 'actCard', 'homeTeams', 'fleetCard', 'expCard']);
+    expect(CARDS.map((c) => c.id)).toEqual(['blCard', 'soloJobsCard', 'wmCard', 'actCard', 'homeTeams', 'fleetCard', 'expCard']);
     const ids = [...GRID.matchAll(/<article class="card[^"]*" id="(\w+)"/g)].map((m) => m[1]);
     expect(ids).toEqual(CARDS.map((c) => c.id));
     expect(OV.indexOf('id="ovAlert"')).toBeLessThan(OV.indexOf('id="kpis"'));
@@ -307,7 +307,7 @@ describe('HOME-2: declared Home layout and card registry', () => {
 
   it('style.css places the cards in two columns from 1180 px, each stacking on its own (5.A1)', () => {
     const main = column('1 / span 8'), side = column('9 / span 4');
-    expect(main).toEqual(['blCard', 'homeTeams', 'fleetCard']);
+    expect(main).toEqual(['blCard', 'soloJobsCard', 'homeTeams', 'fleetCard']);
     expect(side).toEqual(['wmCard', 'actCard', 'expCard']);
     expect([...main, ...side].sort()).toEqual(CARDS.map((c) => c.id).sort());
     expect(CSS).toContain('@media (max-width:1179.98px){.home-grid>.card{grid-column:1 / -1}}');
@@ -337,7 +337,7 @@ describe('HOME-2: declared Home layout and card registry', () => {
     expect(seen).toEqual(CARDS.map((c) => c.id + ' border-box'));
     expect(classes).toEqual(['stacked']);
     notify([{ target: cards.blCard }, { target: cards.expCard }]);
-    expect(set).toEqual({ blCard: '--home-rows:112', expCard: '--home-rows:117' });
+    expect(set).toEqual({ blCard: '--home-rows:112', expCard: '--home-rows:118' });
     // Without ResizeObserver the grid keeps its ordinary rows, so no card covers another.
     const bare: string[] = [];
     new Function('$', 'HOME_CARDS', 'ResizeObserver', code)(() => ({ classList: { add: (x: string) => bare.push(x) } }), CARDS, undefined);
@@ -348,7 +348,7 @@ describe('HOME-2: declared Home layout and card registry', () => {
     const r = take(/^function renderAll\(/m);
     expect(r).toContain('for (const c of HOME_CARDS) c.render?.();');
     expect(r).not.toMatch(/renderNeedsCard\(|renderTopo\(|renderAct\(|renderHomeTeams\(|loadTree\(/);
-    expect(CARDS.map((c) => c.render)).toEqual(['renderNeedsCard', 'null', 'renderAct', 'renderHomeTeams', 'renderTopo', '() => { loadTree(); renderTree(); }']);
+    expect(CARDS.map((c) => c.render)).toEqual(['renderNeedsCard', 'renderSoloJobs', 'null', 'renderAct', 'renderHomeTeams', 'renderTopo', '() => { loadTree(); renderTree(); }']);
   });
 
   it('Activity sizes from its own box and redraws through a ResizeObserver; no code reads another card\'s size (5.A9)', () => {
@@ -369,7 +369,7 @@ describe('HOME-2: declared Home layout and card registry', () => {
 
   it('the Needs you card keeps its place in the grid and has no one-line empty layout any more', () => {
     expect(CSS).not.toContain('bl-empty');
-    expect(CSS).toContain('.w-bl,.w-tl,.w-fleet{grid-column:1 / span 8}');
+    expect(CSS).toContain('.w-bl,.w-jobs,.w-tl,.w-fleet{grid-column:1 / span 8}');
     // With nothing to show the whole card is hidden (console-needs-card.test.ts).
     expect(take(/^function renderNeedsCard\(/m)).not.toContain('bl-empty');
   });

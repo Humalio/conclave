@@ -104,6 +104,11 @@ export function validateOrder(o) {
   const p = o.payload ?? {};
   if (typeof p !== 'object' || Array.isArray(p) || p === null) return { ok: false, reason: 'invalid_order' };
   const keys = Object.keys(p);
+  if (o.kind === 'check' && ['solo_start', 'solo_cleanup'].includes(p.operation)) {
+    return keys.length === 2 && typeof p.job_id === 'string' && /^job_[A-Za-z0-9_-]{12,40}$/.test(p.job_id)
+      ? { ok: true, order: { id: o.id, kind: o.kind, payload: { operation: p.operation, job_id: p.job_id } } }
+      : { ok: false, reason: 'invalid_order' };
+  }
   if (o.kind === 'check' && p.operation === 'work_access') {
     const team = p.team_id;
     return keys.every(k => ['operation', 'agent_id', 'folder_digest', 'team_id'].includes(k)) &&

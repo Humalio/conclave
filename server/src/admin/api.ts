@@ -737,12 +737,13 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
       return { decision: decision.owner ? { ...decision, owner: { owner_id: decision.owner.owner, owner: decision.owner.label, basis: decision.owner.basis, task: taskRef(decision.owner.task), via: decision.owner.via ?? null } } : decision, owner_ceilings: ceilingsView(cap) };
     });
 
-    registerPhase2(api, { db, keys, setup: d.setup, links: d.links, chiefOfStaff: d.chiefOfStaff, config, audit, connector: d.connector }, actor);
+    registerPhase2(api, { db, keys, setup: d.setup, links: d.links, chiefOfStaff: d.chiefOfStaff, config, audit, connector: d.connector,
+      recruitPlacementReady: id => d.onboarding?.recruitPlacementReady(id) ?? false }, actor);
     if (d.connector) registerConnectorApi(api, { keys, connector: d.connector, messaging: d.messaging, hubReleases: d.hubReleases ?? null, machineWork: d.teams.machineWork ?? null }, actor);
     registerPhase3(api, { db, keys, messaging: d.messaging }, actor);
     registerVaultAccess(api, { db, keys, vault, ...(d.ownerScope ? { ownerScope: d.ownerScope } : {}), ...(d.vaultSync ? { vaultSync: d.vaultSync } : {}), teams: d.teams });
     registerVaultPathRule(api, { keys, vault, ...(d.vaultSync ? { vaultSync: d.vaultSync } : {}) }, actor);
-    registerTeams(api, { db, keys, teams: d.teams, approvals: d.approvals, openPart: (id, a, o) => { d.blueprint.openTeamPart(id, { kind: 'operator', id: a.id }, o); }, waitingOf: d.connector ? (ids) => d.connector!.waitingFor(ids) : undefined, setupOf: (id) => d.onboarding.setupOfTeam(id), attachments: d.taskAttachments, teamStart: d.connector ? new TeamStart(d.teams, keys, d.connector, audit) : undefined }, actor);
+    registerTeams(api, { db, keys, teams: d.teams, connector: d.connector, approvals: d.approvals, openPart: (id, a, o) => { d.blueprint.openTeamPart(id, { kind: 'operator', id: a.id }, o); }, waitingOf: d.connector ? (ids) => d.connector!.waitingFor(ids) : undefined, setupOf: (id) => d.onboarding.setupOfTeam(id), attachments: d.taskAttachments, teamStart: d.connector ? new TeamStart(d.teams, keys, d.connector, audit) : undefined }, actor);
     if (d.taskAttachments) registerAttachmentApi(api, { attachments: d.taskAttachments, store: d.store, teams: d.teams, approvals: d.approvals, audit }, actor);
     registerWorkFeed(api, { db });
     registerPhase5(api, { db, keys, audit, vault, approvals: d.approvals, ...d.phase5 }, actor);

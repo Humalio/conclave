@@ -225,7 +225,10 @@ export function registerOnboarding(f: FastifyInstance, ob: Onboarding, files: Cl
   route('post', '/onboard/requests/:id/withdraw', (req) => ob.withdraw(ob.authApp(bearer(req), req.ip), (req.params as { id: string }).id));
 
   // ── pickup ──
-  route('post', '/onboard/pickup', (req) => ob.pickup(ob.authApp(bearer(req), req.ip), obj(req.body).request_id as string, req.ip));
+  route('post', '/onboard/pickup', (req) => {
+    const b = obj(req.body);
+    return ob.pickup(ob.authApp(bearer(req), req.ip), b.request_id as string, req.ip, b.destination_approval);
+  });
   // Key pickup codes and the Codex wake's key collection ended with the key handover (docs/onboarding.md#key-handover-a-rotated-key-or-a-recruit-reaches-a-connector-pc).
   for (const p of ['/onboard/key-pickup', '/onboard/key-collect/poll', '/onboard/key-collect/confirm']) route('post', p, (req) => { ob.authApp(bearer(req), req.ip); return ob.keyRouteGone(); });
   // The invite redeem of connector 1.0.8 and older, now a module request above: the answer says to update the connector.

@@ -9,12 +9,13 @@ import { tx } from '../db/db.js';
 import type { Audit, Actor } from '../audit/audit.js';
 import { randomToken } from '../util/crypto.js';
 import { KeyError, SESSION_VAR_RE, type Credential, type Keys } from './keys.js';
+import { workDestination, type WorkDestination } from '../connector/workDestination.js';
 
 export const HANDOVER_TTL_MS = 24 * 60 * 60 * 1000;
 export type HandoverKind = 'rotate' | 'recruit';
 export type CancelReason = 'operator' | 'expired' | 'replaced' | 'revoked' | 'binding_changed' | 'not_on_pc' | 'folder_refused' | 'team_ended';
-/** What the connector lists (GET /connector/v1/handovers): no secret, only the public id of a key being replaced. */
-export interface HandoverListing { id: string; kind: HandoverKind; description: string; agents: { agent_id: string; label: string; key_id: string | null }[]; expires_at: number; no_click?: true }
+/** The connector’s handover list contains only public key IDs and placement metadata. */
+export interface HandoverListing { id: string; kind: HandoverKind; description: string; agents: { agent_id: string; label: string; key_id: string | null }[]; expires_at: number; no_click?: true; destination?: WorkDestination }
 /** An open rotation as the key's page shows it. */
 export interface OpenHandover { id: string; pc: { id: string; name: string }; created_at: number; expires_at: number; picked_up: boolean }
 /** The body a rotation's request keeps: why, and who rotated (the actor of the key.rotate at confirm). */
@@ -165,7 +166,7 @@ export class Handovers {
 
   /** The open handovers for one app key, as its connector lists them. */
   list(app: Credential): HandoverListing[] {
-    const rows = this.db.prepare(`SELECT id, handover, team_id, expires_at FROM onboarding_requests WHERE ${OPEN} AND app_credential_id=? AND expires_at>? ORDER BY filed_at`).all(app.id, this.now()) as { id: string; handover: HandoverKind; team_id: string | null; expires_at: number }[];
+    const rows = this.db.prepare(`SELECT id, handover, team_id, expires_at, approved_body FROM onboarding_requests WHERE ${OPEN} AND app_credential_id=? AND expires_at>? ORDER BY filed_at`).all(app.id, this.now()) as { id: string; handover: HandoverKind; team_id: string | null; expires_at: number; approved_body: string | null }[];
     return rows.map((r) => {
       const slots = this.db.prepare("SELECT agent_id, label, credential_id FROM onboarding_slots WHERE request_id=? AND status<>'closed' ORDER BY rowid").all(r.id) as { agent_id: string; label: string; credential_id: string | null }[];
       const agents = slots.map((s) => {
@@ -177,8 +178,10 @@ export class Handovers {
         ? `New key for ${agents.map((a) => a.label).join(', ')} (rotation)`
         : `${agents.length} new ${agents.length === 1 ? 'agent' : 'agents'} for team ${team ?? 'unknown'}`;
       // A recruit handover exists only once the operator allowed the recruit: they set the team to Automatic, or approved this recruit in an ask-first team. That approval is enough: the connector needs no click on the PC (standard level only; Hardened and a rotation still wait for it).
-      const auto = r.handover === 'recruit';
-      return { id: r.id, kind: r.handover, description, agents, expires_at: r.expires_at, ...(auto ? { no_click: true as const } : {}) };
+      const destination = r.handover === 'recruit' && r.approved_body ? JSON.parse(r.approved_body).recruit?.destination : undefined;
+      const placement = destination === undefined ? undefined : workDestination.parse(destination);
+      const auto = r.handover === 'recruit' && !placement;
+      return { id: r.id, kind: r.handover, description, agents, expires_at: r.expires_at, ...(placement ? { destination: placement } : {}), ...(auto ? { no_click: true as const } : {}) };
     });
   }
   /** How many handovers wait for this app key (the check-in's `handovers`). */

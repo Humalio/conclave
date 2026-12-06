@@ -41,6 +41,7 @@ import { pruneShortLogins, syncShortLogins } from './shortLogin.mjs';
 import { runReach, logReach } from './reach.mjs';
 import { runningAgents } from './run.mjs';
 import { validateOrder, wasHandled, markHandled, ORDER_REASONS } from './orders.mjs';
+import { runSoloJob } from './soloJob.mjs';
 import { localContainerRuntime } from './container-runtime.mjs';
 import { sendResult, flushOutbox } from './outbox.mjs';
 import { updateTo, pickUpdate, updateLine, failedVersions } from './update.mjs';
@@ -127,11 +128,11 @@ export function versionsOnPc(home, exec = execDefault, win = process.platform ==
  * The check-in body for one hub section (docs/connector.md "The connector's report"). The context field (numbers only, under the
  * usage opt-in; left out while it is off) needs the section and the worker's reader cache (contextsize.mjs).
  */
-export function report(home, hubKey, pc, section = null, contextCache = null) {
+export function report(home, hubKey, pc, section = null, contextCache = null, soloJobs = false) {
   const s = readSettings(home);
   // The isolation level (docs/connector.md): standard here; the hardened service reports its own.
   const context = contextCache ? contextReport(home, hubKey, section, contextCache, { labelToId: (l) => agentIdOf(home, hubKey, l) }) : undefined;
-  return { version: CONNECTOR_VERSION, platform: platformId(), node: pc.node, git: pc.git, clients: pc.clients, ...(pc.hermes_models ? { hermes_models: pc.hermes_models } : {}), ...s, hardware_opt_in: hardwareOptIn(home), usage_opt_in: usageOptIn(home), isolation: isHardened(home) ? 'hardened' : 'standard', key_store: isHardened(home) ? 'service' : storeName(home), agents: runningAgents(home, hubKey), destinations: reportDestinations(home), ...(() => { const k = legacyLeftoverKindsCached(home); return { legacy_leftovers: k.length > 0, legacy_leftover_kinds: k }; })(), ...(context ? { context } : {}) };
+  return { version: CONNECTOR_VERSION, platform: platformId(), node: pc.node, git: pc.git, clients: pc.clients, ...(pc.hermes_models ? { hermes_models: pc.hermes_models } : {}), ...s, hardware_opt_in: hardwareOptIn(home), usage_opt_in: usageOptIn(home), isolation: isHardened(home) ? 'hardened' : 'standard', key_store: isHardened(home) ? 'service' : storeName(home), agents: runningAgents(home, hubKey), destinations: reportDestinations(home, soloJobs, hubKey), ...(() => { const k = legacyLeftoverKindsCached(home); return { legacy_leftovers: k.length > 0, legacy_leftover_kinds: k }; })(), ...(context ? { context } : {}) };
 }
 
 /** The rows a `check` order reports: one per agent folder of that hub, then the connector's own. At most 40. */
@@ -234,6 +235,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   const interval = deps.intervalMs ?? CHECK_IN_MS;
   const bridges = new Map();
   const budgetHubs = new Set();
+  const soloHubs = new Set(), soloFileHubs = new Set(), soloFolderHubs = new Set(), soloPreflightHubs = new Set(), soloEditHubs = new Set(), soloClaudeHubs = new Set(), soloHermesHubs = new Set(), soloTeamHubs = new Set(), soloApplyHubs = new Set(), soloSshHubs = new Set();
   // Vault sync (docs/vault-sync.md): the mirrors of this PC, one loop each, nudged by the stream's `vault_changed`.
   const syncHost = createSyncHost({ home, log: (m) => log(m), ...(deps.syncHost ?? {}) });
   // The context reader's state per session the connector started, kept in memory: each check-in reads only what was added.
@@ -252,6 +254,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   // A result is kept in the outbox before it is sent and resent at every check-in until the hub has it (outbox.mjs).
   const result = (hubKey, hub, auth, id, state, res) => sendResult({ home, hubKey, hub, auth, request, log }, id, state, res);
   const inflight = new Set();
+  let activeJob = null;
 
   async function tryUpdate(hub, auth, version) {
     const a = await request(hub, 'GET', '/connector/v1/versions/approved', { headers: auth });
@@ -293,15 +296,25 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       // one that was cut short by a crash is not marked, so it runs now.
       const key = `${hubKey}:${raw.id}`;
       if (wasHandled(home, hubKey, raw.id) || inflight.has(key)) continue;
+      const job = raw.kind === 'check' && ['solo_start', 'solo_cleanup'].includes(raw.payload?.operation);
+      if (job && activeJob) continue; // One disposable job per PC. The hub will offer the remainder again.
+      const controller = job ? new AbortController() : null;
       inflight.add(key);
-      // A pack that waits for the PC user's click is not handled yet: the hub hands it out again at the next check-in.
-      try { if ((await handleOrder(hubKey, section, hub, auth, raw)) !== 'wait') markHandled(home, hubKey, raw.id); }
-      catch (e) { log(`order ${raw.id} failed to run (${e.reason ?? e.message}); it is handed out again`); }
-      finally { inflight.delete(key); }
+      const execute = async () => {
+        // Waiting orders stay eligible for redelivery. A running order is deduplicated until its result is journaled.
+        try { if ((await handleOrder(hubKey, section, hub, auth, raw, controller?.signal)) !== 'wait') markHandled(home, hubKey, raw.id); }
+        catch (e) { log(`order ${raw.id} failed to run (${e.reason ?? e.message}); it is handed out again`); }
+        finally { inflight.delete(key); }
+      };
+      if (controller) {
+        const running = { hubKey, controller, done: null };
+        activeJob = running;
+        running.done = execute().finally(() => { activeJob = null; });
+      } else await execute();
     }
   }
 
-  async function handleOrder(hubKey, section, hub, auth, raw) {
+  async function handleOrder(hubKey, section, hub, auth, raw, jobSignal) {
     {
       const v = validateOrder(raw);
       if (!v.ok) { log(`order ${raw.id} refused: ${v.reason}`); await result(hubKey, hub, auth, raw.id, 'failed', { reason: ORDER_REASONS[v.reason] }); return; }
@@ -309,7 +322,19 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       if (kind === 'container_work') {
         const outcome=measured.has(hubKey) ? {state:'failed',result:{status:'refused'}} : await containers.work(hubKey,payload,section.hub_id);
         await result(hubKey,hub,auth,raw.id,outcome.state,outcome.result);
-      } else if (kind !== 'update' && measured.has(hubKey)) await result(hubKey, hub, auth, raw.id, 'failed', { reason: ORDER_REASONS.measure_only });
+      } else if (kind === 'check' && ['solo_start', 'solo_cleanup'].includes(payload.operation)) {
+        if (measured.has(hubKey)) {
+          await result(hubKey, hub, auth, raw.id, 'failed', { problem: payload.operation === 'solo_start' ? 'client_missing' : 'cleanup_off' });
+          return;
+        }
+        const plan = await request(hub, 'POST', '/connector/v1/solo-job/plan', { headers: auth, body: { order: raw.id, job_id: payload.job_id, ...(soloFileHubs.has(hubKey) ? { file_jobs: true } : {}), ...(soloFolderHubs.has(hubKey) ? { folder_jobs: true } : {}),
+          ...(soloPreflightHubs.has(hubKey) ? { folder_preflight: true } : {}), ...(soloSshHubs.has(hubKey) ? { ssh_jobs: true } : {}),
+          ...(soloEditHubs.has(hubKey) ? { project_edits: true } : {}), ...(soloClaudeHubs.has(hubKey) ? { claude_jobs: true } : {}), ...(soloHermesHubs.has(hubKey) ? { hermes_jobs: true } : {}), ...(soloTeamHubs.has(hubKey) ? { team_jobs: true } : {}), ...(soloApplyHubs.has(hubKey) ? { apply_jobs: true } : {}) } }).catch(() => null);
+        if (plan?.status !== 200 || plan.json?.job_id !== payload.job_id || plan.json.operation !== payload.operation) return 'wait';
+        const outcome = await (deps.runSoloJob ?? runSoloJob)({ home, hubKey, plan: plan.json, orderId: raw.id, signal: jobSignal });
+        await result(hubKey, hub, auth, raw.id, outcome.state, outcome.result);
+      }
+      else if (kind !== 'update' && measured.has(hubKey)) await result(hubKey, hub, auth, raw.id, 'failed', { reason: ORDER_REASONS.measure_only });
       else if (kind === 'check' && payload.operation === 'work_access') {
         const code = await wake.checkWorkAccess({ hubKey, section, hub, auth }, payload);
         await result(hubKey, hub, auth, raw.id, 'done', { code: !payload.detailed_reasons && code.startsWith('work_') ? 'unmanaged_permissions' : code });
@@ -581,12 +606,23 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     if (!c.ok) { log(`hub ${section.hub_id}: not contacted (${c.reason})`); return; }
     const hub = c.hub, auth = { Authorization: `Bearer ${section.app_key}` };
     let r;
-    try { r = await request(hub, 'POST', '/connector/v1/check-in', { body: report(home, hubKey, pc, section, contextCache), headers: auth }); } catch (e) { log(`hub ${section.hub_id}: check-in failed (${e.reason})`); return; }
+    try { r = await request(hub, 'POST', '/connector/v1/check-in', { body: { ...report(home, hubKey, pc, section, contextCache, soloHubs.has(hubKey)), solo_job_opt_in: true, solo_files_opt_in: true, solo_claude_opt_in: true, solo_hermes_opt_in: true, solo_ssh_opt_in: true }, headers: auth }); } catch (e) { log(`hub ${section.hub_id}: check-in failed (${e.reason})`); return; }
+    if (r.json?.solo_jobs === true) soloHubs.add(hubKey); else soloHubs.delete(hubKey);
+    if (r.json?.solo_files === true) soloFileHubs.add(hubKey); else soloFileHubs.delete(hubKey);
+    if (r.json?.solo_folder_preflight === true) soloPreflightHubs.add(hubKey); else soloPreflightHubs.delete(hubKey);
+    if (r.json?.solo_folder_access === true) soloFolderHubs.add(hubKey); else soloFolderHubs.delete(hubKey);
+    if (r.json?.solo_project_edits === true) soloEditHubs.add(hubKey); else soloEditHubs.delete(hubKey);
+    if (r.json?.solo_claude === true) soloClaudeHubs.add(hubKey); else soloClaudeHubs.delete(hubKey);
+    if (r.json?.solo_hermes === true) soloHermesHubs.add(hubKey); else soloHermesHubs.delete(hubKey);
+    if (r.json?.solo_teams === true) soloTeamHubs.add(hubKey); else soloTeamHubs.delete(hubKey);
+    if (r.json?.solo_ssh === true) soloSshHubs.add(hubKey); else soloSshHubs.delete(hubKey);
+    if (r.json?.solo_apply === true) soloApplyHubs.add(hubKey); else soloApplyHubs.delete(hubKey);
     // Any answer at all (even a refusal or a 5xx) shows a hub is there: the watchdog restarts a worker that gets no answer, not one that is refused,
     // because a suspended PC or a revoked key is a normal state and a restart would not change it.
     if (r.status > 0) lastAnswerAt = Date.now();
     if (r.status === 401 || r.status === 403) { refusedAt = Date.now(); noteAnswer(section.hub_id); }
     if (r.status === 401) {
+      if (activeJob?.hubKey === hubKey) activeJob.controller.abort();
       bridges.get(hubKey)?.abort(); bridges.delete(hubKey);
       streams.get(hubKey)?.abort(); streams.delete(hubKey);
       await syncShortLogins(home,hubKey,[],async()=>null).catch(()=>log('Local logins could not be removed.'));
@@ -734,6 +770,9 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   }
   for (const ac of bridges.values()) ac.abort();
   for (const ac of streams.values()) ac.abort();
+  const stoppingJob = activeJob;
+  stoppingJob?.controller.abort();
+  await stoppingJob?.done;
   syncHost.stop();
   clearInterval(sampling);
   clearInterval(watchdog);

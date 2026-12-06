@@ -12,6 +12,8 @@ import type { Db } from '../db/db.js';
 import type { ConnectorCall, ConnectorRoute } from '../modules/contributions.js';
 import { LONG_POLL_MAX_S } from './stream.js';
 import { counterSchema } from './wakeBudget.js';
+import { jobId, soloResult } from './soloJobs.js';
+import { approvalId } from './workDestination.js';
 import { SUSPENDED_PC_LINE } from './identity.js';
 import type { TransferPacks } from '../checkout/packs.js';
 import { PACK_CHUNK_MAX, PACK_CHUNKS_MAX, PACK_MEMBER_MAX, PACK_ERRORS } from '../checkout/packs.js';
@@ -42,7 +44,7 @@ const CheckInBody = z.object({
   hermes_models: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,79}$/)).max(200).optional(),
   agents: z.array(z.object({ agent_id: z.string().max(100), state: z.enum(PC_REPORTED), profile: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/).optional(), profile_hidden: z.literal(true).optional() }).strict()).max(200).optional(),
   // Restore destinations the PC's user approved: an id and a plain label, never a path.
-  destinations: z.array(z.object({ id: z.string().regex(DESTINATION_RE), label: z.string().min(1).max(80) }).strict()).max(20)
+  destinations: z.array(z.object({ id: z.string().regex(DESTINATION_RE), label: z.string().min(1).max(80), approval: approvalId.optional(), source_read: z.literal(true).optional(), source_approval: approvalId.optional(), source_write: z.literal(true).optional() }).strict()).max(20)
     .refine((d) => new Set(d.map((x) => x.id)).size === d.length, 'destination ids must be unique').optional(),
   // How full each agent's context is (design 3c): numbers and a model id only, never text.
   context: z.array(ContextRow).max(100).optional(),
@@ -160,7 +162,9 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   }));
   f.post('/connector/v1/check-in', withPc((pc, req, cred) => {
     const { body, switches } = takeSwitches(req.body ?? {});
-    return { ...connector.checkIn(pc, { ...CheckInBody.parse(body), switches }, cred), token_wake_budget: true };
+    return { ...connector.checkIn(pc, { ...CheckInBody.parse(body), switches }, cred), token_wake_budget: true,
+      ...(switches.solo_job_opt_in ? { solo_jobs: true } : {}), ...(switches.solo_files_opt_in ? { solo_files: true, solo_folder_access: true, solo_folder_preflight: true, solo_project_edits: true, solo_teams: true, solo_apply: true } : {}),
+      ...(switches.solo_claude_opt_in ? { solo_claude: true } : {}), ...(switches.solo_hermes_opt_in ? { solo_hermes: true } : {}), ...(switches.solo_ssh_opt_in ? { solo_ssh: true } : {}) };
   }, true));
   // Key handovers waiting for this app key (docs/connector.md, "Receiving a rotated key or a recruit"): descriptions and public key ids, no secret.
   // The app key only: a bridge key or a turn token gets nothing here.
@@ -212,10 +216,17 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     reply.hijack();
     connector.streams.attach(who.pc, reply.raw, { installation, address: req.ip, credential: who.credential ?? null });
   });
+  f.post('/connector/v1/solo-job/plan', withPc((pc, req) => {
+    if (connector.isLocked(pc)) throw new KeyError('lockdown', 'This PC is locked down.');
+    const b = z.object({ job_id: jobId, order: z.string().regex(/^pca_[A-Za-z0-9_-]{1,80}$/), file_jobs: z.boolean().optional(), folder_jobs: z.boolean().optional(), folder_preflight: z.boolean().optional(), ssh_jobs: z.boolean().optional(), project_edits: z.boolean().optional(), claude_jobs: z.boolean().optional(), hermes_jobs: z.boolean().optional(), team_jobs: z.boolean().optional(), apply_jobs: z.boolean().optional() }).strict().parse(req.body ?? {});
+    return connector.soloJobs.plan(pc, b.order, b.job_id, { files: b.file_jobs === true, folders: b.folder_jobs === true, preflight: b.folder_preflight === true, ssh: b.ssh_jobs === true, edits: b.project_edits === true, claude: b.claude_jobs === true, hermes: b.hermes_jobs === true, teams: b.team_jobs === true, apply: b.apply_jobs === true });
+  }));
   f.post('/connector/v1/orders/:id/result', withPc(async (pc, req) => {
     const b = z.object({ state: z.enum(['done', 'failed']), result: z.unknown().optional() }).strict().parse(req.body ?? {});
     const id = (req.params as { id: string }).id;
-    const kind = connector.orderKind(pc, id) ?? undefined;
+    const kind = connector.orderKind(pc, id);
+    if (kind === null) throw new KeyError('not_found', 'Order not found');
+    if (kind === 'solo_start' || kind === 'solo_cleanup') return connector.reportOrder(pc, id, b.state, soloResult.parse(b.result ?? null));
     if (kind === 'open_console' && b.state === 'done') {
       z.null().optional().parse(b.result);
       return connector.reportOrder(pc, id, 'done', null);
@@ -231,7 +242,7 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     }
     // A check's result is bounded and typed; other kinds report at most a short reason.
     // A module's order kind checks its own result (modules/contributions.ts).
-    const spec = kind === undefined ? undefined : connector.contrib.orderKinds.get(kind);
+    const spec = connector.contrib.orderKinds.get(kind);
     const result = spec ? spec.result(b.state, b.result) : kind === 'check' && b.state === 'done' ? CheckResult.parse(b.result) : kind === 'restore' ? RestoreResult.parse(b.result ?? {}) : kind === 'deliver' ? DeliverResult.parse(b.result ?? {}) : kind === 'release' ? ReleaseResult.parse(b.result ?? {}) : z.object({ reason: line.optional() }).strict().optional().parse(b.result);
     return connector.reportOrder(pc, id, b.state, result ?? null);
   }));

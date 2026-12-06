@@ -12,7 +12,7 @@ import { request as defaultRequest } from './hubclient.mjs';
 const MAX = 200;
 const file = (home, hubKey) => join(home, 'orders', `${createHash('sha256').update(hubKey).digest('hex').slice(0, 24)}.outbox.json`);
 const load = (home, hubKey) => { const j = readJson(file(home, hubKey), { results: [] }); return Array.isArray(j?.results) ? j.results : []; };
-const save = (home, hubKey, results) => atomicWrite(file(home, hubKey), JSON.stringify({ results: results.slice(-MAX) }) + '\n');
+const save = (home, hubKey, results) => atomicWrite(file(home, hubKey), JSON.stringify({ results: results.slice(-MAX) }) + '\n', true);
 
 /** The results not yet reported, oldest first. */
 export const pendingResults = (home, hubKey) => load(home, hubKey);

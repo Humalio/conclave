@@ -10,7 +10,7 @@ import { serviceSpec } from './connector/service.mjs';
 import { validateEntry, KINDS } from './connector/manifest.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'cn-shim-'));
-after(() => rmSync(root, { recursive: true, force: true }));
+after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }));
 let n = 0;
 const fresh = () => { const d = join(root, `c${++n}`); mkdirSync(join(d, 'home'), { recursive: true }); mkdirSync(join(d, 'user'), { recursive: true }); return { home: join(d, 'home'), userHome: join(d, 'user') }; };
 

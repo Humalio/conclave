@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -39,7 +39,14 @@ test('the connector reuses only the current hold identity and cleans up on remov
     assert.equal(existsSync(join(state, realm, 'agent_test--12')), false);
     await syncShortLogins(root, 'fixture', [job], issue, 2_050);
     pruneShortLogins(root, 3_100);
-    assert.equal(existsSync(join(state, realm, 'agent_test--12')), false);
+    const holdDir = join(state, realm, 'agent_test--12');
+    assert.equal(existsSync(holdDir), false);
+    await syncShortLogins(root, 'fixture', [job], issue, 2_050);
+    const unrecognized = join(holdDir, 'keep.txt');
+    writeFileSync(unrecognized, 'keep');
+    pruneShortLogins(root, 3_100);
+    assert.deepEqual(readdirSync(holdDir), ['keep.txt']);
+    assert.equal(readFileSync(unrecognized, 'utf8'), 'keep');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

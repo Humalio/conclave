@@ -1,6 +1,7 @@
 /** Team builder and team page API (F4). Registered inside the authenticated /api scope. */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { workDestination } from '../connector/workDestination.js';
 import type { Db } from '../db/db.js';
 import type { Keys } from '../keys/keys.js';
 import type { Actor } from '../audit/audit.js';
@@ -15,6 +16,7 @@ import { Keywords } from '../teams/keywords.js';
 import { Audit } from '../audit/audit.js';
 import { deliveryWhy, wakeBlock } from '../connector/deliveryWhy.js';
 import { sniff, type TaskAttachments } from '../shares/taskAttachments.js';
+import type { Connector } from '../connector/connector.js';
 import type { TeamStart } from '../teams/teamStart.js';
 import { registerDynamics } from './dynamicsApi.js';
 
@@ -30,6 +32,7 @@ export interface TeamsDeps {
   attachments?: TaskAttachments;
   /** Start team (docs/connector.md, "Reason orders"): one check-in turn per member, woken by its PC's connector. */
   teamStart?: TeamStart;
+  connector?: Connector;
 }
 
 /** At most this many pinned teams per operator. */
@@ -227,7 +230,7 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     if (req.member) return { team: memberView(visibleTeam(req, p(req).id, 'tasks')) };
     const t = teams.mustTeam(p(req).id), setup = d.setupOf?.(t.id) ?? null;
     const waiting = d.waitingOf?.(teams.members(t.id).map((m) => m.agent_id)) ?? [];
-    return { team: adminView(t), ...(setup ? { setup } : {}), ...(waiting.length ? { waiting_for: waiting } : {}) };
+    return { team: { ...adminView(t), placed_recruits: d.connector?.placedRecruits(t.id) ?? [] }, ...(setup ? { setup } : {}), ...(waiting.length ? { waiting_for: waiting } : {}) };
   });
   api.patch('/api/teams/:id', async (req) => {
     const { keywords, ...b } = body(patch, req), id = p(req).id;
@@ -254,6 +257,11 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
   api.get('/api/teams/:id/start-turns', async (req) => {
     if (!d.teamStart) throw new KeyError('invalid_state', 'This hub does not talk to connectors.');
     return d.teamStart.state(p(req).id);
+  });
+  api.post('/api/teams/:id/members/:agentId/finish-recruit', async (req) => {
+    if (!d.connector) throw new KeyError('invalid_state', 'This hub does not talk to connectors.');
+    body(z.object({}).strict(), req);
+    return d.connector.retirePlacedRecruit(p(req).id, p(req).agentId!, teams, actor(req));
   });
   api.post('/api/teams/:id/members', async (req) => {
     teams.addMember(p(req).id, body(member, req), actor(req));
@@ -368,8 +376,15 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     const b = body(recordBody, req);
     return { task: teams.taskView(teams.recordDone({ kind: 'admin', actor: actor(req) }, { team_id: p(req).id, ...b })) };
   });
-  // New task (docs/teams.md): the operator opens a task for a team at once, as their own request; the coordinators are woken. Audited.
-  const newTaskBody = z.object({ title: z.string().trim().min(1).max(200), description: z.string().max(20000).optional() }).strict();
+  // An operator may open work for the coordinator or assign it directly to a member.
+  const taskMember = z.string().min(1).max(100).optional();
+  const newTaskBody = z.object({
+    title: z.string().trim().min(1).max(200),
+    description: z.string().max(20000).optional(),
+    operator_brief: z.string().max(20000).refine(brief => brief.trim().length > 0).optional(),
+    assignee: taskMember,
+    reviewer: taskMember,
+  }).strict();
   api.post('/api/teams/:id/tasks', async (req) => ({ task: teams.taskView(teams.createByOperator(actor(req), { team_id: p(req).id, ...body(newTaskBody, req) })) }));
   // Postpone a backlog task and return it to active: it stays backlog (postponed_at), versioned and audited, no notice.
   const postponeBody = z.object({ note: z.string().max(1000).nullable().optional(), version: z.number().int().min(1).optional() }).strict();
@@ -513,7 +528,8 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
   // Recruit requests from coordinators in teams set to 'propose'. Approving creates the agent; its key waits for pickup on the coordinator's PC and is never returned.
   api.get('/api/recruits', async (req) => ({ requests: teams.recruitRequests(undefined, (req.query as { status?: string }).status) }));
   api.post('/api/recruits/:id/approve', async (req) => {
-    const r = teams.approveRecruit(p(req).id, actor(req));
+    const b = body(z.object({ destination: workDestination.optional() }).strict(), req);
+    const r = teams.approveRecruit(p(req).id, actor(req), b.destination);
     return { agent: r.agent, pickup: r.pickup };
   });
   api.post('/api/recruits/:id/deny', async (req) => {

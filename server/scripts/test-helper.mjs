@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * `npm run test:helper`: runs `node --test <files>` inside one temp folder for the run (scripts/test-tmp.mjs), and deletes
- * that folder when the tests end, fail or are interrupted. The exit code is the tests' own. A test or file that runs over 120 s fails, so a hang shows as a failure.
+ * that folder when the tests end, fail or are interrupted. The exit code is the tests' own. Node bounds each file and test.
  *
  * With `--all` (what `npm test` uses) it finds the files itself (scripts/test-files.mjs): every `*.test.mjs` under `deploy/`,
  * so there is no list to forget a file in. Before any test starts, a `*.test.mjs` outside `deploy/` and `bridge/` (which has
@@ -24,8 +24,12 @@ if (files[0] === '--all') {
 }
 const run = startRun();
 // Several connector suites start Git and PowerShell children. Unbounded Windows test workers starve those children.
-const parallelism = process.platform === 'win32' ? ['--test-concurrency=2'] : [];
-const child = spawn(process.execPath, ['--test', '--test-timeout=120000', ...parallelism, ...files], { stdio: 'inherit', env: process.env });
+const windows = process.platform === 'win32';
+const parallelism = windows ? ['--test-concurrency=2'] : [];
+// On Windows, the aggregate file timeout also has to cover suites that perform
+// dozens of separate Git and PowerShell launches. Keep a bound on both platforms.
+const timeout = windows ? 300_000 : 120_000;
+const child = spawn(process.execPath, ['--test', `--test-timeout=${timeout}`, ...parallelism, ...files], { stdio: 'inherit', env: process.env });
 const forward = (sig) => () => { try { child.kill(sig); } catch { /* already gone */ } };
 process.on('SIGINT', forward('SIGINT'));
 process.on('SIGTERM', forward('SIGTERM'));

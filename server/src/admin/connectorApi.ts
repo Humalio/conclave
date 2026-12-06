@@ -8,6 +8,8 @@ import { ACTION_KINDS, DESTINATION_RE, type Connector } from '../connector/conne
 import type { Messaging } from '../messaging/messaging.js';
 import { PRICES_DATE, EUR_PER_USD } from '../connector/prices.js';
 import { configSchema } from '../connector/wakeBudget.js';
+import { jobId, soloFolderGrant, soloOutputName, soloRunAs, soloSshTarget, soloWorkKind } from '../connector/soloJobs.js';
+import { workDestination } from '../connector/workDestination.js';
 import type { HubReleases, HubReleaseInfo } from '../connector/hubReleases.js';
 import type { MachineWork } from '../teams/machineWork.js';
 
@@ -18,6 +20,39 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
   const { keys, connector: cn } = d;
   const idOf = (req: FastifyRequest) => (req.params as { id: string }).id;
   const pc = (req: FastifyRequest) => { const id = idOf(req); if (!keys.machine(id)) throw new KeyError('not_found', 'PC not found'); return id; };
+
+  api.get('/api/solo-jobs', async () => ({ jobs: cn.soloJobs.active() }));
+  api.post('/api/solo-jobs', async (req) => {
+    const b = workDestination.extend({ work_kind: soloWorkKind.default('answer'), run_as: soloRunAs.default('agent'), brief: z.string().max(4000).refine(s => s.trim().length > 0),
+      ssh_target: soloSshTarget.optional(), start_key: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/) }).parse(req.body ?? {});
+    return { job: cn.soloJobs.start(b, actor(req), () => {
+      cn.validateWorkDestination(b);
+      const status = cn.status(b.machine_id);
+      if (b.ssh_target && (b.work_kind !== 'files' || !status.solo_ssh_jobs)) throw new KeyError('invalid_state', 'Choose Files and a connector that supports SSH jobs.');
+      if (b.run_as === 'team' && b.work_kind !== 'files') throw new KeyError('invalid_argument', 'Choose Files for a temporary team.');
+      if (b.work_kind === 'answer' && b.client === 'hermes') throw new KeyError('invalid_state', 'Hermes is available for file jobs.');
+      if (b.work_kind === 'files' && (!status.solo_file_jobs || (b.client === 'claude' && !status.solo_claude_jobs) ||
+          (b.client === 'hermes' && !status.solo_hermes_jobs)))
+        throw new KeyError('invalid_state', 'This connector does not support file jobs with the selected client.');
+    }) };
+  });
+  api.post('/api/solo-jobs/:id/retry-ssh', async (req) => {
+    const b = z.object({ order: z.string().regex(/^pca_[A-Za-z0-9_-]{1,80}$/) }).strict().parse(req.body ?? {});
+    return { job: cn.soloJobs.retrySsh(jobId.parse(idOf(req)), b.order, actor(req)) };
+  });
+  api.post('/api/solo-jobs/:id/folder-decision', async (req) => {
+    const b = z.object({ order: z.string().regex(/^pca_[A-Za-z0-9_-]{1,80}$/), grant: soloFolderGrant.nullable() }).strict().parse(req.body ?? {});
+    return { job: cn.soloJobs.decideFolder(jobId.parse(idOf(req)), b.order, b.grant, actor(req), (machine_id, grant, client) => {
+        const folder = cn.status(machine_id).destinations?.find(d => d.id === grant.destination_id && d.source_read === true);
+        if (!folder?.approval || folder.source_approval !== grant.approval)
+          throw new KeyError('invalid_state', 'Check this hub’s job folder access on the PC and try again.');
+        cn.validateWorkDestination({ machine_id, client, destination_id: folder.id, approval: folder.approval });
+      }) };
+  });
+  api.post('/api/solo-jobs/:id/accept', async (req) => {
+    const b = z.object({ keep: z.array(soloOutputName).max(20).optional(), apply_project: z.boolean().optional(), local_cleanup: z.literal(true).optional() }).strict().parse(req.body ?? {});
+    return { job: cn.soloJobs.accept(jobId.parse(idOf(req)), actor(req), b.keep, b.apply_project, b.local_cleanup) };
+  });
 
   api.get('/api/pcs/:id/setup-timeline', async (req) => cn.timeline(pc(req)));
   api.get('/api/pcs/:id/actions', async (req) => ({ actions: cn.actions(pc(req)) }));

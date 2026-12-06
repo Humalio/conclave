@@ -18,6 +18,7 @@ import { pendingList, approvePickup, pickupApproved, folderApproved } from './co
 import { foldersOfHub, resolveFolder } from './connector/registry.mjs';
 import { runHandovers, handoverPath, refused } from './connector/handover.mjs';
 import { readJson, atomicWrite } from './connector/paths.mjs';
+import { addDestination, removeDestination } from './connector/destinations.mjs';
 import { agentRows, withdrawRequest, statePath, loadSetup, SUSPENDED_LINE } from './connector/onboard.mjs';
 import { mkdirSync } from 'node:fs';
 process.env.CONCLAVE_KEY_STORE = 'file';
@@ -53,6 +54,7 @@ function stubHub(pki) {
       if (u.pathname === '/onboard/pickup') {
         const h = st.list.find((x) => x.id === body.request_id);
         if (!h) return json(404, { error: 'not_found', message: 'Not allowed, or does not exist.' });
+        if (h.destination && body.destination_approval !== h.destination.approval) return json(409, { error: 'invalid_state' });
         st.pickups.push(h.id);
         h.pickup = `pku_${++st.n}`;
         return json(200, { pickup_id: h.pickup, kind: h.kind === 'rotate' ? 'rotate' : 'add_agents', team: h.team ?? null, agents: h.agents.map((a) => ({ ...a, secret: `ah_ses_${(a.key_id ?? 'newkeynewkey').slice(0, 12)}_${'s'.repeat(8)}${st.n}` })) });
@@ -395,6 +397,39 @@ describe('key handover on the PC', () => {
     await runHandovers(home, hubKey, opts());
     assert.equal(pickupApproved(home, hubKey, 'obr_rot5'), false);
     assert.equal(pendingList(home).pickups.some((p) => p.request === 'obr_rot5'), false);
+  });
+
+  test('a targeted recruit uses the selected client and a fresh folder inside the approved destination', async () => {
+    const dir = tmp('recruit-destination');
+    const { destination } = addDestination(home, dir, 'Lab');
+    const h = RECRUIT('obr_targeted', 60, ['fresh-agent']);
+    h.destination = { machine_id: 'pc_1', destination_id: destination.id, approval: destination.approval, client: 'codex' };
+    hub.st.list.push(h);
+    const selected = [];
+    const run = () => runHandovers(home, hubKey, opts({ deps: { program: (client, { folder }) => { selected.push([client, folder]); return true; } } }));
+    assert.equal((await run()).handovers[0].phase, 'waiting');
+    assert.deepEqual(hub.st.pickups, []);
+    clickAll();
+    assert.equal((await run()).handovers[0].phase, 'confirmed');
+    const agent = foldersOfHub(home, HUB_ID, pki.caSha256).find(f => f.agent_id === h.agents[0].agent_id);
+    assert.ok(agent);
+    assert.equal(dirname(dirname(agent.path)), destination.path);
+    assert.equal(agent.provider, 'codex');
+    assert.deepEqual(selected, [['codex', destination.path], ['codex', destination.path]]);
+  });
+
+  test('a renewed local approval cannot pick up an earlier placement even on the same path', async () => {
+    const dir = tmp('renewed-destination');
+    const { destination } = addDestination(home, dir, 'Lab');
+    const h = RECRUIT('obr_previous', 61, ['fresh-agent']);
+    h.destination = { machine_id: 'pc_1', destination_id: destination.id, approval: destination.approval, client: 'codex' };
+    hub.st.list.push(h);
+    removeDestination(home, destination.id);
+    addDestination(home, dir, 'Lab');
+    const result = await runHandovers(home, hubKey, opts({ deps: { program: () => true } }));
+    assert.equal(result.handovers[0].phase, 'skipped');
+    assert.deepEqual(hub.st.pickups, []);
+    assert.deepEqual(hub.st.skips, [{ id: h.id, reason: 'folder_refused' }]);
   });
 });
 

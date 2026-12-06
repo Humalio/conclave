@@ -5,7 +5,7 @@
  */
 import { join, basename } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { readJson, atomicWrite, canonicalFolder, oneLine, folderIdentity } from './paths.mjs';
+import { readJson, atomicWrite, canonicalFolder, oneLine, folderIdentity, pathKey, withLock } from './paths.mjs';
 
 export const DESTINATION_RE = /^dst_[a-z0-9]{6,32}$/;
 export const MAX_DESTINATIONS = 20;
@@ -26,33 +26,75 @@ export function listDestinations(home) {
 export const destinationChanged = (d) => typeof d.identity === 'string' && folderIdentity(d.path) !== d.identity;
 
 /** What a check-in reports: an id and a label each, never the path. A destination whose folder changed is not reported: it needs the user's approval again. */
-export const reportDestinations = (home) => listDestinations(home).filter((d) => !destinationChanged(d)).map((d) => ({ id: d.id, label: d.label }));
+export const sourceAccess = (destination, hubKey) => hubKey && Object.hasOwn(destination?.source_grants ?? {}, hubKey)
+  ? destination.source_grants[hubKey] : null;
+
+export const reportDestinations = (home, withApprovals = false, hubKey) => listDestinations(home).filter(d => !destinationChanged(d)).map(d => {
+  const grant = sourceAccess(d, hubKey);
+  return { id: d.id, label: d.label, ...(withApprovals && d.identity && /^[a-f0-9]{32}$/.test(d.approval ?? '')
+    ? { approval: d.approval, ...(grant ? { source_read: true, source_approval: grant.approval, ...(grant.write ? { source_write: true } : {}) } : {}) } : {}) };
+});
 
 /** The destination an order names, or null. */
 export const resolveDestination = (home, id) => listDestinations(home).find((d) => d.id === id) ?? null;
 
-/** Approves a folder (it must exist) as a destination. `{ok, destination}` or `{ok: false, reason}`. */
-export function addDestination(home, folderArg, label) {
+export function sameDirectory(path, identity) {
+  const actual = canonicalFolder(path);
+  return Boolean(identity && actual && pathKey(path) === pathKey(actual) && folderIdentity(path) === identity);
+}
+
+/** Resolve only the exact approval generation captured when the work was authorized. */
+export function resolveWorkDestination(home, target) {
+  const destination = resolveDestination(home, target.destination_id);
+  return destination?.approval && destination.approval === target.approval && sameDirectory(destination.path, destination.identity)
+    ? destination : null;
+}
+
+export function resolveSourceDestination(home, hubKey, target) {
+  const destination = resolveDestination(home, target.destination_id);
+  const grant = sourceAccess(destination, hubKey);
+  return grant?.approval === target.approval && grant?.approval && sameDirectory(destination.path, destination.identity)
+    ? { ...destination, source_write: grant.write } : null;
+}
+
+const saveDestinations = (home, destinations) => atomicWrite(destinationsPath(home),
+  JSON.stringify({ version: 1, destinations }, null, 2) + '\n');
+
+/** Placement stays PC-wide. Read and patch permissions apply only to the selected paired hub. */
+export function addDestination(home, folderArg, label, { hubKey, sourceRead = false, sourceWrite = false } = {}) {
+  sourceRead ||= sourceWrite;
+  if (sourceRead && !hubKey) return { ok: false, reason: 'Choose a paired hub for job access' };
   const folder = canonicalFolder(folderArg);
   if (!folder) return { ok: false, reason: 'the folder does not exist' };
-  const list = listDestinations(home);
-  const have = list.find((d) => d.path === folder);
-  if (have && !destinationChanged(have)) return { ok: true, destination: have, existed: true };
-  // A destination whose folder was swapped is approved again here: it keeps its id and gets the folder's identity as it is now.
-  if (have) {
-    const renewed = { ...have, identity: folderIdentity(folder) };
-    atomicWrite(destinationsPath(home), JSON.stringify({ version: 1, destinations: list.map((d) => (d.id === have.id ? renewed : d)) }, null, 2) + '\n');
-    return { ok: true, destination: renewed, reapproved: true };
-  }
-  if (list.length >= MAX_DESTINATIONS) return { ok: false, reason: `at most ${MAX_DESTINATIONS} destinations` };
-  const d = { id: `dst_${randomBytes(6).toString('hex')}`, label: oneLine(label || basename(folder) || folder).slice(0, 80) || 'Destination', path: folder, identity: folderIdentity(folder) };
-  atomicWrite(destinationsPath(home), JSON.stringify({ version: 1, destinations: [...list, d] }, null, 2) + '\n');
-  return { ok: true, destination: d };
+  return withLock(destinationsPath(home), () => {
+    const list = listDestinations(home);
+    const have = list.find(d => d.path === folder);
+    if (!have && list.length >= MAX_DESTINATIONS) return { ok: false, reason: `at most ${MAX_DESTINATIONS} destinations` };
+    const unchanged = have?.approval && !destinationChanged(have);
+    const previous = unchanged ? sourceAccess(have, hubKey) : null;
+    const grantChanged = hubKey && (Boolean(previous) !== sourceRead || (previous && previous.write !== sourceWrite));
+    if (unchanged && !grantChanged) return { ok: true, destination: have, existed: true };
+    const grants = { ...(unchanged ? have.source_grants : null) };
+    if (hubKey) {
+      delete grants[hubKey];
+      if (sourceRead) Object.defineProperty(grants, hubKey, { value: { approval: randomBytes(16).toString('hex'), write: sourceWrite }, enumerable: true });
+    }
+    const destination = {
+      id: have?.id ?? `dst_${randomBytes(6).toString('hex')}`,
+      label: have?.label ?? (oneLine(label || basename(folder) || folder).slice(0, 80) || 'Destination'),
+      path: folder, identity: folderIdentity(folder),
+      approval: unchanged ? have.approval : randomBytes(16).toString('hex'), source_grants: grants,
+    };
+    saveDestinations(home, have ? list.map(d => d.id === have.id ? destination : d) : [...list, destination]);
+    return { ok: true, destination, ...(have ? { reapproved: true } : {}) };
+  });
 }
 
 export function removeDestination(home, id) {
-  const list = listDestinations(home);
-  if (!list.some((d) => d.id === id)) return false;
-  atomicWrite(destinationsPath(home), JSON.stringify({ version: 1, destinations: list.filter((d) => d.id !== id) }, null, 2) + '\n');
-  return true;
+  return withLock(destinationsPath(home), () => {
+    const list = listDestinations(home);
+    if (!list.some(d => d.id === id)) return false;
+    saveDestinations(home, list.filter(d => d.id !== id));
+    return true;
+  });
 }

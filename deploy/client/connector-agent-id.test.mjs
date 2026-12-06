@@ -14,7 +14,7 @@ import { askAgents } from './connector/migrate.mjs';
 
 const SHA = 'b'.repeat(64);
 const tmp = [];
-after(() => { for (const d of tmp) rmSync(d, { recursive: true, force: true }); });
+after(() => { for (const d of tmp) rmSync(d, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); });
 const mk = () => { const d = mkdtempSync(join(tmpdir(), 'cn-agid-')); tmp.push(d); return d; };
 const bind = (home, name, o = {}) => { const f = join(home, 'work', name); mkdirSync(f, { recursive: true }); return bindFolder(home, f, { hubId: 'hub-a', caSha256: SHA, agent: name, ...o }); };
 const byAgent = (home) => Object.fromEntries(foldersOfHub(home, 'hub-a', SHA).map((b) => [b.agent, b]));

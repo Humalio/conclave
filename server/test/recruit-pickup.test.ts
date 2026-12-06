@@ -23,8 +23,8 @@ const api = async (method: string, path: string, body?: unknown) => {
   return { status: r.status, body: (await r.json().catch(() => ({}))) as any, text: '' };
 };
 /** The connector's pickup calls, with the PC's app key. */
-const ob = async (path: string, body: unknown) => {
-  const r = await fetch(`${base}/onboard${path}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${pcKey}` }, body: JSON.stringify(body) });
+const ob = async (path: string, body: unknown, key = pcKey) => {
+  const r = await fetch(`${base}/onboard${path}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(body) });
   return { status: r.status, body: (await r.json()) as any };
 };
 type Call = (name: string, args?: Record<string, unknown>) => Promise<{ isError?: boolean; structuredContent?: any; content: { text: string }[] }>;
@@ -160,6 +160,63 @@ describe('a recruit\'s key goes to the coordinator\'s PC through a pickup', () =
     expect(d.body).toContain("allows the new agent on the connector's screen");
     expect(JSON.stringify(notes)).not.toMatch(KEY_RE);
     expect(records()).not.toMatch(KEY_RE);
+  });
+
+  it('binds a targeted approval to the chosen PC, client, and destination generation until confirmation', async () => {
+    const X = await team({ recruiting: 'propose' });
+    const target = await api('POST', '/pcs/add', { name: 'recruit-target' });
+    expect(target.status).toBe(200);
+    const nonce = 'target-pc-nonce-0123456789';
+    const enrolment = { 'content-type': 'application/json', 'x-forwarded-for': '10.9.0.3', 'x-forwarded-proto': 'https' };
+    const enrolled = await fetch(`${base}/onboard/enrol`, { method: 'POST', headers: enrolment,
+      body: JSON.stringify({ code: target.body.code, nonce }) }).then(r => r.json()) as { app_key: string };
+    await fetch(`${base}/onboard/enrol/confirm`, { method: 'POST', headers: enrolment, body: JSON.stringify({ nonce }) });
+    const machine = target.body.pc.id;
+    const destination = { machine_id: machine, destination_id: 'dst_testtarget', approval: '0'.repeat(32), client: 'codex' };
+    const connector = (method: string, path: string, body?: unknown) => fetch(`${base}/connector/v1${path}`, { method,
+      headers: { authorization: `Bearer ${enrolled.app_key}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined });
+    const checkIn = (approval: string) => connector('POST', '/check-in', { version: '1.0.21', solo_job_opt_in: true,
+      remote_cleanup: true, clients: [{ client: 'codex', version: '1.0.0' }], destinations: [{ id: destination.destination_id, approval, label: 'Temporary' }] });
+    const q = (await X.C('team_recruit', { team_id: X.tid, label: 'Temporary worker', role: 'worker', purpose: 'Read the plan' })).structuredContent;
+    const approve = (d = destination) => api('POST', `/recruits/${q.request_id}/approve`, { destination: d });
+    expect((await approve()).status).toBe(409);
+    expect((await checkIn(destination.approval)).status).toBe(200);
+    expect((await approve({ ...destination, client: 'claude' })).status).toBe(409);
+    const approved = await approve();
+    expect(approved.status, JSON.stringify(approved.body)).toBe(200);
+    const id = approved.body.pickup.request_id;
+    expect(approved.body.pickup.pc.id).toBe(machine);
+    expect((await approve()).status).toBe(409);
+    const listed = await connector('GET', '/handovers').then(r => r.json()) as { handovers: any[] };
+    expect(listed.handovers[0]).toMatchObject({ id, destination });
+    expect(listed.handovers[0].no_click).toBeUndefined();
+    const pickup = { request_id: id, destination_approval: destination.approval };
+    expect((await ob('/pickup', pickup)).status).toBe(404);
+    expect((await ob('/pickup', { request_id: id }, enrolled.app_key)).status).toBe(409);
+    const collected = await ob('/pickup', pickup, enrolled.app_key);
+    expect(collected.status).toBe(200);
+    const confirm = () => ob('/pickup/confirm', { pickup_id: collected.body.pickup_id,
+      written: collected.body.agents.map((a: any) => a.session_var) }, enrolled.app_key);
+    expect((await checkIn('1'.repeat(32))).status).toBe(200);
+    expect((await confirm()).status).toBe(409);
+    expect((await ob('/pickup', pickup, enrolled.app_key)).status).toBe(409);
+    expect(app.teams.members(X.tid).some(m => m.agent_id === approved.body.agent.id)).toBe(false);
+    expect((await checkIn(destination.approval)).status).toBe(200);
+    expect((await confirm()).status).toBe(200);
+    expect(app.teams.members(X.tid).some(m => m.agent_id === approved.body.agent.id)).toBe(true);
+    expect((await api('GET', `/teams/${X.tid}`)).body.team.placed_recruits).toEqual([approved.body.agent.id]);
+    const finish = (agent: string) => api('POST', `/teams/${X.tid}/members/${agent}/finish-recruit`, {});
+    expect((await finish(X.coord.id)).status).toBe(404);
+    const ended = await finish(approved.body.agent.id);
+    expect(ended.status, JSON.stringify(ended.body)).toBe(200);
+    expect((await finish(approved.body.agent.id)).body.action).toBe(ended.body.action);
+    expect(app.teams.members(X.tid).map(m => m.agent_id)).toEqual([X.coord.id]);
+    expect(app.keys.agent(approved.body.agent.id)?.status).toBe('archived');
+    const orders = await connector('GET', '/orders').then(r => r.json()) as { orders: { id: string; kind: string; payload: { entries?: { agent_id: string }[] } }[] };
+    const release = orders.orders.find(o => o.id === ended.body.action);
+    expect(release?.kind).toBe('release');
+    expect(release?.payload.entries?.map(r => r.agent_id)).toEqual([approved.body.agent.id]);
   });
 
   it('waiting recruits count against the limit; switching recruiting off cancels their pickup and archives them', async () => {

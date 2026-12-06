@@ -12,12 +12,13 @@ import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { constants, closeSync, fsyncSync, lstatSync, openSync, rmSync, writeSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
-import { readJson, atomicWrite, canonicalFolder, folderIdentity, pathKey, reparsePointsAsync, WIN } from './paths.mjs';
+import { readJson, atomicWrite, canonicalFolder, folderIdentity, pathKey, reparsePointsAsync, WIN, withLock } from './paths.mjs';
 import { sameOrInside } from './syncpath.mjs';
 
 export const MAX_WORK_FOLDERS = 20;
 export const workAccessPath = (home) => join(home, 'work-access.json');
 const keyOf = (b) => `${b.hub_id}/${b.agent}`;
+const commandScope = b => JSON.stringify([b.ca_sha256, b.team, b.agent_id, b.path, b.identity]);
 
 function load(home) {
   const j = readJson(workAccessPath(home), null);
@@ -28,7 +29,7 @@ function load(home) {
 const save = (home, d) => atomicWrite(workAccessPath(home), JSON.stringify({ version: 1, agents: d.agents, guards: d.guards }, null, 2) + '\n');
 const entryOf = (d, b) => {
   const e = d.agents[keyOf(b)];
-  return { folders: Array.isArray(e?.folders) ? e.folders.filter((f) => f && typeof f.path === 'string' && f.path) : [], commands: e?.commands === true };
+  return { folders: Array.isArray(e?.folders) ? e.folders.filter((f) => f && typeof f.path === 'string' && f.path) : [], commands: e?.commands === true, ...(typeof e?.commandScope === 'string' ? { commandScope: e.commandScope } : {}) };
 };
 
 /**
@@ -44,7 +45,10 @@ export function listWorkFolders(home, binding) {
   return entryOf(load(home), binding).folders.map((f) => ({ path: f.path, live: live.has(f.path) }));
 }
 /** Whether this agent's woken runs may use the shell (Files and commands). Off unless the PC user turned it on. */
-export const commandsOn = (home, binding) => entryOf(load(home), binding).commands;
+export function commandsOn(home, binding) {
+  const entry = entryOf(load(home), binding);
+  return entry.commands && (entry.commandScope === undefined || entry.commandScope === commandScope(binding));
+}
 
 /** The folders a woken run may edit: the agent's own folder first, then its approved work folders. */
 export function runFolders(home, binding) {
@@ -96,11 +100,19 @@ export function removeWorkFolder(home, binding, folderPath) {
   save(home, d);
   return true;
 }
-export function setCommands(home, binding, on) {
-  const d = load(home);
-  d.agents[keyOf(binding)] = { ...entryOf(d, binding), commands: on === true };
-  save(home, d);
+function writeCommands(home, bindings, on, scopeToBinding) {
+  return withLock(workAccessPath(home), () => {
+    const d = load(home);
+    for (const binding of bindings) {
+      const entry = entryOf(d, binding);
+      delete entry.commandScope;
+      d.agents[keyOf(binding)] = { ...entry, commands: on === true, ...(scopeToBinding ? { commandScope: commandScope(binding) } : {}) };
+    }
+    save(home, d);
+  });
 }
+export const setCommandsForBindings = (home, bindings, on) => writeCommands(home, bindings, on, true);
+export const setCommands = (home, binding, on) => writeCommands(home, [binding], on, false);
 
 /**
  * What a folder's settings were when the wake last started a Claude Code run there: `{guard_sha256, guard_items}` (guard.mjs), keyed by the

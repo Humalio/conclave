@@ -15,6 +15,7 @@
  *   conclave sync add <hub> <folder> [--name n] | list [--json] | pause <name> | resume <name> | remove <name>
  *                                         a read-only mirror of a vault reader's scope in a folder (docs/vault-sync.md); the code is read from stdin
  *   conclave destinations [add <folder> [--label t] | remove <id>] [--json]
+ *   conclave job-ssh [list | allow <alias> [--confirm digest] | revoke <alias>]
  *                                         the folders you approved for a restored team (the hub sees a label, never the path)
  *   conclave restores                     how to open each agent of the teams restored on this PC
  *   conclave usage [on | off] [--json] [--days n]
@@ -76,7 +77,19 @@ import { readFileSync } from 'node:fs';
 
 const home = confDir();
 const claudeJson = process.env.CLAUDE_CONFIG_DIR ? join(process.env.CLAUDE_CONFIG_DIR, '.claude.json') : join(homedir(), '.claude.json');
-const usage = (m) => { process.stderr.write(`conclave: ${m}\nusage: conclave mcp <folder> | check [--folder f] [--probe] [--json] | repair [--folder f] [--grant-trust] [--accept-folder-changes] | register --folder f --hub-id id --ca-sha256 hex --agent label | usage [on|off] [--json] [--days n] | destinations [add folder|remove id] | restores | hardware [on|off] | checks [on|off] | wake on|off <label|--all> [--yes] | wake open-chat on|off | wake status [--json] | service install|remove|status|run | stop | start | install-service | uninstall-service | check --hardened | update [--check] | rollback [--dry-run] | settings [switch on|off | claude-path <file>|none] | setup [schema|request|continue|status|retry|withdraw] | pair --hub url [--check hex] | version | uninstall [--json] | disconnect --hub-id id --ca-sha256 hex [--json]\n`); process.exit(2); };
+const usage = (m) => { process.stderr.write(`conclave: ${m}\nusage: conclave mcp <folder> | check [--folder f] [--probe] [--json] | repair [--folder f] [--grant-trust] [--accept-folder-changes] | register --folder f --hub-id id --ca-sha256 hex --agent label | usage [on|off] [--json] [--days n] | destinations [add folder|remove id] | job-ssh [list|allow alias|revoke alias] | restores | hardware [on|off] | checks [on|off] | wake on|off <label|--all> [--yes] | wake open-chat on|off | wake status [--json] | service install|remove|status|run | stop | start | install-service | uninstall-service | check --hardened | update [--check] | rollback [--dry-run] | settings [switch on|off | claude-path <file>|none] | setup [schema|request|continue|status|retry|withdraw] | pair --hub url [--check hex] | version | uninstall [--json] | disconnect --hub-id id --ca-sha256 hex [--json]\n`); process.exit(2); };
+
+async function choosePairedHub(home, selector) {
+  const { readKeyFile } = await import('./connector/keyfile.mjs');
+  const paired = readKeyFile(home);
+  const hubs = paired.ok ? Object.entries(paired.data.hubs).filter(([, info]) => !info.disconnected_at) : [];
+  const selected = selector ? hubs.filter(([key, info]) => key === selector || info.hub_id === selector) : hubs;
+  if (selected.length !== 1) {
+    for (const [key, info] of hubs) process.stderr.write(`  ${key}  ${info.origin}\n`);
+    usage('choose one paired hub with --hub <hub-id>');
+  }
+  return selected[0];
+}
 
 function flags(argv, valued, bool) {
   const out = { _: [] };
@@ -225,13 +238,38 @@ if (cmd === 'mcp') {
     }
   } else usage('sync takes add <hub> <folder> [--name n], list [--json], pause <name>, resume <name> or remove <name>');
   process.exit(0);
+} else if (cmd === 'job-ssh') {
+  const { allowJobSshTarget, describeJobSshTarget, jobSshTargets, revokeJobSshTarget } = await import('./connector/jobSsh.mjs');
+  const parsed = flags(rest, ['--hub', '--confirm'], []);
+  const [action, alias] = parsed._;
+  const [hubKey, hub] = await choosePairedHub(home, parsed.hub);
+  if (!action || action === 'list') {
+    for (const target of jobSshTargets(home, hubKey)) process.stdout.write(`${target.alias}\t${target.user}@${target.host}:${target.port}\n`);
+  } else if (action === 'allow' && alias) {
+    if (parsed.confirm === undefined) {
+      const target = await describeJobSshTarget(alias);
+      if (!target) usage('OpenSSH could not resolve that alias');
+      process.stdout.write(`Review ${target.user}@${target.host}:${target.port}. This permits jobs from ${hub.hub_id} to run commands as that login.\nTo approve: conclave job-ssh allow ${target.alias} --hub ${parsed.hub ?? hub.hub_id} --confirm ${target.digest}\n`);
+    } else {
+      if (!await allowJobSshTarget(home, alias, parsed.confirm, hubKey))
+        usage('the SSH settings changed or confirmation is missing; review the target with conclave job-ssh allow <alias>');
+      process.stdout.write('SSH target approved on this PC.\n');
+    }
+  } else if (action === 'revoke' && alias) {
+    if (!revokeJobSshTarget(home, alias, hubKey)) usage('SSH target was not approved');
+    process.stdout.write('SSH target removed.\n');
+  } else usage('job-ssh takes list, allow <alias>, or revoke <alias>');
 } else if (cmd === 'destinations') {
   const d = await import('./connector/destinations.mjs');
-  const f = flags(rest, ['--label'], ['--json']);
+  const f = flags(rest, ['--label', '--hub'], ['--json', '--source-read', '--source-write']);
   const [sub, arg] = f._;
-  if (sub === 'add') {
-    if (!arg) usage('destinations add needs a folder');
-    const r = d.addDestination(home, resolve(arg), f.label);
+  if (sub === 'add' || sub === 'access') {
+    if (!arg) usage(sub === 'add' ? 'destinations add needs a folder' : 'destinations access needs a destination id');
+    const sourceRead = f['source-read'] === true, sourceWrite = f['source-write'] === true;
+    const [hubKey] = sub === 'access' || sourceRead || sourceWrite ? await choosePairedHub(home, f.hub) : [];
+    const folder = sub === 'add' ? resolve(arg) : d.resolveDestination(home, arg)?.path;
+    if (!folder) usage('no destination with that id');
+    const r = d.addDestination(home, folder, f.label, { hubKey, sourceRead, sourceWrite });
     if (!r.ok) { process.stderr.write(`conclave: ${r.reason}\n`); process.exit(1); }
     process.stdout.write(`${r.existed ? 'already approved' : 'approved'}: ${r.destination.label} (${r.destination.id}). The hub sees the label only, never the folder.\n`);
   } else if (sub === 'remove') {
@@ -242,7 +280,7 @@ if (cmd === 'mcp') {
     if (f.json) process.stdout.write(JSON.stringify(list.map(({ id, label }) => ({ id, label }))) + '\n');
     else if (!list.length) process.stdout.write('no restore destination is approved on this PC (conclave destinations add <folder>)\n');
     else for (const x of list) process.stdout.write(`${x.id}  ${x.label}  ${x.path}\n`);
-  } else usage('destinations takes add <folder> [--label t], remove <id> or nothing');
+  } else usage('destinations takes add <folder>, access <id> [--hub id] [--source-read] [--source-write], remove <id> or nothing');
   process.exit(0);
 } else if (cmd === 'restores') {
   // The start lines of the teams restored on this PC (also on the local screen): one command per agent.

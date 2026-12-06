@@ -23,6 +23,7 @@ import { validateRules } from '../policy/engine.js';
 import { hmacHex, randomToken, sha256Hex } from '../util/crypto.js';
 import { openCheckout } from '../checkout/checkout.js';
 import { PAIRING_MS, hubIdentity, httpsOrigin } from '../connector/identity.js';
+import type { WorkDestination } from '../connector/workDestination.js';
 import { FEEDBACK_HABIT, WRITING } from '../mcp/writing.js';
 import { CATEGORY_IDS } from '../directives/directives.js';
 import { peopleOf } from '../modules/people.js';
@@ -82,11 +83,11 @@ export interface RuleIn { title: string; source: string; text: string; category?
 export interface TeamIn { id?: string; name?: string; goal?: string; /** Ignored (one delivery model); older connectors still send it. */ delivery_mode?: string; close_on_approve?: boolean; coordinator_reviews?: boolean; lease_minutes?: number; stall_minutes?: number; max_review_rounds?: number }
 export interface RequestIn { kind: 'new_team' | 'add_agents' | 'vault_agent'; project: { name: string; existing: boolean; kind?: ProjectKind; more_teams?: boolean }; team: TeamIn; roles: RoleIn[]; rules?: RuleIn[]; requirements?: RequirementIn[]; source?: SourceIn; research?: ResearchIn; prompt: string; client?: { app?: string; os?: string };
   /** Set by the hub only, on a recruit's request (docs/onboarding.md#recruits-from-a-coordinator): who recruited, and the key's lifetime from pickup. */
-  recruit?: { by: string; days: number };
+  recruit?: { by: string; days: number; destination?: WorkDestination };
   /** A vault agent's name (kind vault_agent): one teamless agent; its one role holds the job and the proposed folders. */
   agent?: { name: string } }
 /** A recruit's pickup on the coordinator's PC: what the tool result and the operator's approval say. No secret. */
-export interface RecruitPickup { request_id: string; pc: { id: string; name: string }; session_var: string; folder: string; expires_at: number }
+export interface RecruitPickup { request_id: string; pc: { id: string; name: string }; session_var: string; folder: string; expires_at: number; client?: WorkDestination['client'] }
 /** The one role of a vault agent's request (docs/onboarding.md#a-vault-agent). */
 export const VAULT_ROLE = 'vault_agent';
 export type ProjectKind = 'implementation' | 'research';
@@ -182,7 +183,7 @@ function readSource(v: unknown, bad: (field: string, rule: string) => void): Sou
   return source;
 }
 
-export interface OnboardingDeps { db: Db; keys: Keys; teams: Teams; audit: Audit; vault: Vault; guard: LeakGuard; lockdown: Lockdown; pepper: string; hubUrl: string; handovers?: Handovers }
+export interface OnboardingDeps { db: Db; keys: Keys; teams: Teams; audit: Audit; vault: Vault; guard: LeakGuard; lockdown: Lockdown; pepper: string; hubUrl: string; handovers?: Handovers; validateWorkDestination?: (target: WorkDestination) => void }
 
 export class Onboarding {
   additionalAccounts = () => false;
@@ -1645,10 +1646,12 @@ export class Onboarding {
    * PC with one slot for the agent the recruit path just created. Runs inside the recruit's transaction, so a refusal here
    * leaves no agent behind. No key exists until the PC picks it up; nothing returned here is a secret.
    */
-  recruitFile(o: { team: TeamRow; agentId: string; label: string; role: string; purpose: string; rules: Omit<Rule, 'id'>[]; days: number; machineId: string | null; by: string }, actor: Actor): RecruitPickup {
+  recruitFile(o: { team: TeamRow; agentId: string; label: string; role: string; purpose: string; rules: Omit<Rule, 'id'>[]; days: number; machineId: string | null; by: string; destination?: WorkDestination }, actor: Actor): RecruitPickup {
+    if (o.destination) this.checkRecruitDestination(o.destination);
     // The app key its connector checks in with, when that key may onboard; else the PC's onboarding key (docs/onboarding.md#key-handover-a-rotated-key-or-a-recruit-reaches-a-connector-pc).
     const conn = o.machineId && this.d.handovers ? this.d.handovers.appKeyFor(o.machineId) : null;
-    const app = conn?.onboarding_enabled_at ? conn : o.machineId ? this.pcKey(o.machineId) : null;
+    const app = conn?.onboarding_enabled_at ? conn : !o.destination && o.machineId ? this.pcKey(o.machineId) : null;
+    if (!app && o.destination) throw fail('invalid_state', 'Enable onboarding for the connector’s app key on the selected PC.');
     if (!app) throw fail('invalid_state', "The coordinator's PC is not set up for key pickup, so the recruit's key has nowhere to go, and nothing was created. The administrator sets up that PC with Add PC first.");
     this.requireCapability(app, 'recruiting');
     this.checkoutGuard({ teamId: o.team.id }, actor, 'add_agents');
@@ -1657,7 +1660,7 @@ export class Onboarding {
     const project = this.teams.projectName(o.team) ?? this.keys.agent(o.agentId)?.project ?? o.team.name;
     const names = this.uniqueOnPc(pc.id, `${up(project)}_${up(o.team.name)}_${up(o.label)}`, slug(o.label) || 'recruit');
     const body: RequestIn = { kind: 'add_agents', project: { name: project, existing: true }, team: { id: o.team.id }, roles: [{ name: o.role, team_role: o.role as TeamRole, count: 1, job: o.purpose }],
-      prompt: `Recruited by ${o.by} for team ${o.team.name}.`, recruit: { by: o.by, days: o.days } };
+      prompt: `Recruited by ${o.by} for team ${o.team.name}.`, recruit: { by: o.by, days: o.days, destination: o.destination } };
     const id = `obr_${randomToken(10)}`, now = this.now(), expires = now + HANDOVER_TTL_MS;
     tx(this.db, () => {
       this.db.prepare(`INSERT INTO onboarding_requests(id,app_credential_id,machine_id,kind,state,version,body,approved_body,team_id,start_when_set_up,filed_at,updated_at,waiting_since,decided_at,handover,expires_at) VALUES (?,?,?,'add_agents','approved',1,?,?,?,0,?,?,?,?,'recruit',?)`)
@@ -1669,7 +1672,7 @@ export class Onboarding {
     this.audit.event(actor, 'onboarding.recruit_file', { kind: 'onboarding_request', id }, { pc: pc.id, team: o.team.id, agent: o.agentId, by: o.by });
     this.d.handovers?.recruitFiled(id, pc.id, app.id, [o.agentId], actor, expires);
     this.changed(id);
-    return { request_id: id, pc: { id: pc.id, name: pc.name }, ...names, expires_at: expires };
+    return { request_id: id, pc: { id: pc.id, name: pc.name }, ...names, expires_at: expires, ...(o.destination ? { client: o.destination.client } : {}) };
   }
   /** Recruiting ended for a team (switched off, or the team ended): its recruits' waiting pickups are cancelled. */
   cancelRecruits(teamId: string, actor: Actor): number {
@@ -1886,7 +1889,7 @@ export class Onboarding {
    * POST /onboard/pickup: creates the session keys now (no expiry, the slot's ceiling, bound to this PC unless the operator
    * freed it). Before confirm, a retry reissues and revokes the previous unconfirmed set; at most 3 issues.
    */
-  pickup(app: Credential, requestId: string, source: string) {
+  pickup(app: Credential, requestId: string, source: string, destinationApproval?: unknown) {
     this.limit(app, 'onboard_pickup', PICKUP_PER_HOUR, HOUR, 'pickups');
     const r = typeof requestId === 'string' ? this.request(requestId) : null;
     if (!r || r.app_credential_id !== app.id) {
@@ -1904,6 +1907,11 @@ export class Onboarding {
     if (r.handover && (r.expires_at ?? 0) <= this.now()) {
       this.audit.event(sys, 'onboarding.pickup_refused', { kind: 'onboarding_request', id: r.id }, { reason: 'expired', source });
       throw fail('invalid_state', 'This handover expired after 24 hours. Ask the coordinator to recruit again.', { reason: 'expired' });
+    }
+    const destination = this.recruitDestination(r);
+    if (destination) {
+      if (destinationApproval !== destination.approval) throw fail('invalid_state', 'Use the connector that can verify this recruit’s approved destination.');
+      this.checkRecruitDestination(destination);
     }
     if (r.kind === 'add_agents' && r.team_id) this.checkoutGuard({ teamId: r.team_id }, { kind: 'agent', id: app.id }, 'add_agents');
     if (r.pickup_issues >= r.pickup_allowed) {
@@ -1962,6 +1970,20 @@ export class Onboarding {
     this.changed(r.id);
     return { pickup_id: pickupId, hub_url: this.d.hubUrl, kind: r.kind, team: team ? { id: team.id, name: team.name } : null, agents };
   }
+  private recruitDestination(r: RequestRow): WorkDestination | undefined {
+    return r.handover === 'recruit' ? parse<RequestIn | null>(r.approved_body, null)?.recruit?.destination : undefined;
+  }
+
+  recruitPlacementReady(machineId: string): boolean {
+    return Boolean(this.d.handovers?.appKeyFor(machineId)?.onboarding_enabled_at);
+  }
+
+  private checkRecruitDestination(target: WorkDestination): void {
+    if (!this.d.validateWorkDestination) throw fail('invalid_state', 'Temporary placement is unavailable on this hub.');
+    this.d.validateWorkDestination(target);
+    if (!this.recruitPlacementReady(target.machine_id)) throw fail('invalid_state', 'Enable onboarding for the connector’s app key on the selected PC.');
+  }
+
   /** POST /onboard/pickup/confirm: members join with their keys, the request is collected, a new team starts if set to. */
   confirm(app: Credential, pickupId: string, written: unknown, transport: unknown, source: string) {
     this.limit(app, 'onboard_pickup', PICKUP_PER_HOUR, HOUR, 'pickups');
@@ -1974,6 +1996,8 @@ export class Onboarding {
     if (r.kind === 'rotate') return this.rotateConfirm(app, r, written, source);
     this.requireCapability(app, 'pickup');
     if (r.state !== 'approved') throw fail('invalid_state', `The request is ${r.state}.`);
+    const destination = this.recruitDestination(r);
+    if (destination) this.checkRecruitDestination(destination);
     if (transport !== undefined && transport !== 'https' && transport !== 'http') throw fail('invalid_argument', 'transport: https or http');
     const slots = this.slots(r.id).filter((s) => s.status !== 'closed');
     const got = new Set(Array.isArray(written) ? written.filter((x) => typeof x === 'string') : []);

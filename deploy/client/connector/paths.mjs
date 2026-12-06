@@ -162,7 +162,7 @@ export function readState(path, fallback = undefined) {
   return b ?? null;
 }
 
-const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+export const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 /** How long a state lock is waited for, and after how long a lock whose holder still runs is taken as stuck. */
 export const LOCK_WAIT_MS = 10_000, LOCK_STALE_MS = 60_000;
 

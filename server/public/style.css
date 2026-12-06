@@ -346,6 +346,8 @@ button.info.end .info-tip{left:auto;right:0}
 .ws-grant{flex:none;margin-left:auto}
 /* Home's New task is in the Work bar, which other Work screens share: it shows only while the overview does. */
 #agentsBar:has(~#overview[hidden])>#homeNew{display:none}
+#agentsBar:has(~#overview[hidden])>#soloJobNew{display:none}
+#homeNew:not([hidden])+#soloJobNew{margin-left:0}
 /* A screen's main tab menu sits on its own, under the top bar and above the view card, never inside a card. The sections' bars
    share .section-bar: the tabs on the left, the view's buttons (.ws-act) at the right end, wrapping under the tabs when the row is full. */
 .section-bar{gap:var(--s2) var(--s3)}
@@ -553,14 +555,14 @@ button.info.end .info-tip{left:auto;right:0}
   .kpistrip .kpi-c,.kpistrip .kpi-c[data-k=req]{gap:var(--s1);padding:var(--s2)}
 }
 /* Home layout (docs/proposals/console-systems.md §5.2 B), declared once. DOM order is the phone, Tab and screen reader order (Needs
-   you, Work in progress, Activity, Teams, PCs and apps, Folder reach). Below 1180 px every card spans 12 and they stack in that order.
-   From 1180 px there are two columns that stack on their own: Needs you, Teams and PCs and apps (8 columns); Work in progress,
+   you, Active jobs, Work in progress, Activity, Teams, PCs and apps, Folder reach). Below 1180 px every card spans 12 in that order.
+   From 1180 px there are two columns that stack on their own: Needs you, Active jobs, Teams and PCs and apps (8 columns); Work in progress,
    Activity and Folder reach (4). Each card is as tall as its content and spans that many 1 px rows plus the gap (--home-rows, set by
    app.js, which adds .stacked), so a short card leaves no hole beside a tall one. */
 @media (max-width:1179.98px){.home-grid>.card{grid-column:1 / -1}}
 @media (min-width:1180px){
   .home-grid{align-items:start}
-  .w-bl,.w-tl,.w-fleet{grid-column:1 / span 8}
+  .w-bl,.w-jobs,.w-tl,.w-fleet{grid-column:1 / span 8}
   .w-motion,.w-act,.w-exp{grid-column:9 / span 4}
   .home-grid.stacked{grid-auto-rows:1px;row-gap:0;margin-bottom:calc(-1 * var(--s3))}
   .home-grid.stacked>.card{grid-row-end:span var(--home-rows,1)}
@@ -927,6 +929,7 @@ select.inp{width:auto;padding-right:var(--s8)}
 .mh b{color:var(--text);font:var(--t-title)}
 .mb{font:var(--t-body);white-space:pre-wrap;word-break:break-word;margin-top:var(--s1)}
 textarea.inp{font:inherit;height:auto;padding:var(--s3);resize:vertical}
+.solo-request-path{display:block;overflow-wrap:anywhere;white-space:pre-wrap;padding:var(--s2) var(--s3);border:1px solid var(--line-2);border-radius:var(--r-md);background:var(--panel-2)}
 /* lockdown, requests, vault, shares */
 .btn.lk svg{width:15px;height:15px}
 /* agent overview */

@@ -361,7 +361,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   // Move team with no one at the keyboard (docs/connector.md, "Reason orders"): once the target PC restored the agents, each moved one is woken to resume.
   connector.onRestored = (checkoutId) => { for (const h of checkouts.handouts(checkoutId)) if (h.new_credential_id && h.status !== 'consumed') connector.deliverReason(h.agent_id, 'resume'); };
   checkouts.seedRepoHosts = config.repoHosts ?? null; // the repo host allowlist until the operator saves one (§8)
-  const onboarding = new Onboarding({ db, keys, teams, audit, vault, guard, lockdown, pepper: config.pepper, hubUrl: config.publicUrl, handovers });
+  const onboarding = new Onboarding({ db, keys, teams, audit, vault, guard, lockdown, pepper: config.pepper, hubUrl: config.publicUrl, handovers, validateWorkDestination: target => connector.validateWorkDestination(target) });
   onboarding.additionalAccounts = additionalAccounts;
   onboarding.retainedAccountPc = retainedPcReference(db, 'code_opened_at');
   onboarding.accountAccess = users;

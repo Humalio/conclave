@@ -16,8 +16,10 @@
  * and reuses the same labels, so no agent is added twice. Nothing here prints or returns a key.
  */
 import { join, dirname, basename, resolve, relative, isAbsolute } from 'node:path';
-import { lstatSync, realpathSync } from 'node:fs';
-import { readJson, atomicWrite, oneLine } from './paths.mjs';
+import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { readJson, atomicWrite, oneLine, folderIdentity, sha256 } from './paths.mjs';
+import { resolveWorkDestination, sameDirectory } from './destinations.mjs';
+import { preferences } from './uninstall.mjs';
 import { readKeyFile, stageAgentKey, commitStaged, discardStaged, labelHoldingKey } from './keyfile.mjs';
 import { pickupApproved, requestPickup, allowOwnPickup, allowWithPickup, spendPickup, dropPickup } from './approvals.mjs';
 import { isHardened } from './isolation.mjs';
@@ -25,6 +27,9 @@ import { foldersOfHub } from './registry.mjs';
 import { relRefusal } from './syncpath.mjs';
 import { hubCall, localLabel, buildAgent, defaultRoot, loadSetup } from './onboard.mjs';
 import { clientFor } from './clients/index.mjs';
+import { clientProgram } from './entries.mjs';
+
+const placementClients = { claude: 'claude-code', codex: 'codex', hermes: 'hermes' };
 
 /**
  * A definitive refusal of a confirm: a 4xx other than 401, 408 and 429 whose body carries the hub's own code (invalid_state,
@@ -132,12 +137,21 @@ export async function runHandovers(home, hubKey, { claudeJson, node, connector, 
     }
     const it = s.items[h.id] ??= { kind: h.kind, pickup_id: null, keys_written_for: null, team: null, agents: [], confirmed: false };
     if (it.confirmed) return { phase: 'confirmed' };
+    const target = h.kind === 'recruit' ? h.destination : null;
+    const destination = target ? resolveWorkDestination(home, target) : null;
+    const client = target ? placementClients[target.client] : null;
+    if (target && (!destination || !Object.hasOwn(placementClients, target.client) || !preferences(home).remote_cleanup)) {
+      return skip(h, 'folder_refused', 'This temporary recruit’s destination approval is no longer available.');
+    }
+    if (target && !(deps.program ?? clientProgram)(target.client, { folder: destination.path })) {
+      return { phase: 'waiting', reason: 'client_missing', message: 'Install the chosen coding client on this PC.' };
+    }
     if (!it.pickup_id || it.keys_written_for !== it.pickup_id) {
       // A pickup hands over session keys, and the platform store opens for any process of this user: the PC's user clicks first.
       // A recruit the operator allowed (Automatic team, or approved in an ask-first team) needs no click at the standard level (the hub says so with no_click); Hardened, a rotation and every other handover still wait for it. A folder that already holds files still waits for its own Allow.
       if (!pickupApproved(home, hubKey, h.id) && h.kind === 'recruit' && h.no_click === true && !isHardened(home)) { allowOwnPickup(home, hubKey, h.id, h.description ?? 'new agents', []); it.no_click = true; }
       if (!pickupApproved(home, hubKey, h.id)) { requestPickup(home, hubKey, h.id, h.description ?? (h.kind === 'rotate' ? 'a rotated key' : 'new agents')); return { phase: 'waiting', pickup_click: true }; }
-      const p = await hubCall(home, hubKey, 'POST', '/onboard/pickup', { request_id: h.id });
+      const p = await hubCall(home, hubKey, 'POST', '/onboard/pickup', { request_id: h.id, ...(target ? { destination_approval: target.approval } : {}) });
       const sec = readKeyFile(home).data?.hubs?.[hubKey] ?? section;
       const known = new Map(it.agents.map((a) => [a.agent_id, a]));
       const keyIds = new Map((h.agents ?? []).map((a) => [a.agent_id, a.key_id]));
@@ -160,7 +174,20 @@ export async function runHandovers(home, hubKey, { claudeJson, node, connector, 
       save(home, s);
     }
     if (h.kind === 'recruit') {
-      const place = placeOf(home, section, it.team, root);
+      const place = target
+        ? { root: destination.path, project: 'recruit-' + sha256(section.hub_id + ':' + h.id).slice(0, 24), client }
+        : placeOf(home, section, it.team, root);
+      if (target) {
+        if (!resolveWorkDestination(home, target)) return skip(h, 'folder_refused', 'The approved destination changed during pickup.');
+        const project = join(place.root, place.project);
+        if (!it.workspaceIdentity) {
+          try { mkdirSync(project, { mode: 0o700 }); }
+          catch (e) { if (e.code === 'EEXIST') return skip(h, 'folder_refused', 'The temporary recruit workspace already exists.'); throw e; }
+          it.workspaceIdentity = folderIdentity(project);
+          save(home, s);
+        }
+        if (!sameDirectory(project, it.workspaceIdentity)) return skip(h, 'folder_refused', 'The temporary recruit workspace changed.');
+      }
       for (const a of it.agents) {
         const why = folderRefusal(place.root, place.project, a.folder, os);
         if (why) return skip(h, 'folder_refused', `The folder for ${a.hub_label ?? a.label} was refused: ${why}.`);
@@ -171,6 +198,10 @@ export async function runHandovers(home, hubKey, { claudeJson, node, connector, 
         try { a.dir = buildAgent(home, setup, a, { claudeJson, node, connector, gitBin }); a.built = true; a.error = null; if (!(it.no_click && a.fresh === false)) allowWithPickup(home, a.dir, { agent: a.label, agent_id: a.agent_id, hub_id: section.hub_id, ref: it.pickup_id }); } catch (e) { a.built = false; a.error = oneLine(e.message ?? String(e)).slice(0, 300); }
       }
       save(home, s);
+      if (target && it.agents.some(a => !a.built)) {
+        return { phase: 'failed', reason: 'setup_failed', message: 'The temporary recruit is waiting for its folder to be set up.' };
+      }
+      if (target && !resolveWorkDestination(home, target)) return skip(h, 'folder_refused', 'The approved destination changed during setup.');
     }
     try {
       await hubCall(home, hubKey, 'POST', '/onboard/pickup/confirm', { pickup_id: it.pickup_id, written: it.agents.map((a) => a.session_var), transport: 'https' });

@@ -103,6 +103,21 @@ describe('Solo: the kind', () => {
 });
 
 describe('Solo: one agent works as the whole team', () => {
+  it('takes an operator assignment directly and hands its submission back to the operator', async () => {
+    const { id, keeper } = await solo('required');
+    const brief = '  Return the count as `total`.\r\n';
+    const { task } = await ok200('POST', `/teams/${id}/tasks`, { title: 'Count the steps', assignee: keeper.id, operator_brief: brief });
+    expect(task).toMatchObject({ status: 'assigned', assignee: keeper.id });
+    const read = ok(await keeper.call('task_list', { task_id: task.id })).tasks[0];
+    expect(read.operator_brief).toBe(brief);
+    ok(await keeper.call('task_start', { task_id: task.id, version: read.version }));
+    ok(await submit(keeper, task.id));
+    expect(row(task.id)).toMatchObject({ status: 'in_review', reviewer_agent_id: null });
+    expect((await needsYou(task.id))?.kind).toBe('task_review');
+    await ok200('POST', `/teams/${id}/tasks/${task.id}/verdict`, { decision: 'approve', version: row(task.id).version });
+    expect(['approved', 'done']).toContain(row(task.id).status);
+  });
+
   it('creates, takes and submits its own task; with review off it closes', async () => {
     const { id, keeper } = await solo('per_task');
     const t = await ownTask(keeper, id, 'Polish the lens');

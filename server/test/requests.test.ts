@@ -31,7 +31,7 @@ const api = async (method: string, path: string, body?: unknown) => {
 async function mcp(key: string, o: { secret?: string; token?: string }): Promise<Call> {
   const c = new Client({ name: 'test', version: '1' });
   await c.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${key}` } } }));
-  const token = o.token ?? ((await c.callTool({ name: 'session_login', arguments: { session_key: o.secret } })) as Res).structuredContent.session_token;
+  const token = o.token ?? ok(await c.callTool({ name: 'session_login', arguments: { session_key: o.secret } }) as Res).session_token;
   return async (name, args = {}) => (await c.callTool({ name, arguments: { session_token: token, ...args } })) as Res;
 }
 let n = 0;
@@ -83,7 +83,7 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${(app.fastify.server.address() as { port: number }).port}`;
   ({ cookie, csrf } = await adminLogin(base, 'admin', 'admin-password-long'));
   const pc = (await api('POST', '/pcs', { name: 'pc' })).body.pc.id as string;
-  appKey = app.keys.createAppKey({ machineId: pc, appName: 'claude-code', maxLiveSessions: 80 }, sys).secret;
+  appKey = app.keys.createAppKey({ machineId: pc, appName: 'claude-code', maxLiveSessions: 100 }, sys).secret;
   connPc = (await api('POST', '/pcs', { name: 'connector-pc' })).body.pc.id as string;
   connKey = app.keys.createAppKey({ machineId: connPc, appName: 'conclave-connector', maxLiveSessions: 80 }, sys).secret;
 });
@@ -587,6 +587,66 @@ describe('requests', () => {
     const Y = await team();
     const other = await ask(Y.id, 'Elsewhere');
     expect(text(await X.c.call('task_create', { team_id: X.id, title: 'Wrong', request_id: other.id }))).toMatch(/No request with this id/);
+  });
+
+  it('assigns the original operator brief in one worker wake and keeps the independent review', async () => {
+    const X = await team();
+    const pc = bindAll(X.all.map(({ cred }) => cred), '1.0.21');
+    const brief = '  Read fields `at` and `amount`.\r\n\r\n  Keep their names.\t';
+    const response = await api('POST', `/teams/${X.id}/tasks`, {
+      title: 'Reconcile events', description: 'Implementation notes', operator_brief: brief, assignee: X.w.id, reviewer: X.r.id,
+    });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    const task = response.body.task;
+    expect(task).toMatchObject({ status: 'assigned', assignee: X.w.id, reviewer: X.r.id });
+    expect(linked('tasks', task.id)).toBeNull();
+    expect(orders(X.c.id).flat().filter(item => item.task === task.id)).toEqual([]);
+    expect(orders(X.r.id).flat().filter(item => item.task === task.id)).toEqual([]);
+    expect(orders(X.w.id).flat().filter(item => item.task === task.id)).toEqual([expect.objectContaining({ notice: 'task_assigned' })]);
+    expect(app.connector.wakeValidate(pc, { agent_id: X.w.id, task: task.id }))
+      .toMatchObject({ state: 'ready', operator_brief: brief });
+    expect(ok(await X.w.call('task_list', { task_id: task.id })).tasks[0]).toMatchObject({ operator_brief: brief, description: 'Implementation notes' });
+    expect(() => app.db.prepare('UPDATE tasks SET operator_brief=? WHERE id=?').run('changed', task.id)).toThrow(/immutable/);
+    ok(await X.w.call('task_start', { task_id: task.id }));
+    ok(await X.w.call('task_submit', { task_id: task.id, summary: 'Ready to review' }));
+    expect(orders(X.r.id).flat().filter(item => item.task === task.id)).toEqual([expect.objectContaining({ notice: 'review_requested' })]);
+    expect(app.connector.wakeValidate(pc, { agent_id: X.r.id, task: task.id }))
+      .toMatchObject({ state: 'ready', operator_brief: brief });
+  });
+
+  it('preserves direct assignments across a pause without waking a worker early', async () => {
+    const X = await team();
+    const pc = bindAll(X.all.map(({ cred }) => cred), '1.0.21');
+    app.teams.pause(X.id, 'admin', sys);
+    const brief = '  Keep the original text.\n';
+    const response = await api('POST', `/teams/${X.id}/tasks`, { title: 'Direct task', description: brief, assignee: X.w.id });
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    const id = response.body.task.id;
+    expect(app.teams.task(id)).toMatchObject({ status: 'assigned', operator_brief: brief, description: null });
+    expect(orders(X.w.id).flat().filter(item => item.task === id)).toEqual([]);
+    expect(app.connector.wakeValidate(pc, { agent_id: X.w.id, task: id })).toEqual({ state: 'held', reason: 'team_paused' });
+    expect((await api('POST', `/teams/${X.id}/resume`)).status).toBe(200);
+    expect(orders(X.w.id).flat().filter(item => item.task === id)).toHaveLength(1);
+  });
+
+  it('rejects invalid direct assignments before creating a task or wake', async () => {
+    const X = await team(), Y = await team();
+    const pc = bindAll(X.all.map(({ cred }) => cred), '1.0.21');
+    const fixtures = [
+      { assignee: X.r.id },
+      { assignee: Y.w.id },
+      { reviewer: X.r.id },
+      { assignee: X.w.id, reviewer: X.w.id },
+      { assignee: X.w.id, reviewer: Y.r.id },
+      { assignee: X.w.id, operator_brief: '  \n' },
+    ];
+    for (const fields of fixtures) {
+      const response = await api('POST', `/teams/${X.id}/tasks`, { title: 'Invalid task', ...fields });
+      expect(response.status, JSON.stringify(response.body)).toBe(400);
+    }
+    expect(app.teams.tasks(X.id)).toEqual([]);
+    expect(app.connector.fetchOrders(pc).flatMap(order => order.kind === 'deliver' ? order.payload.items : [])
+      .filter(item => item.notice === 'task_assigned' || item.notice === 'task_opened')).toEqual([]);
   });
 
   it('keeps the original operator text beside editable notes and returns it only for current task wakes', async () => {

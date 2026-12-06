@@ -82,6 +82,15 @@ describe('the packaged core baseline', () => {
         expect.objectContaining({ module: '', version: 250, name: '0250_task_operator_brief.sql' }),
         expect.objectContaining({ module: '', version: 251, name: '0251_wake_budget.sql' }),
         expect.objectContaining({ module: '', version: 252, name: '0252_answer_only.sql' }),
+        expect.objectContaining({ module: '', version: 253, name: '0253_solo_jobs.sql' }),
+        expect.objectContaining({ module: '', version: 254, name: '0254_solo_file_jobs.sql' }),
+        expect.objectContaining({ module: '', version: 255, name: '0255_solo_folder_access.sql' }),
+        expect.objectContaining({ module: '', version: 256, name: '0256_solo_project_review.sql' }),
+        expect.objectContaining({ module: '', version: 257, name: '0257_solo_claude_jobs.sql' }),
+        expect.objectContaining({ module: '', version: 258, name: '0258_solo_hermes_jobs.sql' }),
+        expect.objectContaining({ module: '', version: 259, name: '0259_solo_team_jobs.sql' }),
+        expect.objectContaining({ module: '', version: 260, name: '0260_solo_apply_project.sql' }),
+        expect.objectContaining({ module: '', version: 261, name: '0261_solo_ssh_access.sql' }),
       ]);
       db.exec("INSERT INTO machines(id,name,created_at) VALUES ('test-pc','Test PC',1)");
       migrate(db);
@@ -273,6 +282,15 @@ describe('a release 2.0.0 database', () => {
         expect.objectContaining({ module: '', version: 250 }),
         expect.objectContaining({ module: '', version: 251 }),
         expect.objectContaining({ module: '', version: 252 }),
+        expect.objectContaining({ module: '', version: 253 }),
+        expect.objectContaining({ module: '', version: 254 }),
+        expect.objectContaining({ module: '', version: 255 }),
+        expect.objectContaining({ module: '', version: 256 }),
+        expect.objectContaining({ module: '', version: 257 }),
+        expect.objectContaining({ module: '', version: 258 }),
+        expect.objectContaining({ module: '', version: 259 }),
+        expect.objectContaining({ module: '', version: 260 }),
+        expect.objectContaining({ module: '', version: 261 }),
         { module: 'orchard', version: 1, name: 'orchard/0001_notes.sql', checksum: 'a'.repeat(64) },
       ]);
       expect(db.prepare('SELECT id FROM machines').all()).toEqual([{ id: 'orchard-pc' }]);
@@ -318,7 +336,7 @@ describe('a release 2.0.0 database', () => {
       expect(rows.map((r) => r.adopt_rowid)).toEqual([1, 4, 3]);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1);
-      expect(db.prepare("SELECT version FROM schema_migrations WHERE module='' ORDER BY version").all()).toEqual(Array.from({ length: 23 }, (_, i) => ({ version: 230 + i })));
+      expect(db.prepare("SELECT version FROM schema_migrations WHERE module='' ORDER BY version").all()).toEqual(Array.from({ length: 32 }, (_, i) => ({ version: 230 + i })));
     } finally { db.close(); }
   });
 
@@ -326,7 +344,7 @@ describe('a release 2.0.0 database', () => {
     const db = release20({ moduleLedger: false });
     try {
       migrate(db);
-      expect((ledger(db) as { module: string; version: number }[]).map((r) => `${r.module}:${r.version}`)).toEqual(Array.from({ length: 23 }, (_, i) => `:${230 + i}`));
+      expect((ledger(db) as { module: string; version: number }[]).map((r) => `${r.module}:${r.version}`)).toEqual(Array.from({ length: 32 }, (_, i) => `:${230 + i}`));
     } finally { db.close(); }
   });
 

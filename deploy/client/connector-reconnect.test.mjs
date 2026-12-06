@@ -171,11 +171,15 @@ describe('the connector keeps its hub connection', { skip: !OPENSSL }, () => {
     for (const mode of ['refuse', 'down']) {
       const hub = stubHub(pki); await hub.start(); hub.mode = mode;
       const home = homeFor(hub);
-      const w = run(home, { watchdogMs: 500, watchdogCheckMs: 50 });
-      assert.ok(await waitFor(() => hub.checkIns >= 8, 10_000), 'checked in many times over several watchdog periods');
-      assert.equal(await Promise.race([w.done, sleep(300).then(() => 'running')]), 'running', mode + ': the worker was not restarted');
-      if (mode === 'refuse') { const l = lastCheckIn(home); assert.ok(l.refused_at > 0 && l.at === null); assert.ok(checkInLine(true, l).startsWith('the hub refused the key (PC suspended or key revoked)')); }
-      await w.stop(); await hub.stop();
+      const watchdogMs = 2500;
+      const w = run(home, { watchdogMs, watchdogCheckMs: 50 });
+      try {
+        assert.ok(await waitFor(() => hub.checkIns >= 2), mode + ': the worker reached the hub');
+        const checkIns = hub.checkIns;
+        assert.equal(await Promise.race([w.done, sleep(2 * watchdogMs).then(() => 'running')]), 'running', mode + ': the worker stayed up across two watchdog periods');
+        assert.ok(hub.checkIns >= checkIns + 2, mode + ': check-ins continued');
+        if (mode === 'refuse') { const l = lastCheckIn(home); assert.ok(l.refused_at > 0 && l.at === null); assert.ok(checkInLine(true, l).startsWith('the hub refused the key (PC suspended or key revoked)')); }
+      } finally { await w.stop(); await hub.stop(); }
     }
   });
 

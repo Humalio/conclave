@@ -42,6 +42,7 @@ import { hubShortSummary, normShortSummary } from './shortSummary.js';
 import { HELD_STATUSES, TurnService } from './turns.js';
 import { NO_CONTRIBUTIONS, type Contributions } from '../modules/contributions.js';
 import { Dynamics, adjustActions, appliedOf, effectivePolicy, isSolo, memberKeys } from './dynamics.js';
+import type { WorkDestination } from '../connector/workDestination.js';
 import type { RecruitPickup } from '../onboarding/onboarding.js';
 import { anA, approvalsOf, capFirst, OPERATOR_APPROVALS, peopleOf } from '../modules/people.js';
 import { safeRel } from '../util/frames.js';
@@ -354,7 +355,7 @@ export class Teams {
   ownerFolderProblems?: (owner: string, folders: { path: string; access: 'read' | 'write' }[]) => string[];
   additionalAccounts = () => true;
   accountGrants?: (id: string) => import('../modules/people.js').ProjectGrantRecord[];
-  recruitPickup?: (o: { team: TeamRow; agentId: string; label: string; role: string; purpose: string; rules: Omit<Rule, 'id'>[]; days: number; machineId: string | null; by: string }, actor: Actor) => RecruitPickup;
+  recruitPickup?: (o: { team: TeamRow; agentId: string; label: string; role: string; purpose: string; rules: Omit<Rule, 'id'>[]; days: number; machineId: string | null; by: string; destination?: WorkDestination }, actor: Actor) => RecruitPickup;
   /** Set by onboarding: recruiting ended for the team, so its recruits' waiting pickups are cancelled. */
   onRecruitsRetired?: (teamId: string, actor: Actor) => number;
   /**
@@ -1557,22 +1558,33 @@ export class Teams {
     if (a.claimable && status === 'open') this.notifyMembers(team.id, 'task_open', `A claimable task is open: ${l2(a.title)} (${id}). Workers: use task_claim if you are free.`, ['worker'], { task: id, state: 'open' });
     return { ...this.task(id)!, ...(backlogWhy ? { backlog_reason: backlogWhy } : {}) };
   }
-  /**
-   * The operator's own task (docs/teams.md, "New task"): created open at once for a running or paused team, by the operator themselves, with no creating agent and not in the relayed-request list. The team's coordinators are woken to assign it and name a reviewer. Audited (task.operator_create).
-   */
-  createByOperator(actor: Actor, a: { team_id: string; title: string; description?: string }): TaskRow {
+  /** Open an operator task and optionally hand it straight to its worker in the same transaction. */
+  createByOperator(actor: Actor, a: {
+    team_id: string; title: string; description?: string; operator_brief?: string; assignee?: string; reviewer?: string;
+  }): TaskRow {
     const team = this.mustTeam(a.team_id);
     if (team.status === 'draft' || team.status === 'done' || team.status === 'stopped') throw err('invalid_state', `The team is ${team.status}: pick a running or paused team.`);
     const title = a.title?.trim();
     if (!title) throw err('invalid_argument', 'A task needs a title.');
+    const brief = a.operator_brief ?? (a.assignee ? (a.description?.trim() ? a.description : a.title) : null);
+    if (brief !== null && (!brief.trim() || brief.length > 20000)) throw err('invalid_argument', 'Write an operator brief of at most 20,000 characters.');
+    const description = a.assignee && a.operator_brief === undefined ? null : a.description?.trim() || null;
     const id = newId.task(), now = Date.now();
     tx(this.db, () => {
-      this.db.prepare('INSERT INTO tasks(id,team_id,title,description,short_summary,status,claimable,created_by_agent,created_at,updated_at,plan_refs,pending_refs,review,tags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(id, team.id, title.slice(0, 200), a.description?.trim() || null, normShortSummary(undefined), 'open', 0, null, now, now, '[]', '[]', this.checkReview(team.id, undefined), '[]');
+      const review = this.checkReview(team.id, undefined);
+      if (a.assignee) this.checkAssignee(team.id, a.assignee);
+      if (a.reviewer) {
+        if (!a.assignee) throw err('invalid_argument', 'Name an assignee when choosing a reviewer for a direct assignment.');
+        if (review === 'none') throw err('invalid_argument', 'This task has no review under the current review policy.');
+        this.checkNamedReviewer(team.id, a.reviewer, a.assignee);
+      }
+      this.db.prepare('INSERT INTO tasks(id,team_id,title,description,operator_brief,short_summary,status,claimable,created_by_agent,created_at,updated_at,plan_refs,pending_refs,review,tags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(id, team.id, title.slice(0, 200), description, brief, normShortSummary(undefined), 'open', 0, null, now, now, '[]', '[]', review, '[]');
       this.event(id, null, 'open', actor, 'task_create', "opened by the operator's own request");
       this.audit.event(actor, 'task.operator_create', { kind: 'task', id }, { team: team.id, title: title.slice(0, 200) });
+      if (a.assignee) this.moveAssigned(this.task(id)!, team, a.assignee, a.reviewer ?? null, actor, 'task_assign');
     });
-    this.notifyMembers(team.id, 'task_opened', `The administrator opened a task for your team: ${l2(title)} (${id}). Assign it to a worker and name a reviewer.`, ['coordinator'], { task: id, state: 'open' });
+    if (!a.assignee) this.notifyMembers(team.id, 'task_opened', `The administrator opened a task for your team: ${l2(title)} (${id}). Assign it to a worker and name a reviewer.`, ['coordinator'], { task: id, state: 'open' });
     return this.task(id)!;
   }
   /**
@@ -2162,16 +2174,24 @@ export class Teams {
     this.act(w, team, 'task.assign');
     if (t.status === 'backlog' || t.status === 'discarded') throw err('invalid_state', BACKLOG_HINT(t));
     const prev = this.checkReassign(t, a.agent_id);
-    const ar = this.roleOf(team.id, a.agent_id);
-    if (ar !== 'worker' && ar !== 'coordinator') throw err('invalid_argument', 'Tasks go to a worker (or the coordinator).');
-    if (this.isAway(team.id, a.agent_id)) throw this.awayError(team.id, a.agent_id, 'Assign the task to someone else.');
+    this.checkAssignee(team.id, a.agent_id);
     const reviewer = a.reviewer ?? t.reviewer_agent_id;
-    if (reviewer) this.checkReviewer(team.id, reviewer, a.agent_id);
-    if (a.reviewer && this.isAway(team.id, a.reviewer)) throw this.awayError(team.id, a.reviewer, 'Name another reviewer.');
-    if (a.reviewer && this.delegatedTo(a.reviewer)) throw err('agent_away', `${this.keys.agent(a.reviewer)?.label ?? a.reviewer} runs for ${this.ownerLabel(this.delegatedTo(a.reviewer)!)} (contributor mode) and reviews nothing while delegated. Name another reviewer.`);
+    if (a.reviewer) this.checkNamedReviewer(team.id, a.reviewer, a.agent_id);
+    else if (reviewer) this.checkReviewer(team.id, reviewer, a.agent_id);
     this.moveAssigned(t, team, a.agent_id, reviewer ?? null, this.ag(w.agentId), 'task_assign');
     if (prev) this.tellReassigned(t, prev, a.agent_id);
     return this.task(t.id)!;
+  }
+  private checkAssignee(teamId: string, agentId: string): void {
+    const role = this.roleOf(teamId, agentId);
+    if (role !== 'worker' && role !== 'coordinator') throw err('invalid_argument', 'Tasks go to a worker (or the coordinator).');
+    if (this.isAway(teamId, agentId)) throw this.awayError(teamId, agentId, 'Assign the task to someone else.');
+  }
+  private checkNamedReviewer(teamId: string, reviewer: string, assignee: string): void {
+    this.checkReviewer(teamId, reviewer, assignee);
+    if (this.isAway(teamId, reviewer)) throw this.awayError(teamId, reviewer, 'Name another reviewer.');
+    const delegate = this.delegatedTo(reviewer);
+    if (delegate) throw err('agent_away', `${this.keys.agent(reviewer)?.label ?? reviewer} runs for ${this.ownerLabel(delegate)} (contributor mode) and reviews nothing while delegated. Name another reviewer.`);
   }
   /**
    * Which tasks may be (re)assigned: an open one, or one waiting on or started by its worker (assigned, changes requested,
@@ -2199,9 +2219,7 @@ export class Teams {
     if (team.id !== teamId) throw err('not_found', 'task not found');
     if (t.status === 'backlog' || t.status === 'discarded') throw err('invalid_state', BACKLOG_HINT(t));
     const prev = this.checkReassign(t, agentId);
-    const ar = this.roleOf(team.id, agentId);
-    if (ar !== 'worker' && ar !== 'coordinator') throw err('invalid_argument', 'Tasks go to a worker (or the coordinator).');
-    if (this.isAway(team.id, agentId)) throw this.awayError(team.id, agentId, 'Assign the task to someone else.');
+    this.checkAssignee(team.id, agentId);
     const reviewer = t.reviewer_agent_id === agentId ? null : t.reviewer_agent_id;
     this.moveAssigned(t, team, agentId, reviewer, actor, 'admin_reassign');
     if (prev) this.tellReassigned(t, prev, agentId);
@@ -3488,7 +3506,7 @@ export class Teams {
    * transaction. The PC's setup client creates the key at pickup and writes it to keys.env; the agent joins the team at
    * confirm. Nothing here holds or returns a key.
    */
-  private performRecruit(t: TeamRow, coordinatorId: string, a: { label: string; role: string; purpose: string }, rules: Omit<Rule, 'id'>[], actor: Actor, machineId: string | null) {
+  private performRecruit(t: TeamRow, coordinatorId: string, a: { label: string; role: string; purpose: string }, rules: Omit<Rule, 'id'>[], actor: Actor, machineId: string | null, destination?: WorkDestination) {
     if (!this.recruitPickup) throw err('invalid_state', 'Key pickup is not available on this hub, so recruits cannot get a key.');
     const coord = this.keys.agent(coordinatorId);
     const r = tx(this.db, () => {
@@ -3496,7 +3514,7 @@ export class Teams {
       const agent = this.keys.createAgent(a.label.trim(), coord?.project ?? t.name, actor, coord?.owner_user_id ?? null, { carried: true });
       this.db.prepare("UPDATE agents SET role=?, role_detail=?, role_source='admin', recruited_team_id=?, recruited_by=? WHERE id=?")
         .run(a.role, a.purpose.slice(0, 500), t.id, coordinatorId, agent.id);
-      const pickup = this.recruitPickup!({ team: t, agentId: agent.id, label: a.label.trim(), role: a.role, purpose: a.purpose.slice(0, 500), rules, days: t.recruit_days, machineId, by: coordinatorId }, actor);
+      const pickup = this.recruitPickup!({ team: t, agentId: agent.id, label: a.label.trim(), role: a.role, purpose: a.purpose.slice(0, 500), rules, days: t.recruit_days, machineId: destination?.machine_id ?? machineId, by: coordinatorId, destination }, actor);
       return { agent: this.keys.agent(agent.id)!, pickup };
     });
     this.audit.event(actor, 'agent.recruit', { kind: 'agent', id: r.agent.id }, { team: t.name, role: a.role, by: coordinatorId, purpose: a.purpose.slice(0, 200), request: r.pickup.request_id, pc: r.pickup.pc.id });
@@ -3507,6 +3525,7 @@ export class Teams {
   /** `mark` wraps the agent-chosen label and folder as L2 text, for a notice (a tool result shows them as they are). */
   static pickupText(label: string, p: RecruitPickup, mark = false): string {
     const m = (t: string) => (mark ? l2(t) : `"${t}"`);
+    if (p.client) return `Pickup waits on PC "${p.pc.name}" (request ${p.request_id}). The PC user allows the new agent on the connector screen. The connector sets up ${m(label)} in the approved destination with ${p.client}. The recruit joins the team when setup is confirmed.`;
     return `Its key is not shown anywhere: it waits for pickup on PC "${p.pc.name}" (request ${p.request_id}). The PC's connector picks it up within 24 hours; on a Hardened PC the PC's user allows the new agent on the connector's screen first. The connector then writes the key into its key file and builds the folder ${mark ? l2(p.folder) : p.folder} beside the team's other folders. Start ${m(label)} in that folder. It joins the team when the pickup is confirmed.`;
   }
   /** team_recruit: in 'auto' the agent exists at once and its key waits for pickup on the coordinator's PC; in 'propose' the administrator decides. */
@@ -3530,7 +3549,7 @@ export class Teams {
     return this.db.prepare(`SELECT * FROM recruit_requests WHERE (? IS NULL OR team_id=?) AND (? IS NULL OR status=?) ORDER BY created_at DESC LIMIT 100`).all(teamId ?? null, teamId ?? null, status ?? null, status ?? null);
   }
   /** The administrator approves a request: the agent is created now, and its key waits for pickup on the coordinator's PC. */
-  approveRecruit(id: string, actor: Actor) {
+  approveRecruit(id: string, actor: Actor, destination?: WorkDestination) {
     const q = this.db.prepare('SELECT * FROM recruit_requests WHERE id=?').get(id) as { id: string; team_id: string; requested_by: string; label: string; role: string; purpose: string; status: string } | undefined;
     if (!q) throw err('not_found', 'request not found');
     if (q.status !== 'pending') throw err('invalid_state', `The request is ${q.status}.`);
@@ -3541,7 +3560,7 @@ export class Teams {
     this.beforeMembership?.(t.id);
     const cred = this.keys.credential(m.credential_id)!;
     const rules = this.recruitRules(t, this.keys.rules(cred.policy_id, false), [], q.requested_by);
-    const r = this.performRecruit(t, q.requested_by, q, rules, actor, this.coordinatorPc(m.credential_id, null));
+    const r = this.performRecruit(t, q.requested_by, q, rules, actor, this.coordinatorPc(m.credential_id, null), destination);
     this.db.prepare("UPDATE recruit_requests SET status='approved', agent_id=?, decided_at=? WHERE id=?").run(r.agent.id, Date.now(), id);
     this.audit.settle('recruit_request', t.id);
     this.keys.notify(q.requested_by, 'recruit_decision', `Your request to recruit ${l2(q.label)} (${q.role}) was approved: agent ${r.agent.id} was created. ${Teams.pickupText(q.label, r.pickup, true)}`);

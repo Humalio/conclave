@@ -19,7 +19,7 @@
  * HTML with small inline scripts for the Copy buttons and the in-place refresh (`screenClient`); nothing is loaded from elsewhere.
  */
 import http from 'node:http';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -35,7 +35,7 @@ import { runRemoval } from './uninstall.mjs';
 import { notice } from './notices.mjs';
 import { installPrivateGit, GIT_OFFER } from './git.mjs';
 import { WIN, oneLine } from './paths.mjs';
-import { listDestinations, addDestination, removeDestination, destinationChanged } from './destinations.mjs';
+import { listDestinations, addDestination, removeDestination, destinationChanged, sameDirectory, sourceAccess } from './destinations.mjs';
 import { restoreView, approveFolder } from './restore.mjs';
 import { waiting, deliveryLine } from './deliveries.mjs';
 import { listProfiles, addProfile, setHidden, removeProfile, bindAgent, profileOf, listTeams, bindRegisteredTeam } from './profiles.mjs';
@@ -52,7 +52,7 @@ import { clientFor } from './clients/index.mjs';
 import { checksOff, setChecksOff } from './settings.mjs';
 import { readReachLog } from './reach.mjs';
 import { signInProblems } from './signin.mjs';
-import { listWorkFolders, addWorkFolder, removeWorkFolder, commandsOn, setCommands, WORK_FOLDER_LINES } from './workaccess.mjs';
+import { listWorkFolders, addWorkFolder, removeWorkFolder, commandsOn, setCommands, setCommandsForBindings, WORK_FOLDER_LINES } from './workaccess.mjs';
 
 export const IDLE_MS = 60 * 60_000;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -272,16 +272,38 @@ function restoreNotes(home, hubKey, { claudeJson, win }) {
   return h;
 }
 
-/** Folders approved for a restored team (a setting). */
-function restoreFoldersBody(home, hubKey) {
+/** Shared destinations and hub-scoped source permissions. */
+function restoreFoldersBody(home, hubs) {
   const dests = listDestinations(home);
-  let h = dests.length ? '<p class="muted">Folders approved for a restored team (the hub sees the name, never the folder):</p>' : '<p class="muted">No folder is approved yet. A restore from the console goes only into a folder you approve here.</p>';
-  for (const d of dests) h += `<div class="row"><b>${esc(d.label)}</b><code>${esc(d.path)}</code>${destinationChanged(d) ? '<span class="muted">The folder was replaced since you approved it. Approve it again below.</span>' : ''}${form('/destination-remove', { hub: hubKey ?? '', id: d.id }, 'Remove')}</div>`;
-  return h + `<form method="post" action="/destination-add" class="row"><input type="hidden" name="hub" value="${esc(hubKey ?? '')}"><input type="text" name="path" required placeholder="Folder, e.g. ${esc(WIN ? 'C:\\Users\\you\\Conclave' : '/home/you/conclave')}"><input type="text" name="label" placeholder="Name (optional)"><button>Approve this folder</button></form>`;
+  const access = (read, write) => `<label><input type="checkbox" name="source_read"${read ? ' checked' : ''}> Allow job reading</label><label><input type="checkbox" name="source_write"${write ? ' checked' : ''}> Allow approved patches</label>`;
+  let h = '<p class="muted">Approve destinations for jobs, recruits and restores. Job reading and patch access apply to the selected hub.</p>';
+  for (const d of dests) {
+    h += `<div class="row"><b>${esc(d.label)}</b><code>${esc(d.path)}</code>${destinationChanged(d) ? '<span class="muted">The folder was replaced. Approve it again below.</span>' : ''}${form('/destination-remove', { id: d.id }, 'Remove destination')}</div>`;
+    if (destinationChanged(d)) continue;
+    for (const [key, pairing] of hubs) {
+      const grant = sourceAccess(d, key);
+      h += `<form method="post" action="/destination-add" class="row"><input type="hidden" name="hub" value="${esc(key)}"><input type="hidden" name="destination" value="${esc(d.id)}"><span>${esc(pairing.origin)}</span>${access(Boolean(grant), grant?.write)}<button>Save job access</button></form>`;
+    }
+  }
+  const select = hubs.length ? `<label>Hub for job access <select name="hub"><option value="">Choose if granting job access</option>${hubs.map(([key, pairing]) => `<option value="${esc(key)}">${esc(pairing.origin)}</option>`).join('')}</select></label>${access(false, false)}` : '';
+  return h + `<form method="post" action="/destination-add" class="row"><input type="text" name="path" required placeholder="Folder path"><input type="text" name="label" placeholder="Name (optional)">${select}<button>Approve this folder</button></form>`;
 }
 
 /** The woken Claude agents of this PC, whose runs edit files with Claude Code's own tools (workaccess.mjs). */
 const claudeAgents = (home, gone = new Set()) => wakeAgents(home).filter((b) => !gone.has(b.agent_id) && clientFor(b.provider).kind === 'claude');
+function commandTeams(agents) {
+  const teams = new Map();
+  for (const agent of agents) {
+    if (!agent.team || !sameDirectory(agent.path, agent.identity)) continue;
+    const key = JSON.stringify([agent.hub_id, agent.ca_sha256, agent.team]);
+    if (!teams.has(key)) teams.set(key, { name: agent.team_name || 'Team', members: [] });
+    teams.get(key).members.push(agent);
+  }
+  return [...teams].map(([key, team]) => {
+    const roster = team.members.map(b => JSON.stringify([b.agent, b.agent_id, b.path, b.identity])).sort();
+    return { ...team, key, revision: createHash('sha256').update(JSON.stringify(roster)).digest('hex') };
+  });
+}
 const COMMANDS_ASK = WIN
   ? 'Let this agent run shell commands in its woken turns? On Windows a command is not confined to the approved folders: it can read and change anything your Windows account can. Turn it on only for an agent you trust with this PC.'
   : 'Let this agent run shell commands in its woken turns? A command is not confined to the approved folders: it can read and change anything your account can. Turn it on only for an agent you trust with this PC.';
@@ -294,6 +316,14 @@ function workFoldersBody(home, names = new Map(), gone = new Set()) {
   const agents = claudeAgents(home, gone);
   let h = '<p class="muted">A woken Claude agent edits files with Claude Code’s own tools, only in its own folder and the work folders you approve for it here. Anything else it tries ends the turn and shows in the console under Needs you. Shell commands stay off unless you set the agent to Files and commands. The hub never sees these folders.</p>';
   if (!agents.length) return h + '<p class="muted">No Claude agent is registered on this PC yet.</p>';
+  for (const team of commandTeams(agents)) {
+    const enabled = team.members.filter(b => commandsOn(home, b)).length;
+    const fields = { team: team.key, roster: team.revision };
+    h += `<div class="row"><b>${hub(team.name)}</b><span>${enabled} of ${team.members.length} local agents can run commands</span>`;
+    if (enabled < team.members.length) h += `<form method="post" action="/team-commands" data-ask="${esc(COMMANDS_ASK.replace('this agent', 'these listed agents'))}" data-type="commands"><input type="hidden" name="team" value="${esc(fields.team)}"><input type="hidden" name="roster" value="${esc(fields.roster)}"><input type="hidden" name="on" value="1"><input type="hidden" name="confirm" value=""><button>Enable commands for these agents</button></form>`;
+    if (enabled) h += form('/team-commands', { ...fields, on: '0' }, 'Turn commands off for these agents');
+    h += `<div class="muted">${team.members.map(b => hub(names.get(b.agent_id) ?? b.agent)).join(', ')}</div></div>`;
+  }
   for (const b of agents) {
     const name = names.get(b.agent_id) ?? b.agent, on = commandsOn(home, b), id = { hub_id: b.hub_id, label: b.agent };
     h += `<div class="row between"><b>${hub(name)}</b><span class="muted">${on ? 'Files and commands' : 'Files only'}</span>${switchForm('/work-commands', id, on, `Files and commands for ${name}`, { ask: `Turn shell commands off for ${name}? Its woken turns then edit files only.`, askOn: COMMANDS_ASK, type: 'commands' })}</div>`;
@@ -444,11 +474,11 @@ export function needsHtml(p, origins, now = Date.now()) {
  * name goes to the setup's team), the agents the hub removed or retired (never in a team), each hub's state, and the hub's label
  * for each agent id. The setup's own notes (private git, the request, Continue setup, restores) go on the setup's team.
  */
-export async function gather(home, hubs, { win, claudeJson } = {}) {
+export async function gather(home, hubs, { win, claudeJson, readAgentRows = agentRows } = {}) {
   const teams = new Map(), gone = [], hubState = [], names = new Map();
   for (const [k, s] of hubs) {
     let rows;
-    try { rows = await agentRows(home, k, { win }); } catch (e) { hubState.push({ hubKey: k, origin: s.origin, reachable: false, hub: null, error: oneLine(e.message) }); continue; }
+    try { rows = await readAgentRows(home, k, { win }); } catch (e) { hubState.push({ hubKey: k, origin: s.origin, reachable: false, hub: null, error: oneLine(e.message) }); continue; }
     hubState.push({ hubKey: k, origin: s.origin, reachable: rows.reachable !== false || rows.hub === 'suspended', hub: rows.hub ?? null });
     const req = rows.request, notes = deliveredNotes(home, k);
     const teamOf = (a) => {
@@ -574,7 +604,7 @@ export function settingsHtml(home, { hubState = [], names = new Map(), gone = ne
     row('hardware', 'Share this PC\'s hardware', 'CPU, memory and GPU use once a minute, numbers only, for a hub that runs work on this PC.', set('hardware', hardwareOptIn(home), 'Share this PC\'s hardware', 'Stop sharing this PC\'s hardware use? A hub then cannot see how busy it is.')),
     row('usage', 'Report token usage', 'Totals per agent, never the text.', set('usage', usageOptIn(home), 'Report token usage', 'Stop reporting token usage? The hub then cannot show what this PC\'s agents used.')),
     ...(claudeAgents(home, gone).length ? [row('folder', 'Work folders', workFoldersLine(home, gone), '', more('Work folders', 'Choose folders', workFoldersBody(home, names, gone)))] : []),
-    row('folder', 'Restore folders', dests.length ? `${plural(dests.length, 'folder')} approved for a restored team` : 'A restore from the console goes only into a folder you approve here.', '', more('Restore folders', dests.length ? 'Show folders · Add folder' : 'Add folder', restoreFoldersBody(home, firstHubKey))),
+    row('folder', 'Approved folders', dests.length ? `${plural(dests.length, 'folder')} approved for jobs, recruits or restores` : 'Choose where this PC can put work.', '', more('Approved folders', dests.length ? 'Show folders · Add folder' : 'Add folder', restoreFoldersBody(home, hubs))),
     row('profile', 'Account profiles', ps.length ? `${plural(ps.length, 'profile')}: ${ps.map((p) => esc(p.name)).join(', ')}` : 'Separate Claude or Codex logins for some agents.', '', more('Account profiles', ps.length ? 'Show profiles · Add profile' : 'Add profile', profilesBody(home, hubs))),
     row('apps', 'Coding apps', `${found.length ? `Found ${found.map((a) => esc(a.label)).join(', ')}` : 'None found'}${missing.length ? ` · not found: ${missing.map((a) => esc(a.label)).join(', ')}` : ''}`, '', more('apps', 'Change', appsBody)),
     row('lock', 'Keys protected', hard ? 'Hardened: a key service under its own account holds every long-lived key.' : 'Standard: agents get a short-lived token for each turn and never open a long-lived key.', '', more('keys', hard ? 'Details' : 'Details and stronger isolation', isolationBody(home))),
@@ -611,11 +641,22 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
   const reveal = io.reveal ?? ((dir) => { try { spawn(win ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open', [dir], { detached: true, stdio: 'ignore' }).unref(); } catch { /* the folder is on the screen to copy */ } });
   let token = randomBytes(24).toString('base64url');
   const session = randomBytes(24).toString('base64url');
-  let flash = null, idle, resolveClosed;
+  let flash = null, idle, resolveClosed, foregroundPages = 0, closing = false;
   const closed = new Promise((r) => { resolveClosed = r; });
   const server = http.createServer((req, res) => handle(req, res).catch(() => { if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain' }); res.end('Something went wrong on this screen.'); }));
-  const touch = () => { clearTimeout(idle); idle = setTimeout(() => close(), idleMs); idle.unref?.(); };
-  const close = () => { clearTimeout(idle); server.close(() => resolveClosed()); server.closeAllConnections?.(); };
+  const touch = () => {
+    clearTimeout(idle);
+    if (closing || foregroundPages) return;
+    idle = setTimeout(close, idleMs);
+    idle.unref?.();
+  };
+  const close = () => {
+    if (closing) return;
+    closing = true;
+    clearTimeout(idle);
+    server.close(() => resolveClosed());
+    server.closeAllConnections?.();
+  };
   const addr = () => server.address().port;
   const hosts = () => [`127.0.0.1:${addr()}`, `localhost:${addr()}`];
   const send = (res, status, html, extra = {}) => { res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin',
@@ -639,14 +680,20 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
     // A form is taken only from this screen: its own Origin, or (a page still open under the old no-referrer policy sends
     // `Origin: null`) a null Origin that the browser itself marks as same-origin. A missing Origin is refused.
     if (req.method === 'POST' && !sentFromScreen(req.headers, hosts())) return send(res, 403, page('Refused', '<p>This form must be sent from this screen.</p>'));
-    if (!(req.method === 'GET' && u.searchParams.has('r'))) touch(); // the page's own refresh does not keep the screen open
-    if (req.method === 'GET' && u.pathname === '/') {
+    const screenPage = req.method === 'GET' && u.pathname === '/';
+    if (screenPage && !u.searchParams.has('r')) {
+      // An operator still waiting for the page to render is active.
+      foregroundPages++;
+      res.once('close', () => { foregroundPages--; touch(); });
+      touch();
+    } else if (!(req.method === 'GET' && u.searchParams.has('r'))) touch();
+    if (screenPage) {
       const msg = flash; flash = null;
       copyId = 0; // the same page gets the same Copy ids, so an in-place refresh does not touch them
       const hubs = sections();
       if (!hubs.length || u.searchParams.has('pair') || msg?.pairForm) return send(res, 200, page('Pair with Conclave', pairForm(msg, msg?.keep ?? {})));
       const origins = new Map(hubs.map(([, s]) => [s.hub_id, s.origin]).concat(hubs.map(([k, s]) => [k, s.origin])));
-      const g = await gather(home, hubs, opts);
+      const g = await gather(home, hubs, { ...opts, readAgentRows: io.readAgentRows });
       const p = pendingList(home), rows = g.teams.flatMap((t) => t.agents.map((x) => x.a));
       // The page keeps checking while something is under way: an Allow click, a setup, or an agent not connected yet.
       const busy = p.folders.length > 0 || p.pickups.length > 0 || rows.some((a) => !['connected', 'failed', 'key_refused', 'unknown', 'not_checked'].includes(a.state));
@@ -688,6 +735,16 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
       if (!b) return back(res, { bad: true, text: 'That agent is not registered on this PC.' });
       setWake(home, b, f.get('on') === '1');
       return back(res, { text: f.get('on') === '1' ? `Wake is on for ${l}.` : `Wake is off for ${l}.` });
+    }
+    if (u.pathname === '/team-commands') {
+      const team = commandTeams(claudeAgents(home)).find(t => t.key === f.get('team'));
+      if (!team || team.revision !== f.get('roster'))
+        return back(res, { bad: true, text: 'The team’s folders changed. Open Work folders again and check the listed agents.' });
+      const on = f.get('on') === '1';
+      if (on && String(f.get('confirm') ?? '').trim().toLowerCase() !== 'commands')
+        return back(res, { bad: true, text: 'Type commands to allow shell commands for the listed agents.' });
+      setCommandsForBindings(home, team.members, on);
+      return back(res, { text: on ? 'The listed agents may run shell commands from their next wake.' : 'The listed agents will edit files only from their next wake.' });
     }
     if (u.pathname === '/work-folder-add' || u.pathname === '/work-folder-remove' || u.pathname === '/work-commands') {
       const l = String(f.get('label') ?? ''), h = String(f.get('hub_id') ?? '');
@@ -757,8 +814,15 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
       reveal(a.open.desktop.folder);
       return back(res, { text: `${a.open.desktop.line} The folder is open in a window.` });
     }
-    if (u.pathname === '/destination-add') { const r = addDestination(home, String(f.get('path') ?? '').trim(), f.get('label') ?? undefined); return back(res, r.ok ? { text: `${r.destination.label} is approved for a restored team.` } : { bad: true, text: `That folder cannot be used: ${r.reason}.` }); }
-    if (u.pathname === '/destination-remove') return back(res, removeDestination(home, String(f.get('id'))) ? { text: 'Removed. A restore to it is refused from now on.' } : { bad: true, text: 'No such folder.' });
+    if (u.pathname === '/destination-add') {
+      if (hubKey && !sections().some(([key]) => key === hubKey)) return back(res, { bad: true, text: 'Choose a paired hub.' });
+      const id = f.get('destination');
+      const path = id ? listDestinations(home).find(d => d.id === id)?.path : String(f.get('path') ?? '').trim();
+      if (!path) return back(res, { bad: true, text: 'Choose an existing folder.' });
+      const r = addDestination(home, path, f.get('label') ?? undefined, { hubKey, sourceRead: f.get('source_read') === 'on', sourceWrite: f.get('source_write') === 'on' });
+      return back(res, r.ok ? { text: id ? 'Job access saved for this hub.' : `${r.destination.label} is an approved destination.` } : { bad: true, text: r.reason });
+    }
+    if (u.pathname === '/destination-remove') return back(res, removeDestination(home, String(f.get('id'))) ? { text: 'Destination and its job grants removed.' } : { bad: true, text: 'No such folder.' });
     if (u.pathname === '/restore-approve') { const r = await approveFolder(home, hubKey, String(f.get('checkout')), String(f.get('folder')), opts); return back(res, r.ok ? { text: 'Approved. The restore carries on at the next check-in.' } : { bad: true, text: 'That folder is not waiting for approval.' }); }
     if (u.pathname === '/git') {
       const r = await doGit(home, { claudeJson });

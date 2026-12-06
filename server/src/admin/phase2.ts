@@ -12,7 +12,7 @@ import type { Links } from '../links/links.js';
 import type { ChiefOfStaff } from '../links/chiefOfStaff.js';
 import { peopleOf } from '../modules/people.js';
 
-export interface Phase2Deps { db: Db; keys: Keys; setup: Setup; links: Links; chiefOfStaff: ChiefOfStaff; config: Config; audit: Audit; connector?: import('../connector/connector.js').Connector }
+export interface Phase2Deps { db: Db; keys: Keys; setup: Setup; links: Links; chiefOfStaff: ChiefOfStaff; config: Config; audit: Audit; recruitPlacementReady?: (id: string) => boolean; connector?: import('../connector/connector.js').Connector }
 
 export function setupMessage(hub: string, setupKey: string, pcName: string): string {
   return [
@@ -161,6 +161,7 @@ export function registerPhase2(api: FastifyInstance, d: Phase2Deps, actor: (r: F
     const last_seen_at = Math.max(0, ...appKeys.map((c) => c.last_used_at ?? 0), bridge.last_seen_at ?? 0) || null;
     // The connector's report and the latest Disconnect (docs/connector.md): null fields until a connector reports them.
     return { ...m, bridge, folders: setup.folders(id), app_keys: appKeys.length, agents, last_seen_at, connector: d.connector?.status(id) ?? null, disconnect: d.connector?.disconnectView(id) ?? null,
+      recruit_placement_ready: d.recruitPlacementReady?.(id) ?? false,
       // Restore is offered while a checkout's restore prompt is ready and targets this PC.
       restore_checkout: (restoreOf.get(id) as { id: string; team_id: string } | undefined) ?? null };
   };
