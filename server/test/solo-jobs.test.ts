@@ -2,15 +2,20 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:https';
+import { once } from 'node:events';
 import { buildApp, type App } from '../src/app.js';
 import { ADMIN_PASSWORD, ADMIN_USERNAME, testConfig } from './hub.js';
-import { addDestination, reportDestinations, sourceAccess } from '../../deploy/client/connector/destinations.mjs';
+import { addDestination, removeDestination, reportDestinations, sourceAccess } from '../../deploy/client/connector/destinations.mjs';
 import { runSoloJob } from '../../deploy/client/connector/soloJob.mjs';
 import { projectReader } from '../../deploy/client/connector/soloJobSource.mjs';
 import { answerOnly } from '../../deploy/client/connector/answerOnly.mjs';
 import { validateOrder } from '../../deploy/client/connector/orders.mjs';
 import { pendingResults, queueResult } from '../../deploy/client/connector/outbox.mjs';
 import { readJson, sha256 } from '../../deploy/client/connector/paths.mjs';
+import { putHub } from '../../deploy/client/connector/keyfile.mjs';
+import { runWorker } from '../../deploy/client/connector/worker.mjs';
+import { testCa } from './test-ca.mjs';
 
 const sys = { kind: 'system' as const, id: null };
 let app: App | undefined;
@@ -34,8 +39,8 @@ async function setup() {
   const key = hub.keys.createAppKey({ machineId: pc, appName: 'connector' }, sys).secret;
   const connector = (method: 'GET' | 'POST', path: string, payload?: object) => hub.fastify.inject({ method, url: `/connector/v1${path}`, headers: { authorization: `Bearer ${key}` }, payload });
   addDestination(home, dest, 'Job workspace');
-  const checkIn = (ssh = false) => connector('POST', '/check-in', { version: '1.0.21', solo_job_opt_in: true,
-    solo_files_opt_in: true, ...(ssh ? { solo_ssh_opt_in: true } : {}), remote_cleanup: true, clients: [{ client: 'codex', version: '1.0.0' }], destinations: reportDestinations(home, true, 'fixture') });
+  const checkIn = (ssh = false, hubKey = 'fixture') => connector('POST', '/check-in', { version: '1.0.21', solo_job_opt_in: true,
+    solo_files_opt_in: true, ...(ssh ? { solo_ssh_opt_in: true } : {}), remote_cleanup: true, clients: [{ client: 'codex', version: '1.0.0' }], destinations: reportDestinations(home, true, hubKey) });
   expect((await checkIn()).json().solo_jobs).toBe(true);
   const approved = reportDestinations(home, true)[0];
   const input = { machine_id: pc, destination_id: approved.id, approval: approved.approval, client: 'codex', brief: '  Which is larger, 7 or 3?\r\n', start_key: 'test-job-operation-01' };
@@ -52,23 +57,28 @@ async function setup() {
     const response = await connector('POST', `/orders/${id}/result`, outcome);
     expect(response.statusCode, response.body).toBe(200);
   };
-  return { hub, home, dest, pc, admin, connector, checkIn, input, next, report };
+  return { hub, home, dest, pc, key, admin, connector, checkIn, input, next, report };
 }
 
 describe('disposable Solo text jobs', () => {
-  it('retains the folder decision across an SSH retry and removes the workspace after acceptance', async () => {
+  it('retains folder approval across SSH retry, finishes the job before an update, and cleans the workspace', async () => {
     const f = await setup();
     const sourcePath = f.dest + '-source';
     mkdirSync(sourcePath);
     writeFileSync(join(sourcePath, 'readme.txt'), 'approved source');
-    const source = addDestination(f.home, sourcePath, 'Project', { hubKey: 'fixture', sourceRead: true }).destination;
-    await f.checkIn(true);
-    const started = await f.admin('POST', '/solo-jobs', { ...f.input, brief: `Inspect "${sourcePath}"`, work_kind: 'files', ssh_target: 'fixture' });
-    expect(started.statusCode, started.body).toBe(200);
-    const { id } = started.json().job;
-    let sshReady = true, launches = 0;
-    const run = (item: Awaited<ReturnType<typeof f.next>>) => runSoloJob({
-      home: f.home, hubKey: 'fixture', orderId: item.order.id, plan: item.plan, allowCleanup: () => true,
+    let sshReady = true, launches = 0, installs = 0;
+    let closeJob!: () => void;
+    const finishJob = new Promise<void>(resolve => { closeJob = resolve; });
+    const pki = testCa('Temporary job update');
+    const tls = createServer({ key: pki.leafKey, cert: pki.leafPem }, (req, res) => f.hub.fastify.server.emit('request', req, res));
+    tls.listen(0, '127.0.0.1');
+    await once(tls, 'listening');
+    const origin = 'https://127.0.0.1:' + (tls.address() as { port: number }).port;
+    const hubKey = putHub(f.home, { hubId: 'fixture', origin, caPem: pki.caPem, appKey: f.key });
+    // The local grant is keyed by the exact paired hub identity in production.
+    const grantEntry = addDestination(f.home, sourcePath, 'Project', { hubKey, sourceRead: true }).destination;
+    const run = (plan: Awaited<ReturnType<typeof f.next>>['plan'], orderId: string, signal?: AbortSignal) => runSoloJob({
+      home: f.home, hubKey, orderId, plan, signal, allowCleanup: () => true,
       sshPreflight: async () => sshReady ? { grant: { alias: 'fixture' } } : { problem: 'ssh_unreachable' },
       program: () => ({ file: 'fixture', prefix: [] }),
       fileAgent: async ({ source, remote, workspace }) => {
@@ -76,32 +86,67 @@ describe('disposable Solo text jobs', () => {
         expect(remote?.alias).toBe('fixture');
         expect(projectReader(source).read('readme.txt')).toBe('approved source');
         writeFileSync(join(workspace, 'result.txt'), 'complete');
+        await finishJob;
+        expect(signal?.aborted).toBe(false);
         return true;
       },
     });
-    const first = await f.next(true, true);
-    await f.report(first.order.id, await run(first));
-    expect(launches).toBe(0);
-    const folder = await f.admin('POST', `/solo-jobs/${id}/folder-decision`, {
-      order: first.order.id, grant: { destination_id: source.id, approval: sourceAccess(source, 'fixture').approval },
-    });
-    expect(folder.statusCode, folder.body).toBe(200);
-    sshReady = false;
-    const unreachable = await f.next(true, true);
-    await f.report(unreachable.order.id, await run(unreachable));
-    expect(launches).toBe(0);
-    const recover = await f.admin('POST', `/solo-jobs/${id}/retry-ssh`, { order: unreachable.order.id });
-    expect(recover.statusCode, recover.body).toBe(200);
-    sshReady = true;
-    const resumed = await f.next(true, true);
-    await f.report(resumed.order.id, await run(resumed));
-    expect(launches).toBe(1);
-    expect((await f.admin('POST', `/solo-jobs/${id}/accept`, { keep: [] })).statusCode).toBe(200);
-    const cleanup = await f.next(true, true);
-    await f.report(cleanup.order.id, await run(cleanup));
-    expect(existsSync(join(f.dest, id))).toBe(false);
-    expect((await f.admin('GET', '/solo-jobs')).json().jobs).toEqual([]);
-  });
+    const stop = new AbortController();
+    let worker: Promise<string> | undefined;
+    try {
+      await f.checkIn(true, hubKey);
+      const started = await f.admin('POST', '/solo-jobs', { ...f.input, brief: `Inspect "${sourcePath}"`, work_kind: 'files', ssh_target: 'fixture' });
+      expect(started.statusCode, started.body).toBe(200);
+      const { id } = started.json().job;
+      const first = await f.next(true, true);
+      await f.report(first.order.id, await run(first.plan, first.order.id));
+      expect(launches).toBe(0);
+      const folder = await f.admin('POST', `/solo-jobs/${id}/folder-decision`, {
+        order: first.order.id, grant: { destination_id: grantEntry.id, approval: sourceAccess(grantEntry, hubKey).approval },
+      });
+      expect(folder.statusCode, folder.body).toBe(200);
+      sshReady = false;
+      const unreachable = await f.next(true, true);
+      await f.report(unreachable.order.id, await run(unreachable.plan, unreachable.order.id));
+      expect(launches).toBe(0);
+      const recover = await f.admin('POST', `/solo-jobs/${id}/retry-ssh`, { order: unreachable.order.id });
+      expect(recover.statusCode, recover.body).toBe(200);
+      sshReady = true;
+      worker = runWorker({ home: f.home, signal: stop.signal, claudeJson: join(f.home, 'claude.json'), log: () => {}, deps: {
+        noBridge: true, noStream: true, noSync: true, intervalMs: 40, exec: () => ({ status: 1, stdout: '', stderr: '' }),
+        runSoloJob: ({ plan, orderId, signal }: { plan: Parameters<typeof runSoloJob>[0]['plan']; orderId: string; signal?: AbortSignal }) => run(plan, orderId, signal),
+        updateTo: async () => { installs++; return { ok: true, source: 'hub' }; },
+      } });
+      await expect.poll(() => launches, { timeout: 5000 }).toBe(1);
+      expect((await f.admin('POST', '/connector/versions', { version: '1.0.23' })).statusCode).toBe(200);
+      expect((await f.admin('POST', '/connector/versions/1.0.23/approve')).statusCode).toBe(200);
+      const ordered = await f.admin('POST', `/pcs/${f.pc}/actions`, { kind: 'update', version: '1.0.23' });
+      expect(ordered.statusCode, ordered.body).toBe(200);
+      const updateId = ordered.json().action.id;
+      const updateAction = async () => (await f.admin('GET', `/pcs/${f.pc}/actions`)).json().actions.find((a: { id: string }) => a.id === updateId);
+      await expect.poll(async () => (await updateAction()).state, { timeout: 5000 }).toBe('fetched');
+      expect(installs).toBe(0);
+      closeJob();
+      await expect.poll(() => installs, { timeout: 5000 }).toBe(1);
+      expect(await worker).toBe('restart');
+      expect(launches).toBe(1);
+      expect(installs).toBe(1);
+      expect(await updateAction()).toMatchObject({ state: 'fetched', result: { phase: 'awaiting_check_in' } });
+      await f.connector('POST', '/check-in', { version: '1.0.23' });
+      expect(await updateAction()).toMatchObject({ state: 'done' });
+      expect((await f.admin('POST', `/solo-jobs/${id}/accept`, { keep: [] })).statusCode).toBe(200);
+      const cleanup = await f.next(true, true);
+      await f.report(cleanup.order.id, await run(cleanup.plan, cleanup.order.id));
+      expect(existsSync(join(f.dest, id))).toBe(false);
+      expect((await f.admin('GET', '/solo-jobs')).json().jobs).toEqual([]);
+    } finally {
+      closeJob();
+      stop.abort();
+      await worker;
+      tls.closeAllConnections();
+      await new Promise<void>(resolve => tls.close(() => resolve()));
+    }
+  }, 20_000);
 
   it('makes a disconnected PC job recoverable through explicit manual cleanup', async () => {
     const f = await setup();
@@ -113,6 +158,66 @@ describe('disposable Solo text jobs', () => {
     expect((await f.admin('POST', `/solo-jobs/${id}/accept`, {})).statusCode).toBe(409);
     expect((await f.admin('POST', `/solo-jobs/${id}/accept`, { local_cleanup: true })).json().job.state).toBe('removed');
     expect((await f.admin('GET', '/solo-jobs')).json().jobs).toEqual([]);
+  });
+  it('abandons an unsent job immediately and keeps an already dispatched job visible for local cleanup', async () => {
+    const f = await setup();
+    const unsent = (await f.admin('POST', '/solo-jobs', f.input)).json().job;
+    expect((await f.admin('POST', `/solo-jobs/${unsent.id}/abandon`, {})).json().job.state).toBe('removed');
+    expect((await f.connector('GET', '/orders')).json().orders).toEqual([]);
+    const sent = (await f.admin('POST', '/solo-jobs', { ...f.input, start_key: 'another-job-operation' })).json().job;
+    const running = await f.next();
+    expect((await f.admin('POST', `/solo-jobs/${sent.id}/abandon`, {})).json().job)
+      .toMatchObject({ state: 'failed', problem: 'job_abandoned', brief: null, local_cleanup: true });
+    expect((await f.connector('POST', `/orders/${running.order.id}/result`, { state: 'done', result: { answer: 'late' } })).statusCode).toBe(404);
+    expect((await f.admin('POST', `/solo-jobs/${sent.id}/accept`, { local_cleanup: true })).json().job.state).toBe('removed');
+  });
+
+  it('expires unsent and handed-out jobs but only asks for local cleanup when the PC could have started', async () => {
+    const f = await setup();
+    const { id } = (await f.admin('POST', '/solo-jobs', f.input)).json().job;
+    const running = await f.next();
+    const unsent = (await f.admin('POST', '/solo-jobs', { ...f.input, start_key: 'expired-job-operation' })).json().job;
+    f.hub.db.prepare('UPDATE pc_actions SET created_at=? WHERE id=(SELECT order_id FROM solo_jobs WHERE id=?)').run(Date.now() - 25 * 60 * 60_000, unsent.id);
+    f.hub.db.prepare('UPDATE pc_actions SET fetched_at=? WHERE id=?').run(Date.now() - 25 * 60 * 60_000, running.order.id);
+    expect((await f.admin('GET', '/solo-jobs')).json().jobs)
+      .toMatchObject([{ id, state: 'failed', problem: 'order_expired', brief: null, local_cleanup: true }]);
+    expect((await f.admin('GET', '/solo-jobs')).json().jobs).toHaveLength(1);
+  });
+
+  it('cleans earlier output after a temporary team resumes against a replaced workspace approval', async () => {
+    const f = await setup();
+    const sourcePath = f.dest + '-source';
+    mkdirSync(sourcePath);
+    const source = addDestination(f.home, sourcePath, 'Source', { hubKey: 'fixture', sourceRead: true }).destination;
+    await f.checkIn();
+    const created = await f.admin('POST', '/solo-jobs', { ...f.input, work_kind: 'files', run_as: 'team' });
+    expect(created.statusCode, created.body).toBe(200);
+    const id = created.json().job.id;
+    const run = (item: Awaited<ReturnType<typeof f.next>>, fileTeam?: NonNullable<Parameters<typeof runSoloJob>[0]['fileTeam']>) =>
+      runSoloJob({ home: f.home, hubKey: 'fixture', orderId: item.order.id, plan: item.plan, program: () => true, allowCleanup: () => true, fileTeam });
+    const first = await f.next();
+    const paused = await run(first, async ({ workspace }) => {
+      writeFileSync(join(workspace, 'notes.txt'), 'notes');
+      return { folder_request: { path: sourcePath, reason: 'Read project inputs' }, progress: { next: 1 } };
+    });
+    expect(paused.result).toMatchObject({ outputs: [{ name: 'notes.txt' }] });
+    await f.report(first.order.id, paused);
+    removeDestination(f.home, f.input.destination_id);
+    addDestination(f.home, f.dest, 'Reapproved workspace');
+    await f.checkIn();
+    const grant = { destination_id: source.id, approval: sourceAccess(source, 'fixture').approval };
+    expect((await f.admin('POST', `/solo-jobs/${id}/folder-decision`, { order: first.order.id, grant })).statusCode).toBe(200);
+    const resumed = await f.next();
+    const refusal = await run(resumed, async () => { throw new Error('Must not launch'); });
+    expect(refusal.result).toEqual({ problem: 'destination_changed' });
+    await f.report(resumed.order.id, refusal);
+    expect((await f.admin('POST', `/solo-jobs/${id}/accept`, { keep: [] })).statusCode).toBe(200);
+    const cleanup = await f.next();
+    expect(cleanup.plan.catalog).toEqual([{ name: 'notes.txt', bytes: 5 }]);
+    const cleaned = await run(cleanup);
+    expect(cleaned.state).toBe('done');
+    await f.report(cleanup.order.id, cleaned);
+    expect(existsSync(join(f.dest, id, 'notes.txt'))).toBe(false);
   });
   it('keeps an SSH job waiting without launching the client and retries the same immutable brief', async () => {
     const f = await setup();

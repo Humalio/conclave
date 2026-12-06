@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
 import { WakeBudget, type WakeCounters } from './wakeBudget.js';
-import { SoloJobs, soloResult } from './soloJobs.js';
+import { SOLO_ORDER_WAIT_MS, SoloJobs, soloResult } from './soloJobs.js';
 import { reportedWorkClient, type WorkDestination } from './workDestination.js';
 export { DESTINATION_RE } from './workDestination.js';
 import type { Requests } from '../teams/requests.js';
@@ -818,7 +818,8 @@ export class Connector {
       const order = this.db.prepare("SELECT payload FROM pc_actions WHERE id=? AND machine_id=? AND agent_id=? AND kind='deliver' AND state IN ('fetched','done')")
         .get(b.order, machine, agent) as { payload: string } | undefined;
       if (order) {
-        const refs = parse(order.payload, { items: [] as DeliveryItem[] }).items.flatMap(item => item.request ? [item.request] : []);
+        const payload = parse(order.payload, { items: [] as DeliveryItem[], team_scope: undefined as string | undefined });
+        const refs = payload.items.flatMap(item => item.request ? [item.request] : []);
         const lookup = this.db.prepare('SELECT team_id FROM requests WHERE id=? AND agent_id=? AND COALESCE(reopened_at,0)=? AND closed_at IS NULL AND dismissed_at IS NULL');
         const active = refs.flatMap(ref => {
           const row = lookup.get(ref.id, agent, ref.attempt) as { team_id: string } | undefined;
@@ -828,6 +829,12 @@ export class Connector {
         const teams = new Set(active.map(x => x.team));
         if (teams.size > 1 && [...teams].some(id => this.wakeBudget.config(id))) return { state: 'unscoped' } as const;
         if (teams.size === 1) { team = active[0]!.team; request = active.length === 1 ? active[0]!.id : null; }
+        if (!refs.length && payload.team_scope) {
+          const member = this.db.prepare(`SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id
+            WHERE m.agent_id=? AND m.team_id=? AND m.removed_at IS NULL AND t.status='running'`).get(agent, payload.team_scope);
+          if (!member) return { state: 'stale' } as const;
+          team = payload.team_scope;
+        }
       }
     }
     if (!team) {
@@ -1000,10 +1007,12 @@ export class Connector {
   status(machineId: string) {
     const r = this.db.prepare('SELECT * FROM connector_reports WHERE machine_id=?').get(machineId) as unknown as ReportRow | undefined;
     const approved = this.approvedVersions();
+    const workUnavailable = this.isLocked(machineId) ? 'PC work is locked.' : this.measureOnly(machineId) ? 'This connector only reports hardware measurements.' : null;
     // Disconnected (until Re-enrol PC ends it) and Suspended come before Online: neither reads "Offline since".
     const held = this.disconnected(machineId) ? 'disconnected' as const : this.keys.machine(machineId)?.status === 'suspended' ? 'suspended' as const : null;
     if (!r) {
       return { online: false, status: held ?? 'never' as const, first_check_in_at: null, last_check_in_at: null, version: null, platform: null, node: null, git: null, clients: [],
+        work_unavailable: workUnavailable,
         auto_update: null, remote_cleanup: null, solo_file_jobs: false, solo_claude_jobs: false, solo_hermes_jobs: false, solo_ssh_jobs: false, remove_connector_with_last_hub: null, usage_opt_in: null, destinations: null, isolation: null, key_store: null, legacy_leftovers: null, legacy_leftover_kinds: null, hermes_models: [], version_status: null, update_available: null, update_needed: false, can_open_console: false, run_problems: this.runProblems(machineId), last_update: this.lastUpdate(machineId) };
     }
     const online = !held && this.now() - r.last_check_in_at < ONLINE_MS;
@@ -1011,6 +1020,7 @@ export class Connector {
     const newer = r.version ? approved.filter((v) => cmpVersion(v, r.version!) > 0) : [];
     return {
       online, status: held ?? (online ? 'online' as const : 'offline' as const), first_check_in_at: r.first_check_in_at, last_check_in_at: r.last_check_in_at,
+      work_unavailable: workUnavailable,
       version: r.version, platform: r.platform, node: r.node, git: r.git, clients: parse(r.clients, [] as unknown[]),
       auto_update: bool(r.auto_update), remote_cleanup: bool(r.remote_cleanup), solo_file_jobs: r.solo_file_jobs === 1, solo_claude_jobs: r.solo_claude_jobs === 1, solo_hermes_jobs: r.solo_hermes_jobs === 1, solo_ssh_jobs: r.solo_ssh_jobs === 1, remove_connector_with_last_hub: bool(r.remove_with_last_hub), usage_opt_in: bool(r.usage_opt_in),
       destinations: parse(r.destinations, null as { id: string; label: string; approval?: string; source_read?: true; source_approval?: string }[] | null), isolation: r.isolation, key_store: r.key_store, legacy_leftovers: bool(r.legacy_leftovers), legacy_leftover_kinds: parse(r.legacy_leftover_kinds, null as string[] | null), hermes_models: parse(r.hermes_models, [] as string[]),
@@ -1133,7 +1143,8 @@ export class Connector {
 
   /** The newest clean-up of retired agents on this PC: a release order whose id names no checkout (`retired_…`). */
   private lastCleanup(machineId: string) {
-    const a = this.db.prepare("SELECT * FROM pc_actions WHERE machine_id=? AND kind='release' AND substr(json_extract(payload,'$.checkout_id'),1,8)='retired_' ORDER BY created_at DESC LIMIT 1").get(machineId) as unknown as ActionRow | undefined;
+    const a = this.db.prepare(`SELECT * FROM pc_actions WHERE machine_id=? AND kind='release' AND substr(json_extract(payload,'$.checkout_id'),1,8)='retired_'
+      ORDER BY state IN ('queued','fetched') DESC, created_at DESC, rowid DESC LIMIT 1`).get(machineId) as unknown as ActionRow | undefined;
     if (!a) return null;
     const r = parse(a.result, {} as { removed?: string[]; kept?: { agent_id: string; reason: string }[] });
     const label = this.db.prepare('SELECT label FROM agents WHERE id=?');
@@ -1146,15 +1157,23 @@ export class Connector {
    */
   private retiredOn(machineId: string, all: { agent_id: string; label: string; retired: number }[]) {
     const answered = new Set<string>();
-    for (const o of this.db.prepare("SELECT result FROM pc_actions WHERE machine_id=? AND kind='release' AND state='done'").all(machineId) as { result: string | null }[]) {
-      const r = parse(o.result, {} as { removed?: string[]; kept?: { agent_id: string }[] });
-      for (const x of r.removed ?? []) answered.add(x);
-      for (const k of r.kept ?? []) answered.add(k.agent_id);
+    const retained = new Map<string, string>();
+    for (const o of this.db.prepare("SELECT json_extract(payload,'$.checkout_id') AS target, result FROM pc_actions WHERE machine_id=? AND kind='release' AND state='done' ORDER BY finished_at, rowid").all(machineId) as { target: string; result: string | null }[]) {
+      const r = parse(o.result, {} as { removed?: string[]; kept?: { agent_id: string; reason: string }[] });
+      for (const x of r.removed ?? []) { answered.add(x); retained.delete(x); }
+      for (const k of r.kept ?? []) {
+        answered.add(k.agent_id);
+        if (o.target?.startsWith('retired_')) retained.set(k.agent_id, k.reason);
+      }
     }
     const seen = new Set<string>(), agents: { agent_id: string; label: string }[] = [];
     for (const s of all) if (s.retired && !answered.has(s.agent_id) && !seen.has(s.agent_id)) { seen.add(s.agent_id); agents.push({ agent_id: s.agent_id, label: s.label }); }
+    const retained_recruits = [...retained].flatMap(([agent_id, reason]) => {
+      const agent = this.keys.agent(agent_id);
+      return agent?.recruited_team_id && agent.status === 'archived' ? [{ agent_id, label: agent.label, reason }] : [];
+    });
     const pc = this.keys.machine(machineId);
-    return { agents, cleanup: this.lastCleanup(machineId), can_clean_up: !!pc && pc.status !== 'retired' && !this.disconnected(machineId) && this.takes(machineId, 'release') };
+    return { agents, cleanup: this.lastCleanup(machineId), retained_recruits, can_clean_up: !!pc && pc.status !== 'retired' && !this.disconnected(machineId) && this.takes(machineId, 'release') };
   }
   /**
    * Clean up the retired agents of this PC (POST /api/pcs/:id/cleanup-retired): one release order, each agent with the key it
@@ -1179,7 +1198,7 @@ export class Connector {
   }
 
   placedRecruits(teamId: string): string[] {
-    return (this.db.prepare(`SELECT s.agent_id FROM onboarding_slots s JOIN onboarding_requests r ON r.id=s.request_id
+    return (this.db.prepare(`SELECT DISTINCT s.agent_id FROM onboarding_slots s JOIN onboarding_requests r ON r.id=s.request_id
       JOIN agents a ON a.id=s.agent_id WHERE r.team_id=? AND a.recruited_team_id=r.team_id AND r.handover='recruit'
       AND r.state='collected' AND s.status='confirmed' AND json_extract(r.approved_body,'$.recruit.destination') IS NOT NULL`).all(teamId) as { agent_id: string }[]).map(r => r.agent_id);
   }
@@ -1187,22 +1206,45 @@ export class Connector {
   retirePlacedRecruit(teamId: string, agentId: string, teams: Teams, actor: Actor) {
     return tx(this.db, () => {
       if (!this.placedRecruits(teamId).includes(agentId)) throw fail('not_found', 'Temporary recruit not found.');
-      const tag = 'retired_recruit_' + sha256Hex(JSON.stringify([teamId, agentId])).slice(0, 20);
-      const existing = this.db.prepare("SELECT id,state FROM pc_actions WHERE kind='release' AND json_extract(payload,'$.checkout_id')=? AND state IN ('queued','fetched','done') ORDER BY created_at DESC LIMIT 1").get(tag) as { id: string; state: string } | undefined;
-      if (existing) return { action: existing.id, state: existing.state };
-      const memberships = this.db.prepare('SELECT team_id,credential_id FROM team_members WHERE agent_id=? AND removed_at IS NULL').all(agentId) as { team_id: string; credential_id: string }[];
-      const [membership] = memberships;
-      if (memberships.length !== 1 || membership?.team_id !== teamId)
-        throw fail('invalid_state', 'The recruit must belong only to the team that recruited it.');
-      const key = this.keys.credential(membership.credential_id), pc = key?.bound_machine_id;
-      if (!key?.key_id || !pc || this.disconnected(pc) || !this.takes(pc, 'release'))
-        throw fail('invalid_state', 'The recruit’s PC cannot take a cleanup order.');
-      teams.removeMember(teamId, agentId, actor);
-      if (this.keys.agent(agentId)?.status !== 'archived') this.keys.archiveAgent(agentId, actor);
-      const action = this.queueRelease(pc, tag, [{ agent_id: agentId, credential_id: key.id, key_id: key.key_id }]);
-      if (!action) throw fail('invalid_state', 'The recruit’s PC cannot take a cleanup order.');
-      return { action, state: 'queued' };
+      return this.finishPlacedRecruit(teamId, agentId, teams, actor, false);
     });
+  }
+
+  retireTeamPlacedRecruits(teamId: string, teams: Teams, actor: Actor): Set<string> {
+    const placed = new Set(this.placedRecruits(teamId));
+    for (const agentId of placed) this.finishPlacedRecruit(teamId, agentId, teams, actor, true);
+    return placed;
+  }
+
+  private finishPlacedRecruit(teamId: string, agentId: string, teams: Teams, actor: Actor, teamEndingRecruitment: boolean) {
+    const t = teams.mustTeam(teamId);
+    const memberships = this.db.prepare(`SELECT tm.team_id FROM team_members tm JOIN teams t ON t.id=tm.team_id
+      WHERE tm.agent_id=? AND tm.removed_at IS NULL AND t.status NOT IN ('done','stopped')`).all(agentId) as { team_id: string }[];
+    const shared = memberships.some(m => m.team_id !== teamId);
+    if (shared && !teamEndingRecruitment) throw fail('invalid_state', 'The recruit is still working in another team.');
+    // An ended team keeps its historical roster and closed work. A live team uses its usual reassignment and review rules.
+    if (t.status !== 'done' && t.status !== 'stopped' && memberships.some(m => m.team_id === teamId)) teams.removeMember(teamId, agentId, actor);
+    if (shared) return { action: null, state: 'kept_in_other_team' };
+    const member = this.db.prepare(`SELECT credential_id FROM team_members WHERE team_id=? AND agent_id=?
+      ORDER BY joined_at DESC, rowid DESC LIMIT 1`).get(teamId, agentId) as { credential_id: string } | undefined;
+    const slot = this.db.prepare(`SELECT s.credential_id FROM onboarding_slots s JOIN onboarding_requests r ON r.id=s.request_id
+      WHERE r.team_id=? AND r.handover='recruit' AND s.agent_id=? AND s.status='confirmed'
+      ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1`).get(teamId, agentId) as { credential_id: string } | undefined;
+    const key = this.keys.credential(member?.credential_id ?? slot?.credential_id ?? ''), pc = key?.bound_machine_id;
+    if (this.keys.agent(agentId)?.status !== 'archived') this.keys.archiveAgent(agentId, actor);
+    if (!key?.key_id || !pc) return { action: null, state: 'waiting_for_pc' };
+    const existing = this.db.prepare(`SELECT a.id,a.state,a.result FROM pc_actions a, json_each(a.payload,'$.entries') e
+      WHERE a.machine_id=? AND a.kind='release' AND substr(json_extract(a.payload,'$.checkout_id'),1,8)='retired_'
+      AND json_extract(e.value,'$.agent_id')=? AND json_extract(e.value,'$.key_id')=?
+      AND (a.state IN ('queued','fetched') OR (a.state='done' AND (
+        EXISTS (SELECT 1 FROM json_each(a.result,'$.removed') WHERE value=?) OR
+        EXISTS (SELECT 1 FROM json_each(a.result,'$.kept') WHERE json_extract(value,'$.agent_id')=?))))
+      ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1`).get(pc, agentId, key.key_id, agentId, agentId) as { id: string; state: string; result: string | null } | undefined;
+    if (existing) return { action: existing.id, state: existing.state, result: parse(existing.result, null) };
+    if (this.disconnected(pc)) return { action: null, state: 'waiting_for_pc' };
+    const tag = 'retired_recruit_' + sha256Hex(JSON.stringify([teamId, agentId])).slice(0, 20);
+    const action = this.queueRelease(pc, tag, [{ agent_id: agentId, credential_id: key.id, key_id: key.key_id }]);
+    return { action, state: action ? 'queued' : 'waiting_for_pc' };
   }
 
   // ───── PC actions ─────
@@ -1231,8 +1273,10 @@ export class Connector {
       .run(now, JSON.stringify({ reason: 'The transfer ended, so this order stopped.' }));
     // Orders of a locked-down PC wait: they are handed out after the lockdown, so none expires by the clock meanwhile.
     const held = (this.db.prepare("SELECT DISTINCT machine_id m FROM pc_actions WHERE state='queued'").all() as { m: string }[]).map((r) => r.m).filter((m) => this.isLocked(m));
-    this.db.prepare("UPDATE pc_actions SET state='expired', finished_at=? WHERE kind NOT IN ('disconnect','restore','release','transfer_key','pack') AND state='queued' AND expires_at<=?" + (held.length ? ` AND machine_id NOT IN (${held.map(() => '?').join(',')})` : '')).run(now, now, ...held);
-    this.db.prepare("UPDATE pc_actions SET state='expired', finished_at=?, result=? WHERE kind NOT IN ('disconnect','restore','release','transfer_key','pack') AND COALESCE(json_extract(payload,'$.operation'),'') NOT IN ('solo_start','solo_cleanup') AND state='fetched' AND fetched_at<=?")
+    this.db.prepare(`UPDATE pc_actions SET state='expired', finished_at=? WHERE kind NOT IN ('disconnect','restore','release','transfer_key','pack') AND state='queued'
+      AND (expires_at<=? OR (kind='check' AND json_extract(payload,'$.operation') IN ('solo_start','solo_cleanup') AND created_at<=?))`
+      + (held.length ? ` AND machine_id NOT IN (${held.map(() => '?').join(',')})` : '')).run(now, now, now - SOLO_ORDER_WAIT_MS, ...held);
+    this.db.prepare("UPDATE pc_actions SET state='expired', finished_at=?, result=? WHERE kind NOT IN ('disconnect','restore','release','transfer_key','pack') AND state='fetched' AND fetched_at<=?")
       .run(now, JSON.stringify({ reason: 'The connector took this order but did not report a result within 24 hours.' }), now - FETCHED_TTL_MS);
     this.soloJobs.orderExpired();
     // A module's order that is worth nothing late (a check of machines): fetched with no result that long after its own expiry, it expires.
@@ -1311,7 +1355,8 @@ export class Connector {
       const v = this.db.prepare('SELECT status FROM connector_versions WHERE version=?').get(b.version) as { status: string } | undefined;
       if (v?.status === 'retired') throw fail('invalid_state', 'This connector version is retired; only the newest approved version can be installed.');
       if (v?.status !== 'approved') throw fail('invalid_state', 'Only an approved connector version can be installed.');
-      const runs = this.status(machineId).version;
+      const { version: runs, auto_update } = this.status(machineId);
+      if (auto_update === false) throw fail('invalid_state', 'Auto-update is off. On this PC, turn it on or update the connector by hand.');
       if (runs && cmpVersion(b.version, runs) <= 0) throw fail('invalid_argument', `This PC runs ${runs}; an update must be a newer version (no downgrades).`);
       payload = { version: b.version };
     }
@@ -1366,16 +1411,18 @@ export class Connector {
     return this.view(this.db.prepare('SELECT * FROM pc_actions WHERE id=?').get(id) as unknown as ActionRow);
   }
   /** The connector's pinned poll: the PC's queued orders, each moved to fetched (one-time). */
-  fetchOrders(machineId: string) {
+  fetchOrders(machineId: string, retryUpdate = false) {
     if (this.isLocked(machineId)) return [];
     const now = this.now(), kinds = this.handable(machineId);
     return tx(this.db, () => {
       // The queued orders (a held one waits for its release_at), then the fetched ones whose result has not come: they are handed out again
       // every REHAND_MS, so an order lost in a crash on the PC is never lost for good. The connector skips what it already handled.
-      const rows = this.db.prepare(`SELECT * FROM pc_actions WHERE machine_id=? AND kind<>'disconnect' AND ((state='queued' AND expires_at>? AND COALESCE(release_at,0)<=?)
-        OR (state='fetched' AND COALESCE(handed_at, fetched_at, 0)<=? AND (kind IN ('restore','release','pack') OR json_extract(payload,'$.operation') IN ('solo_start','solo_cleanup') OR fetched_at>?)))
+      const rows = this.db.prepare(`SELECT * FROM pc_actions WHERE machine_id=? AND kind<>'disconnect' AND ((state='queued' AND expires_at>? AND COALESCE(release_at,0)<=?
+          AND (kind<>'check' OR COALESCE(json_extract(payload,'$.operation'),'') NOT IN ('solo_start','solo_cleanup') OR created_at>?))
+        OR (state='fetched' AND ((kind='update' AND ?) OR COALESCE(handed_at, fetched_at, 0)<=?) AND (kind IN ('restore','release','pack') OR fetched_at>?)))
         AND (kind<>'check' OR COALESCE(json_extract(payload,'$.operation'),'') NOT IN ('open_console','work_access') OR expires_at>?)
-        AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY created_at`).all(machineId, now, now, now - REHAND_MS, now - FETCHED_TTL_MS, now, ...kinds) as unknown as ActionRow[];
+        AND (kind<>'update' OR COALESCE(json_extract(result,'$.phase'),'')<>'awaiting_check_in')
+        AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY created_at`).all(machineId, now, now, now - SOLO_ORDER_WAIT_MS, retryUpdate ? 1 : 0, now - REHAND_MS, now - FETCHED_TTL_MS, now, ...kinds) as unknown as ActionRow[];
       const currentRequest = this.db.prepare('SELECT 1 FROM requests WHERE id=? AND agent_id=? AND COALESCE(reopened_at,0)=? AND closed_at IS NULL AND dismissed_at IS NULL');
       const out = rows.filter((r) => !this.standbyHolds(r) && !this.keyAway(r)).flatMap((r) => {
         if (r.kind !== 'deliver') return [r];
@@ -1397,9 +1444,11 @@ export class Connector {
       // `assistant` is the hub's own mark: a connector refuses a payload key it does not know. An agent's message goes after the
       // rest, so a task due with it starts the turn, and the running turn takes the message.
       return out.map((r) => {
-        const { assistant: _, ...payload } = parse(r.payload, {} as Record<string, unknown>);
+        const payload = parse(r.payload, {} as Record<string, unknown>);
         // Request and task attempt IDs stay on the hub. Several active asks can share a single wake reminder.
         if (r.kind === 'deliver' && Array.isArray(payload.items)) {
+          delete payload.assistant;
+          delete payload.team_scope;
           const reminders = new Set<string>();
           payload.items = (payload.items as DeliveryItem[]).flatMap(({ notice, task, request }) => {
             if (request && reminders.has(notice)) return [];
@@ -1720,6 +1769,7 @@ export class Connector {
     const agentMsg = item.notice === 'message' && item.from !== 'operator';
     const v = this.reportedVersion(pc), native = v !== null && cmpVersion(v, NOTICE_NATIVE_FROM) >= 0;
     const turn = item.task ? this.heldTurn(item.task, agentId)?.id : undefined;
+    const teamScope = !item.task && !item.request ? item.team : undefined;
     const entry: DeliveryItem = { notice: (!native && NOTICE_WIRE[item.notice]) || item.notice,
       ...(item.task ? { task: item.task } : {}), ...(turn ? { turn } : {}), ...(item.request ? { request: item.request } : {}) };
     if (!this.takesNotice(pc, item.notice)) {
@@ -1744,8 +1794,8 @@ export class Connector {
       // Skip expired queues and spill bounded batches into a fresh row rather than reporting an unstored item as folded.
       const candidates = (this.db.prepare("SELECT id, payload, release_at FROM pc_actions WHERE machine_id=? AND kind='deliver' AND state='queued' AND expires_at>? AND agent_id=? AND order_reason IS NULL AND COALESCE(json_extract(payload,'$.assistant'),0)=? AND COALESCE(json_extract(payload,'$.agent_msg'),0)=? ORDER BY rowid")
         .all(pc, now, agentId, assistant ? 1 : 0, agentMsg ? 1 : 0) as { id: string; payload: string; release_at: number | null }[])
-        .map((o) => ({ ...o, order: parse(o.payload, { agent_id: agentId, items: [] as DeliveryItem[] }) }))
-        .filter((o) => o.order.items.every((i) => i.task === entry.task && i.turn === entry.turn));
+        .map((o) => ({ ...o, order: parse(o.payload, { agent_id: agentId, items: [] as DeliveryItem[], team_scope: undefined as string | undefined }) }))
+        .filter((o) => o.order.team_scope === teamScope && o.order.items.every((i) => i.task === entry.task && i.turn === entry.turn));
       const duplicate = candidates.find((o) => o.order.items.some((i) => i.notice === entry.notice &&
         i.request?.id === entry.request?.id && i.request?.attempt === entry.request?.attempt));
       const open = duplicate ?? candidates.find((o) => o.order.items.length < DELIVER_ITEMS_MAX);
@@ -1760,7 +1810,7 @@ export class Connector {
       }
       const id = `pca_${randomToken(10)}`;
       this.db.prepare("INSERT INTO pc_actions(id,machine_id,kind,state,payload,created_at,created_by,expires_at,agent_id,release_at) VALUES (?,?,'deliver','queued',?,?,?,?,?,?)")
-        .run(id, pc, JSON.stringify({ agent_id: agentId, items: [entry], ...(agentMsg ? { agent_msg: true } : {}), ...(assistant ? { assistant: true } : {}) }), now, 'hub', (release ?? now) + ORDER_TTL_MS, agentId, release);
+        .run(id, pc, JSON.stringify({ agent_id: agentId, items: [entry], ...(teamScope ? { team_scope: teamScope } : {}), ...(agentMsg ? { agent_msg: true } : {}), ...(assistant ? { assistant: true } : {}) }), now, 'hub', (release ?? now) + ORDER_TTL_MS, agentId, release);
       if (release === null) this.streams.signal(pc);
       return { order: id, folded: false, ...(release !== null ? { held: true as const } : {}) };
     });
@@ -1857,6 +1907,11 @@ export class Connector {
     // One result per order, only from its own PC: anything else is not_found.
     if (!a || a.state !== 'fetched') throw fail('not_found', 'Order not found');
     const action = pcActionKind(a.kind, parse(a.payload, {} as { operation?: string }).operation);
+    if (action === 'update' && state === 'done') {
+      // The old worker installed the build. Only the next check-in can confirm what actually restarted.
+      this.db.prepare('UPDATE pc_actions SET result=? WHERE id=?').run(JSON.stringify({ phase: 'awaiting_check_in' }), id);
+      return { ok: true };
+    }
     if (action === 'solo_start' || action === 'solo_cleanup') {
       let clean;
       try { clean = soloResult.parse(this.pcText(machineId, result ?? null)); }
@@ -2075,7 +2130,13 @@ export class Connector {
       ON CONFLICT(machine_id) DO UPDATE SET version=excluded.version, ok=excluded.ok, reason=excluded.reason, source=excluded.source, at=excluded.at`)
       .run(machineId, r.version, r.ok ? 1 : 0, r.ok ? null : r.reason ?? 'failed', r.source ?? null, at);
     const name = this.keys.machine(machineId)?.name ?? 'a PC';
-    if (r.ok) this.audit.settle('connector_update_refused', machineId);
+    if (r.ok) {
+      // Automatic and requested updates can arrive together. Both acknowledge installation through this route.
+      this.db.prepare(`UPDATE pc_actions SET state='fetched',fetched_at=COALESCE(fetched_at,?),result=?
+        WHERE machine_id=? AND kind='update' AND state IN ('queued','fetched') AND json_extract(payload,'$.version')=?`)
+        .run(at, JSON.stringify({ phase: 'awaiting_check_in' }), machineId, r.version);
+      this.audit.settle('connector_update_refused', machineId);
+    }
     else if (r.reason && TRUST_REFUSALS.has(r.reason)) {
       const from = r.source === 'hub' ? 'from this hub' : r.source === 'github' ? 'from GitHub' : 'from the hub and GitHub';
       this.audit.alert('warning', 'connector_update_refused', machineId, { pc: machineId, pc_name: name, version: r.version, reason: r.reason, source: r.source ?? null,
@@ -2084,9 +2145,13 @@ export class Connector {
     return { ok: true };
   }
   /** The PC's last update attempt, or null before it reported one. */
-  lastUpdate(machineId: string): { version: string; ok: boolean; reason: string | null; line: string | null; source: string | null; at: number } | null {
-    const r = this.db.prepare('SELECT version, ok, reason, source, at FROM connector_update_results WHERE machine_id=?').get(machineId) as { version: string; ok: number; reason: string | null; source: string | null; at: number } | undefined;
-    return r ? { version: r.version, ok: !!r.ok, reason: r.reason, line: r.ok ? null : updateRefusalLine(r.reason), source: r.source, at: r.at } : null;
+  lastUpdate(machineId: string): { version: string; ok: boolean; confirmed: boolean; reason: string | null; line: string | null; source: string | null; at: number } | null {
+    const r = this.db.prepare(`SELECT u.version, u.ok, u.reason, u.source, u.at, c.version AS checked_version, c.last_check_in_at
+      FROM connector_update_results u LEFT JOIN connector_reports c ON c.machine_id=u.machine_id WHERE u.machine_id=?`).get(machineId) as
+      { version: string; ok: number; reason: string | null; source: string | null; at: number; checked_version: string | null; last_check_in_at: number | null } | undefined;
+    if (!r) return null;
+    const confirmed = !!(r.ok && r.checked_version && (r.last_check_in_at ?? 0) >= r.at && cmpVersion(r.checked_version, r.version) >= 0);
+    return { version: r.version, ok: !!r.ok, confirmed, reason: r.reason, line: r.ok ? null : updateRefusalLine(r.reason), source: r.source, at: r.at };
   }
   /** Per version, the PCs whose last attempt at it was refused, with the reason in words. */
   updateRefusals(): Map<string, { machine_id: string; name: string; reason: string | null; line: string; source: string | null; at: number }[]> {

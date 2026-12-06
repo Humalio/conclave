@@ -172,7 +172,7 @@ describe('Home: quick actions in the rows', () => {
     expect(h.match(/data-nyq="connector_old:pc/g)).toHaveLength(3);
   });
   it('the update is followed in the row: sent, updating, done, or the reason it failed with a way to try again; no modal', () => {
-    for (const t of ['Update sent', 'Updating…', 'Done, ', 'data-nyq-retry', "await post('/needs-you/act', { id, version, action });"]) expect(js, t).toContain(t);
+    for (const t of ['Update sent', 'const message = cnUpdateText(a);', 'a.state === q.state && message === q.text', 'data-nyq-retry', "await post('/needs-you/act', { id, version, action });"]) expect(js, t).toContain(t);
     expect(js).toContain('if (NYQ[r.id]) return nyqLive(r);');
   });
 });

@@ -217,6 +217,7 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'GET /api/pcs/:id/actions': 'admin',
   'GET /api/solo-jobs': 'admin',
   'POST /api/solo-jobs': 'admin',
+  'POST /api/solo-jobs/:id/abandon': 'admin',
   'POST /api/solo-jobs/:id/accept': 'admin',
   'POST /api/solo-jobs/:id/folder-decision': 'admin',
   'POST /api/solo-jobs/:id/retry-ssh': 'admin',

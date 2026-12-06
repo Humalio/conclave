@@ -21,7 +21,10 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
   const idOf = (req: FastifyRequest) => (req.params as { id: string }).id;
   const pc = (req: FastifyRequest) => { const id = idOf(req); if (!keys.machine(id)) throw new KeyError('not_found', 'PC not found'); return id; };
 
-  api.get('/api/solo-jobs', async () => ({ jobs: cn.soloJobs.active() }));
+  api.get('/api/solo-jobs', async () => {
+    cn.expireNow();
+    return { jobs: cn.soloJobs.active() };
+  });
   api.post('/api/solo-jobs', async (req) => {
     const b = workDestination.extend({ work_kind: soloWorkKind.default('answer'), run_as: soloRunAs.default('agent'), brief: z.string().max(4000).refine(s => s.trim().length > 0),
       ssh_target: soloSshTarget.optional(), start_key: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/) }).parse(req.body ?? {});
@@ -52,6 +55,10 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
   api.post('/api/solo-jobs/:id/accept', async (req) => {
     const b = z.object({ keep: z.array(soloOutputName).max(20).optional(), apply_project: z.boolean().optional(), local_cleanup: z.literal(true).optional() }).strict().parse(req.body ?? {});
     return { job: cn.soloJobs.accept(jobId.parse(idOf(req)), actor(req), b.keep, b.apply_project, b.local_cleanup) };
+  });
+  api.post('/api/solo-jobs/:id/abandon', async (req) => {
+    z.object({}).strict().parse(req.body ?? {});
+    return { job: cn.soloJobs.abandon(jobId.parse(idOf(req))) };
   });
 
   api.get('/api/pcs/:id/setup-timeline', async (req) => cn.timeline(pc(req)));

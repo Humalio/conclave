@@ -162,11 +162,11 @@ describe('a recruit\'s key goes to the coordinator\'s PC through a pickup', () =
     expect(records()).not.toMatch(KEY_RE);
   });
 
-  it('binds a targeted approval to the chosen PC, client, and destination generation until confirmation', async () => {
+  it.each(['finish', 'stop', 'switch off', 'switch off while shared'] as const)('binds a targeted approval and retires the placed recruit when the operator chooses %s', async (ending) => {
     const X = await team({ recruiting: 'propose' });
-    const target = await api('POST', '/pcs/add', { name: 'recruit-target' });
+    const target = await api('POST', '/pcs/add', { name: `recruit-target-${n}` });
     expect(target.status).toBe(200);
-    const nonce = 'target-pc-nonce-0123456789';
+    const nonce = `target-pc-nonce-0123456789-${n}`;
     const enrolment = { 'content-type': 'application/json', 'x-forwarded-for': '10.9.0.3', 'x-forwarded-proto': 'https' };
     const enrolled = await fetch(`${base}/onboard/enrol`, { method: 'POST', headers: enrolment,
       body: JSON.stringify({ code: target.body.code, nonce }) }).then(r => r.json()) as { app_key: string };
@@ -208,15 +208,45 @@ describe('a recruit\'s key goes to the coordinator\'s PC through a pickup', () =
     expect((await api('GET', `/teams/${X.tid}`)).body.team.placed_recruits).toEqual([approved.body.agent.id]);
     const finish = (agent: string) => api('POST', `/teams/${X.tid}/members/${agent}/finish-recruit`, {});
     expect((await finish(X.coord.id)).status).toBe(404);
-    const ended = await finish(approved.body.agent.id);
+    const agent: string = approved.body.agent.id;
+    const recruit = app.teams.members(X.tid).find(member => member.agent_id === agent)!;
+    if (ending === 'switch off while shared') {
+      const Y = await team();
+      expect((await api('POST', `/teams/${Y.tid}/members`, { agent_id: agent, role: 'worker', credential_id: recruit.credential_id })).status).toBe(200);
+      expect((await finish(agent)).status).toBe(409);
+      expect((await api('PATCH', `/teams/${X.tid}`, { recruiting: 'off' })).status).toBe(200);
+      expect(app.teams.members(Y.tid).map(m => m.agent_id)).toContain(agent);
+      expect(app.teams.members(X.tid).map(m => m.agent_id)).not.toContain(agent);
+      expect(app.keys.credential(recruit.credential_id)?.status).toBe('active');
+      const orders = await connector('GET', '/orders').then(r => r.json());
+      expect(orders.orders.some((o: { kind: string }) => o.kind === 'release')).toBe(false);
+      return;
+    }
+    const ended = ending === 'finish' ? await finish(agent)
+      : ending === 'stop' ? await api('POST', `/teams/${X.tid}/stop`, {})
+      : await api('PATCH', `/teams/${X.tid}`, { recruiting: 'off' });
     expect(ended.status, JSON.stringify(ended.body)).toBe(200);
-    expect((await finish(approved.body.agent.id)).body.action).toBe(ended.body.action);
-    expect(app.teams.members(X.tid).map(m => m.agent_id)).toEqual([X.coord.id]);
-    expect(app.keys.agent(approved.body.agent.id)?.status).toBe('archived');
-    const orders = await connector('GET', '/orders').then(r => r.json()) as { orders: { id: string; kind: string; payload: { entries?: { agent_id: string }[] } }[] };
-    const release = orders.orders.find(o => o.id === ended.body.action);
-    expect(release?.kind).toBe('release');
-    expect(release?.payload.entries?.map(r => r.agent_id)).toEqual([approved.body.agent.id]);
+    if (ending === 'stop') expect(app.teams.members(X.tid).map(m => m.agent_id)).toContain(agent); // historical roster
+    else expect(app.teams.members(X.tid).map(m => m.agent_id)).toEqual([X.coord.id]);
+    expect(app.keys.agent(agent)?.status).toBe('archived');
+    expect(app.keys.credential(recruit.credential_id)?.status).toBe('revoked');
+    const releases = async () => ((await connector('GET', '/orders').then(r => r.json())) as { orders: { id: string; kind: string; payload: { entries?: { agent_id: string }[] } }[] }).orders.filter(o => o.kind === 'release');
+    const [release] = await releases();
+    expect(release.payload.entries?.map(r => r.agent_id)).toEqual([agent]);
+    expect((await finish(agent)).body.action).toBe(release.id);
+    expect((await connector('POST', `/orders/${release.id}/result`, { state: 'failed', result: { reason: 'cleanup failed' } })).status).toBe(200);
+    const tl = async () => (await api('GET', `/pcs/${machine}/setup-timeline`)).body.retired;
+    expect((await tl()).agents).toContainEqual({ agent_id: agent, label: 'Temporary worker' });
+    const retry = ending === 'finish' ? await finish(agent) : await api('POST', `/pcs/${machine}/cleanup-retired`, {});
+    expect(retry.status, JSON.stringify(retry.body)).toBe(200);
+    expect(retry.body.action).not.toBe(release.id);
+    const [retried] = await releases();
+    expect(retried.id).toBe(retry.body.action);
+    const kept = { agent_id: agent, reason: 'unmerged_work' };
+    expect((await connector('POST', `/orders/${retried.id}/result`, { state: 'done', result: { kept: [kept] } })).status).toBe(200);
+    expect((await tl()).retained_recruits).toEqual([{ ...kept, label: 'Temporary worker' }]);
+    expect((await tl()).agents).toEqual([]);
+    expect((await finish(agent)).body).toMatchObject({ action: retried.id, state: 'done', result: { kept: [kept] } });
   });
 
   it('waiting recruits count against the limit; switching recruiting off cancels their pickup and archives them', async () => {

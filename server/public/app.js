@@ -3744,8 +3744,9 @@ function tmgBindMembers(t, redraw) {
       t.placed_recruits?.includes(b.dataset.tmgMem) ? { label: 'Finish temporary recruit…', icon: 'stop', bad: true,
         fn: () => fbSheet({ title: `Finish ${label}?`, anchor: b, label: 'Finish and clean up', tone: 'bad',
           fields: '<p>The recruit loses access. The PC keeps files it cannot verify are safe to remove.</p>',
-          onGo: async () => { await post(`${tp}/members/${encodeURIComponent(b.dataset.tmgMem)}/finish-recruit`, {});
-            toast('Recruit cleanup requested'); await refresh(); await openD('members', t.id, true); } }) } : null,
+          onGo: async () => { const result = await post(`${tp}/members/${encodeURIComponent(b.dataset.tmgMem)}/finish-recruit`, {});
+            toast(result.state === 'waiting_for_pc' ? 'Recruit retired. Open the PC’s Setup after it reconnects to request cleanup.' : 'Recruit cleanup requested');
+            await refresh(); await openD('members', t.id, true); } }) } : null,
       { label: 'Remove from team', icon: 'x', bad: true, fn: () => fbSheet({ title: `Remove ${label}?`, anchor: b, label: 'Remove member', tone: 'bad',
       fields: '<p class="hint">Its tasks reopen. The agent and its key stay.</p>',
       onGo: async () => { await api(`${tp}/members/${encodeURIComponent(b.dataset.tmgMem)}`, 'DELETE'); toast(`Removed ${label}`); await refresh(); await openD('members', t.id, true); } }) }], b);
@@ -7204,6 +7205,15 @@ const CN_STEP_SHORT = { added: 'Added', paired: 'Paired', app_key: 'App key', re
 const CN_STEP_IC = { done: 'check', waiting: 'clock', failed: 'x', not_yet: 'more' };
 const CN_STEP_STATUS = { done: 'Done', waiting: 'Waiting', failed: 'Failed', not_yet: 'Pending' };
 const CN_ACT = { check: 'Check this PC', open_console: 'Open connector console', restore: 'Restore', update: 'Update', disconnect: 'Disconnect', reach: 'Check machines' };
+const CN_UPDATE_OFF = 'Auto-update is off on this PC. Enable it there or update manually.';
+function cnUpdateText(action) {
+  if (action.state === 'done') return 'New version checked in';
+  if (action.state === 'fetched') return action.result?.phase === 'awaiting_check_in' ? 'Waiting for the new version to check in' : 'Waiting for the connector to install';
+  if (action.result?.reason === 'auto_update_off') return CN_UPDATE_OFF;
+  if (action.state === 'failed' || action.state === 'expired') return action.result?.reason || action.result?.error
+    || (action.state === 'expired' ? 'No confirmed update before the order expired' : 'The PC could not update');
+  return 'Waiting for the PC';
+}
 const pcCheckDismissed = (pc, result) => {
   try { return localStorage.getItem('pc-check-result:' + pc) === result; } catch { return false; }
 };
@@ -7261,16 +7271,21 @@ function cnWhich(agents, adm) {
    one quiet line says so, with Clean up (docs/connector.md, "Clean up retired agents"). Nothing red: retiring was a choice. */
 function cnRetired(r, adm) {
   const n = r?.agents?.length || 0, c = r?.cleanup, open = c && (c.state === 'queued' || c.state === 'fetched');
+  const retained = r?.retained_recruits || [];
+  const retainedIds = new Set(retained.map(k => k.agent_id));
+  const kept = (c?.kept_agents || []).filter(k => !retainedIds.has(k.agent_id));
+  const entries = rows => rows.map(k => `<li>${esc(k.label)} · <span class="meta">${esc(TF_KEPT[k.reason] || k.reason)}</span></li>`).join('');
+  const keptRecruits = retained.length ? `<details class="cn-which"><summary>Temporary recruit folders kept on this PC</summary><ul class="cn-list">${entries(retained)}</ul><p class="meta">Check these folders on the PC before removing any files.</p></details>` : '';
   // A finished clean-up says what it did for a week: how many went, and which were kept with the reason (they keep their folder).
   const recent = c && !open && c.finished_at && Date.now() - c.finished_at < 7 * 86400e3;
-  const done = recent && c.state === 'done' && (c.removed || c.kept) ? `<div class="cn-retired"><span class="meta">${esc(`The last clean-up removed ${plural(c.removed, 'agent')}${c.kept ? ` and kept ${c.kept}` : ''}.`)}</span></div>${c.kept
-    ? `<details class="cn-which"><summary>Show which were kept</summary><ul class="cn-list">${(c.kept_agents || []).map((k) => `<li>${esc(k.label)} · <span class="meta">${esc(TF_KEPT[k.reason] || k.reason)}</span></li>`).join('')}</ul></details>` : ''}`
+  const done = recent && c.state === 'done' && (c.removed || c.kept) ? `<div class="cn-retired"><span class="meta">${esc(`The last clean-up removed ${plural(c.removed, 'agent')}${c.kept ? ` and kept ${c.kept}` : ''}.`)}</span></div>${kept.length
+    ? `<details class="cn-which"><summary>Show which were kept</summary><ul class="cn-list">${entries(kept)}</ul></details>` : ''}`
     : recent && (c.state === 'failed' || c.state === 'expired') ? `<div class="cn-retired"><span class="meta">The last clean-up did not finish on the PC.</span></div>` : '';
-  if (!n && !open) return done;
+  if (!n && !open) return done + keptRecruits;
   const words = open ? (c.state === 'fetched' ? 'The PC is cleaning up retired agents.' : 'Clean-up of retired agents waits for the PC.')
     : `${n === 1 ? '1 retired agent still has' : `${n} retired agents still have`} a folder on this PC.`;
   const btn = adm && n && !open ? `<button type="button" class="btn sm" id="pcRetClean"${r.can_clean_up ? '' : ' disabled title="The connector must be paired, connected and new enough to take a clean-up."'}>Clean up</button>` : '';
-  return `${open ? '' : done}<div class="cn-retired"><span class="meta">${esc(words)}</span>${btn}</div>`;
+  return `${open ? '' : done}<div class="cn-retired"><span class="meta">${esc(words)}</span>${btn}</div>${keptRecruits}`;
 }
 /* Clean up retired agents: what goes and what stays, then the release order (the same one a move away from a PC uses). */
 function pcRetiredSheet(p, r, done) {
@@ -7436,7 +7451,7 @@ VIEWS.pc = async (arg) => {
     ${kv('Clients', cn.clients?.length ? cn.clients.map((c) => `${esc(clientLabels(true)[c.client] || c.client)} ${cnV(c.version)}`).join(' · ') : CN_UNK)}
     ${(cn.run_problems || []).some((x) => x.problem === 'claude_signed_out') ? kv('Claude Code sign-in', `${pill('Not signed in', 'bad')}<span class="kv-sub"> · woken turns wait · ${esc(RUN_PROBLEM.claude_signed_out[2])}</span>`) : ''}
     ${kv('Auto-update', cnSw(cn.auto_update))}${kv('Remote cleanup', cnSw(cn.remote_cleanup))}
-    ${cn.last_update ? kv('Last update', `${cn.last_update.ok ? pill('Updated', 'ok') : pill('Refused', 'bad')} <span class="mono">${esc(cn.last_update.version)}</span><span class="kv-sub">${{ hub: ' · from this hub', github: ' · from GitHub', 'hub+github': ' · from this hub and GitHub' }[cn.last_update.source] || ''} · ${ago(cn.last_update.at)} ago</span>${!cn.last_update.ok && cn.last_update.line ? `<span class="kv-sub"> · ${esc(cn.last_update.line)}</span>` : ''}`) : ''}
+    ${cn.last_update ? kv('Last update', `${!cn.last_update.ok ? pill('Refused', 'bad') : cn.last_update.confirmed ? pill('Updated', 'ok') : pill('Check-in unconfirmed', 'info')} <span class="mono">${esc(cn.last_update.version)}</span><span class="kv-sub">${{ hub: ' · from this hub', github: ' · from GitHub', 'hub+github': ' · from this hub and GitHub' }[cn.last_update.source] || ''} · ${ago(cn.last_update.at)} ago</span>${!cn.last_update.ok && cn.last_update.line ? `<span class="kv-sub"> · ${esc(cn.last_update.line)}</span>` : ''}`) : ''}
     ${kv('Old setup', cn.legacy_leftovers === true ? `<details class="cn-old-setup"><summary>${pill('Left on this PC', 'warn')} <span>Details</span></summary>
       <div class="meta">${leftoverText(cn.legacy_leftover_kinds) ? `<p>${esc(leftoverText(cn.legacy_leftover_kinds))}</p>` : ''}<p>For cleanup steps, run <code>conclave check</code> on this PC.</p></div></details>` : cn.legacy_leftovers === false ? 'Cleared' : CN_UNK)}
     ${kv('Isolation', cn.isolation ? `${esc(CN_ISO[cn.isolation] || cn.isolation)}<span class="kv-sub"> · ${esc(CN_KEYSTORE[cn.key_store] || 'key store unknown')}</span>` : CN_UNK)}${verRow}</div>`;
@@ -7449,6 +7464,7 @@ VIEWS.pc = async (arg) => {
   const dests = cn.destinations || [];
   const chkRows = pcCheckResult(id, doneChk);
   const openUpd = A.find((a) => a.kind === 'update' && (a.state === 'queued' || a.state === 'fetched'));
+  const recentActions = A.filter(a => a.kind !== 'disconnect' && a.id !== openUpd?.id).slice(0, 4);
   const stH = (a) => pill(...(CN_AST[a.state] || [cap(a.state), 'idle']));
   const acCard = `<div class="pcard kd-card">${kd('Actions', info("The hub stores each action; the PC's connector fetches it on its next call and reports back."))}
     ${row({ lead: ic('check'), title: 'Check this PC', meta: doneChk ? `Last result ${ago(doneChk.finished_at || doneChk.created_at)} ago` : lastChk ? `Asked ${ago(lastChk.created_at)} ago` : 'The connector checks its setup and reports back', trail: `${lastChk ? `<span class="hide-m">${stH(lastChk)}</span>` : ''}<button type="button" class="btn sm" id="pcCheck"${on && !openK.has('check') ? '' : ' disabled'}>Check this PC</button>` })}
@@ -7456,11 +7472,11 @@ VIEWS.pc = async (arg) => {
     ${rc ? row({ lead: ic('rot'), title: 'Restore', meta: `The restore of ${esc(rcTeam)} targets this PC${dests.length === 1 ? ` · to ${esc(dests[0].label)}` : ''}`,
       trail: `${dests.length > 1 ? `<select id="pcDest" class="sel" aria-label="Destination on the PC">${dests.map((d) => `<option value="${esc(d.id)}">${esc(d.label)}</option>`).join('')}</select>` : ''}<button type="button" class="btn sm" id="pcRestore"${on && dests.length && !openK.has('restore') ? '' : ' disabled'}>Restore</button>` }) : ''}
     ${rc && !dests.length ? `<p class="hint" id="pcDestNone">${cn.destinations ? "The PC's user has not approved a restore destination on this PC yet. Restore goes only to one they approved." : 'Unknown: the connector has not reported the destinations its user approved. Restore goes only to one of them.'}</p>` : ''}
-    ${cn.update_available && on ? row({ lead: ic('up'), title: `Update to ${cn.update_available}`, meta: 'An approved connector version', trail: `<button type="button" class="btn sm" id="pcUpdate"${openK.has('update') ? ' disabled' : ''}>Update</button>` }) : ''}
-    ${openUpd ? row({ lead: ic('up'), title: `Update order to ${esc(openUpd.payload?.version || '')} is still open`, meta: `${openUpd.state === 'fetched' ? 'The PC took it' : 'Waiting for the PC'} ${ago(openUpd.created_at)} ago. Only one update order can be open at a time, so a new one is refused until this ends. It closes by itself when the PC reports that version.`, trail: `<button type="button" class="btn sm" id="pcUpdCancel">Cancel order</button>` }) : ''}
+    ${cn.update_available && on && !openUpd ? row({ lead: ic('up'), title: `Update to ${cn.update_available}`, meta: cn.auto_update === false ? CN_UPDATE_OFF : 'An approved connector version', trail: cn.auto_update === false ? '' : '<button type="button" class="btn sm" id="pcUpdate">Update</button>' }) : ''}
+    ${openUpd ? row({ lead: ic('up'), title: `Update to ${openUpd.payload?.version || ''}`, meta: cnUpdateText(openUpd), trail: '<button type="button" class="btn sm" id="pcUpdCancel">Cancel order</button>' }) : ''}
     ${on ? row({ lead: ic('pause'), title: 'Suspend access', meta: 'Every login from this PC is refused until you resume it.', trail: '<button type="button" class="btn sm" id="pcSus">Suspend access</button>' })
       : dscGone ? '' : row({ lead: ic('play'), title: 'Resume access', meta: 'Logins from this PC work again.', trail: '<button type="button" class="btn sm" id="pcSus">Resume access</button>' })}
-    ${A.filter((a) => a.kind !== 'disconnect').length ? `${overline('Recent')}${A.filter((a) => a.kind !== 'disconnect').slice(0, 4).map((a) => row({ one: true, title: CN_ACT[a.kind] || a.kind, trail: `${stH(a)}<span>${ago(a.created_at)} ago</span>` })).join('')}` : ''}</div>`;
+    ${recentActions.length ? `${overline('Recent')}${recentActions.map((a) => row({ one: a.kind !== 'update', title: a.kind === 'update' ? `Update to ${a.payload?.version || ''}` : CN_ACT[a.kind] || a.kind, meta: a.kind === 'update' ? cnUpdateText(a) : '', trail: `${stH(a)}<span>${ago(a.created_at)} ago</span>` })).join('')}` : ''}</div>`;
   const dscCard = dsc ? `<div class="pcard kvc kd-card" id="pcDsc">${kd('Disconnect')}
     ${kv('State', pill(...(CN_DSC[dsc.state] || [cap(dsc.state), 'idle'])))}
     ${kv('Started', esc(dt(dsc.created_at)))}
@@ -11485,6 +11501,7 @@ const SOLO_PROBLEMS = {
   destination_changed: 'The PC’s destination approval changed.',
   client_missing: 'The coding client is unavailable on the PC.',
   interrupted: 'The job was interrupted.',
+  job_abandoned: 'The hub stopped delivering this job. Check its folder on the PC before clearing it.',
   pc_disconnected: 'The PC was disconnected. Check its job folder before clearing this job.',
   order_expired: 'The PC order expired. Check its job folder before clearing this job.',
   no_answer: 'The job did not return a usable text answer.',
@@ -11507,41 +11524,67 @@ async function readSoloJobs() {
   if (result && S.me === account && read === SOLO_UI.read) SOLO_UI.jobs = result.jobs;
 }
 const WORK_CLIENTS = [['codex', 'Codex', 'codex'], ['claude', 'Claude Code', 'claude_code'], ['hermes', 'Hermes', 'hermes']];
-function workDestinations(pcs, { recruit = false } = {}) {
-  return pcs.flatMap(pc => {
+function workPlacement(pcs, { recruit = false, workKind, ssh = false } = {}) {
+  const choices = [], unavailable = [];
+  for (const pc of pcs) {
     const c = pc.connector;
-    if (!c?.online || c.remote_cleanup !== true || pc.status === 'suspended' || (recruit && !pc.recruit_placement_ready)) return [];
-    const clients = WORK_CLIENTS.filter(([id, , reported]) =>
-      (recruit || id !== 'hermes' || c.solo_hermes_jobs) && c.clients?.some(info => info.client === reported));
-    if (!clients.length) return [];
-    return (c.destinations || []).filter(d => d.approval).map(d => ({
-      value: pc.id + '/' + d.id, label: pc.name + ' · ' + d.label, clients,
-      machine_id: pc.id, destination_id: d.id, approval: d.approval, ...(c.solo_file_jobs ? { fileJobs: true } : {}), ...(c.solo_claude_jobs ? { claudeJobs: true } : {}), ...(c.solo_hermes_jobs ? { hermesJobs: true } : {}), ...(c.solo_ssh_jobs ? { sshJobs: true } : {}),
-    }));
-  });
+    const destinations = (c?.destinations || []).filter(d => d.approval);
+    const clients = WORK_CLIENTS.filter(([id, , reported]) => {
+      if (!c?.clients?.some(info => info.client === reported)) return false;
+      if (recruit) return true;
+      if (id === 'hermes') return workKind !== 'answer' && c.solo_file_jobs && c.solo_hermes_jobs;
+      if (workKind !== 'files') return true;
+      return c.solo_file_jobs && (id === 'codex' || c.solo_claude_jobs);
+    });
+    const reason = pc.status && pc.status !== 'active' ? 'PC is inactive.'
+      : !c?.online ? 'Connector is offline.'
+      : c.work_unavailable ? c.work_unavailable
+      : c.remote_cleanup !== true ? 'Enable remote cleanup in the PC connector settings.'
+      : recruit && !pc.recruit_placement_ready ? 'Enable onboarding for the PC connector’s app key.'
+      : !destinations.length ? 'Add a destination in the PC connector under Settings → Approved folders.'
+      : ssh && !c.solo_ssh_jobs ? 'This connector does not support SSH jobs.'
+      : !clients.length ? (workKind === 'files' ? 'No reported client can run file jobs here.' : 'No compatible coding client is reported.')
+      : '';
+    if (reason) { unavailable.push({ name: pc.name, reason }); continue; }
+    for (const d of destinations) choices.push({
+      value: pc.id + '/' + d.id, label: pc.name + ' · ' + d.label, clients, machine_id: pc.id, destination_id: d.id, approval: d.approval,
+    });
+  }
+  return { choices, unavailable };
 }
-function workPlacementFields(choices, selected = '', recruit = false) {
+const workPlacementUnavailable = rows => rows.length ? `<details class="meta"><summary>Why PCs are unavailable</summary><ul>${rows.map(pc => `<li>${esc(pc.name)} · ${esc(pc.reason)}</li>`).join('')}</ul></details>` : '';
+function workPlacementFields(recruit = false) {
   const hint = recruit ? 'Coordinator’s PC (existing setup)' : 'Choose a destination';
   return `<label class="fld"><span class="vlabel">PC and destination</span><select class="sel fill" data-work-destination${recruit ? '' : ' required'}>
-    <option value="">${hint}</option>${choices.map(c => `<option value="${esc(c.value)}"${c.value === selected ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}</select></label>
-    <label class="fld" data-work-client-field><span class="vlabel">Coding client</span><select class="sel fill" data-work-client></select></label>`;
+    <option value="">${hint}</option></select></label>
+    <label class="fld" data-work-client-field hidden><span class="vlabel">Coding client</span><select class="sel fill" data-work-client></select></label>
+    <div data-work-unavailable hidden></div>`;
 }
-function bindWorkPlacement(sh, choices, previousClient = '') {
+function bindWorkPlacement(sh) {
   const destination = $('[data-work-destination]', sh), client = $('[data-work-client]', sh);
+  const help = $('[data-work-unavailable]', sh);
+  const placeholder = destination.options[0];
+  let choices = [];
   const choice = () => choices.find(c => c.value === destination.value);
-  const update = preferred => {
+  const updateClient = preferred => {
     const target = choice();
-    client.setAttribute('aria-label', 'Coding client');
     client.required = !!target;
     $('[data-work-client-field]', sh).hidden = !target;
     client.replaceChildren(new Option('Choose a coding client', ''));
     for (const [id, label] of target?.clients || []) client.add(new Option(label, id));
     if (target?.clients.some(([id]) => id === preferred)) client.value = preferred;
   };
-  destination.onchange = () => update(client.value);
-  update(previousClient);
+  destination.onchange = () => updateClient(client.value);
   return {
     choice,
+    update({ choices: eligible, unavailable }, selected = destination.value, preferred = client.value) {
+      choices = eligible;
+      destination.replaceChildren(placeholder, ...choices.map(c => new Option(c.label, c.value)));
+      destination.value = choices.some(c => c.value === selected) ? selected : '';
+      updateClient(preferred);
+      help.hidden = !unavailable.length;
+      help.innerHTML = workPlacementUnavailable(unavailable);
+    },
     input() {
       const target = choice();
       if (!target || !target.clients.some(([id]) => id === client.value)) return null;
@@ -11564,7 +11607,7 @@ function renderSoloJobs() {
     const pc = S.pcs.find(p => p.id === job.machine_id);
     const title = trunc(mdPlain(job.brief || ''), 90) || (job.work_kind === 'files' ? 'File job' : 'Text job');
     const meta = [pc?.name || 'Assigned PC', job.state === 'cleanup_pending' || job.local_cleanup ? job.id : '', SOLO_PROBLEMS[job.problem]].filter(Boolean).join(' · ');
-    const details = job.state === 'waiting_for_folder' || job.state === 'waiting_for_ssh' || job.state === 'ready' || job.state === 'failed' || (job.state === 'cleanup_pending' && job.problem);
+    const details = job.state !== 'cleanup_pending' || job.problem;
     return row({ title, meta, trail: pill(label, tone), chev: !!details,
       ...(details ? { attrs: { 'data-solo-open': job.id } } : { as: 'div' }) });
   }).join(''));
@@ -11580,16 +11623,34 @@ function updateSoloJob(job) {
   else if (job.state !== 'removed') SOLO_UI.jobs.push(job);
   if (drawnOn()) renderSoloJobs();
 }
+function bindSoloAbandon(sh, job) {
+  const button = $('[data-solo-abandon]', sh);
+  if (!button) return;
+  button.onclick = async () => {
+    if (!confirm('Stop sending this job from the hub? Work already started can still continue on the PC. Check the job folder there before confirming cleanup.')) return;
+    const account = S.me;
+    button.disabled = true;
+    try {
+      const { job: updated } = await post(`/solo-jobs/${encodeURIComponent(job.id)}/abandon`, {});
+      if (account !== S.me) return;
+      if (SHEET?.sh === sh) closeSheet();
+      updateSoloJob(updated);
+      toast(updated.state === 'removed' ? 'Job cleared' : 'Job abandoned. Check the PC for files.');
+      refresh().catch(() => {});
+    } catch (error) { toast(error.message, true); } finally { button.disabled = false; }
+  };
+}
 const soloText = text => esc(text || '').replace(/^\n/, '\n\n'); // HTML drops a textarea's first newline
 async function openSoloJob(anchor) {
   const account = S.me;
   if (account?.role !== 'admin') return;
   await readCatalog('pcs', 10000);
   if (S.me !== account || !drawnOn()) return;
-  const choices = workDestinations(S.pcs);
+  const { choices, unavailable } = workPlacement(S.pcs);
   if (!choices.length) {
     const sh = openSheet({ title: 'New job', anchor, html: `<div class="sheet-form">
-      <p class="meta">Choose an online PC with a coding client and remote cleanup enabled. On that PC, use connector Settings → Approved folders to add a destination.</p>
+      <p class="meta">An online PC needs a coding client, remote cleanup, and an approved destination.</p>
+      ${workPlacementUnavailable(unavailable)}
       <div class="sheet-acts"><button type="button" class="btn pri" data-solo-pcs>Open PCs</button></div></div>` });
     $('[data-solo-pcs]', sh).onclick = () => { closeSheet(); go('pcs'); };
     return;
@@ -11600,50 +11661,51 @@ async function openSoloJob(anchor) {
   const sh = openSheet({ title: 'New job', anchor, html: `<form class="sheet-form" id="soloJobForm">
     <label class="fld"><span class="vlabel">Run as</span><input class="inp" id="soloMode" type="text" placeholder="agent or team" value="${esc(draft?.run_as || '')}" required maxlength="12" autocomplete="off" spellcheck="false"><span class="meta">Type agent for one temporary agent or team to assemble a new team. Use Ask for an existing team.</span></label>
     <label class="fld"><span class="vlabel">Brief</span><textarea class="inp" id="soloBrief" rows="5" maxlength="4000" required>${soloText(draft?.brief)}</textarea></label>
-    ${workPlacementFields(choices, selected)}
-    <label class="fld" data-solo-output-kind hidden><span class="vlabel">Deliverable</span><select class="sel fill" id="soloWorkKind">
+    <label class="co-chk"><input type="checkbox" id="soloUseSsh"${draft?.ssh_target ? ' checked' : ''}><span>Use SSH on a remote server</span></label>
+    <label class="fld" data-solo-ssh-field hidden><span class="vlabel">SSH alias</span><input class="inp" id="soloSshTarget" maxlength="63" autocomplete="off" spellcheck="false" placeholder="Approved SSH alias" value="${esc(draft?.ssh_target || '')}"><span class="meta">Commands can change the server during the job. The result is a file and cleanup handles the local job folder.</span></label>
+    <label class="fld" data-solo-output-kind><span class="vlabel">Deliverable</span><select class="sel fill" id="soloWorkKind">
       <option value="answer">Text answer</option><option value="files">Files</option>
     </select></label>
-    <label class="fld" data-solo-ssh-field hidden><span class="vlabel">SSH target (optional)</span><input class="inp" id="soloSshTarget" maxlength="63" autocomplete="off" spellcheck="false" placeholder="Approved SSH alias" value="${esc(draft?.ssh_target || '')}"><span class="meta">Commands run on this server during the job. Cleanup only handles local job files.</span></label>
+    ${workPlacementFields()}
     <p class="meta bad" id="soloJobError" role="alert" hidden></p>
     <div class="sheet-acts"><button type="button" class="btn" data-sheet-close>Cancel</button><button type="submit" class="btn pri">Start job</button></div>
     </form>` });
   const form = $('#soloJobForm', sh), mode = $('#soloMode', sh), brief = $('#soloBrief', sh);
-  const placement = bindWorkPlacement(sh, choices, draft?.client);
+  const placement = bindWorkPlacement(sh);
   const outputField = $('[data-solo-output-kind]', sh), kind = $('#soloWorkKind', sh);
-  const sshField = $('[data-solo-ssh-field]', sh), ssh = $('#soloSshTarget', sh);
-  const updateKind = () => {
-    const target = placement.choice(), chosen = placement.input();
-    const hermes = chosen?.client === 'hermes';
-    outputField.hidden = !target?.fileJobs || !chosen || (chosen.client === 'claude' && !target.claudeJobs);
-    const team = mode.value.trim().toLowerCase() === 'team';
-    kind.options[0].disabled = hermes || team;
-    if (hermes || team) kind.value = 'files';
-    else if (outputField.hidden) kind.value = 'answer';
-    sshField.hidden = (!target?.sshJobs || outputField.hidden || kind.value !== 'files') && !ssh.value.trim();
+  const useSsh = $('#soloUseSsh', sh), sshField = $('[data-solo-ssh-field]', sh), ssh = $('#soloSshTarget', sh);
+  const runAs = () => mode.value.trim().toLowerCase();
+  const needsFiles = () => useSsh.checked || runAs() === 'team';
+  const workKind = () => needsFiles() ? 'files' : kind.value;
+  let requirements = '';
+  const updateKind = (destination, client) => {
+    const required = workKind() + '/' + useSsh.checked;
+    outputField.hidden = needsFiles();
+    sshField.hidden = !useSsh.checked;
+    ssh.required = useSsh.checked;
+    if (required === requirements) return;
+    requirements = required;
+    placement.update(workPlacement(S.pcs, { workKind: workKind(), ssh: useSsh.checked }), destination, client);
   };
   if (draft?.work_kind === 'files') kind.value = 'files';
-  form.addEventListener('change', updateKind);
-  mode.addEventListener('input', updateKind);
-  updateKind();
+  kind.addEventListener('change', () => updateKind());
+  useSsh.addEventListener('change', () => updateKind());
+  mode.addEventListener('input', () => updateKind());
+  updateKind(selected, draft?.client);
   form.onsubmit = async e => {
     e.preventDefault();
     const button = form.querySelector('button[type="submit"]');
     if (button.disabled) return;
     const error = $('#soloJobError', sh);
     const tell = message => { error.textContent = message; error.hidden = false; };
-    const run_as = mode.value.trim().toLowerCase();
+    const run_as = runAs();
     if (run_as !== 'agent' && run_as !== 'team') { tell('Type agent or team.'); mode.focus(); return; }
     if (!brief.value.trim()) { tell('Enter a brief for the agent.'); brief.focus(); return; }
     const target = placement.choice(), chosen = placement.input();
     if (!chosen) { tell('Choose an approved destination and coding client.'); return; }
-    const sshTarget = ssh.value.trim();
-    if (sshTarget && (!target.sshJobs || kind.value !== 'files')) {
-      tell('Choose Files and a PC with SSH job support, or clear the SSH target.');
-      ssh.focus(); return;
-    }
-    if (sshTarget && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(sshTarget)) { tell('Enter an SSH alias with letters, digits, dots, underscores or dashes.'); ssh.focus(); return; }
-    const input = { ...chosen, brief: brief.value, work_kind: kind.value, run_as, ...(sshTarget ? { ssh_target: sshTarget } : {}) };
+    const sshTarget = useSsh.checked ? ssh.value.trim() : '';
+    if (useSsh.checked && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(sshTarget)) { tell('Enter an SSH alias with letters, digits, dots, underscores or dashes.'); ssh.focus(); return; }
+    const input = { ...chosen, brief: brief.value, work_kind: workKind(), run_as, ...(sshTarget ? { ssh_target: sshTarget } : {}) };
     const fingerprint = JSON.stringify(input);
     if (SOLO_UI.draft?.fingerprint !== fingerprint) {
       const start_key = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
@@ -11669,14 +11731,14 @@ async function approveRecruitPlacement(id, anchor, done) {
   if (account?.role !== 'admin') return;
   await readCatalog('pcs', 10000);
   if (S.me !== account || !anchor.isConnected) return;
-  const choices = workDestinations(S.pcs, { recruit: true });
   const sh = openSheet({ title: 'Approve recruit', anchor, html: `<form class="sheet-form">
-    ${workPlacementFields(choices, '', true)}
+    ${workPlacementFields(true)}
     <p class="meta">Only PCs with onboarding enabled for the connector’s app key are offered here. The PC user still needs to allow pickup.</p>
     <p class="meta bad" role="alert" hidden></p>
     <div class="sheet-acts"><button type="button" class="btn" data-sheet-close>Cancel</button><button type="submit" class="btn pri">Approve recruit</button></div>
     </form>` });
-  const placement = bindWorkPlacement(sh, choices);
+  const placement = bindWorkPlacement(sh);
+  placement.update(workPlacement(S.pcs, { recruit: true }));
   const form = $('form', sh), submit = $('button[type="submit"]', form), error = $('[role="alert"]', sh);
   form.onsubmit = async e => {
     e.preventDefault();
@@ -11747,11 +11809,13 @@ async function reviewSoloFolder(job, anchor) {
   };
   deny.onclick = () => decide(null);
 }
-function reviewSoloJob(id, anchor) {
+async function reviewSoloJob(id, anchor) {
   const job = SOLO_UI.jobs.find(j => j.id === id);
-  if (S.me?.role !== 'admin' || !job) return;
+  const account = S.me;
+  if (account?.role !== 'admin' || !job) return;
   if (job.state === 'waiting_for_folder') return reviewSoloFolder(job, anchor);
   const ready = job.state === 'ready', retry = job.state === 'cleanup_pending', waitingSsh = job.state === 'waiting_for_ssh';
+  const active = job.state === 'queued' || job.state === 'running';
   const files = job.outputs || [], textResult = ready && job.work_kind !== 'files';
   const review = job.review;
   const team = job.team || [];
@@ -11759,11 +11823,20 @@ function reviewSoloJob(id, anchor) {
   const pc = S.pcs.find(p => p.id === job.machine_id);
   const destination = pc?.connector?.destinations?.find(d => d.id === job.destination_id);
   const action = localCleanup ? 'Confirm local cleanup' : ready ? 'Accept and clean up' : retry ? 'Retry cleanup' : 'Clean up';
-  const sh = openSheet({ title: ready ? 'Job result' : retry ? 'Cleanup pending' : waitingSsh ? 'Waiting for SSH' : 'Job could not run', anchor, html: `<div class="sheet-form">
+  let command = '';
+  if (waitingSsh && job.problem === 'ssh_approval_required') {
+    const hub = await fetch('/connector/v1/hub', { signal: AbortSignal.timeout(3000) }).then(r => r.ok ? r.json() : null).catch(() => null);
+    if (account !== S.me || !anchor.isConnected) return;
+    if (/^[A-Za-z0-9._@-]+$/.test(hub?.hub_id ?? '')) command = `conclave job-ssh allow ${job.ssh_target} --hub ${hub.hub_id}`;
+  }
+  const sh = openSheet({ title: active ? 'Job in progress' : ready ? 'Job result' : retry ? 'Cleanup pending' : waitingSsh ? 'Waiting for SSH' : localCleanup ? 'Check job folder' : 'Job could not run', anchor, html: `<div class="sheet-form">
     ${retry || localCleanup ? `<div class="fld"><span class="vlabel">Job folder on ${esc(pc?.name || 'the assigned PC')}</span><code class="solo-request-path">${esc(destination?.label || job.destination_id)} / ${esc(job.id)}</code></div>` : ''}
+    ${active ? `<div class="fld"><span class="vlabel">Assigned PC</span><span>${esc(pc?.name || 'Unknown PC')}</span></div><p class="meta">${job.state === 'queued' ? 'Waiting for the connector to pick up the job.' : 'The job has been delivered to the connector.'}</p>` : ''}
     ${job.problem ? `<p class="meta" role="status">${esc(SOLO_PROBLEMS[job.problem] || '')}</p>` : ''}
     ${textResult ? `<label class="fld"><span class="vlabel">Answer</span><textarea class="inp" rows="6" readonly>${soloText(job.answer)}</textarea></label>` : ''}
-    ${waitingSsh ? `<div class="fld"><span class="vlabel">SSH target</span><code class="solo-request-path">${esc(job.ssh_target)}</code></div>${job.problem === 'ssh_approval_required' ? `<code class="solo-request-path">conclave job-ssh allow ${esc(job.ssh_target)}</code>` : ''}` : ''}
+    ${waitingSsh ? `<div class="fld"><span class="vlabel">SSH alias on ${esc(pc?.name || 'the assigned PC')}</span><code class="solo-request-path">${esc(job.ssh_target)}</code></div>
+      ${job.problem === 'ssh_approval_required' ? `<div class="fld"><span class="vlabel">Review on this PC</span>${command ? codeBox(command) : `<code class="solo-request-path">conclave job-ssh allow ${esc(job.ssh_target)} --hub &lt;hub-id&gt;</code>`}
+        <p class="meta">Check the login and server shown by the command, then run the confirmation command it prints.</p></div>` : ''}` : ''}
     ${team.length ? `<div class="fld"><span class="vlabel">Temporary team</span><ul>${team.map(member => `<li>${esc(member.role)} · ${member.completed ? 'Finished' : 'Incomplete'}</li>`).join('')}</ul></div>` : ''}
     ${review ? `<div class="fld"><span class="vlabel">Project changes · ${review.changed_files} ${review.changed_files === 1 ? 'file' : 'files'}</span>
       ${review.truncated ? '<p class="meta">See the complete diff in the patch file.</p>' : `<textarea class="inp" aria-label="Project diff" rows="8" readonly>${soloText(review.preview)}</textarea>`}
@@ -11777,7 +11850,9 @@ function reviewSoloJob(id, anchor) {
       : textResult ? '<p class="meta">Copy the answer before clearing the job.</p>' : ''}
     ${ready && !localCleanup && review?.can_apply ? '<label class="co-chk"><input type="checkbox" data-solo-apply><span>Apply the patch to the approved project</span></label>' : ''}
     <div class="sheet-acts"><button type="button" class="btn" data-sheet-close>Close</button>${retry && !localCleanup && ['apply_unavailable', 'project_changed'].includes(job.problem) ? '<button type="button" class="btn" data-solo-keep-patch>Keep patch and finish</button>' : ''}${textResult ? '<button type="button" class="btn" data-solo-copy>Copy answer</button>' : ''}
-    <button type="button" class="btn ${waitingSsh ? '' : 'pri'}" data-solo-accept>${action}</button>${waitingSsh ? '<button type="button" class="btn pri" data-solo-retry-ssh>Retry SSH check</button>' : ''}</div></div>` });
+    ${active ? '<button type="button" class="btn bad" data-solo-abandon>Abandon job</button>' : `<button type="button" class="btn ${waitingSsh ? '' : 'pri'}" data-solo-accept>${action}</button>`}
+    ${waitingSsh ? '<button type="button" class="btn pri" data-solo-retry-ssh>Retry SSH check</button>' : ''}</div></div>` });
+  bindSoloAbandon(sh, job);
   const retrySsh = $('[data-solo-retry-ssh]', sh);
   if (retrySsh) retrySsh.onclick = async () => {
     const account = S.me;
@@ -11807,7 +11882,8 @@ function reviewSoloJob(id, anchor) {
       updateSoloJob(result.job); toast(localCleanup ? 'Job cleared' : 'Cleanup requested');
     } catch (e) { toast(e.message, true); } finally { button.disabled = false; }
   };
-  $('[data-solo-accept]', sh).onclick = e => accept(e);
+  const acceptButton = $('[data-solo-accept]', sh);
+  if (acceptButton) acceptButton.onclick = e => accept(e);
   const keepPatch = $('[data-solo-keep-patch]', sh);
   if (keepPatch) keepPatch.onclick = e => accept(e, true);
 }
@@ -16055,7 +16131,7 @@ const nyLaterBtn = (r, pfx = 'ny', sm = true) => `<button type="button" class="b
 const nyPinBtn = (r, pfx = 'ny', sm = true) => `<button type="button" class="btn${sm ? ' sm' : ''}" data-${pfx}-pin="${esc(`${r.id}|${r.source.version}|${r.pinned ? 'off' : 'on'}`)}" aria-pressed="${r.pinned ? 'true' : 'false'}" aria-label="${esc((r.pinned ? 'Unpin: ' : 'Pin to top: ') + r.title)}">${r.pinned ? 'Unpin' : 'Pin to top'}</button>`;
 /* Quick actions (docs/dashboard-ux.md, Needs you actions): the hub says which of a row's actions is its main one (row.quick, the QUICK table in
    needsYou.ts). One-click ones run from the row; an action with confirm arms first ("Yes, update to 1.0.1", no modal). An old connector's update
-   shows its progress in the row itself (NYQ: Update sent, Updating…, Done, or the reason it failed) and leaves with the row once the PC reports. */
+   shows its progress in the row. The hub closes the update when the new version checks in. */
 const NYQ = {}, NYQ_UI = { open: false };
 const nyqAct = (r) => (r.quick ? r.actions.find((a) => a.id === r.quick && !a.input) || null : null);
 const nyqYes = (a) => (a.id === 'update' && a.body?.version ? `Yes, update to ${a.body.version}` : `Yes, ${a.label.toLowerCase()}`);
@@ -16087,11 +16163,11 @@ function nyqPoll() {
     let ch = false;
     for (const [, q] of live) {
       const l = await api(`/pcs/${encodeURIComponent(q.pc)}/actions`).catch(() => null), a = l?.actions?.find((x) => x.id === q.aid);
-      if (!a || a.state === q.state) continue;
-      q.state = a.state; ch = true;
-      if (a.state === 'fetched') q.text = 'Updating…';
-      else if (a.state === 'done') { q.text = `Done, ${q.ver}`; q.t = Date.now(); toast(q.done || `Updated to ${q.ver}`); }
-      else if (a.state === 'failed' || a.state === 'expired') q.text = a.result?.reason || a.result?.error || (a.state === 'expired' ? 'The PC did not pick the update up in time' : 'The PC could not update');
+      if (!a) continue;
+      const message = cnUpdateText(a);
+      if (a.state === q.state && message === q.text) continue;
+      q.state = a.state; q.text = message; ch = true;
+      if (a.state === 'done') { q.t = Date.now(); toast(q.done || `Updated to ${q.ver}`); }
     }
     // A finished update leaves the list when the PC reports the new version; a few seconds later the list is read again.
     for (const [id, q] of Object.entries(NYQ)) if (q.state === 'done' && Date.now() - q.t > 4000) { delete NYQ[id]; ch = true; }

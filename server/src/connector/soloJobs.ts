@@ -12,7 +12,8 @@ export const soloRunAs = z.enum(['agent', 'team']);
 export const soloSshTarget = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/);
 export const SSH_JOB_PROBLEMS = ['ssh_approval_required', 'ssh_client_missing', 'ssh_host_untrusted', 'ssh_login_failed', 'ssh_unreachable'] as const;
 const sshProblem = (problem: string | null) => SSH_JOB_PROBLEMS.some(code => code === problem);
-const needsLocalCleanup = (problem: string | null) => problem === 'pc_disconnected' || problem === 'order_expired';
+const needsLocalCleanup = (problem: string | null) => problem === 'pc_disconnected' || problem === 'order_expired' || problem === 'job_abandoned';
+export const SOLO_ORDER_WAIT_MS = 24 * 60 * 60_000;
 const teamReceipt = z.array(z.object({ role: z.string().trim().min(1).max(64), completed: z.boolean() }).strict()).min(2).max(3);
 export const soloOutputName = z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,78}[A-Za-z0-9])?$/)
   .refine(name => !/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(name));
@@ -79,11 +80,21 @@ export class SoloJobs {
       AND json_extract(payload,'$.operation') IN ('solo_start','solo_cleanup') AND json_extract(payload,'$.job_id')=?`).run(row.machine_id, row.id);
   }
 
+  private mayHaveStarted(row: Job): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM pc_actions WHERE machine_id=? AND kind='check' AND fetched_at IS NOT NULL
+      AND json_extract(payload,'$.operation')='solo_start' AND json_extract(payload,'$.job_id')=?`).get(row.machine_id, row.id);
+  }
+
   orderExpired(): void {
-    this.db.prepare(`UPDATE solo_jobs SET state=CASE WHEN state IN ('queued','running') THEN 'failed' ELSE state END,
-      problem='order_expired',folder_request=NULL,folder_grant=NULL
-      WHERE state IN ('queued','running','cleanup_pending') AND problem IS NOT 'pc_disconnected'
-      AND EXISTS (SELECT 1 FROM pc_actions a WHERE a.id=solo_jobs.order_id AND a.state='expired')`).run();
+    tx(this.db, () => {
+      const unsent = this.db.prepare(`SELECT j.* FROM solo_jobs j JOIN pc_actions a ON a.id=j.order_id
+        WHERE j.state='queued' AND a.state='expired' AND a.fetched_at IS NULL`).all() as unknown as Job[];
+      for (const row of unsent) if (!this.mayHaveStarted(row)) this.remove(row);
+      this.db.prepare(`UPDATE solo_jobs SET state=CASE WHEN state IN ('queued','running') THEN 'failed' ELSE state END,
+        problem='order_expired',brief=NULL,answer=NULL,folder_request=NULL,folder_grant=NULL
+        WHERE state IN ('queued','running','cleanup_pending') AND problem IS NOT 'pc_disconnected'
+        AND EXISTS (SELECT 1 FROM pc_actions a WHERE a.id=solo_jobs.order_id AND a.state='expired')`).run();
+    });
   }
 
   pcDisconnected(machine: string): void {
@@ -94,7 +105,7 @@ export class SoloJobs {
   private queue(pc: string, job: string, operation: Operation, actor: Actor): string {
     const id = `pca_${randomToken(10)}`, now = this.now();
     this.db.prepare("INSERT INTO pc_actions(id,machine_id,kind,state,payload,created_at,created_by,expires_at) VALUES (?,?,'check','queued',?,?,?,?)")
-      .run(id, pc, JSON.stringify({ operation, job_id: job }), now, actor.id ?? 'operator', now + 3650 * 86400000);
+      .run(id, pc, JSON.stringify({ operation, job_id: job }), now, actor.id ?? 'operator', now + SOLO_ORDER_WAIT_MS);
     return id;
   }
 
@@ -156,6 +167,22 @@ export class SoloJobs {
     });
     this.signal(row.machine_id);
     return this.view(row);
+  }
+
+  abandon(id: string) {
+    return tx(this.db, () => {
+      const job = this.get(id);
+      if (!job) throw new KeyError('not_found', 'Job not found.');
+      if (job.state === 'removed' || job.problem === 'job_abandoned') return this.view(job);
+      if (!['queued', 'running'].includes(job.state)) throw new KeyError('invalid_state', 'This job is no longer waiting or running.');
+      if (!this.mayHaveStarted(job)) this.remove(job);
+      else {
+        this.db.prepare("UPDATE pc_actions SET state='expired', finished_at=? WHERE id=? AND state IN ('queued','fetched')").run(this.now(), job.order_id);
+        this.db.prepare(`UPDATE solo_jobs SET state='failed', problem='job_abandoned', brief=NULL, answer=NULL, fingerprint='',
+          folder_request=NULL, folder_grant=NULL, ssh_target=NULL WHERE id=?`).run(id);
+      }
+      return this.view(this.get(id)!);
+    });
   }
 
   accept(id: string, actor: Actor, keep?: string[], apply?: boolean, localCleanup?: true) {
@@ -263,7 +290,7 @@ export class SoloJobs {
       if (state === 'done' && result && 'answer' in result && (row.work_kind === 'answer' || files?.length))
         this.db.prepare("UPDATE solo_jobs SET state='ready',answer=?,outputs=?,project_review=?,team_receipt=?,folder_request=NULL,folder_grant=NULL WHERE id=?").run(result.answer, catalog, reviewJson, receipt, row.id);
       else if (state === 'failed' && result && 'problem' in result)
-        this.db.prepare("UPDATE solo_jobs SET state='failed',problem=?,outputs=?,project_review=?,team_receipt=?,folder_request=NULL,folder_grant=NULL WHERE id=?").run(result.problem, catalog, reviewJson, receipt, row.id);
+        this.db.prepare("UPDATE solo_jobs SET state='failed',problem=?,outputs=COALESCE(?,outputs),project_review=?,team_receipt=?,folder_request=NULL,folder_grant=NULL WHERE id=?").run(result.problem, catalog, reviewJson, receipt, row.id);
       else throw new KeyError('invalid_argument', 'Invalid job result.');
     }
   }

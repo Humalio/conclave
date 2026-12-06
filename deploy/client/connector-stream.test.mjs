@@ -7,7 +7,7 @@
  */
 import { test, describe, after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import https from 'node:https';
 import { tmpdir } from 'node:os';
@@ -19,8 +19,10 @@ import { runWorker } from './connector/worker.mjs';
 import { putHub, putAgentKey, caFingerprint } from './connector/keyfile.mjs';
 import { connect, openStream } from './connector/hubclient.mjs';
 import { recordDelivery, takeFor, waiting, deliveryLine } from './connector/deliveries.mjs';
-import { setChecksOff } from './connector/settings.mjs';
+import { setChecksOff, setSwitch } from './connector/settings.mjs';
 import { readReachLog } from './connector/reach.mjs';
+import { bindFolder } from './connector/registry.mjs';
+import { setWake } from './connector/wake.mjs';
 
 const tmp = [];
 const mk = (p = 'conclave-stream-') => { const d = mkdtempSync(join(tmpdir(), p)); tmp.push(d); return d; };
@@ -45,6 +47,7 @@ function makePki(cn) {
   return { ca: readFileSync(join(d, 'ca.pem'), 'utf8'), cert: readFileSync(join(d, 's.pem'), 'utf8'), key: readFileSync(join(d, 's.key'), 'utf8') };
 }
 const APP = 'ah_app_FAKEappKEYforSTREAMtests0001';
+const SECOND_APP = 'ah_app_FAKEappKEYforSTREAMtests0002';
 
 // ───────────── the order shapes ─────────────
 describe('the deliver order', () => {
@@ -106,17 +109,24 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
   const NEW_KEY = 'ah_ses_FAKEnewAgentKEYfromTheCLI01';
   const s = { tokenAsks: [], openTimes: [], streams: [], opens: 0, checkIns: 0, polls: 0, results: [], installs: new Set(), plain: 0 };
   let retryAfter = 0, queue = [], mode = 'stream', measureOnly = false, resultFail = 0, resultStatus = 200;
-  let jobPlan = null;
+  let jobPlan = null, repeatOrders = false, answerPlan = null, rejectFirstAdmission = false, withholdUpdate = false;
+  let generation = 0;
+  const approvals = new Map(), approvalPolls = [];
+  const workerKey = (app) => `${app}_${generation}`;
 
   const serve = (p) => https.createServer({ key: p.key, cert: p.cert }, (req, res) => {
+    const entered = generation;
     let raw = '';
     req.on('data', (c) => { raw += c; });
     req.on('end', () => {
       const json = (st, b) => { res.writeHead(st, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)); };
-      if (req.headers.authorization !== `Bearer ${APP}`) return json(401, { error: 'unauthorized' });
+      const key = req.headers.authorization?.slice('Bearer '.length);
+      // Direct HTTP tests use APP. Give workers a reset-specific key so late requests from a stopped worker cannot enter the next test.
+      const app = key === APP || key === workerKey(APP) ? APP : key === workerKey(SECOND_APP) ? SECOND_APP : null;
+      if (!app) return json(401, { error: 'unauthorized' });
       const url = new URL(req.url, 'https://x');
-      if (url.pathname === '/connector/v1/check-in') { s.checkIns++; return json(200, { ok: true, orders: jobPlan ? queue.length : 0, ignored_agents: 0, ...(jobPlan ? { solo_jobs: true } : {}), ...(measureOnly ? { measure_only: true } : {}) }); }
-      if (url.pathname === '/connector/v1/solo-job/plan' && jobPlan) return json(200, jobPlan);
+      if (url.pathname === '/connector/v1/check-in') { s.checkIns++; return json(200, { ok: true, orders: jobPlan || repeatOrders ? queue.length : 0, ignored_agents: 0, ...(jobPlan ? { solo_jobs: true } : {}), ...(measureOnly ? { measure_only: true } : {}) }); }
+      if (url.pathname === '/connector/v1/solo-job/plan' && jobPlan) return json(200, { ...jobPlan, job_id: JSON.parse(raw).job_id });
       if (url.pathname === '/connector/v1/stream') {
         s.opens++; s.installs.add(url.searchParams.get('installation'));
         if (mode === 'blocked') return; // a proxy that never lets the stream open
@@ -128,10 +138,18 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
         return;
       }
       if (url.pathname === '/connector/v1/orders') {
-        const take = () => { const o = queue; queue = []; return o; };
+        const take = () => { const o = queue.filter(o => !withholdUpdate || o.kind !== 'update'); if (!repeatOrders) queue = []; return o; };
+        if (entered !== generation) return json(200, { orders: [] });
         if (url.searchParams.get('wait')) {
           s.polls++;
-          const t0 = Date.now(), tick = () => { if (queue.length || Date.now() - t0 > 400) return json(200, { orders: take() }); setTimeout(tick, 20); };
+          const t0 = Date.now();
+          const tick = () => {
+            if (res.destroyed || res.writableEnded) return;
+            // A stopped worker may still have an HTTP long poll outstanding. Its timer must not take the next fixture's orders.
+            if (entered !== generation) return json(200, { orders: [] });
+            if (queue.length || Date.now() - t0 > 400) return json(200, { orders: take() });
+            setTimeout(tick, 20);
+          };
           return tick();
         }
         s.plain++;
@@ -141,16 +159,23 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
       if (m) {
         if (resultFail > 0) { resultFail--; return json(503, { error: 'unavailable' }); }
         s.results.push({ id: m[1], ...JSON.parse(raw) });
+        if (repeatOrders) queue = queue.filter(o => o.id !== m[1]);
         return resultStatus === 200 ? json(200, { ok: true }) : json(resultStatus, { error: 'not_found' });
       }
       if (url.pathname === '/connector/v1/turn-tokens') { const k = JSON.parse(raw || '{}').session_key; s.tokenAsks.push(k); return k === NEW_KEY ? json(200, { token: 'ah_turn_x', agent_id: 'agent-live1' }) : json(401, { error: 'unauthorized' }); }
       if (url.pathname === '/connector/v1/turn-tokens/revoke') return json(200, { ok: true });
-      if (url.pathname === '/connector/v1/versions/approved') return json(200, { versions: [] });
+      if (url.pathname === '/connector/v1/versions/approved') { approvalPolls.push(app); return json(200, { versions: approvals.get(app) ?? [] }); }
+      if (url.pathname === '/connector/v1/wake/answer-plan') return json(200, { plan: answerPlan });
+      if (url.pathname === '/connector/v1/wake/admit') {
+        if (rejectFirstAdmission) { rejectFirstAdmission = false; return json(503, { error: 'unavailable' }); }
+        return json(200, { state: 'unmetered' });
+      }
+      if (url.pathname === '/connector/v1/wake/answer-result') return json(200, { ok: true });
       return json(404, { error: 'not_found' });
     });
   });
   const ping = () => { for (const r of s.streams) { try { r.write('event: orders\ndata: {}\n\n'); } catch { /* closed */ } } };
-  const reset = () => { for (const r of s.streams) { try { r.end(); } catch { /* closed */ } } retryAfter = 0; Object.assign(s, { tokenAsks: [], openTimes: [], streams: [], opens: 0, checkIns: 0, polls: 0, results: [], installs: new Set(), plain: 0 }); queue = []; mode = 'stream'; measureOnly = false; };
+  const reset = () => { generation++; for (const r of s.streams) { try { r.end(); } catch { /* closed */ } } retryAfter = 0; Object.assign(s, { tokenAsks: [], openTimes: [], streams: [], opens: 0, checkIns: 0, polls: 0, results: [], installs: new Set(), plain: 0 }); queue = []; mode = 'stream'; measureOnly = repeatOrders = rejectFirstAdmission = withholdUpdate = false; jobPlan = answerPlan = null; approvals.clear(); approvalPolls.length = 0; };
 
   before(async () => {
     pki = makePki('stream-test-ca'); other = makePki('another-ca');
@@ -160,7 +185,7 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
   after(() => new Promise((r) => { for (const x of s.streams) { try { x.destroy(); } catch { /* gone */ } } hub.close(r); }));
 
   const section = () => ({ hub_id: 'hub-stream', origin: `https://127.0.0.1:${hub.address().port}`, ca_pem: pki.ca, ca_sha256: caFingerprint(pki.ca), app_key: APP });
-  const freshHome = () => { const home = mk(); putHub(home, { hubId: 'hub-stream', origin: `https://127.0.0.1:${hub.address().port}`, caPem: pki.ca, appKey: APP }); return home; };
+  const freshHome = () => { const home = mk(); putHub(home, { hubId: 'hub-stream', origin: `https://127.0.0.1:${hub.address().port}`, caPem: pki.ca, appKey: workerKey(APP) }); return home; };
   const run = (home, deps = {}) => {
     const ac = new AbortController();
     // A long check-in interval: orders reach the worker through the stream or the long poll, not through the check-in.
@@ -209,6 +234,111 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
       assert.ok(await waitFor(() => s.results.some(r => r.id === 'pca_job')));
     } finally { finish({ state: 'failed', result: { problem: 'interrupted' } }); await w.stop(); jobPlan = null; }
   });
+
+  for (const [mode, operation] of [['manual', 'solo_start'], ['automatic', 'solo_cleanup']]) {
+    test(`${mode} update drains ${operation} and resumes with no second job launch`, async () => {
+      reset();
+      const home = freshHome();
+      const version = '9.0.3';
+      repeatOrders = true;
+      if (mode === 'automatic') setSwitch(home, 'auto-update', false);
+      jobPlan = { operation, job_id: 'job_updatefixture' };
+      queue = [{ id: 'pca_job_upgrade', kind: 'check', payload: jobPlan }];
+      let finish, active = false, nextJob = 0;
+      const completion = new Promise(resolve => { finish = resolve; });
+      const attempted = [];
+      const w = run(home, {
+        noStream: true, intervalMs: 30,
+        runSoloJob: ({ orderId, signal }) => {
+          if (orderId !== 'pca_job_upgrade') { nextJob++; return { state: 'failed', result: { problem: 'interrupted' } }; }
+          active = true;
+          signal.addEventListener('abort', () => finish({ state: 'failed', result: { problem: 'interrupted' } }), { once: true });
+          return completion;
+        },
+        updateTo: async (_home, params) => { attempted.push([params.version, s.results.find(r => r.id === 'pca_job_upgrade')?.state]); return { ok: true, source: 'hub' }; },
+      });
+      try {
+        assert.ok(await waitFor(() => active));
+        if (mode === 'manual') {
+          queue.push({ id: 'pca_update_during_job', kind: 'update', payload: { version } });
+        } else {
+          approvals.set(APP, [version]);
+          setSwitch(home, 'auto-update', true);
+        }
+        queue.push({ id: 'pca_later_job', kind: 'check', payload: { operation, job_id: 'job_laterfixture' } });
+        const checkIns = s.checkIns;
+        assert.ok(await waitFor(() => s.checkIns > checkIns + 1));
+        assert.deepEqual(attempted, []);
+        if (mode === 'manual') {
+          // An older hub leases the previously fetched update and omits it from later order lists.
+          withholdUpdate = true;
+          const fetches = s.plain;
+          assert.ok(await waitFor(() => s.plain > fetches + 1));
+        }
+        finish({ state: 'done', result: operation === 'solo_start' ? { answer: 'fixture' } : null });
+        if (mode === 'manual') {
+          assert.ok(await waitFor(() => s.results.some(r => r.id === 'pca_job_upgrade')));
+          const fetches = s.plain;
+          assert.ok(await waitFor(() => s.plain > fetches + 1));
+          assert.equal(nextJob, 0, 'the temporary omission did not let another job overtake the update');
+          withholdUpdate = false;
+        }
+        assert.ok(await waitFor(() => attempted.length === 1), 'installs after the existing result is sent');
+        assert.equal(await w.done, 'restart');
+        assert.deepEqual(attempted, [[version, 'done']]);
+        assert.equal(nextJob, 0);
+        if (mode === 'manual') assert.equal(s.results.find(r => r.id === 'pca_update_during_job')?.state, 'done');
+      } finally { finish({ state: 'failed', result: { problem: 'interrupted' } }); await w.stop(); }
+    });
+  }
+
+  test('automatic update checks all paired hubs and chooses the newest approved version once', async () => {
+    reset();
+    const home = freshHome();
+    putHub(home, { hubId: 'hub-second', origin: `https://127.0.0.1:${hub.address().port}`, caPem: pki.ca, appKey: workerKey(SECOND_APP) });
+    approvals.set(APP, ['9.0.2']);
+    approvals.set(SECOND_APP, ['9.0.3']);
+    const installed = [];
+    const w = run(home, { noStream: true, intervalMs: 40,
+      updateTo: async (_home, { version }) => { installed.push(version); return { ok: true, source: 'hub' }; } });
+    try {
+      assert.ok(await waitFor(() => installed.length > 0));
+      assert.equal(await w.done, 'restart');
+      assert.deepEqual(approvalPolls, [APP, SECOND_APP]);
+      assert.deepEqual(installed, ['9.0.3']);
+    } finally { await w.stop(); }
+  });
+
+  for (const retry of [false, true]) {
+    test(`a slow typed answer ${retry ? 'retried on a tick' : 'from a delivery'} leaves check-in and orders responsive`, async () => {
+      reset();
+      const home = freshHome();
+      const hubKey = `hub-stream@${caFingerprint(pki.ca)}`;
+      const folder = join(home, 'work');
+      mkdirSync(folder);
+      bindFolder(home, folder, { hubId: 'hub-stream', caSha256: caFingerprint(pki.ca), agent: 'dev', provider: 'codex' });
+      putAgentKey(home, hubKey, 'dev', NEW_KEY);
+      setWake(home, 'dev', true);
+      answerPlan = { id: 'request_fixture', attempt: 0, text: 'Which is larger, 7 or 3?' };
+      repeatOrders = true;
+      rejectFirstAdmission = retry;
+      queue = [deliver('pca_typed_answer', 'agent-live1', [{ notice: 'request' }])];
+      let responses = 0, finish;
+      const answer = new Promise(resolve => { finish = resolve; });
+      const w = run(home, { noStream: true, intervalMs: 30, noBroker: true, runReach: async () => [], wake: {
+        bin: () => process.execPath, answerOnly: async () => { responses++; return answer; },
+      } });
+      try {
+        assert.ok(await waitFor(() => responses === 1), 'the connector started the typed answer');
+        const checkIns = s.checkIns;
+        queue.push({ id: 'pca_during_answer', kind: 'reach', payload: { targets: [{ machine_id: 'pc-lab1', host: '127.0.0.1' }] } });
+        assert.ok(await waitFor(() => s.checkIns > checkIns + 1 && s.results.some(r => r.id === 'pca_during_answer')));
+        finish('7');
+        assert.ok(await waitFor(() => s.results.some(r => r.id === 'pca_typed_answer' && r.state === 'done')));
+        assert.equal(responses, 1);
+      } finally { finish('7'); await w.stop(); }
+    });
+  }
 
   test('a reach order runs the fixed check and reports typed results only; with checks off it is refused', async () => {
     reset();
@@ -354,13 +484,14 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
   test('after the long poll window the stream is tried again, and orders then come by the stream', async () => {
     reset(); mode = 'missing';
     const home = freshHome(), w = run(home, { longPollWait: 1, longPollWindowMs: 700 });
-    assert.ok(await waitFor(() => s.polls >= 1), 'long polling first');
-    const opens = s.opens;
-    mode = 'stream';
-    assert.ok(await waitFor(() => s.streams.length === 1, 8000), 'the stream opened again after the window (' + opens + ' opens before)');
-    queue = [deliver('pca_back1')]; ping();
-    assert.ok(await waitFor(() => s.results.length === 1));
-    await w.stop();
+    try {
+      assert.ok(await waitFor(() => s.polls >= 1), 'long polling first');
+      const opens = s.opens;
+      mode = 'stream';
+      assert.ok(await waitFor(() => s.streams.length === 1 && s.plain > 0, 8000), 'the stream opened again and fetched orders (' + opens + ' opens before)');
+      queue = [deliver('pca_back1')]; ping();
+      assert.ok(await waitFor(() => s.results.some(r => r.id === 'pca_back1')));
+    } finally { await w.stop(); }
   });
 
   test('a disconnect order on the normal poll is refused with the fixed reason: it is fetched with its own credential, never here', async () => {
@@ -379,19 +510,21 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
   test('when the stream cannot open (a hub without it) the same orders come by the long poll', async () => {
     reset(); mode = 'missing';
     const home = freshHome(), w = run(home, { longPollWait: 1 });
-    assert.ok(await waitFor(() => s.polls >= 1), 'long polling');
-    queue = [deliver('pca_lp1')];
-    assert.ok(await waitFor(() => s.results.length === 1), 'the long poll delivered the order');
-    await w.stop();
+    try {
+      assert.ok(await waitFor(() => s.polls >= 1), 'long polling');
+      queue = [deliver('pca_lp1')];
+      assert.ok(await waitFor(() => s.results.some(r => r.id === 'pca_lp1')), 'the long poll delivered the order');
+    } finally { await w.stop(); }
   });
 
   test('when a proxy blocks the stream behind an open connection, the long poll takes over', async () => {
     reset(); mode = 'blocked';
     const home = freshHome(), w = run(home, { longPollWait: 1, streamTimings: { openMs: 200 } });
-    assert.ok(await waitFor(() => s.polls >= 1), 'long polling after the stream never opened');
-    queue = [deliver('pca_blk1')];
-    assert.ok(await waitFor(() => s.results.length === 1));
-    await w.stop();
+    try {
+      assert.ok(await waitFor(() => s.polls >= 1), 'long polling after the stream never opened');
+      queue = [deliver('pca_blk1')];
+      assert.ok(await waitFor(() => s.results.some(r => r.id === 'pca_blk1')), 'the proxy fallback delivered the order');
+    } finally { await w.stop(); }
   });
 
   test('a compute machine opens no stream', async () => {

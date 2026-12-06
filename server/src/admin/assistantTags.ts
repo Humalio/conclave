@@ -227,6 +227,7 @@ const CONFIRM = list(`
 const NEVER = list(`
   GET /api/solo-jobs
   POST /api/solo-jobs
+  POST /api/solo-jobs/:id/abandon
   POST /api/solo-jobs/:id/accept
   POST /api/solo-jobs/:id/folder-decision
   POST /api/solo-jobs/:id/retry-ssh

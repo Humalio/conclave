@@ -428,6 +428,21 @@ describe('a woken Hermes agent', () => {
 });
 
 describe('one turn at a time per agent', () => {
+  test('a team status request waits for admission with its own order while another turn runs', async () => {
+    const w = world({ mode: 'hang' });
+    w.ctx.wakeBudget = true;
+    await w.wake.onDeliver(w.ctx, w.order('current', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+    await w.until(() => w.started().length === 1);
+    const status = await w.wake.onDeliver(w.ctx, w.order('team-status', 'agent-dev', [item(null, 'status_request')]), ORDER_REASONS);
+    assert.equal(status.state, 'open');
+    assert.equal(w.wake.state('hk').agents['agent-dev'].queue[0].order, 'pca_team-status');
+    w.state.mode = 'quick';
+    await w.wake.stop(w.ctx, 'agent-dev');
+    await w.wake.tick(w.ctx);
+    await w.idle();
+    assert.ok(w.sent('/wake/admit').some(({ body }) => body.order === 'pca_team-status' && !body.task));
+  });
+
   test('an item for another task waits, one for the running task is a notice, and the waiting one starts when the turn ends', async () => {
     const w = world({ mode: 'hang' });
     await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev', [item(TASK_A)]), ORDER_REASONS);

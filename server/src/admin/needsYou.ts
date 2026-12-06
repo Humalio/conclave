@@ -700,11 +700,11 @@ export class NeedsYou {
     if (want('connector_old')) for (const x of this.d.connector?.pcsOnOldVersion() ?? []) {
       // One click sends the existing update order for the newest approved version (POST /api/pcs/:id/actions); with none approved yet there is only Open.
       const top = this.d.connector?.approvedVersions().at(-1);
-      const off = x.auto_update === false ? 'Auto-update is off on this PC: the order waits until it is switched on, or the PC is updated by hand.' : '';
+      const off = x.auto_update === false ? 'Auto-update is off. On this PC, turn it on or update the connector by hand.' : '';
       out.push({ id: `connector_old:${x.machine_id}`, kind: 'connector_old', source: { kind: 'connector_old', id: x.machine_id, version: x.version }, scope: { project_id: null, team_id: null },
         title: `${x.name} runs an old connector`, reason: `Connector ${x.version} is no longer supported`, open: { kind: 'pc', id: x.machine_id },
         summary: off || (top ? null : 'It keeps working. No newer version is approved yet.'),
-        actions: top ? [{ id: 'update', label: 'Update now', path: `/api/pcs/${enc(x.machine_id)}/actions`, body: { kind: 'update', version: top }, tone: 'ok', confirm: `Update ${x.name} to ${top}?`, done: `${x.name} updated to ${top}` }] : [],
+        actions: top && x.auto_update !== false ? [{ id: 'update', label: 'Update now', path: `/api/pcs/${enc(x.machine_id)}/actions`, body: { kind: 'update', version: top }, tone: 'ok', confirm: `Update ${x.name} to ${top}?`, done: `${x.name} updated to ${top}` }] : [],
         // How long it has waited: since the version was retired, not since this list was read.
         at: x.since ?? Date.now() });
     }

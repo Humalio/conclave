@@ -1088,7 +1088,7 @@ export class Blueprint {
       for (const { t, c } of coords) {
         this.notify(c, 'status_request', scope === 'team'
           ? `${by} asks for a status update of team "${t.name}" (${t.id}). ${askLine(note)}${STATUS_FORMAT}`
-          : `${by} asks for a status report of project ${p.key} from team "${t.name}" (${t.id}), ${this.soleTeam(p.id) === t.id ? 'for the whole project (your team is its only one)' : "for your team's part"}. ${askLine(note)}${STATUS_FORMAT}`);
+          : `${by} asks for a status report of project ${p.key} from team "${t.name}" (${t.id}), ${this.soleTeam(p.id) === t.id ? 'for the whole project (your team is its only one)' : "for your team's part"}. ${askLine(note)}${STATUS_FORMAT}`, t.id);
       }
     });
     const who = o.as ?? auditActor(actor), detail = note ? { note: note.slice(0, 300) } : {};
@@ -3305,7 +3305,7 @@ export class Blueprint {
   private projectCoordinators(projectId: string): string[] {
     return [...new Set((this.db.prepare("SELECT m.agent_id FROM team_members m JOIN teams t ON t.id=m.team_id WHERE t.project_id=? AND m.role='coordinator' AND m.removed_at IS NULL").all(projectId) as { agent_id: string }[]).map((r) => r.agent_id))];
   }
-  private notify(agents: string[], kind: string, body: string): void { for (const a of agents) this.deps.keys?.notify(a, kind, body); }
+  private notify(agents: string[], kind: string, body: string, team?: string): void { for (const a of agents) this.deps.keys?.notify(a, kind, body, undefined, team); }
   /** Tells a team's coordinators that the operator changed something in their part (the missed milestones they own). */
   tellCoordinators(teamId: string, body: string): void { this.notify(this.coordinators(teamId), 'project_changed', body); }
 

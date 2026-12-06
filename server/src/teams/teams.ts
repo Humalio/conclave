@@ -358,6 +358,8 @@ export class Teams {
   recruitPickup?: (o: { team: TeamRow; agentId: string; label: string; role: string; purpose: string; rules: Omit<Rule, 'id'>[]; days: number; machineId: string | null; by: string; destination?: WorkDestination }, actor: Actor) => RecruitPickup;
   /** Set by onboarding: recruiting ended for the team, so its recruits' waiting pickups are cancelled. */
   onRecruitsRetired?: (teamId: string, actor: Actor) => number;
+  /** Retire placed recruits through their normal PC release path and return the agents it handled. */
+  onPlacedRecruitsRetired?: (teamId: string, actor: Actor) => Set<string>;
   /**
    * Directive reach follows live memberships (docs/directives.md#project-reach): runs a change that may move these agents
    * in or out of a directive's reach, then tells each one what it gained or lost (Directives.refresh).
@@ -1188,8 +1190,8 @@ export class Teams {
       if (t.room_id) this.db.prepare('UPDATE rooms SET archived_at=? WHERE id=?').run(Date.now(), t.room_id);
       this.db.prepare('UPDATE work_items SET acked_at=? WHERE team_id=? AND acked_at IS NULL').run(Date.now(), t.id);
       this.turns.closeTeam(t.id, 'cancelled'); // an ended team waits on nobody
-      this.retireRecruits(t.id, this.sys);
       this.onTeamEnded?.(t.id);
+      this.retireRecruits(t.id, this.sys);
     }));
   }
 
@@ -3575,9 +3577,11 @@ export class Teams {
     this.audit.event(actor, 'agent.recruit_denied', { kind: 'team', id: q.team_id }, { label: q.label, note });
     this.keys.notify(q.requested_by, 'recruit_decision', `Your request to recruit ${l2(q.label)} was denied${note ? `: ${note}` : '.'}`);
   }
-  /** Revoke the keys of agents this team recruited (team ended, or recruiting switched off). */
+  /** Retire this team's recruits and cancel its pending requests. */
   private retireRecruits(teamId: string, actor: Actor): number {
-    const creds = this.db.prepare("SELECT c.id FROM credentials c JOIN agents a ON a.id=c.agent_id WHERE a.recruited_team_id=? AND c.kind='session_key' AND c.status<>'revoked'").all(teamId) as { id: string }[];
+    const placed = this.onPlacedRecruitsRetired?.(teamId, actor);
+    const creds = (this.db.prepare("SELECT c.id, c.agent_id FROM credentials c JOIN agents a ON a.id=c.agent_id WHERE a.recruited_team_id=? AND c.kind='session_key' AND c.status<>'revoked'").all(teamId) as { id: string; agent_id: string }[])
+      .filter(c => !placed?.has(c.agent_id));
     for (const c of creds) this.keys.setStatus(c.id, 'revoked', 'recruiting ended for the team', actor);
     this.onRecruitsRetired?.(teamId, actor); // recruits still waiting for pickup: cancelled, their agents archived
     this.db.prepare("UPDATE recruit_requests SET status='cancelled', decided_at=? WHERE team_id=? AND status='pending'").run(Date.now(), teamId);

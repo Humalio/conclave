@@ -16,25 +16,57 @@ describe('on-demand jobs on Home', () => {
 
   it('lists only current approvals on online PCs with cleanup enabled and a text client', () => {
     const source = js.slice(js.indexOf('const WORK_CLIENTS'), js.indexOf('function renderSoloJobs('));
-    const destinations = new Function(source + '\nreturn workDestinations;')();
+    const placement = new Function(source + '\nreturn workPlacement;')();
     const pc = { id: 'pc_one', name: 'Lab PC', recruit_placement_ready: true, connector: { online: true, remote_cleanup: true,
       clients: [{ client: 'claude_code' }], destinations: [{ id: 'dst_old', label: 'Old' }, { id: 'dst_new', label: 'Jobs', approval: 'known' }] } };
-    expect(destinations([pc, { ...pc, connector: { ...pc.connector, online: false } },
+    const result = placement([pc, { ...pc, connector: { ...pc.connector, online: false } },
       { ...pc, connector: { ...pc.connector, remote_cleanup: false } },
-      { ...pc, connector: { ...pc.connector, clients: [{ client: 'hermes' }] } }])).toEqual([
+      { ...pc, connector: { ...pc.connector, clients: [{ client: 'hermes' }] } }]);
+    expect(result.choices).toEqual([
       { value: 'pc_one/dst_new', label: 'Lab PC · Jobs', machine_id: 'pc_one', destination_id: 'dst_new', approval: 'known', clients: [['claude', 'Claude Code', 'claude_code']] },
     ]);
-    expect(destinations([{ ...pc, connector: { ...pc.connector, clients: [{ client: 'hermes' }] } }], { recruit: true })[0].clients)
+    expect(result.unavailable.map((x: { reason: string }) => x.reason)).toEqual([
+      'Connector is offline.', 'Enable remote cleanup in the PC connector settings.', 'No compatible coding client is reported.',
+    ]);
+    expect(placement([{ ...pc, connector: { ...pc.connector, clients: [{ client: 'hermes' }] } }], { recruit: true }).choices[0].clients)
       .toEqual([['hermes', 'Hermes', 'hermes']]);
-    expect(destinations([{ ...pc, recruit_placement_ready: false }], { recruit: true })).toEqual([]);
+    expect(placement([{ ...pc, recruit_placement_ready: false }], { recruit: true }).choices).toEqual([]);
     expect(take('openSoloJob', 'approveRecruitPlacement')).toContain("esc(draft?.run_as || '')");
   });
 
-  it('keeps a declared SSH target when the selected PC cannot run it', () => {
+  it('filters both destinations and clients once Files or SSH is required', () => {
+    const source = js.slice(js.indexOf('const WORK_CLIENTS'), js.indexOf('function renderSoloJobs('));
+    const placement = new Function(source + '\nreturn workPlacement;')();
+    const connector = { online: true, remote_cleanup: true, solo_file_jobs: true,
+      clients: [{ client: 'codex' }, { client: 'claude_code' }, { client: 'hermes' }],
+      destinations: [{ id: 'dst_jobs', label: 'Jobs', approval: 'known' }] };
+    const pc = { id: 'pc_one', name: 'Lab PC', connector };
+    const ids = (choice: { clients: string[][] }) => choice.clients.map(([id]) => id);
+    expect(ids(placement([pc], { workKind: 'answer' }).choices[0])).toEqual(['codex', 'claude']);
+    expect(ids(placement([pc], { workKind: 'files' }).choices[0])).toEqual(['codex']);
+    const second = { id: 'pc_two', name: 'Test PC', connector: { ...connector, solo_ssh_jobs: true, solo_hermes_jobs: true } };
+    const ssh = placement([pc, second], { workKind: 'files', ssh: true });
+    expect(ssh.choices.map((choice: { machine_id: string }) => choice.machine_id)).toEqual(['pc_two']);
+    expect(ids(ssh.choices[0])).toEqual(['codex', 'hermes']);
+    expect(ssh.unavailable).toEqual([{ name: 'Lab PC', reason: 'This connector does not support SSH jobs.' }]);
+  });
+
+  it('makes SSH an explicit option and chooses Files for SSH and temporary teams before placement', () => {
     const form = take('openSoloJob', 'approveRecruitPlacement');
-    expect(form).toContain("if (sshTarget && (!target.sshJobs || kind.value !== 'files'))");
+    expect(form).toContain('Use SSH on a remote server');
+    expect(form).toContain("needsFiles = () => useSsh.checked || runAs() === 'team'");
+    expect(form).toContain("workKind = () => needsFiles() ? 'files' : kind.value");
     expect(form).toContain('...(sshTarget ? { ssh_target: sshTarget } : {})');
-    expect(form).not.toContain("const sshTarget = sshField.hidden");
+    const review = js.slice(js.indexOf('async function reviewSoloJob('), js.indexOf("$('#soloJobNew').onclick"));
+    expect(review).toContain("fetch('/connector/v1/hub'");
+    expect(review).toContain('--hub ${hub.hub_id}');
+    expect(review).toContain("pc?.name || 'the assigned PC'");
+  });
+
+  it('opens queued and running jobs and offers abandonment through the existing job sheet', () => {
+    expect(take('renderSoloJobs', 'updateSoloJob')).toContain('job.state !== \'cleanup_pending\' || job.problem');
+    expect(take('bindSoloAbandon', 'openSoloJob')).toContain('/solo-jobs/${encodeURIComponent(job.id)}/abandon');
+    expect(js).toContain('Work already started can still continue on the PC');
   });
 
   it('keeps the active row during cleanup and removes it only with a removal receipt', () => {

@@ -680,6 +680,22 @@ describe('stuck update orders', () => {
     await approve('7.1.0');
     expect((await api('POST', `/pcs/${pc.id}/actions`, { kind: 'update', version: '7.1.0' })).status).toBe(200); // the next order is no longer blocked
   });
+  it('records installation, waits for a new check-in, and never hands the installed update back to the old worker', async () => {
+    const pc = await newPc('ord-install');
+    await approve('7.2.0');
+    await cn('POST', '/check-in', pc.key, { ...report, version: '7.1.0' });
+    const a = await takeOrder(pc, '7.2.0');
+    expect((await cn('POST', '/update-result', pc.key, { version: '7.2.0', ok: true, source: 'hub' })).status).toBe(200);
+    expect((await cn('POST', `/orders/${a.id}/result`, pc.key, { state: 'done' })).status).toBe(200);
+    const action = async () => (await api('GET', `/pcs/${pc.id}/actions`)).body.actions.find((x: any) => x.id === a.id);
+    expect(await action()).toMatchObject({ state: 'fetched', result: { phase: 'awaiting_check_in' } });
+    expect((await pcOf(pc.id)).connector.last_update).toMatchObject({ version: '7.2.0', ok: true, confirmed: false });
+    app.db.prepare('UPDATE pc_actions SET handed_at=? WHERE id=?').run(Date.now() - 60_000, a.id);
+    expect(app.connector.fetchOrders(pc.id).some(x => x.id === a.id)).toBe(false);
+    await cn('POST', '/check-in', pc.key, { ...report, version: '7.2.0' });
+    expect(await action()).toMatchObject({ state: 'done' });
+    expect((await pcOf(pc.id)).connector.last_update).toMatchObject({ confirmed: true });
+  });
   it('a newer order replaces an older open one instead of being refused', async () => {
     const pc = await newPc('ord-replace');
     await approve('8.0.0');

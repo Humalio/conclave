@@ -362,6 +362,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   connector.onRestored = (checkoutId) => { for (const h of checkouts.handouts(checkoutId)) if (h.new_credential_id && h.status !== 'consumed') connector.deliverReason(h.agent_id, 'resume'); };
   checkouts.seedRepoHosts = config.repoHosts ?? null; // the repo host allowlist until the operator saves one (§8)
   const onboarding = new Onboarding({ db, keys, teams, audit, vault, guard, lockdown, pepper: config.pepper, hubUrl: config.publicUrl, handovers, validateWorkDestination: target => connector.validateWorkDestination(target) });
+  teams.onPlacedRecruitsRetired = (teamId, actor) => connector.retireTeamPlacedRecruits(teamId, teams, actor);
   onboarding.additionalAccounts = additionalAccounts;
   onboarding.retainedAccountPc = retainedPcReference(db, 'code_opened_at');
   onboarding.accountAccess = users;

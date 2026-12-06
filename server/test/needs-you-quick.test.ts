@@ -90,8 +90,9 @@ describe('an old connector: Update now', () => {
     await approve('3.2.0');
     expect(await cn('/check-in', k2, { ...report, version: '3.1.0', auto_update: false })).toBe(200);
     const r = ((await api('GET', '/needs-you')).body.items as any[]).find((x) => x.id === `connector_old:${pc2}`);
-    expect(r.summary).toContain('Auto-update is off on this PC');
-    expect(r.actions[0].body.version).toBe('3.2.0');
+    expect(r.summary).toContain('Auto-update is off');
+    expect(r.actions).toEqual([]);
+    expect((await api('POST', `/pcs/${pc2}/actions`, { kind: 'update', version: '3.2.0' })).status).toBe(409);
   });
 });
 

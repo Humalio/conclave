@@ -96,10 +96,19 @@ describe('PC actions', () => {
     for (const id of ['pcCheck', 'pcRestore', 'pcUpdate', 'pcSus']) expect(v).toContain(`id="${id}"`);
     expect(v).toContain("label: 'Suspend access'");
   });
-  it('an open update order says why a new one is refused and offers Cancel order', () => {
+  it('shows an open update in one place, offers Cancel order, and defers completion until check-in', () => {
     expect(v).toContain('id="pcUpdCancel"');
     expect(v).toContain('Cancel order');
     expect(v).toContain('/actions/${openUpd.id}/cancel');
+    expect(v).toContain('a.id !== openUpd?.id');
+    expect(v).toContain('cn.last_update.confirmed');
+    expect(v).toContain("cn.auto_update === false ? CN_UPDATE_OFF");
+    const source = js.slice(js.indexOf('const CN_UPDATE_OFF'), js.indexOf('const pcCheckDismissed'));
+    const updateText = new Function(source + '\nreturn cnUpdateText;')();
+    expect(updateText({ state: 'fetched' })).toBe('Waiting for the connector to install');
+    expect(updateText({ state: 'fetched', result: { phase: 'awaiting_check_in' } })).toBe('Waiting for the new version to check in');
+    expect(updateText({ state: 'done' })).toBe('New version checked in');
+    expect(updateText({ state: 'failed', result: { reason: 'auto_update_off' } })).toContain('Enable it there or update manually');
   });
   it('Restore picks a destination the PC user approved, by id, and is off while there is none', () => {
     expect(v).toContain('const dests = cn.destinations || [];');

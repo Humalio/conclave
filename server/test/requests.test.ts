@@ -122,6 +122,29 @@ describe('request retries and changes of attempt', () => {
     expect(app.connector.wakeBudget.view(X.id)).toMatchObject({ config: null, launches: 0 });
   });
 
+  it('routes status wakes for a shared coordinator to the team that asked', async () => {
+    const coordinator = app.keys.createAgent('Shared status coordinator', null, sys);
+    const session = app.keys.createSessionKey({ agentId: coordinator.id, label: 'Coordinator', machineId: connPc }, sys);
+    const make = (name: string) => app.teams.create({ name, goal: 'Report progress',
+      members: [{ agent_id: coordinator.id, role: 'coordinator', credential_id: session.credential.id }] }, sys).id;
+    const first = make('First status team'), other = make('Another status team');
+    app.teams.start(first, sys);
+    app.teams.start(other, sys);
+    const project = app.blueprint.ensureTeamProject(other);
+    app.connector.checkIn(connPc, { version: '1.0.22', usage_opt_in: true });
+    const budget = app.connector.wakeBudget;
+    budget.set(first, { daily_input: 100, reserve_input: 60, max_launches: 3, max_turn_ms: 60_000 });
+    app.blueprint.requestReport(project.id, null, { kind: 'operator', id: null }, { scope: 'team', teamId: other });
+    app.connector.deliver(coordinator.id, { notice: 'status_request', team: first });
+    const delivered = app.connector.fetchOrders(connPc).filter(o => o.payload.agent_id === coordinator.id);
+    expect(delivered).toHaveLength(2);
+    expect(delivered[0]!.payload).not.toHaveProperty('team_scope');
+    const admit = (index: number) => app.connector.admitWake(connPc, { agent_id: coordinator.id, order: delivered[index]!.id, run: randomUUID() });
+    expect(admit(0)).toEqual({ state: 'admitted', input_cap: null, deadline: null });
+    expect(admit(1)).toMatchObject({ state: 'admitted', input_cap: 60 });
+    expect(budget.view(first)).toMatchObject({ launches: 1 });
+  });
+
   it('allows one explicitly enabled connector answer and rejects an old attempt even after a lost response', async () => {
     const X = await team();
     app.connector.checkIn(connPc, { version: '1.0.20' });

@@ -1161,6 +1161,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       const task = p.items.find((i) => i.task)?.task ?? null;
       const reason = p.reason && p.reason !== 'item' ? p.reason : undefined;
       const requestInTaskRun = !!a.run?.task && p.items.some((i) => i.notice === 'request' && !i.task);
+      const teamStatus = p.items.some((i) => i.notice === 'status_request');
       const scopes = byTask(p.items);
       if (a.run && reason) {
         // A reason order is a turn of its own (one check-in, the handout, the resume): it waits for the running turn to end.
@@ -1171,7 +1172,8 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       }
       if (a.run) {
         // The running turn gets the item as the hub's inline notice; an item for another task waits behind it.
-        if (!requestInTaskRun && scopes.length < 2 && (!task || task === a.run.task)) {
+        // A status receipt has its own team for budget admission, even when the coordinator is already running.
+        if (!teamStatus && !requestInTaskRun && scopes.length < 2 && (!task || task === a.run.task)) {
           // Taken inline by the running turn, if it still reads: remembered, so the end of the turn checks that the hub's work was seen.
           a.run.late = distinctItems([...(a.run.late ?? []), ...p.items]).slice(-20);
           save(home, ctx.hubKey, d);
@@ -1199,7 +1201,8 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       // unless that already answers an order (a try that could not start): each order is reported once.
       delete a.signed_out;
       const first = a.queue[0];
-      if (!starting.has(key) && first?.held && !first.order && !first.reason && !reason && first.task === task && scopes.length === 1) {
+      if (!teamStatus && !starting.has(key) && first?.held && !first.order && !first.reason && !reason
+          && !first.items.some((i) => i.notice === 'status_request') && first.task === task && scopes.length === 1) {
         const merged = distinctItems([...first.items, ...p.items]);
         delete first.turn; // The new explicit order is validated against its own current task turn.
         delete first.receipt;

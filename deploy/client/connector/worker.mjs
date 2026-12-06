@@ -240,7 +240,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   const syncHost = createSyncHost({ home, log: (m) => log(m), ...(deps.syncHost ?? {}) });
   // The context reader's state per session the connector started, kept in memory: each check-in reads only what was added.
   const contextCache = new Map();
-  let pc = versionsOnPc(home, exec), pcAt = Date.now(), lastUpdateCheck = 0, confirmed = false, encrypted = false, restart = false;
+  let pc = versionsOnPc(home, exec), pcAt = Date.now(), confirmed = false, encrypted = false, restart = false;
   // The model names Hermes can reach (read only, names only; hermesmodels.mjs), looked up with the client versions: once an hour, only where Hermes is installed.
   let hadModels = false; // Hermes gone from the PC after it listed models: say the list is empty once, so the hub drops it.
   const withHermesModels = async (p) => {
@@ -254,13 +254,24 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   // A result is kept in the outbox before it is sent and resent at every check-in until the hub has it (outbox.mjs).
   const result = (hubKey, hub, auth, id, state, res) => sendResult({ home, hubKey, hub, auth, request, log }, id, state, res);
   const inflight = new Set();
+  const wakeTicks = new Map(), wakeDeliveries = new Map();
+  const moreDeliveries = new Set();
+  const updateChecked = new Map(), updateHolds = new Map(), updateCandidates = new Map();
   let activeJob = null;
+  let updating = false;
 
-  async function tryUpdate(hub, auth, version) {
+  const busy = () => activeJob || wakeTicks.size || wakeDeliveries.size;
+  const canUpdate = () => !busy() && !updating && !restart && !signal?.aborted;
+  const orderedUpdateWaiting = () => [...updateHolds.values()].some(until => until > Date.now());
+  const updateWaiting = () => (orderedUpdateWaiting() || updateCandidates.size) && autoUpdateOn(home);
+  const forgetUpdates = (hubKey) => { updateHolds.delete(hubKey); updateCandidates.delete(hubKey); updateChecked.delete(hubKey); };
+
+  async function approvedVersions(hub, auth) {
     const a = await request(hub, 'GET', '/connector/v1/versions/approved', { headers: auth });
-    const approved = a.status === 200 && Array.isArray(a.json?.versions) ? a.json.versions : [];
-    const want = version ?? pickUpdate(approved, CONNECTOR_VERSION, failedVersions(home));
-    if (!want) return null;
+    return a.status === 200 && Array.isArray(a.json?.versions) ? a.json.versions : null;
+  }
+
+  async function installUpdate(hub, auth, want, approved) {
     // The files come from this hub first and from GitHub when the hub cannot give one (update.mjs); either way the signature decides.
     const u = await update(home, { version: want, approved, hub });
     const from = u.source === 'hub' ? ' from the hub' : u.source === 'github' ? ' from GitHub' : u.source === 'hub+github' ? ' from the hub and GitHub' : '';
@@ -269,8 +280,36 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     // has no such route (404): the update itself is not affected.
     const reason = !u.ok && /^[a-z_]{1,40}$/.test(String(u.reason ?? '')) ? u.reason : null;
     await request(hub, 'POST', '/connector/v1/update-result', { headers: auth, body: { version: want, ok: !!u.ok, reason, source: ['hub', 'github', 'hub+github'].includes(u.source) ? u.source : null } }).catch(() => {});
-    if (u.ok) restart = true;
     return u;
+  }
+
+  async function checkAutomaticUpdate(hubKey, hub, auth) {
+    if (Date.now() < (updateChecked.get(hubKey) ?? 0)) return;
+    const approved = await approvedVersions(hub, auth).catch(() => null);
+    const at = Date.now();
+    updateChecked.set(hubKey, at + (approved ? UPDATE_CHECK_MS : CHECK_IN_MS));
+    const version = approved && pickUpdate(approved, CONNECTOR_VERSION, failedVersions(home));
+    if (version) updateCandidates.set(hubKey, { version, hub, auth, approved, at });
+    else updateCandidates.delete(hubKey);
+  }
+
+  async function applyAutomaticUpdate() {
+    if (!updateCandidates.size || !canUpdate() || orderedUpdateWaiting() || !autoUpdateOn(home)) return;
+    const version = pickUpdate([...updateCandidates.values()].map(c => c.version), CONNECTOR_VERSION, failedVersions(home));
+    if (!version) { updateCandidates.clear(); return; }
+    const [hubKey, candidate] = [...updateCandidates].find(([, c]) => c.version === version);
+    updating = true;
+    try {
+      // Recheck the hub after waiting for a long job. Local approval and the release signature still decide.
+      const { hub, auth, at } = candidate;
+      const approved = Date.now() - at >= CHECK_IN_MS ? await approvedVersions(hub, auth) : candidate.approved;
+      if (!approved?.includes(version)) updateChecked.delete(hubKey);
+      else if (autoUpdateOn(home) && !restart && !signal?.aborted) {
+        const installed = await installUpdate(hub, auth, version, approved);
+        if (installed?.ok) restart = true;
+      }
+    } catch (e) { log(`update check failed (${e.reason ?? e.message})`); }
+    finally { updating = false; updateCandidates.delete(hubKey); }
   }
 
   /**
@@ -290,14 +329,25 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       if (r.status !== 200 || !Array.isArray(r.json?.orders)) return;
       list = r.json.orders;
     }
+    // Keep the PC free for an explicit update once the current job drains. A fetch can temporarily omit an
+    // already handed-out order, so only a timeout or loss of the hub's connection clears an unanswered hold.
+    const updateOrders = list.filter(raw => raw?.kind === 'update' && validateOrder(raw).ok && !wasHandled(home, hubKey, raw.id));
+    const now = Date.now();
+    if (updateOrders.length) updateHolds.set(hubKey, now + 2 * CHECK_IN_MS);
+    else if ((updateHolds.get(hubKey) ?? 0) <= now) updateHolds.delete(hubKey);
+    if (updateOrders.length) list = [...updateOrders, ...list.filter(raw => !updateOrders.includes(raw))];
     for (const raw of list) {
+      if (restart || signal?.aborted) break;
       if (typeof raw?.id !== 'string' || !/^pca_[A-Za-z0-9_-]{1,80}$/.test(raw.id)) { log('an order without a valid id was ignored'); continue; }
       // The hub hands an order out again until its result arrives. One already handled is skipped (its result is in the outbox, or a restore / the wake holds it);
       // one that was cut short by a crash is not marked, so it runs now.
       const key = `${hubKey}:${raw.id}`;
       if (wasHandled(home, hubKey, raw.id) || inflight.has(key)) continue;
       const job = raw.kind === 'check' && ['solo_start', 'solo_cleanup'].includes(raw.payload?.operation);
-      if (job && activeJob) continue; // One disposable job per PC. The hub will offer the remainder again.
+      const delivery = raw.kind === 'deliver' && !['reset', 'stop'].includes(raw.payload?.reason);
+      if (job && (activeJob || updating || updateWaiting())) continue; // The hub will offer it again.
+      if (delivery && (updating || updateWaiting())) continue;
+      if (delivery && wakeDeliveries.has(hubKey)) { moreDeliveries.add(hubKey); continue; }
       const controller = job ? new AbortController() : null;
       inflight.add(key);
       const execute = async () => {
@@ -310,6 +360,14 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         const running = { hubKey, controller, done: null };
         activeJob = running;
         running.done = execute().finally(() => { activeJob = null; });
+      } else if (delivery) {
+        // A typed answer may take a model turn. Keep the order journal and deduplication while the check-in loop continues.
+        wakeDeliveries.set(hubKey, execute().finally(() => {
+          wakeDeliveries.delete(hubKey);
+          if (moreDeliveries.delete(hubKey) && !restart && !signal?.aborted && !updating && !updateWaiting()) {
+            return orders(hubKey, section, hub, auth).catch((e) => log(`hub ${section.hub_id}: orders failed (${e.reason ?? e.message})`));
+          }
+        }));
       } else await execute();
     }
   }
@@ -363,9 +421,23 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         await result(hubKey, hub, auth, raw.id, 'done', { results });
       }
       else if (kind === 'update') {
-        if (!autoUpdateOn(home)) { await result(hubKey, hub, auth, raw.id, 'failed', { reason: ORDER_REASONS.auto_update_off }); return; }
-        const u = await tryUpdate(hub, auth, payload.version).catch((e) => ({ ok: false, reason: e.reason ?? 'download_failed' }));
-        await result(hubKey, hub, auth, raw.id, u?.ok ? 'done' : 'failed', u?.ok ? null : { reason: updateLine(u?.reason, u) });
+        if (!autoUpdateOn(home)) {
+          updateHolds.delete(hubKey);
+          await result(hubKey, hub, auth, raw.id, 'failed', { reason: ORDER_REASONS.auto_update_off });
+          return;
+        }
+        if (!canUpdate()) return 'wait';
+        updating = true;
+        let installed;
+        try {
+          installed = await approvedVersions(hub, auth).then(approved => installUpdate(hub, auth, payload.version, approved ?? []))
+            .catch((e) => ({ ok: false, reason: e.reason ?? 'download_failed' }));
+          await result(hubKey, hub, auth, raw.id, installed?.ok ? 'done' : 'failed', installed?.ok ? null : { reason: updateLine(installed?.reason, installed) });
+        } finally {
+          if (installed?.ok) restart = true;
+          updating = false;
+          updateHolds.delete(hubKey);
+        }
       } else if (kind === 'deliver' && payload.reason === 'reset') {
         // Reset (reset.mjs): a hand-opened chat is answered now with the person's steps; a session the wake holds waits for its turn to end.
         const r = onResetOrder(home, hubKey, v.order);
@@ -603,10 +675,10 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     // A transfer key the hub never asked to drop goes after 72 hours (packorder.mjs), checked hourly, not only when a key order comes.
     if (Date.now() - keysSweptAt > 3600_000) { keysSweptAt = Date.now(); try { sweepTransferKeys(home); } catch { /* the next hour sweeps */ } }
     const c = connect(section);
-    if (!c.ok) { log(`hub ${section.hub_id}: not contacted (${c.reason})`); return; }
+    if (!c.ok) { forgetUpdates(hubKey); log(`hub ${section.hub_id}: not contacted (${c.reason})`); return; }
     const hub = c.hub, auth = { Authorization: `Bearer ${section.app_key}` };
     let r;
-    try { r = await request(hub, 'POST', '/connector/v1/check-in', { body: { ...report(home, hubKey, pc, section, contextCache, soloHubs.has(hubKey)), solo_job_opt_in: true, solo_files_opt_in: true, solo_claude_opt_in: true, solo_hermes_opt_in: true, solo_ssh_opt_in: true }, headers: auth }); } catch (e) { log(`hub ${section.hub_id}: check-in failed (${e.reason})`); return; }
+    try { r = await request(hub, 'POST', '/connector/v1/check-in', { body: { ...report(home, hubKey, pc, section, contextCache, soloHubs.has(hubKey)), solo_job_opt_in: true, solo_files_opt_in: true, solo_claude_opt_in: true, solo_hermes_opt_in: true, solo_ssh_opt_in: true }, headers: auth }); } catch (e) { forgetUpdates(hubKey); log(`hub ${section.hub_id}: check-in failed (${e.reason})`); return; }
     if (r.json?.solo_jobs === true) soloHubs.add(hubKey); else soloHubs.delete(hubKey);
     if (r.json?.solo_files === true) soloFileHubs.add(hubKey); else soloFileHubs.delete(hubKey);
     if (r.json?.solo_folder_preflight === true) soloPreflightHubs.add(hubKey); else soloPreflightHubs.delete(hubKey);
@@ -620,6 +692,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     // Any answer at all (even a refusal or a 5xx) shows a hub is there: the watchdog restarts a worker that gets no answer, not one that is refused,
     // because a suspended PC or a revoked key is a normal state and a restart would not change it.
     if (r.status > 0) lastAnswerAt = Date.now();
+    if (r.status !== 200) forgetUpdates(hubKey);
     if (r.status === 401 || r.status === 403) { refusedAt = Date.now(); noteAnswer(section.hub_id); }
     if (r.status === 401) {
       if (activeJob?.hubKey === hubKey) activeJob.controller.abort();
@@ -670,20 +743,22 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     if (measured.has(hubKey)) { streams.get(hubKey)?.abort(); streams.delete(hubKey); } else { ensureStream(hubKey, section, hub, auth); if (!deps.noSync) { try { syncHost.ensure(section, hub, signal); } catch (e) { log(`sync: could not start (${e.message})`); } } } // a measure-only PC opens no stream and mirrors nothing
     // Skills (skillsync.mjs) come before the wake, so an agent's next turn sees what the console turned on. An older hub sends no `skills`.
     if (!measured.has(hubKey) && r.json?.skills) await skills(section, hub, auth, r.json.skills);
+    let wctx;
     if (!measured.has(hubKey)) {
       if (r.json?.token_wake_budget === true) budgetHubs.add(hubKey); else budgetHubs.delete(hubKey);
-      const wctx = { hubKey, section, hub, auth, wakeBudget: budgetHubs.has(hubKey) };
+      wctx = { hubKey, section, hub, auth, wakeBudget: budgetHubs.has(hubKey) };
       if (!adopted.has(hubKey)) { adopted.add(hubKey); await wake.adopt(wctx).catch((e) => log(`wake: ${e.message}`)); }
-      await wake.tick(wctx).catch((e) => log(`wake: ${e.message}`));
     }
     if (measured.has(hubKey) && hardwareOptIn(home)) await sendSamples(section, hub, auth, measured.get(hubKey));
     if (r.json?.handovers > 0) await handovers(hubKey, section);
     await setupStep(hubKey, section);
-    if (r.json?.orders > 0) await orders(hubKey, section, hub, auth).catch((e) => log(`hub ${section.hub_id}: orders failed (${e.reason ?? e.message})`));
+    if (r.json?.orders > 0 || updateHolds.has(hubKey)) await orders(hubKey, section, hub, auth).catch((e) => log(`hub ${section.hub_id}: orders failed (${e.reason ?? e.message})`));
+    if (restart) return;
     if (!measured.has(hubKey)) await resumeRestores(hubKey, section, hub, auth).catch((e) => log(`hub ${section.hub_id}: restore failed (${e.reason ?? e.message})`));
-    if (!restart && autoUpdateOn(home) && Date.now() - lastUpdateCheck > UPDATE_CHECK_MS) {
-      lastUpdateCheck = Date.now();
-      await tryUpdate(hub, auth, null).catch((e) => log(`update check failed (${e.reason ?? e.message})`));
+    if (!restart && !updating && autoUpdateOn(home)) await checkAutomaticUpdate(hubKey, hub, auth);
+    if (wctx && !restart && !updating && !updateWaiting() && !wakeTicks.has(hubKey)) {
+      const run = wake.tick(wctx).catch((e) => log(`wake: ${e.message}`)).finally(() => { wakeTicks.delete(hubKey); });
+      wakeTicks.set(hubKey, run);
     }
   }
 
@@ -743,12 +818,14 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     watching = kf.ok && Object.values(kf.data.hubs).some((h) => !h.disconnected_at);
     if (!watching) lastAnswerAt = Date.now();
     if (kf.ok) {
+      for (const k of updateChecked.keys()) if (!kf.data.hubs[k] || kf.data.hubs[k].disconnected_at) forgetUpdates(k);
       for (const [k, s] of Object.entries(kf.data.hubs)) {
         if (signal?.aborted || restart) break;
         // A hub that disconnected this PC while its user kept remote cleanup off: no check-in until the PC is paired again.
         if (s.disconnected_at) { if (!quiet.has(k)) { quiet.add(k); log(`hub ${s.hub_id}: disconnected this PC (remote cleanup is off); no more check-ins until it is paired again`); } continue; }
         await Promise.race([tick(k, s), stalled]);
       }
+      if (!signal?.aborted && !restart) await Promise.race([applyAutomaticUpdate(), stalled]);
       if (!signal?.aborted && !restart) {
         if (!usageOptIn(home)) {
           usageAt = 0;
@@ -773,6 +850,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   const stoppingJob = activeJob;
   stoppingJob?.controller.abort();
   await stoppingJob?.done;
+  await Promise.all([...wakeTicks.values(), ...wakeDeliveries.values()]);
   syncHost.stop();
   clearInterval(sampling);
   clearInterval(watchdog);

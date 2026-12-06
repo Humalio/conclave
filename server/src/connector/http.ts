@@ -190,7 +190,8 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     if ('refused' in who) return withPc(() => null)(req, reply);
     const w = Math.min(Number((req.query as { wait?: string }).wait ?? 0) || 0, LONG_POLL_MAX_S);
     return run(reply, async () => {
-      let orders = connector.fetchOrders(who.pc);
+      // Short polls let a worker retry an update it deferred while draining local work. Long polls keep the normal retry delay.
+      let orders = connector.fetchOrders(who.pc, w <= 0);
       if (!orders.length && w > 0 && !connector.measureOnly(who.pc)) {
         const ac = new AbortController();
         req.raw.once('close', () => ac.abort());
