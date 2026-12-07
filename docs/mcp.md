@@ -143,6 +143,8 @@ Wake budgets are enforced by the hub and connector. MCP tools still use the same
 
 Answer-only operator requests use the same request and final reply records as ordinary MCP work. A team wake budget sends the request to the ordinary session, where the connector can enforce the cap. The ordinary session also wakes if the fast turn needs tools or clarification, and it can use `request_list` and the normal task tools.
 
+On a short-lived connector turn token, the request inbox and replies are scoped to teams whose member keys are paired to that PC. A normal session login keeps the agent's usual request inbox.
+
 ## Tool inventory
 
 The hub registers 113 tools; the [showcase](showcase.md) coverage gate checks that list against the server.

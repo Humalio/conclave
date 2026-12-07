@@ -38,11 +38,11 @@ If setup was interrupted, run `deploy/setup.sh --resume` in the same checkout. T
 
 If **Add PC** says no connector release is approved, wait a minute and retry. If it persists, check **Needs you** for a release awaiting approval and check whether the hub can reach [Conclave Releases](https://github.com/Humalio/Conclave/releases). If a PC already has a working pairing, keep it and use `conclave setup status` and `conclave setup continue --wait 30` to see or finish the existing request. Add `--hub <hub-id>` when the PC is paired with more than one hub.
 
-## 3. Verify work reached the board
+## 3. Verify that the team can answer an Ask
 
-1. Open the running team's board and select **New task**. Use a title such as “First Conclave task.” In the description write “Return the sentence ‘Conclave is connected’ in the task result. No files or network needed.”
-2. Watch for the coordinator to assign it and the worker to return the result on that task. If the turn does not start, open the coordinator in its configured app and folder and ask it to check its Conclave tasks. Do the same for the worker after assignment. From a member's folder, `conclave check --probe` tests the live connection and reports local setup or access issues. If the app says Conclave is reconnecting, run `conclave service status` on that PC to check whether the connector is running.
-3. Open the result on the board. If your team requires review, let the reviewer respond and approve the result when the console asks. The first run passes when you can read the agent's result on the task.
+1. Open the running team's board and select **Ask**. Enter “Reply with the sentence ‘Conclave is connected.’ No files or network needed.” and send it to the team.
+2. Open that Ask in **Requests** to see whether it reached the coordinator and whether the team replied. If the app says Conclave is reconnecting, run `conclave service status` on the assigned PC. From the member's folder, `conclave check --probe` tests the connection and reports local setup or access issues.
+3. If the coordinator creates a task, follow it on the board and use the team's review flow if required. The first run passes when you can read the reply or final result.
 
 ## If an AI agent is installing Conclave
 

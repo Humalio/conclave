@@ -6,6 +6,8 @@ It is a built-in module (`assistant`), **off by default**. With it off there is 
 
 This page covers the hub. The console screens (the chat panel, the role control, cards and Undo) are in [the console's Assistant](design-guidelines.md#the-assistant) and use the [operator routes](#operator-routes).
 
+If the console loses confirmation after sending a message, the next send checks the original receipt. When the hub already accepted the message, the conversation shows that original. Later edits and changes to **Allow changes** stay in the composer for a separate send.
+
 ## The role
 
 The Assistant is a **role** the operator gives to one existing agent, not a new agent or key.
@@ -147,10 +149,10 @@ All are administrator console routes, tagged `never`.
 | `PUT /api/assistant/role` | Gives or moves the role (`agent_id`, `password`, `totp`). |
 | `POST /api/assistant/role/renew` | Another 30 days (`password`, `totp`). |
 | `DELETE /api/assistant/role` | Revokes it. |
-| `GET /api/assistant/requests` | The chat: requests with their replies, changes and cards (`before` pages). `scope=current` gives the open conversation only, `scope=earlier` the administrator's own requests outside it. |
-| `POST /api/assistant/requests` | Sends a message (`text`, `allow_changes`, optional `conversation_id`). |
+| `GET /api/assistant/requests` | The chat: requests with their replies, changes and cards. Pass both `before` and `before_id` from the last result to read the next page, including messages sent at the same time. `scope=current` gives the open conversation only, `scope=earlier` the administrator's own requests outside it. |
+| `POST /api/assistant/requests` | Sends a message (`text`, `allow_changes`, optional `conversation_id` and `submission_key`). With `recover_existing: true`, an edited retry returns the saved message so the console can keep the edits as an unsent draft. |
 | `GET /api/assistant/conversation` | The open [conversation](#conversations) as one list row: its state, last message and how many earlier requests there are. |
-| `POST /api/assistant/conversation/clear` | Clear: starts a new conversation and hides the old one. |
+| `POST /api/assistant/conversation/clear` | Clears the conversation identified by `conversation_id`. Repeating a clear returns the current conversation and `already_cleared: true`. Refresh before confirming a clear from an older console. |
 | `GET /api/assistant/requests/:id/prompt` | The PC prompts made for that request. |
 | `POST /api/assistant/changes/:id/undo` | Undo. |
 | `POST /api/assistant/changes/:id/apply-now` | Applies a held directive change. |
