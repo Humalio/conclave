@@ -157,7 +157,7 @@ describe('an update request', () => {
     app.db.prepare("UPDATE pc_actions SET state='failed', finished_at=?, result=? WHERE kind='deliver' AND agent_id=?").run(Date.now(), JSON.stringify({ code: 'wake_held' }), X.c.id);
     expect(app.teams.statusDelivery(X.id)).toMatchObject({ state: 'not_delivered', problem: 'wake_held' });
     // A run that stopped signed out since the request names that instead.
-    app.db.prepare("INSERT INTO wake_runs(agent_id,machine_id,state,updated_at,problem) VALUES (?,?,'stopped',?,'claude_signed_out')").run(X.c.id, 'pc', Date.now());
+    app.db.prepare("INSERT INTO wake_runs_by_pc(agent_id,machine_id,state,updated_at,problem) VALUES (?,?,'stopped',?,'claude_signed_out')").run(X.c.id, 'pc', Date.now());
     expect(app.teams.statusDelivery(X.id)).toMatchObject({ state: 'not_delivered', problem: 'claude_signed_out' });
   });
 });

@@ -65,7 +65,7 @@ export const SETTLES: Record<string, string> = {
   // started task can be overdue: a queued one (assigned, changes_requested) has no deadline (migration 0107).
   task_overdue: "SELECT 1 FROM tasks WHERE id=a.subject AND status='in_progress' AND overdue_at IS NOT NULL",
   // A PC whose Claude Code is not signed in, while the latest run of any of its agents says so.
-  claude_signed_out: "SELECT 1 FROM wake_runs w WHERE w.machine_id=a.subject AND w.problem='claude_signed_out'",
+  claude_signed_out: "SELECT 1 FROM wake_runs_by_pc w WHERE w.machine_id=a.subject AND w.problem='claude_signed_out'",
   // A PC offline while its agents hold work, until it checks in again or none of that work waits on it any more.
   [OFFLINE_ALERT]: `SELECT 1 FROM connector_reports r WHERE r.machine_id=a.subject AND r.last_check_in_at<a.created_at AND ${expected('a.subject')}
     AND EXISTS (SELECT 1 ${waitingTurns('a.subject')})`,

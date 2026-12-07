@@ -20,8 +20,8 @@ export function registerRequestsApi(api: FastifyInstance, d: { requests: Request
   api.post('/api/asks', async (req) => {
     const a = admin(req);
     const b = z.object({ team_id: z.string().min(1).max(100), agent_id: z.string().min(1).max(100).optional(),
-      text: z.string().trim().min(1).max(4000), submission_key: z.string().trim().min(1).max(100).optional(),
-      answer_only: z.boolean().optional() }).parse(req.body ?? {});
+      text: z.string().max(4000).refine((value) => !!value.trim()), submission_key: z.string().trim().min(1).max(100).optional(),
+      answer_only: z.boolean().optional(), recover_existing: z.literal(true).optional() }).parse(req.body ?? {});
     return { request: requests.create(b, a) };
   });
   api.put('/api/teams/:id/answer-only', async (req) => {
@@ -42,6 +42,10 @@ export function registerRequestsApi(api: FastifyInstance, d: { requests: Request
   api.post('/api/asks/:id/reopen', async (req) => {
     const b = z.object({ done_at: z.number().int().positive().optional() }).parse(req.body ?? {});
     return { request: requests.reopen(idOf(req), admin(req), b.done_at) };
+  });
+  api.post('/api/asks/:id/retry', async (req) => {
+    const b = z.object({ reopened_at: z.number().int().positive().nullable(), agent_id: z.string().min(1).max(100).optional() }).strict().parse(req.body ?? {});
+    return { request: requests.retry(idOf(req), admin(req), b) };
   });
   // Dismiss takes a request out of the list (closing it first when still open); restore brings it back, reopening it on Undo.
   api.post('/api/asks/:id/dismiss', async (req) => {

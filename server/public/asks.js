@@ -20,7 +20,10 @@ export const rqCut = (s, n) => {
 };
 
 /* Why a request waits, in words; the hub's reason codes, else the code itself. */
-export const rqReason = (r) => ({ team_paused: 'team paused', claude_signed_out: 'Claude signed out', wake_held: 'wake held', agent_unknown: 'agent not found', wake_failed: 'wake failed' }[r]
+export const rqReason = (r) => ({ team_paused: 'team paused', team_inactive: 'team stopped', claude_signed_out: 'Claude signed out', wake_held: 'waking paused', agent_unknown: 'agent missing on the PC', wake_failed: 'wake failed',
+  recipient_unavailable: 'recipient unavailable', no_paired_pc: 'no paired PC', pc_offline: 'PC offline', pc_unavailable: 'PC unavailable',
+  connector_too_old: 'connector needs an update', request_not_queued: 'wake not queued', no_reply: 'no reply yet', usage_disabled: 'usage reporting off',
+  input_budget: 'team input budget', launch_budget: 'team launch budget' }[r]
   || (r ? String(r).replace(/_/g, ' ') : 'not delivered'));
 /* Where a sent request's wake went on the agent's PC (the hub's via): one plain line, or none before the PC answered. "Sent", never
    "Delivered": the console cannot see the chat act on it until the agent reads it. */
@@ -149,6 +152,28 @@ export function rqSentTo(q, coordId, short, showTeam) {
    every device shows which mode a message used: Global sends the words alone; This page puts one line in front of them. */
 const CTX_RE = /^Context: this page, (.+?) \(([a-z_]+) ([^)\s]+)\)\.\n\n/;
 export const rqCtxText = (text, ctx) => (ctx ? `Context: this page, ${ctx.label} (${ctx.kind} ${ctx.id}).\n\n${text}` : text);
+const newSubmissionKey = () => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
+
+/* Both Assistant composers share the same receipt. Only the opaque key survives a reload. */
+export function createAssistantSender({ post, owner, receipt }) {
+  const pending = new Map();
+  return async input => {
+    const account = owner();
+    if (!account || !input.conversation_id) throw new Error('Refresh the Assistant conversation and try again.');
+    const scope = JSON.stringify([account, input.conversation_id]);
+    const submission_key = pending.get(scope) || receipt(input.conversation_id) || newSubmissionKey();
+    pending.set(scope, submission_key);
+    receipt(input.conversation_id, submission_key);
+    const { request } = await post('/assistant/requests', { ...input, submission_key, recover_existing: true });
+    if (!request?.id || request.conversation_id !== input.conversation_id)
+      throw new Error('Try again to check whether the hub received your message.');
+    if (pending.get(scope) === submission_key) {
+      pending.delete(scope);
+      if (account === owner()) receipt(input.conversation_id, null);
+    }
+    return request;
+  };
+}
 /* A message's mode and its own words: { mode: 'page', label, body } or { mode: 'global', body }. */
 export function rqCtxOf(text) {
   const s = String(text ?? ''), m = s.match(CTX_RE);
@@ -185,18 +210,19 @@ export function createAsksView(ui) {
   // D: the dismissed requests, read only while Show dismissed is open (showD); dn: how many there are.
   const st = { L: [], counts: null, key: '', open: new Set(), to: null, timer: 0, hub: true, D: [], dn: 0, showD: false };
   const drafts = new Map();
-  const draftKey = (to) => to?.team && !to.asst ? JSON.stringify([ui.draftOwner?.() ?? null, to.team, to.agent ?? null]) : null;
+  const draftKey = (to) => to?.asst && st.A.conv?.id ? 'asst:' + JSON.stringify([ui.draftOwner?.() ?? null, st.A.conv.id])
+    : to?.team && !to.asst ? JSON.stringify([ui.draftOwner?.() ?? null, to.team, to.agent ?? null]) : null;
   const readDraft = (key) => {
     if (!key) return null;
     if (drafts.has(key)) return drafts.get(key);
+    if (key.startsWith('asst:')) return null;
     try { return JSON.parse(ui.draftStore?.get(key) || 'null'); } catch { return null; }
   };
   const saveDraft = (key, draft) => {
     if (!key) return;
     if (draft) drafts.set(key, draft); else drafts.delete(key);
-    ui.draftStore?.set(key, draft ? JSON.stringify(draft) : null);
+    if (!key.startsWith('asst:')) ui.draftStore?.set(key, draft ? JSON.stringify(draft) : null);
   };
-  const newSubmissionKey = () => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
   // The Assistant (ADR-028), in the list of every team only: its role (null: no agent holds it, so it is not offered), the open
   // conversation and its messages, the earlier chats (read only, read while Who is Assistant), the mode and Allow changes.
   // who: the Who filter ('' everyone, 'asst', 'team:<id>', 'agent:<id>').
@@ -259,9 +285,25 @@ export function createAsksView(ui) {
       task_blocked: 'A linked task is blocked. Open it for the reason.',
       task_overdue: 'A linked task is overdue. Open it for the latest progress.' }[q.reason];
     if (workReason) return `<div class="ql-why">${ic('warn')}<span>${esc(workReason)}</span></div>`;
-    const fix = q.reason === 'team_paused' ? (isAdmin() ? `<button type="button" class="btn sm ok" data-pz-resume="${esc(q.team_id)}">${ic('play')}Resume team</button>` : '')
-      : q.agent_id && isAdmin() ? `<button type="button" class="btn sm" data-wakeagain="${esc(q.agent_id + '||' + q.team_id)}">${ic('rot')}Wake again</button>` : '';
-    return `<div class="ql-why" data-pz-line="${esc(q.team_id)}">${ic(q.reason === 'team_paused' ? 'pause' : 'warn')}<span>${esc(`Waiting: ${rqReason(q.reason)}.`)} ${esc(q.reason === 'team_paused' ? 'Nobody is woken for this until you resume the team.' : 'Retry when the cause is resolved.')}</span>${fix}</div>`;
+    const help = {
+      team_paused: 'Resume the team to send the request.',
+      team_inactive: 'The team needs to be running before it can answer.',
+      recipient_unavailable: q.recovery ? 'Send the same request to the current coordinator.' : 'Restore this agent or give the team an active coordinator.',
+      no_paired_pc: 'Pair this agent on a PC, then retry. It can also read the request when its chat is open.',
+      pc_offline: 'Start the connector on the assigned PC. Retry when it checks in.',
+      pc_unavailable: 'Check the PC status and permissions, then retry.',
+      connector_too_old: 'Update the connector on the assigned PC, then retry.',
+      request_not_queued: 'Retry to create a wake for this request.',
+      no_reply: 'Retry this request to ask the same agent again.',
+      usage_disabled: 'Enable usage reporting on the assigned PC, or update the team budget.',
+      input_budget: 'This team has reached its input budget. The wake waits for budget to become available.',
+      launch_budget: 'This team has reached its launch limit. The wake waits for budget to become available.',
+    }[q.reason] || 'Retry after resolving the cause.';
+    const fix = !isAdmin() ? ''
+      : q.reason === 'team_paused' ? `<button type="button" class="btn sm ok" data-pz-resume="${esc(q.team_id)}">${ic('play')}Resume team</button>`
+        : q.recovery ? `<button type="button" class="btn sm" data-ql-retry="${esc(q.id)}">${ic('rot')}${q.recovery.action === 'reassign' ? 'Reassign request' : 'Retry request'}</button>`
+          : '';
+    return `<div class="ql-why" data-pz-line="${esc(q.team_id)}">${ic(q.reason === 'team_paused' ? 'pause' : 'warn')}<span>${esc(help)}</span>${fix}</div>`;
   };
   const viaH = (q) => { const t = rqVia(q); return t ? `<p class="ql-via">${esc(t)}</p>` : ''; };
   const kindWord = { task: 'Task', question: 'Question', decision: 'Question', report: 'Report', reply: 'Reply' };
@@ -385,7 +427,8 @@ export function createAsksView(ui) {
   const askH = (to, team) => `<form class="pcard ql-ask" id="rqAsk" autocomplete="off">
       <div class="ql-comp"><textarea class="inp ql-text-in" id="rqText" rows="1" maxlength="4000" placeholder="Ask in plain words, e.g. “Can we run the demo on the plant PC?”" aria-label="What to ask"></textarea>
       <div class="ql-comp-ft" id="rqFt">${footH(to, team)}</div></div>
-      <div id="rqPz">${to?.asst ? '' : pzH(to)}</div></form>`;
+      <div id="rqPz">${to?.asst ? '' : pzH(to)}</div>
+      <div class="ql-why" id="rqSsh" hidden><span>Scoped SSH uses New job and needs approval on the assigned PC.</span><button type="button" class="btn sm" data-ql-ssh>Open SSH job</button></div></form>`;
   /* The "Ask whom" picker: search first (focused), the last five picks on top, each team one row that opens its agents. */
   const RECENT_MAX = 5;
   const recentPicks = () => { try { return JSON.parse(store?.get?.('ql-recent') || '[]'); } catch { return []; } };
@@ -544,10 +587,18 @@ export function createAsksView(ui) {
     const form = $('#rqAsk'), txt = $('#rqText'), go = () => form?.querySelector('#rqGo');
     if (form) {
       let sending = false;
-      const grow = () => { if (!root.isConnected) return; txt.style.height = 'auto'; txt.style.height = Math.min(txt.scrollHeight, 200) + 'px'; const b = go(); if (b) b.disabled = sending || !txt.value.trim() || !canSend(st.to); };
+      const grow = () => {
+        if (!root.isConnected) return;
+        txt.style.height = 'auto';
+        txt.style.height = Math.min(txt.scrollHeight, 200) + 'px';
+        const b = go();
+        if (b) b.disabled = sending || !txt.value.trim() || !canSend(st.to);
+        const ssh = form.querySelector('#rqSsh');
+        if (ssh) ssh.hidden = !ui.openSshJob || !st.to || !!st.to.asst || !/\b(?:ssh|secure shell)\b/i.test(txt.value);
+      };
       const saveText = () => {
-        const key = draftKey(st.to), before = readDraft(key);
-        saveDraft(key, txt.value ? { text: txt.value, submission_key: before?.text.trim() === txt.value.trim() ? before.submission_key : null } : null);
+        const key = draftKey(st.to), submission_key = readDraft(key)?.submission_key;
+        saveDraft(key, txt.value || submission_key ? { text: txt.value, submission_key } : null);
       };
       // The foot is drawn again for each choice (a team, one agent, the Assistant) and each mode; its controls work by delegation.
       const drawFoot = () => { $('#rqFt').innerHTML = footH(st.to, team); $('#rqPz').innerHTML = st.to?.asst ? '' : pzH(st.to); grow(); };
@@ -563,6 +614,8 @@ export function createAsksView(ui) {
       txt.addEventListener('input', () => { saveText(); grow(); });
       txt.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!go().disabled) form.requestSubmit(); } });
       form.addEventListener('click', (e) => {
+        const ssh = e.target.closest('[data-ql-ssh]');
+        if (ssh && ui.openSshJob) { saveText(); run(() => ui.openSshJob(ssh, txt.value)); return; }
         const to = e.target.closest('#rqTo');
         if (to) { pickerSheet(to, picked); return; }
         const md = e.target.closest('[data-ql-mode]');
@@ -571,43 +624,60 @@ export function createAsksView(ui) {
         if (mn) asstMenu(mn, f, team);
       });
       form.addEventListener('change', (e) => { if (e.target.id === 'rqAllow') st.A.allow = e.target.checked; });
-      form.onsubmit = (e) => { e.preventDefault(); const text = txt.value.trim(); if (sending || !text || !canSend(st.to)) return;
+      form.onsubmit = (e) => { e.preventDefault(); const text = st.to?.asst ? txt.value.trim() : txt.value; if (sending || !text.trim() || !canSend(st.to)) return;
         const to = st.to;
+        const owner = ui.draftOwner?.();
+        const key = draftKey(to);
         sending = true; grow();
         run(async () => {
           try {
             if (to.asst) {
               // This page puts the page's name in front of the words so every device shows the mode.
               const ctx = modeNow() === 'page' ? pageCtx() : null;
-              try { await post('/assistant/requests', { text: rqCtxText(text, ctx), allow_changes: !!st.A.allow, ...(st.A.conv?.id ? { conversation_id: st.A.conv.id } : {}) }); }
+              const input = { text: rqCtxText(text, ctx), allow_changes: !!st.A.allow, conversation_id: st.A.conv?.id };
+              let request;
+              try { request = await ui.sendAssistant(input); }
               catch (x) {
-                if (x.status === 409 && root.isConnected) {
+                if (x.status === 409 && root.isConnected && ui.draftOwner?.() === owner) {
                   await loadAsst(() => root.isConnected);
-                  if (root.isConnected) { st.key = ''; redraw(f, team); }
+                  if (root.isConnected && ui.draftOwner?.() === owner) {
+                    if (st.to?.asst && txt.value) saveDraft(draftKey(st.to), { text: txt.value });
+                    st.key = ''; redraw(f, team);
+                  }
                 }
                 throw x;
               }
-              if (root.isConnected && st.to?.asst) {
-                st.A.allow = false;
-                if (txt.value.trim() === text) txt.value = '';
+              if (ui.draftOwner?.() !== owner) return;
+              const recovered = request.text !== input.text || request.allow_changes !== input.allow_changes;
+              const saved = readDraft(key);
+              if (!recovered && saved?.text.trim() === text) saveDraft(key, null);
+              if (root.isConnected && key === draftKey(st.to)) {
+                if (!recovered) {
+                  st.A.allow = false;
+                  if (txt.value.trim() === text) txt.value = '';
+                }
                 drawFoot();
               }
-              toast('Sent to the Assistant');
+              toast(recovered ? 'Original message found. Your edit is still a draft.' : 'Sent to the Assistant');
             } else {
-              const key = draftKey(to), cached = readDraft(key);
-              const submission_key = (cached?.text.trim() === text && cached.submission_key) || newSubmissionKey();
-              saveDraft(key, { text: txt.value, submission_key });
-              await post('/asks', { team_id: to.team, agent_id: to.agent, text, submission_key });
-              if (readDraft(key)?.submission_key === submission_key) {
-                saveDraft(key, null);
+              const cached = readDraft(key);
+              const submission_key = cached?.submission_key || newSubmissionKey();
+              saveDraft(key, { text, submission_key });
+              const { request } = await post('/asks', { team_id: to.team, agent_id: to.agent, text, submission_key, recover_existing: true });
+              if (!request?.id || typeof request.text !== 'string') throw new Error('Try again to check whether the hub received your request.');
+              if (ui.draftOwner?.() !== owner) return;
+              const pending = readDraft(key);
+              if (pending?.submission_key === submission_key) {
+                saveDraft(key, pending.text && pending.text !== request.text ? { text: pending.text } : null);
                 // The popup may have been closed and opened again while Send was waiting.
                 const current = $('#rqText');
-                if (key === draftKey(st.to) && current?.value.trim() === text) {
+                if (key === draftKey(st.to) && current?.value === request.text) {
                   current.value = '';
                   current.dispatchEvent(new Event('input'));
                 }
               }
-              toast(pzToast('Request sent', teams().find((x) => x.id === to.team)));
+              if (request.text !== text) toast('Original request found. Your edit is still a draft.');
+              else toast(pzToast(request.state === 'waiting' ? 'Request saved' : 'Request sent', teams().find((x) => x.id === to.team)));
             }
             if (root.isConnected) await load(team, () => root.isConnected);
             if (root.isConnected) { st.key = ''; redraw(f, team); }
@@ -615,7 +685,7 @@ export function createAsksView(ui) {
         }); };
       // Words to begin with (Chat with coordinator), the cursor after them.
       const draft = ui.takeDraft?.();
-      txt.value = readDraft(draftKey(st.to))?.text || draft || '';
+      txt.value = readDraft(draftKey(st.to))?.text ?? (draft || '');
       grow();
       if (ui.takeFocus?.()) { txt.focus(); if (draft) txt.setSelectionRange?.(txt.value.length, txt.value.length); }
     }
@@ -645,6 +715,21 @@ export function createAsksView(ui) {
         run(async () => { cl.disabled = true; try { await post(`/asks/${encodeURIComponent(id)}/${what}`, observed); } catch (x) { cl.disabled = false; throw x; } toast(what === 'close' ? 'Request closed' : 'Request reopened'); await load(team); st.key = ''; redraw(f, team); });
         return;
       }
+      const retry = e.target.closest('[data-ql-retry]');
+      if (retry) {
+        const request = st.L.find((r) => r.id === retry.dataset.qlRetry);
+        if (!request?.recovery) return;
+        const recipient = request.recovery.recipient_id;
+        if (recipient && !(ui.confirm || globalThis.confirm)(`Send this request to ${request.recovery.recipient_label || 'the current coordinator'}?`)) return;
+        run(async () => {
+          retry.disabled = true;
+          try { await post(`/asks/${encodeURIComponent(request.id)}/retry`, { reopened_at: request.reopened_at, ...(recipient ? { agent_id: recipient } : {}) }); }
+          catch (x) { retry.disabled = false; throw x; }
+          toast(recipient ? 'Request reassigned' : 'Request retried');
+          await load(team); st.key = ''; redraw(f, team);
+        });
+        return;
+      }
       const dx = e.target.closest('[data-ql-dismiss]');
       if (dx) { dismiss(dx, f, team); return; }
       const rs = e.target.closest('[data-ql-restore]');
@@ -664,12 +749,20 @@ export function createAsksView(ui) {
   /* The Assistant's menu (ADR-028, Clear): one item, Clear conversation, after the approved confirm. The hub starts a new
      conversation for every device and hides the old one; nothing is deleted, and requests to teams and agents stay. */
   function asstMenu(anchor, f, team) {
+    const conversation = st.A.conv?.id, owner = ui.draftOwner?.();
+    if (!conversation) return;
     const sh = openSheet({ title: 'Assistant', anchor, html: `<div class="sheet-list" role="menu"><button type="button" class="sheet-item bad" role="menuitem" data-ql-clear>${ic('rot')}<span>Clear conversation</span></button></div>` });
     sh?.addEventListener('click', (e) => {
       if (!e.target.closest('[data-ql-clear]')) return;
       closeSheet();
-      if (!(ui.confirm || globalThis.confirm)(RQ_CLEAR_CONFIRM)) return;
-      run(async () => { await post('/assistant/conversation/clear', {}); toast('A new conversation started'); await load(team); st.key = ''; redraw(f, team); });
+      if (!(ui.confirm || globalThis.confirm)(RQ_CLEAR_CONFIRM) || ui.draftOwner?.() !== owner) return;
+      run(async () => {
+        const { already_cleared } = await post('/assistant/conversation/clear', { conversation_id: conversation });
+        if (ui.draftOwner?.() !== owner) return;
+        toast(already_cleared ? 'This conversation was already cleared' : 'A new conversation started');
+        await load(team, () => ui.draftOwner?.() === owner);
+        if (ui.draftOwner?.() === owner) { st.key = ''; redraw(f, team); }
+      });
     });
     return sh;
   }

@@ -1,7 +1,7 @@
 /* Conclave dashboard — vanilla ES module, no build. */
 import { mdInline, mdRender, mdPlain, mdSlug, isMarkdown, MD_UNAVAILABLE } from './md.js';
 import { createRequestsView } from './requests.js';
-import { createAsksView, rqCtxOf, rqModeWords } from './asks.js';
+import { createAsksView, createAssistantSender, rqCtxOf, rqModeWords } from './asks.js';
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const RM = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const ic = (n, c = '') => `<svg class="i ${c}"><use href="#i-${n}"/></svg>`;
@@ -6731,16 +6731,16 @@ function wakeRow(w) {
   if (!w) return '';
   const [l0, tone0] = WAKE_ST[w.state] || [cap(w.state), 'idle'], live = WAKE_LIVE.includes(w.state), pb = RUN_PROBLEM[w.problem];
   const [l, tone] = pb ? [pb[0], pb[1]] : [l0, tone0];
-  const sub = [w.task ? `on ${w.task_title || w.task}` : '', w.state === 'paused_usage' && w.resumes_at ? `resumes at ${atTime(w.resumes_at)}` : '', w.state === 'needs_approval' ? 'Resolve the permission on its PC, then use Wake again.' : '', pb && w.problem !== 'claude_signed_out' ? pb[2] : '', // signed out: the Wakes note above gives the step
+  const sub = [w.pc_name || '', w.task ? `on ${w.task_title || w.task}` : '', w.state === 'paused_usage' && w.resumes_at ? `resumes at ${atTime(w.resumes_at)}` : '', w.state === 'needs_approval' ? 'Resolve the permission on its PC, then use Wake again.' : '', pb && w.problem !== 'claude_signed_out' ? pb[2] : '', // signed out: the Wakes note above gives the step
     w.no_activity ? '' : w.last_activity_at ? `active ${ago(w.last_activity_at)} ago` : '', live && S.me?.role === 'admin' ? 'Stop is in ⋯' : ''].filter(Boolean).join(' · ');
   return kv('Run the hub started', `<span class="kv-wake">${pill(l, tone)}${w.no_activity ? ' ' + pill('No activity for 30 min', 'warn') : ''}${sub ? ` <span class="kv-sub">${esc(sub)}</span>` : ''}</span>`);
 }
-function wakeStopSheet(agentId, anchor, attempt) {
-  fbSheet({ title: 'Stop this run?', tone: 'bad', label: 'Stop the run', dismiss: 'Keep it running', anchor,
+function wakeStopSheet(agentId, anchor, wake) {
+  fbSheet({ title: wake.pc_name ? `Stop the run on ${wake.pc_name}?` : 'Stop this run?', tone: 'bad', label: 'Stop the run', dismiss: 'Keep it running', anchor,
     fields: vnote('The run ends after its current tool call. Its session is kept, so the next item can resume it.')
       + `<p class="meta"><b>What is lost:</b> anything the hub and git don't hold, such as files the agent has not committed and words it has not sent yet.</p>`
       + '<p class="meta">The stop is recorded in the audit log with your name.</p>',
-    onGo: async () => { await post(`/agents/${encodeURIComponent(agentId)}/wake/stop`, attempt ? { run_id: attempt } : {}); toast('Stop sent to the PC'); openD('ses', agentId, true); } });
+    onGo: async () => { await post(`/agents/${encodeURIComponent(agentId)}/wake/stop`, { run_id: wake.run_id, pc_id: wake.pc }); toast('Stop sent to the PC'); openD('ses', agentId, true); } });
 }
 /* Permissions tab of the agent page: the vault folder this agent reaches (None, Read or Write with its source, and the folders inside),
    its tools by group, and the directives in force. The folder switch is the Vault Access one (PUT /keys/:id/path-rule), for an agent with
@@ -6820,6 +6820,9 @@ VIEWS.ses = async (arg) => {
   const myNeeds = (S.me?.role === 'admin' ? S.ny?.items || [] : []).filter((r) => (r.source.kind === 'task' && myTaskIds.has(r.source.id)) || (r.open?.kind === 'agent' && r.open.id === id) || (r.detail?.kind === 'question' && r.detail.asked_by === a.label));
   const sk = [...new Set(d.logins.map((l) => l.session_key_id).filter(Boolean))];
   const lc = d.last_tool_call;
+  const wakeRuns = wk?.runs || (wk?.run ? [wk.run] : []);
+  const liveWakeRuns = wakeRuns.filter(r => WAKE_LIVE.includes(r.state));
+  const shownWakeRuns = liveWakeRuns.length ? liveWakeRuns : wakeRuns.slice(0, 1);
   const counts = { keys: d.session_keys.length, work: groups.length, messages: chats.length + LK.length, activity: d.recent_files.length + d.invocations.length };
   const re = () => openD('ses', id + '|' + tab, true);
   /* The Model row's Change: the models the agent's PC reports for its client (Hermes lists its gateway's; Claude Code and Codex report none, so a name is typed) and
@@ -6881,7 +6884,7 @@ VIEWS.ses = async (arg) => {
         ${kv('Logins', d.logins.length ? esc(`${d.logins.length} · ${d.logins.map((l) => (l.pc?.name || '—') + ' · ' + (agentClientName(a, l.app) || '—')).join(', ')}`) + (d.concurrent_use ? ' ' + pill('Shared key', 'warn') : '') : 'None')}
         ${S.me?.role === 'admin' ? kv('Client', `<select class="sel" id="sClient" aria-label="Client this agent runs on">${OB_CLIENTS.map(([v, l]) => `<option value="${v}"${v === (a.client || 'claude') ? ' selected' : ''}>${l}</option>`).join('')}</select>`) : kv('Client', esc(obClient(a.client)))}
         ${kv('Owner', d.owner ? esc(d.owner.label) + (d.owner.status !== 'active' ? ' ' + pill(cap(d.owner.status), 'warn') : '') : '<span class="faint">No owner</span>')}
-        ${waitingRows(d.waiting_for)}${wakeRow(wk?.run)}${dl ? slot('agent.delegate')?.row(dl, dlgUi()) || '' : ''}${kv('Team', groups.length ? esc(groups.map((g) => g.name).join(', ')) : 'None')}${a.project ? kv('Project', esc(a.project)) : ''}${kv('Model', `<span class="id" id="sModelV">${a.model_choice ? esc(a.model_choice) : 'PC default'}</span>${S.me?.role === 'admin' ? ' ' + tmgBtn('sModelBtn', 'Change', `Change the model of ${a.label}`, 'ml-auto') : ''}`)}${a.model_label ? kv('Says it runs', esc(a.model_label)) : ''}</div>`);
+        ${waitingRows(d.waiting_for)}${shownWakeRuns.map(wakeRow).join('')}${dl ? slot('agent.delegate')?.row(dl, dlgUi()) || '' : ''}${kv('Team', groups.length ? esc(groups.map((g) => g.name).join(', ')) : 'None')}${a.project ? kv('Project', esc(a.project)) : ''}${kv('Model', `<span class="id" id="sModelV">${a.model_choice ? esc(a.model_choice) : 'PC default'}</span>${S.me?.role === 'admin' ? ' ' + tmgBtn('sModelBtn', 'Change', `Change the model of ${a.label}`, 'ml-auto') : ''}`)}${a.model_label ? kv('Says it runs', esc(a.model_label)) : ''}</div>`);
       // The cards of the Work, Messages and Activity tabs and the Connection card of Keys; agLay draws each set (docs/design-guidelines.md, Agent cards).
       const WORK_CARDS = [
         { key: 'role', col: 1, narrow: 1, html: card('user', 'Role', `<div id="sRoleView">
@@ -6929,8 +6932,8 @@ VIEWS.ses = async (arg) => {
   const V = {
     /* The overview is four one-line rows, each opening the tab that holds the rest: Now, Context, Usage and Attention. */
     overview: () => {
-      const go = (tab) => ({ 'data-ses-tab': id + '|' + tab }), run0 = wk?.run, live = run0 && WAKE_LIVE.includes(run0.state);
-      const nowMeta = [live && run0.task ? 'on ' + (run0.task_title || run0.task) : live ? 'working' : '', lc ? `last call ${lc.tool}${lc.result !== 'ok' ? ' (' + lc.result + ')' : ''} ${ago(lc.at)} ago` : 'no calls yet'].filter(Boolean).join(' · ');
+      const go = (tab) => ({ 'data-ses-tab': id + '|' + tab }), run0 = liveWakeRuns[0];
+      const nowMeta = [liveWakeRuns.length > 1 ? `${liveWakeRuns.length} PCs running` : run0?.task ? 'on ' + (run0.task_title || run0.task) : run0 ? 'working' : '', lc ? `last call ${lc.tool}${lc.result !== 'ok' ? ' (' + lc.result + ')' : ''} ${ago(lc.at)} ago` : 'no calls yet'].filter(Boolean).join(' · ');
       const cxMeta = !cx ? 'Not shared' : cx.shared ? cxWords(cx) : (CX_WHY[cx.why] || 'Unknown');
       const useMeta = !use ? 'Not shared' : use.reported ? `${cnNum(use.total.input_tokens)} in · ${cnNum(use.total.output_tokens)} out · ${cnCost(use.total.cost_usd)}` : 'Not reported yet';
       const wcA = wcH(WC?.agents[id]), useMeta2 = wcA ? `${useMeta} · ${wcA}` : useMeta;
@@ -7011,7 +7014,8 @@ VIEWS.ses = async (arg) => {
     here: { label: a.label, meta: [d.live ? 'live' : 'idle', lc || a.last_seen_at ? 'seen ' + ago(lc ? lc.at : a.last_seen_at) : 'never seen'].filter(Boolean).join(' · ') },
     dbar: { title: a.label,
       menu: [{ label: 'Rename', icon: 'edit', fn: () => run(() => admAgentSheet(a, reopen)) }, { label: 'Change owner', icon: 'user', fn: () => run(() => admOwnerSheet(a, d.owner, reopen)) }, ...(dl ? slot('agent.delegate')?.actions(a, dl, reopen, dlgUi()) || [] : []), sk.length ? { label: 'End logins', icon: 'out', fn: endLogins } : null,
-        wk?.run && WAKE_LIVE.includes(wk.run.state) ? { label: 'Stop the run the hub started', icon: 'x', bad: true, fn: () => wakeStopSheet(id, null, wk.run.run_id) } : { label: 'Wake again', icon: 'rot', fn: () => run(() => wakeAgain(id)) }, { label: 'Archive', icon: 'trash', bad: true, confirm: 'Tap again to archive', fn: archive }] },
+        ...(liveWakeRuns.length ? liveWakeRuns.map(wake => ({ label: wake.pc_name ? `Stop run on ${wake.pc_name}` : 'Stop the run the hub started', icon: 'x', bad: true, fn: () => wakeStopSheet(id, null, wake) }))
+          : [{ label: 'Wake again', icon: 'rot', fn: () => run(() => wakeAgain(id)) }]), { label: 'Archive', icon: 'trash', bad: true, confirm: 'Tap again to archive', fn: archive }] },
     b: tabsH + head + v.b,
     after() {
       const on = (sel, fn) => { const e = $(sel); if (e) e.onclick = fn; };
@@ -11486,7 +11490,17 @@ function renderHomeNew() { const b = $('#homeNew'); if (b) b.hidden = S.me?.role
 const homeAsk = (anchor) => (NT_TEAMS().length ? reqPopShow('asks', '', true) : joinSheet(anchor));
 document.addEventListener('click', (e) => { const b = e.target.closest?.('#homeNew'); if (b) homeAsk(b); });
 /* Disposable jobs use the normal Home refresh and form sheets. Draft text lives only in this page. */
-const SOLO_UI = { jobs: [], read: 0, draft: null, destination: '' };
+const SOLO_UI = { jobs: [], read: 0, destination: '' };
+function accountDraft(namespace, key, value) {
+  if (!S.me?.id) return null;
+  try {
+    const storageKey = `${namespace}:${S.me.id}:${key}`;
+    if (value === undefined) return sessionStorage.getItem(storageKey);
+    if (value === null) sessionStorage.removeItem(storageKey);
+    else sessionStorage.setItem(storageKey, value);
+  } catch { /* a storage failure does not stop work */ }
+  return null;
+}
 const SOLO_STATES = {
   queued: ['Queued', 'p-off'], running: ['Running', 'p-info'], ready: ['Ready to review', 'p-ok'],
   waiting_for_folder: ['Waiting for folder access', 'p-warn'], waiting_for_ssh: ['Waiting for SSH', 'p-warn'],
@@ -11498,13 +11512,29 @@ const SOLO_PROBLEMS = {
   ssh_host_untrusted: 'The PC could not verify the server’s host key. Verify it and update the PC’s trusted hosts, then retry.',
   ssh_login_failed: 'The server refused the approved login. Check the account and its authorized credentials on the PC.',
   ssh_unreachable: 'The assigned PC could not complete the SSH check. Check the server and its network route.',
+  ssh_approval_expired: 'The SSH approval wait expired. Check the job folder on the PC before clearing it.',
   destination_changed: 'The PC’s destination approval changed.',
   client_missing: 'The coding client is unavailable on the PC.',
+  client_setup_required: 'Restore the coding client on the assigned PC, then retry.',
   interrupted: 'The job was interrupted.',
   job_abandoned: 'The hub stopped delivering this job. Check its folder on the PC before clearing it.',
   pc_disconnected: 'The PC was disconnected. Check its job folder before clearing this job.',
   order_expired: 'The PC order expired. Check its job folder before clearing this job.',
   no_answer: 'The job did not return a usable text answer.',
+  needs_tools: 'This brief needs files or tools. Continue the same job in Files mode.',
+  needs_clarification: 'The agent needs one more detail before it can answer.',
+  source_mismatch: 'The selected folder differs from the requested path. Choose or approve that exact folder on the PC.',
+  folder_approval_expired: 'Folder approval expired. Check the job folder on the PC before clearing it.',
+  requires_team_jobs: 'This connector no longer supports temporary teams.',
+  requires_file_jobs: 'This connector no longer supports Files jobs.',
+  requires_ssh_jobs: 'This connector no longer supports SSH jobs.',
+  requires_claude_jobs: 'This connector no longer supports Claude Code file jobs.',
+  requires_hermes_jobs: 'This connector no longer supports Hermes file jobs.',
+  requires_project_access: 'This connector no longer supports the requested project access.',
+  requires_patch_apply: 'This connector no longer supports applying the project patch.',
+  ssh_verification_required: 'No command was reported as verifying the requested outcome. Check the remote server before accepting the files.',
+  ssh_verification_failed: 'The verification command failed. Remote changes may already exist.',
+  ssh_outcome_unknown: 'The connector could not confirm what happened on the remote server. Check before repeating any command.',
   cleanup_off: 'Cleanup is turned off on the PC.',
   workspace_changed: 'The connector could not verify the job folder.',
   workspace_not_empty: 'The job folder contains unexpected files.',
@@ -11603,7 +11633,8 @@ function renderSoloJobs() {
   const count = jobs.length ? String(jobs.length) : '';
   if ($('#soloJobsCount').textContent !== count) $('#soloJobsCount').textContent = count;
   const changed = htmlIf(list, jobs.map(job => {
-    const [label, tone] = SOLO_STATES[job.state] || ['Job', 'p-off'];
+    const [label, tone] = job.continue_order || job.retry_setup_order ? ['Needs attention', 'p-warn']
+      : job.state === 'failed' && job.outputs?.length ? ['Partial result', 'p-warn'] : SOLO_STATES[job.state] || ['Job', 'p-off'];
     const pc = S.pcs.find(p => p.id === job.machine_id);
     const title = trunc(mdPlain(job.brief || ''), 90) || (job.work_kind === 'files' ? 'File job' : 'Text job');
     const meta = [pc?.name || 'Assigned PC', job.state === 'cleanup_pending' || job.local_cleanup ? job.id : '', SOLO_PROBLEMS[job.problem]].filter(Boolean).join(' · ');
@@ -11641,13 +11672,21 @@ function bindSoloAbandon(sh, job) {
   };
 }
 const soloText = text => esc(text || '').replace(/^\n/, '\n\n'); // HTML drops a textarea's first newline
-async function openSoloJob(anchor) {
+async function openSoloJob(anchor, options = {}) {
   const account = S.me;
   if (account?.role !== 'admin') return;
-  await readCatalog('pcs', 10000);
-  if (S.me !== account || !drawnOn()) return;
-  const { choices, unavailable } = workPlacement(S.pcs);
-  if (!choices.length) {
+  await readCatalog('pcs', options.brief ? 0 : 10000);
+  if (S.me !== account || (!options.brief && !drawnOn())) return;
+  let saved = null;
+  try { saved = JSON.parse(accountDraft('job-draft', 'new')); } catch { /* a malformed draft is disposable */ }
+  const textPlacement = workPlacement(S.pcs);
+  const filePlacement = workPlacement(S.pcs, { workKind: 'files' });
+  const draft = options.brief ? { brief: options.brief, ssh: options.ssh === true, run_as: 'agent', work_kind: 'files', explicit_kind: true,
+    ...(saved?.start_key ? { start_key: saved.start_key } : {}) }
+    : saved ?? (!textPlacement.choices.length && filePlacement.choices.length ? { work_kind: 'files' } : null);
+  if (options.brief) accountDraft('job-draft', 'new', JSON.stringify(draft));
+  const { choices, unavailable } = workPlacement(S.pcs, { workKind: draft?.ssh || draft?.run_as === 'team' ? 'files' : draft?.work_kind || 'answer', ssh: draft?.ssh === true });
+  if (!textPlacement.choices.length && !filePlacement.choices.length) {
     const sh = openSheet({ title: 'New job', anchor, html: `<div class="sheet-form">
       <p class="meta">An online PC needs a coding client, remote cleanup, and an approved destination.</p>
       ${workPlacementUnavailable(unavailable)}
@@ -11655,16 +11694,15 @@ async function openSoloJob(anchor) {
     $('[data-solo-pcs]', sh).onclick = () => { closeSheet(); go('pcs'); };
     return;
   }
-  const draft = SOLO_UI.draft;
   const wanted = draft?.destination || SOLO_UI.destination;
   const selected = choices.some(c => c.value === wanted) ? wanted : '';
   const sh = openSheet({ title: 'New job', anchor, html: `<form class="sheet-form" id="soloJobForm">
     <label class="fld"><span class="vlabel">Run as</span><input class="inp" id="soloMode" type="text" placeholder="agent or team" value="${esc(draft?.run_as || '')}" required maxlength="12" autocomplete="off" spellcheck="false"><span class="meta">Type agent for one temporary agent or team to assemble a new team. Use Ask for an existing team.</span></label>
     <label class="fld"><span class="vlabel">Brief</span><textarea class="inp" id="soloBrief" rows="5" maxlength="4000" required>${soloText(draft?.brief)}</textarea></label>
-    <label class="co-chk"><input type="checkbox" id="soloUseSsh"${draft?.ssh_target ? ' checked' : ''}><span>Use SSH on a remote server</span></label>
+    <label class="co-chk"><input type="checkbox" id="soloUseSsh"${draft?.ssh || draft?.ssh_target ? ' checked' : ''}><span>Use SSH on a remote server</span></label>
     <label class="fld" data-solo-ssh-field hidden><span class="vlabel">SSH alias</span><input class="inp" id="soloSshTarget" maxlength="63" autocomplete="off" spellcheck="false" placeholder="Approved SSH alias" value="${esc(draft?.ssh_target || '')}"><span class="meta">Commands can change the server during the job. The result is a file and cleanup handles the local job folder.</span></label>
     <label class="fld" data-solo-output-kind><span class="vlabel">Deliverable</span><select class="sel fill" id="soloWorkKind">
-      <option value="answer">Text answer</option><option value="files">Files</option>
+      <option value="answer">Text answer (no tools)</option><option value="files">Files and tools</option>
     </select></label>
     ${workPlacementFields()}
     <p class="meta bad" id="soloJobError" role="alert" hidden></p>
@@ -11677,6 +11715,8 @@ async function openSoloJob(anchor) {
   const runAs = () => mode.value.trim().toLowerCase();
   const needsFiles = () => useSsh.checked || runAs() === 'team';
   const workKind = () => needsFiles() ? 'files' : kind.value;
+  let explicitKind = draft?.explicit_kind === true;
+  let stored = draft;
   let requirements = '';
   const updateKind = (destination, client) => {
     const required = workKind() + '/' + useSsh.checked;
@@ -11688,10 +11728,24 @@ async function openSoloJob(anchor) {
     placement.update(workPlacement(S.pcs, { workKind: workKind(), ssh: useSsh.checked }), destination, client);
   };
   if (draft?.work_kind === 'files') kind.value = 'files';
-  kind.addEventListener('change', () => updateKind());
-  useSsh.addEventListener('change', () => updateKind());
-  mode.addEventListener('input', () => updateKind());
+  const saveDraft = () => {
+    if (S.me !== account) return;
+    stored = { ...stored, brief: brief.value, destination: $('[data-work-destination]', sh).value,
+      client: $('[data-work-client]', sh).value, work_kind: kind.value, explicit_kind: explicitKind,
+      run_as: mode.value, ssh: useSsh.checked, ssh_target: ssh.value };
+    accountDraft('job-draft', 'new', JSON.stringify(stored));
+  };
+  kind.addEventListener('change', () => { explicitKind = true; updateKind(); });
+  form.addEventListener('change', () => { updateKind(); saveDraft(); });
+  form.addEventListener('input', ({ target }) => {
+    if (target === brief && !explicitKind) {
+      const path = /(?:^|[\s"'“‘`(])(?:[A-Za-z]:[\\/]|\/[\w.-]+\/)/m.test(brief.value);
+      kind.value = path ? 'files' : 'answer';
+    }
+    updateKind(); saveDraft();
+  });
   updateKind(selected, draft?.client);
+  if (options.brief) saveDraft();
   form.onsubmit = async e => {
     e.preventDefault();
     const button = form.querySelector('button[type="submit"]');
@@ -11706,20 +11760,23 @@ async function openSoloJob(anchor) {
     const sshTarget = useSsh.checked ? ssh.value.trim() : '';
     if (useSsh.checked && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(sshTarget)) { tell('Enter an SSH alias with letters, digits, dots, underscores or dashes.'); ssh.focus(); return; }
     const input = { ...chosen, brief: brief.value, work_kind: workKind(), run_as, ...(sshTarget ? { ssh_target: sshTarget } : {}) };
-    const fingerprint = JSON.stringify(input);
-    if (SOLO_UI.draft?.fingerprint !== fingerprint) {
+    if (!stored?.start_key) {
       const start_key = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
-      SOLO_UI.draft = { fingerprint, start_key, brief: brief.value, destination: target.value, client: input.client, work_kind: input.work_kind, run_as, ssh_target: sshTarget };
+      stored = { ...stored, start_key };
     }
-    const key = SOLO_UI.draft.start_key;
+    saveDraft();
+    const key = stored.start_key;
+    const submittedDraft = JSON.stringify(stored);
     button.disabled = true; error.hidden = true;
     try {
-      const { job } = await api('/solo-jobs', 'POST', { ...input, start_key: key });
+      const { job, replayed } = await api('/solo-jobs', 'POST', { ...input, start_key: key, recover_existing: true });
+      if (!job?.id) throw new Error('The hub did not confirm the job. Try again to check the original submission.');
       if (S.me !== account) return;
-      if (SOLO_UI.draft?.start_key === key) SOLO_UI.draft = null;
-      SOLO_UI.destination = target.value;
+      if (accountDraft('job-draft', 'new') === submittedDraft) accountDraft('job-draft', 'new', null);
+      SOLO_UI.destination = replayed ? `${job.machine_id}/${job.destination_id}` : target.value;
       if (SHEET?.sh === sh) closeSheet();
-      updateSoloJob(job); toast('Job started');
+      updateSoloJob(job);
+      toast(replayed ? (job.state === 'removed' ? 'The original job already finished cleanup.' : 'The original job is in Active jobs.') : 'Job started');
     } catch (e) {
       if (sh.isConnected) tell(e.message);
       else if (S.me === account) toast(e.message, true);
@@ -11764,12 +11821,16 @@ async function reviewSoloFolder(job, anchor) {
   if (account !== S.me) return;
   const ask = job.folder_request, pc = S.pcs.find(p => p.id === job.machine_id);
   const detected = ask.detected_destination;
-  const choices = (pc?.connector?.destinations || []).filter(d => d.source_approval && d.source_read && (!detected || d.id === detected));
-  const sh = openSheet({ title: 'Folder access', anchor, html: `<form class="sheet-form">
+  const canChooseAccess = !ask.prior_path && (ask.mode === 'edit' || (!ask.mode && !!detected));
+  const choices = (pc?.connector?.destinations || []).filter(d => d.source_approval && d.source_read
+    && d.id !== ask.prior_destination && (!detected || d.id === detected));
+  const sh = openSheet({ title: ask.prior_path ? 'Second folder access' : 'Folder access', anchor, html: `<form class="sheet-form">
     <div class="fld"><span class="vlabel">Requested path on ${esc(pc?.name || 'the assigned PC')}</span><code class="solo-request-path">${esc(ask.path)}</code></div>
+    ${ask.prior_path ? `<div class="fld"><span class="vlabel">First folder</span><code class="solo-request-path">${esc(ask.prior_path)}</code><span class="meta">The job keeps its existing approval for the first folder. The second folder is read-only.</span></div>` : ''}
     <p class="meta">${esc(ask.reason)}</p>
-    ${detected ? '<label class="fld"><span class="vlabel">Access</span><select class="sel fill" data-solo-access><option value="read">Read only</option><option value="edit">Edit a copy</option></select></label>' : ''}
-    ${detected || ask.mode === 'edit' ? '<label class="co-chk" data-solo-tests-row><input type="checkbox" data-solo-tests><span>Run Node tests in Docker</span></label>' : ''}
+    ${ask.expires_at ? `<p class="meta">Respond by ${esc(new Date(ask.expires_at).toLocaleString())}.</p>` : ''}
+    ${canChooseAccess ? '<label class="fld"><span class="vlabel">Access</span><select class="sel fill" data-solo-access><option value="read">Read only</option><option value="edit">Edit a copy</option></select></label>' : ''}
+    ${canChooseAccess ? '<label class="co-chk" data-solo-tests-row><input type="checkbox" data-solo-tests><span>Run Node tests in Docker</span></label>' : ''}
     ${job.run_as === 'team' ? '<p class="meta">Access is shared by this job’s temporary team.</p>' : ''}
     <label class="fld"><span class="vlabel">Approved folder on this PC</span><select class="sel fill" data-solo-source>
       <option value="">Choose the requested folder</option>${choices.map(d => `<option value="${esc(d.id)}"${detected ? ' selected' : ''}>${esc(d.label)}</option>`).join('')}</select></label>
@@ -11781,7 +11842,7 @@ async function reviewSoloFolder(job, anchor) {
   const form = $('form', sh), select = $('[data-solo-source]', sh), allow = $('[data-solo-allow]', sh),
     deny = $('[data-solo-deny]', sh), error = $('[role="alert"]', sh);
   const access = $('[data-solo-access]', sh), testRow = $('[data-solo-tests-row]', sh);
-  const isEdit = () => (access?.value ?? ask.mode) === 'edit';
+  const isEdit = () => canChooseAccess && (access?.value ?? ask.mode) === 'edit';
   const updateAccess = () => {
     allow.disabled = !select.value;
     allow.textContent = isEdit() ? 'Allow editing a copy' : 'Allow read access';
@@ -11799,6 +11860,17 @@ async function reviewSoloFolder(job, anchor) {
       updateSoloJob(result.job);
       refresh().catch(() => {});
     } catch (e) {
+      if (e.status === 409) {
+        const current = await api('/solo-jobs').catch(() => null);
+        if (account !== S.me || SHEET?.sh !== sh) return;
+        const latest = current?.jobs.find(item => item.id === job.id);
+        if (current && latest?.folder_request?.order !== ask.order) {
+          updateSoloJob(latest || { id: job.id, state: 'removed' });
+          if (latest) return reviewSoloJob(job.id, anchor);
+          closeSheet();
+          return;
+        }
+      }
       if (sh.isConnected) { error.textContent = e.message; error.hidden = false; }
     } finally { allow.disabled = !select.value; deny.disabled = false; }
   }
@@ -11820,6 +11892,14 @@ async function reviewSoloJob(id, anchor) {
   const review = job.review;
   const team = job.team || [];
   const localCleanup = job.local_cleanup === true;
+  const sshEvidence = job.ssh;
+  const missingSshReceipt = sshEvidence?.verification === 'unknown' && sshEvidence.attempted === 0;
+  const sshUnverified = ['ssh_verification_required', 'ssh_verification_failed', 'ssh_outcome_unknown'].includes(job.problem);
+  const needsTextChoice = !!job.continue_order;
+  const placementChanged = needsTextChoice && job.continue_placement_current === false;
+  const needsClarification = job.problem === 'needs_clarification' && !placementChanged;
+  const canContinueFiles = needsTextChoice && !placementChanged && workPlacement(S.pcs, { workKind: 'files' }).choices.some(choice =>
+    choice.machine_id === job.machine_id && choice.destination_id === job.destination_id && choice.clients.some(([id]) => id === job.client));
   const pc = S.pcs.find(p => p.id === job.machine_id);
   const destination = pc?.connector?.destinations?.find(d => d.id === job.destination_id);
   const action = localCleanup ? 'Confirm local cleanup' : ready ? 'Accept and clean up' : retry ? 'Retry cleanup' : 'Clean up';
@@ -11829,12 +11909,20 @@ async function reviewSoloJob(id, anchor) {
     if (account !== S.me || !anchor.isConnected) return;
     if (/^[A-Za-z0-9._@-]+$/.test(hub?.hub_id ?? '')) command = `conclave job-ssh allow ${job.ssh_target} --hub ${hub.hub_id}`;
   }
-  const sh = openSheet({ title: active ? 'Job in progress' : ready ? 'Job result' : retry ? 'Cleanup pending' : waitingSsh ? 'Waiting for SSH' : localCleanup ? 'Check job folder' : 'Job could not run', anchor, html: `<div class="sheet-form">
+  const sh = openSheet({ title: active ? 'Job in progress' : ready ? 'Job result' : retry ? 'Cleanup pending' : waitingSsh ? 'Waiting for SSH' : localCleanup ? 'Check job folder' : sshUnverified ? 'SSH result needs verification' : needsTextChoice || job.retry_setup_order ? 'Job needs attention' : files.length ? 'Partial job result' : 'Job could not run', anchor, html: `<div class="sheet-form">
     ${retry || localCleanup ? `<div class="fld"><span class="vlabel">Job folder on ${esc(pc?.name || 'the assigned PC')}</span><code class="solo-request-path">${esc(destination?.label || job.destination_id)} / ${esc(job.id)}</code></div>` : ''}
     ${active ? `<div class="fld"><span class="vlabel">Assigned PC</span><span>${esc(pc?.name || 'Unknown PC')}</span></div><p class="meta">${job.state === 'queued' ? 'Waiting for the connector to pick up the job.' : 'The job has been delivered to the connector.'}</p>` : ''}
     ${job.problem ? `<p class="meta" role="status">${esc(SOLO_PROBLEMS[job.problem] || '')}</p>` : ''}
+    ${placementChanged ? '<p class="meta">The workspace approval changed.</p>' : ''}
+    ${sshEvidence ? `<div class="fld"><span class="vlabel">SSH activity</span><span>${missingSshReceipt ? 'The connector did not confirm whether any commands ran.' : `${esc(plural(sshEvidence.attempted, 'command'))} attempted · ${esc(sshEvidence.failed)} failed · ${esc(sshEvidence.unknown)} without a confirmed result`}</span>
+      ${sshUnverified ? '' : `<p class="meta">${({ passed: 'A command marked for verification passed. Review the result before accepting.', failed: 'The verification command failed.', unknown: 'The remote outcome is unknown. Verify the server before retrying.', not_run: 'No verification command ran.' })[sshEvidence.verification] || ''}</p>`}</div>`
+      : localCleanup && job.ssh_target ? '<p class="meta">Remote changes may already exist. Check the server before repeating the job.</p>' : ''}
+    ${retry && job.keep_outputs?.length ? `<div class="fld"><span class="vlabel">Selected files to keep</span><span>${job.keep_outputs.map(esc).join(', ')}</span></div>` : ''}
+    ${localCleanup ? '<p class="meta">Check the folder on the PC and keep any files you need before confirming. Conclave clears the job record after confirmation.</p>' : ''}
+    ${needsClarification && needsTextChoice ? `<label class="fld"><span class="vlabel">Clarification</span>${job.question ? `<span>${esc(job.question)}</span>` : ''}<textarea class="inp" rows="3" maxlength="1000" data-solo-clarification></textarea></label>` : ''}
     ${textResult ? `<label class="fld"><span class="vlabel">Answer</span><textarea class="inp" rows="6" readonly>${soloText(job.answer)}</textarea></label>` : ''}
     ${waitingSsh ? `<div class="fld"><span class="vlabel">SSH alias on ${esc(pc?.name || 'the assigned PC')}</span><code class="solo-request-path">${esc(job.ssh_target)}</code></div>
+      ${job.retry_expires_at ? `<p class="meta">Retry by ${esc(new Date(job.retry_expires_at).toLocaleString())}.</p>` : ''}
       ${job.problem === 'ssh_approval_required' ? `<div class="fld"><span class="vlabel">Review on this PC</span>${command ? codeBox(command) : `<code class="solo-request-path">conclave job-ssh allow ${esc(job.ssh_target)} --hub &lt;hub-id&gt;</code>`}
         <p class="meta">Check the login and server shown by the command, then run the confirmation command it prints.</p></div>` : ''}` : ''}
     ${team.length ? `<div class="fld"><span class="vlabel">Temporary team</span><ul>${team.map(member => `<li>${esc(member.role)} · ${member.completed ? 'Finished' : 'Incomplete'}</li>`).join('')}</ul></div>` : ''}
@@ -11849,37 +11937,67 @@ async function reviewSoloJob(id, anchor) {
       <label class="fld"><span class="vlabel">Folder for kept files in the chosen destination</span><input class="inp" value="${esc(job.export_folder)}" readonly></label>`
       : textResult ? '<p class="meta">Copy the answer before clearing the job.</p>' : ''}
     ${ready && !localCleanup && review?.can_apply ? '<label class="co-chk"><input type="checkbox" data-solo-apply><span>Apply the patch to the approved project</span></label>' : ''}
-    <div class="sheet-acts"><button type="button" class="btn" data-sheet-close>Close</button>${retry && !localCleanup && ['apply_unavailable', 'project_changed'].includes(job.problem) ? '<button type="button" class="btn" data-solo-keep-patch>Keep patch and finish</button>' : ''}${textResult ? '<button type="button" class="btn" data-solo-copy>Copy answer</button>' : ''}
-    ${active ? '<button type="button" class="btn bad" data-solo-abandon>Abandon job</button>' : `<button type="button" class="btn ${waitingSsh ? '' : 'pri'}" data-solo-accept>${action}</button>`}
-    ${waitingSsh ? '<button type="button" class="btn pri" data-solo-retry-ssh>Retry SSH check</button>' : ''}</div></div>` });
+    <div class="sheet-acts"><button type="button" class="btn" data-sheet-close>Close</button>${retry && job.retry_cleanup && ['apply_unavailable', 'project_changed'].includes(job.problem) ? '<button type="button" class="btn" data-solo-keep-patch>Keep patch and finish</button>' : ''}${textResult ? '<button type="button" class="btn" data-solo-copy>Copy answer</button>' : ''}
+    ${active ? '<button type="button" class="btn bad" data-solo-abandon>Abandon job</button>' : `<button type="button" class="btn ${waitingSsh || needsTextChoice || job.retry_setup_order ? '' : 'pri'}" data-solo-accept>${action}</button>`}
+    ${retry && localCleanup && job.retry_cleanup ? '<button type="button" class="btn" data-solo-retry-cleanup>Retry cleanup</button>' : ''}
+    ${waitingSsh ? '<button type="button" class="btn pri" data-solo-retry-ssh>Retry SSH check</button>' : ''}
+    ${job.retry_setup_order ? '<button type="button" class="btn pri" data-solo-retry-setup>Retry after PC setup</button>' : ''}
+    ${needsTextChoice ? `<button type="button" class="btn ${needsClarification ? '' : 'pri'}" ${canContinueFiles ? 'data-solo-continue-files>Continue with Files' : 'data-solo-new-files>Set up a Files job'}</button>${needsClarification ? '<button type="button" class="btn pri" data-solo-continue-text>Send clarification</button>' : ''}` : ''}</div></div>` });
   bindSoloAbandon(sh, job);
-  const retrySsh = $('[data-solo-retry-ssh]', sh);
-  if (retrySsh) retrySsh.onclick = async () => {
-    const account = S.me;
-    retrySsh.disabled = true;
-    try {
-      const result = await post(`/solo-jobs/${encodeURIComponent(id)}/retry-ssh`, { order: job.retry_order });
-      if (account !== S.me) return;
-      if (SHEET?.sh === sh) closeSheet();
-      updateSoloJob(result.job);
-      refresh().catch(() => {});
-    } catch (error) { toast(error.message, true); } finally { retrySsh.disabled = false; }
+  const bindContinue = (selector, route, payload) => {
+    const button = $(selector, sh);
+    if (!button) return;
+    button.onclick = async () => {
+      const body = payload();
+      if (!body) return;
+      const account = S.me;
+      button.disabled = true;
+      try {
+        const result = await post(`/solo-jobs/${encodeURIComponent(id)}/${route}`, body);
+        if (account !== S.me) return;
+        if (SHEET?.sh === sh) closeSheet();
+        updateSoloJob(result.job);
+        refresh().catch(() => {});
+      } catch (error) {
+        if (route === 'continue' && error.status === 409) {
+          const current = await api('/solo-jobs').then(({ jobs }) => jobs.find(item => item.id === id)).catch(() => null);
+          if (account !== S.me) return;
+          if (current?.continue_placement_current === false && SHEET?.sh === sh) {
+            updateSoloJob(current);
+            return reviewSoloJob(id, anchor);
+          }
+        }
+        toast(error.message, true);
+      } finally { button.disabled = false; }
+    };
   };
+  bindContinue('[data-solo-retry-ssh]', 'retry-ssh', () => ({ order: job.retry_order }));
+  bindContinue('[data-solo-retry-setup]', 'retry-setup', () => ({ order: job.retry_setup_order }));
+  bindContinue('[data-solo-continue-files]', 'continue', () => ({ order: job.continue_order, work_kind: 'files' }));
+  bindContinue('[data-solo-continue-text]', 'continue', () => {
+    const field = $('[data-solo-clarification]', sh);
+    const clarification = field.value.trim();
+    if (!clarification) { field.focus(); return null; }
+    return { order: job.continue_order, clarification };
+  });
+  bindContinue('[data-solo-retry-cleanup]', 'accept', () => ({}));
+  const newFiles = $('[data-solo-new-files]', sh);
+  if (newFiles) newFiles.onclick = () => openSoloJob(anchor, { brief: job.brief });
   const copyButton = $('[data-solo-copy]', sh);
   if (copyButton) copyButton.onclick = () => copy(job.answer);
   const accept = async (e, skipApply = false) => {
     const account = S.me, button = e.currentTarget;
-    if (localCleanup && !confirm('Confirm that you checked the PC and cleaned up the job folder yourself. This clears the job from Conclave.')) return;
+    if (localCleanup && !skipApply && !confirm('Confirm that you checked the PC and cleaned up the job folder yourself. This clears the job from Conclave.')) return;
     button.disabled = true;
     try {
       const keep = $$('[data-solo-keep]:checked', sh).map(input => input.value);
       const apply = $('[data-solo-apply]', sh)?.checked;
-      const result = await api(`/solo-jobs/${encodeURIComponent(id)}/accept`, 'POST', localCleanup ? { local_cleanup: true } : {
+      const result = await api(`/solo-jobs/${encodeURIComponent(id)}/accept`, 'POST', localCleanup && !skipApply ? { local_cleanup: true } : {
         ...(files.length ? { keep } : {}), ...(skipApply ? { apply_project: false } : apply ? { apply_project: true } : {}),
       });
       if (S.me !== account) return;
       if (SHEET?.sh === sh) closeSheet();
-      updateSoloJob(result.job); toast(localCleanup ? 'Job cleared' : 'Cleanup requested');
+      updateSoloJob(result.job); toast(localCleanup && !skipApply ? 'Job cleared' : 'Cleanup requested');
     } catch (e) { toast(e.message, true); } finally { button.disabled = false; }
   };
   const acceptButton = $('[data-solo-accept]', sh);
@@ -15672,7 +15790,7 @@ $('#meMenu').addEventListener('keydown', (e) => {
 /* ---------- login / boot ---------- */
 function showLogin() {
   closeSheet();
-  SOLO_UI.jobs = []; SOLO_UI.draft = null; ++SOLO_UI.read;
+  SOLO_UI.jobs = []; SOLO_UI.destination = ''; ++SOLO_UI.read;
   // An expired session: forget it so refresh() stops, and focus the user field only when the form first appears,
   // not on every failing request (someone typing a password would end up typing it into the visible user field).
   const shown = !$('#login').hidden;
@@ -17996,13 +18114,20 @@ const asstShellHtml = () => `<div class="as"><div id="asTop"></div><div class="a
   + `<form class="as-send" id="asSend"><textarea class="inp" id="asText" rows="2" maxlength="4000" aria-label="Message to the Assistant" placeholder="Ask, or say what to change"></textarea><p class="meta" id="asWhy" hidden></p><p class="as-note" role="alert" id="asErr" hidden></p>`
   + `<div class="as-acts"><label class="as-allow">${switchBtn('Allow changes', false, 'id="asAllow"')}<span>Allow changes</span></label><button type="submit" class="btn pri" id="asGo">Send</button></div></form><div class="as-rolev" id="asRole" hidden></div></div>`;
 /* The open panel: what was read, by request id, so older pages stay while the newest is read again. */
-const ASST = { sh: null, status: null, map: new Map(), before: null, paged: false, view: 'chat', timer: 0, owner: '', stale: false, sending: '', draft: '', prompts: new Map(), results: new Map() };
+const ASST = { sh: null, status: null, conversation: null, map: new Map(), before: null, paged: false, view: 'chat', timer: 0, owner: '', stale: false, sending: '', draft: '', prompts: new Map(), results: new Map() };
+const sendAssistant = createAssistantSender({ post, owner: () => S.me?.id ?? null,
+  receipt: (id, value) => accountDraft('assistant-submission', id, value) });
 async function asstRead() {
-  const [status, chat] = await Promise.all([api('/assistant'), api('/assistant/requests')]);
+  const owner = S.me?.id;
+  const [status, chat, current] = await Promise.all([api('/assistant'), api('/assistant/requests'),
+    ASST.conversation ? null : api('/assistant/conversation')]);
+  if (owner !== S.me?.id) return;
   ASST.status = status;
-  chat.requests.forEach((q) => ASST.map.set(q.id, q));
-  if (!ASST.paged) ASST.before = chat.before;
+  if (current) ASST.conversation = current.conversation?.id ?? null;
+  [...chat.requests].reverse().forEach((q) => ASST.map.set(q.id, q));
+  if (!ASST.paged) ASST.before = asstBefore(chat);
 }
+const asstBefore = (page) => page.before == null ? null : new URLSearchParams({ before: page.before, ...(page.before_id ? { before_id: page.before_id } : {}) }).toString();
 /* A change or a card the hub answered with, put where it shows, also in an older page. */
 function asstPatch(kind, x, map = ASST.map) {
   if (x) for (const q of map.values()) q[kind] = q[kind].map((o) => (o.id === x.id ? x : o));
@@ -18131,20 +18256,28 @@ async function asstSend(sh) {
   const text = $('#asText', sh), go = $('#asGo', sh), allow = $('#asAllow', sh), err = $('#asErr', sh), t = text.value.trim(), owner = ASST.owner;
   if (!t || go.disabled || ASST.sending) return;
   ASST.sending = t; go.disabled = allow.disabled = true; err.hidden = true;
+  const input = { text: t, allow_changes: allow.classList.contains('on'), conversation_id: ASST.conversation };
   let request, failed;
   try {
-    ({ request } = await post('/assistant/requests', { text: t, allow_changes: allow.classList.contains('on') }));
+    request = await sendAssistant(input);
   } catch (e) { failed = e; }
   ASST.sending = ''; go.disabled = allow.disabled = false;
   // Another administrator signed in on this page meanwhile: nothing of this message is theirs to see.
-  if (ASST.owner !== owner) return asstDraw();
+  if (ASST.owner !== owner || (owner && S.me?.id !== owner)) return asstDraw();
   // The panel may have been closed, and opened again, while it was going.
   const now = ASST.sh?.isConnected ? ASST.sh : null;
   if (request) {
+    const recovered = request.text !== input.text || request.allow_changes !== input.allow_changes;
     // What was typed while it was going stays for the next message.
-    if (text.value.trim() === t) text.value = '';
-    // Allow changes is a choice made for each message: it starts off again.
-    allow.classList.remove('on'); allow.setAttribute('aria-checked', 'false');
+    if (recovered) {
+      const box = now && $('#asText', now);
+      if (box && !box.value) box.value = t;
+      else if (!now && !ASST.draft) ASST.draft = t;
+      toast('Original message found. Your edit is still a draft.');
+    } else {
+      if (text.value.trim() === t) text.value = '';
+      allow.classList.remove('on'); allow.setAttribute('aria-checked', 'false');
+    }
     ASST.map.set(request.id, request);
   } else if (now === sh) { err.textContent = failed.message; err.hidden = false; }
   else {
@@ -18153,6 +18286,7 @@ async function asstSend(sh) {
     if (now) { box.value = back; $('#asErr', now).textContent = failed.message; $('#asErr', now).hidden = false; }
     else { ASST.draft = back; toast(`The message to the Assistant was not sent. ${failed.message}`, true); }
   }
+  if (failed?.status === 409 && now) { ASST.conversation = null; await asstLoad(true); }
   asstDraw();
   if (request && now) $('#asLog', now).scrollTop = $('#asLog', now).scrollHeight;
 }
@@ -18162,7 +18296,7 @@ async function asstOpen(card = '') {
   if (ASST.owner !== S.me.id) { ASST.owner = S.me.id; ASST.draft = ''; ASST.prompts.clear(); ASST.results.clear(); }
   // A message not yet sent is still there when the panel is opened again; one that is going is not.
   const sh = openSheet({ title: 'Assistant', cls: 'asst', html: asstShellHtml(), onClose: () => { const typed = $('#asText', sh).value; ASST.draft = typed.trim() === ASST.sending ? '' : typed; clearInterval(ASST.timer); ASST.sh = null; if (ASST.stale) { ASST.stale = false; nyAfter(); } } });
-  Object.assign(ASST, { sh, status: null, map: new Map(), before: null, paged: false, view: 'chat' });
+  Object.assign(ASST, { sh, status: null, conversation: null, map: new Map(), before: null, paged: false, view: 'chat' });
   const form = $('#asSend', sh), allow = $('#asAllow', sh);
   $('#asText', sh).value = ASST.draft;
   form.onsubmit = (e) => { e.preventDefault(); asstSend(sh); };
@@ -18204,8 +18338,12 @@ async function asstAct(b) {
       if (!p) throw new Error('This prompt is gone. Use New prompt on the PC to make another.');
       ASST.prompts.set(change, p);
     } else if (what === 'older') {
-      const page = await api(`/assistant/requests?before=${ASST.before}`);
-      page.requests.forEach((q) => ASST.map.set(q.id, q)); ASST.before = page.before; ASST.paged = true;
+      const owner = S.me?.id, sh = ASST.sh, before = ASST.before;
+      if (!before) return;
+      const page = await api(`/assistant/requests?${before}`);
+      if (owner !== S.me?.id || sh !== ASST.sh || (ASST.paged && before !== ASST.before)) return;
+      ASST.map = new Map([...page.requests].reverse().map((q) => [q.id, q]).concat([...ASST.map]));
+      ASST.before = asstBefore(page); ASST.paged = true;
       return asstDraw();
     }
   } catch (e) { toast(e.message, true); } finally { b.disabled = false; }
@@ -18788,20 +18926,12 @@ const reqPopShow = async (typ, arg, focus = false, from = '', draft = '') => {
   if (!el.contains(document.activeElement)) box.focus({ preventScroll: true });
 };
 const asks = createAsksView({
-  $, $$, api, post, toast, run, esc, ic, ago, trunc, mdDoc, row, none, openD, openSheet, closeSheet, pzNoteH, pzToast,
+  $, $$, api, post, toast, run, esc, ic, ago, trunc, mdDoc, row, none, openD, openSheet, closeSheet, pzNoteH, pzToast, sendAssistant,
   teams: () => S.teams, agentLabel: (id) => AG(id)?.label || '', agentInfo: (id) => AG(id) || {}, isAdmin: () => S.me?.role === 'admin', currentView: () => (RQ_POP ? [RQ_POP.typ, RQ_POP.arg] : [DR.type, DR.arg]),
   store: { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* per browser only */ } } },
   draftOwner: () => S.me?.id ?? null,
-  draftStore: {
-    get: (k) => { try { return S.me?.id && sessionStorage.getItem(`request-draft:${S.me.id}:${k}`); } catch { return null; } },
-    set: (k, v) => {
-      try {
-        if (!S.me?.id) return;
-        const key = `request-draft:${S.me.id}:${k}`;
-        if (v === null) sessionStorage.removeItem(key); else sessionStorage.setItem(key, v);
-      } catch { /* a storage failure does not stop asking */ }
-    },
-  },
+  draftStore: { get: (k) => accountDraft('request-draft', k), set: (k, v) => accountDraft('request-draft', k, v) },
+  openSshJob: (anchor, brief) => { reqPopClose(); return openSoloJob(anchor?.isConnected ? anchor : $('#moreBtn'), { brief, ssh: true }); },
   takeFocus: () => { const f = RQ_FOCUS; RQ_FOCUS = false; return f; },
   refilter: (typ, arg) => reqPopShow(typ, arg), leave: () => reqPopClose(),
   asstOn: () => asstOn(), openAssistantRole: async () => { await asstOpen(''); if (ASST.sh) await asstView('role'); },

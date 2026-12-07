@@ -60,7 +60,8 @@ function world({ mode = 'quick', hub = {}, start = 1_800_000_000_000, log = () =
   const req = async (_hub, method, path, o = {}) => {
     calls.push({ path, body: o.body });
     if (path === '/connector/v1/turn-tokens') { const label = o.body.session_key === 'k-dev' ? 'dev' : 'dev2'; return { status: 200, json: { token: 'ah_turn_x', agent_id: `agent-${label}` } }; }
-    if (path === '/connector/v1/wake/check') return { status: 200, json: { held: state.held, pending: state.pending ?? 0, task_open: state.open, paused: state.paused } };
+    if (path === '/connector/v1/wake/check') return { status: 200, json: { held: state.held, pending: state.pending ?? 0,
+      pending_requests: state.pendingRequests, task_open: state.open, paused: state.paused } };
     if (path === '/connector/v1/wake/admit') return { status: 200, json: (o.body.answer_only ? state.answerBudget : state.budget) ?? { state: 'unmetered' } };
     if (path === '/connector/v1/wake/answer-plan') return { status: 200, json: { plan: state.answerPlan ?? null } };
     if (path === '/connector/v1/wake/answer-result') return state.answerResult ?? { status: 200, json: { ok: true } };
@@ -171,6 +172,25 @@ describe('a turn starts for the agent', () => {
     assert.deepEqual(w.wake.state('hk').agents['agent-dev'].queue, []);
     assert.deepEqual(w.sent('/wake/validate')[0].body, { agent_id: 'agent-dev', task: TASK_A, order: order.id });
     assert.equal(w.sent(`/orders/${order.id}/result`)[0].body.result.code, 'stale_work');
+  });
+
+  test('keeps the task binding epoch on a receipt-free follow-up', async () => {
+    const w = world();
+    w.ctx.wakeBudget = true;
+    w.state.held = [{ task: TASK_A, phase: 'queued' }];
+    w.state.validation = { status: 200, json: { state: 'ready', turn: 'turn_route', route_epoch: 7 } };
+    const order = w.order('task-route', 'agent-dev', [item(TASK_A)]);
+    await w.wake.onDeliver(w.ctx, order, ORDER_REASONS);
+    await w.until(() => w.sent('/wake/admit').length === 2);
+    await w.idle();
+    assert.deepEqual(w.sent('/wake/validate').map(({ body }) => body), [
+      { agent_id: 'agent-dev', task: TASK_A, order: order.id },
+      { agent_id: 'agent-dev', task: TASK_A, turn: 'turn_route', route_epoch: 7 },
+    ]);
+    assert.deepEqual(w.sent('/wake/admit').map(({ body }) => [body.order, body.turn, body.route_epoch]),
+      [[order.id, 'turn_route', 7], [undefined, 'turn_route', 7]]);
+    assert.ok(w.sent('/wake/check').every(({ body }) => body.route_epoch === 7));
+    assert.equal(w.started().length, 2);
   });
 
   test('an old Stop cannot end a newer attempt on the same task', async () => {
@@ -428,6 +448,34 @@ describe('a woken Hermes agent', () => {
 });
 
 describe('one turn at a time per agent', () => {
+  test('an unread Ask retries with the original team order', async () => {
+    const w = world();
+    w.ctx.wakeBudget = true;
+    w.state.pendingRequests = 1;
+    await w.wake.onDeliver(w.ctx, w.order('team-ask', 'agent-dev', [item(null, 'request')]), ORDER_REASONS);
+    await w.until(() => w.sent('/wake/admit').length === 2);
+    await w.idle();
+    assert.deepEqual(w.sent('/wake/admit').map(({ body }) => body.order), ['pca_team-ask', 'pca_team-ask']);
+    assert.equal(w.started().length, 2);
+  });
+
+  test('an Ask behind another team inbox turn gets its own admission', async () => {
+    const w = world({ mode: 'hang' });
+    w.ctx.wakeBudget = true;
+    try {
+      await w.wake.onDeliver(w.ctx, w.order('first-ask', 'agent-dev', [item(null, 'request')]), ORDER_REASONS);
+      await w.until(() => w.started().length === 1);
+      const later = await w.wake.onDeliver(w.ctx, w.order('other-ask', 'agent-dev', [item(null, 'request')]), ORDER_REASONS);
+      assert.equal(later.state, 'open');
+      assert.equal(w.wake.state('hk').agents['agent-dev'].queue[0].order, 'pca_other-ask');
+      w.state.mode = 'quick';
+      await w.wake.stop(w.ctx, 'agent-dev');
+      await w.wake.tick(w.ctx);
+      await w.idle();
+      assert.deepEqual(w.sent('/wake/admit').map(({ body }) => body.order), ['pca_first-ask', 'pca_other-ask']);
+    } finally { await w.wake.stop(w.ctx, 'agent-dev'); }
+  });
+
   test('a team status request waits for admission with its own order while another turn runs', async () => {
     const w = world({ mode: 'hang' });
     w.ctx.wakeBudget = true;

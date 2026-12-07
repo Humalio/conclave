@@ -47,6 +47,91 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); });
 
 describe('a run the connector started', () => {
+  it('lets a formerly bound PC close only its exact existing run after the agent key is revoked', async () => {
+    const first = await world('revoked-fixture-pc');
+    const second = await world('retained-fixture-pc');
+    const a = app.keys.createAgent('Fixture agent with a revoked key', null, sys).id;
+    const revoked = app.keys.createSessionKey({ agentId: a, label: 'First binding', machineId: first.pc }, sys).credential.id;
+    app.keys.createSessionKey({ agentId: a, label: 'Second binding', machineId: second.pc }, sys);
+    const send = (target: typeof first, body: object) => cn('POST', '/wake/report', target.appKey, { agent_id: a, ...body });
+    const original = { state: 'running', run: 'revoked-run', task: 'task_original', session_id: 'session-original', last_activity: Date.now() };
+    expect((await send(first, original)).status).toBe(200);
+    expect((await send(second, { state: 'running', run: 'retained-run' })).status).toBe(200);
+    expect((await api('POST', `/keys/${revoked}/revoke`, {})).status).toBe(200);
+
+    expect((await send(first, original)).status).toBe(404);
+    expect((await send(first, { state: 'stopped' })).status).toBe(404);
+    expect((await send(first, { state: 'stopped', run: 'retained-run' })).status).toBe(404);
+    const terminal = { ...original, state: 'stopped', task: 'task_different', session_id: 'session-other', last_activity: original.last_activity + 100 };
+    expect((await send(first, terminal)).status).toBe(200);
+    expect((await send(first, { ...terminal, state: 'ended' })).status).toBe(200);
+    const { runs } = (await api('GET', `/agents/${a}/wake`)).body;
+    expect(runs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ pc: first.pc, state: 'stopped', run_id: original.run, task: original.task,
+        session_id: original.session_id, last_activity_at: original.last_activity }),
+      expect.objectContaining({ pc: second.pc, state: 'running', run_id: 'retained-run' }),
+    ]));
+    expect(audits(a, 'connector.wake_stopped')).toBe(1);
+    expect(audits(a, 'connector.wake_ended')).toBe(0);
+  });
+
+  it('keeps simultaneous runs and stoppable attempts separate for the same agent on two PCs', async () => {
+    const first = await world('first-fixture-pc');
+    const second = await world('second-fixture-pc');
+    const a = first.agent('Shared fixture agent');
+    app.keys.createSessionKey({ agentId: a, label: 'Second team', machineId: second.pc }, sys);
+    for (const pc of [first, second]) await cn('POST', '/check-in', pc.appKey, { version: '1.0.22' });
+    const report = (pc: typeof first, run: string, state: string, last_activity: number) =>
+      cn('POST', '/wake/report', pc.appKey, { agent_id: a, run, state, last_activity });
+    const status = async () => (await api('GET', `/agents/${a}/wake`)).body;
+    const stop = (value: object) => api('POST', `/agents/${a}/wake/stop`, value);
+    const now = Date.now();
+    await report(first, 'first-run', 'running', now);
+    await report(second, 'second-run', 'running', now + 1);
+    await report(first, 'first-run', 'running', now + 2);
+    const { runs } = await status();
+    expect(runs).toHaveLength(2);
+    expect(runs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ pc: first.pc, pc_name: 'first-fixture-pc', state: 'running', run_id: 'first-run', last_activity_at: now + 2 }),
+      expect.objectContaining({ pc: second.pc, pc_name: 'second-fixture-pc', state: 'running', run_id: 'second-run', last_activity_at: now + 1 }),
+    ]));
+    expect((await stop({})).status).toBe(409);
+    expect((await stop({ run_id: 'first-run', pc_id: second.pc })).status).toBe(409);
+    const target = { run_id: 'first-run', pc_id: first.pc };
+    const stopped = await stop(target);
+    expect(stopped.status).toBe(200);
+    expect((await stop(target)).body).toEqual(stopped.body);
+    expect((await cn('GET', '/orders', second.appKey)).body.orders).toEqual([]);
+    expect((await cn('GET', '/orders', first.appKey)).body.orders).toMatchObject([
+      { id: stopped.body.order, payload: { reason: 'stop', run: 'first-run' } },
+    ]);
+    await report(first, 'first-run', 'stopped', now + 3);
+    expect((await status()).run).toMatchObject({ run_id: 'second-run', state: 'running' });
+    expect(app.connector.runOf(a)).toEqual({ live: true, ended_at: null });
+    await report(first, 'replacement-run', 'running', now + 4);
+    await report(first, 'first-run', 'running', now + 5);
+    expect(app.connector.wakeRuns(first.pc)[0]).toMatchObject({ run_id: 'replacement-run', last_activity_at: now + 4 });
+    expect((await stop(target)).status).toBe(409);
+    // A resumed connector on another PC can report the same run ID after a local profile was copied.
+    await report(second, 'first-run', 'running', now + 6);
+    expect(app.connector.wakeRuns(second.pc)[0]).toMatchObject({ run_id: 'first-run', last_activity_at: now + 6 });
+    expect((await stop({ run_id: 'first-run' })).status).toBe(200);
+  });
+
+  it('lets a backpressured connector fetch Stop without fetching ordinary work', async () => {
+    const w = await world('stop-only-fixture'), a = w.agent('Fixture agent');
+    expect((await cn('POST', '/check-in', w.appKey, { version: '1.0.22' })).body.stop_only_orders).toBe(true);
+    const ordinary = app.connector.deliver(a, { notice: 'message', from: 'operator' })!;
+    expect((await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', run: 'running-fixture' })).status).toBe(200);
+    const stop = await api('POST', `/agents/${a}/wake/stop`, { run_id: 'running-fixture' });
+    expect(stop.status).toBe(200);
+    expect((await cn('GET', '/orders?stop_only=1', w.appKey)).body.orders).toMatchObject([
+      { id: stop.body.order, payload: { reason: 'stop', run: 'running-fixture' } },
+    ]);
+    expect(app.db.prepare('SELECT state FROM pc_actions WHERE id=?').get(ordinary.order)).toEqual({ state: 'queued' });
+    expect((await cn('GET', '/orders', w.appKey)).body.orders.map((order: { id: string }) => order.id)).toEqual([ordinary.order]);
+  });
+
   it('is recorded with its task and session, a change of state is audited and a heartbeat is not', async () => {
     const w = await world('wake-report'), a = w.agent('wake agent');
     const body = { agent_id: a, state: 'running', task: 'task_abc', session_id: 'sess-1', last_activity: Date.now() };
@@ -138,7 +223,7 @@ describe('a run the connector started', () => {
     const w = await world('wake-quiet'), a = w.agent('quiet agent');
     await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_q', last_activity: Date.now() });
     expect(app.connector.wakeRuns(w.pc)[0]!.no_activity).toBe(false);
-    app.db.prepare('UPDATE wake_runs SET last_activity_at=? WHERE agent_id=?').run(Date.now() - WAKE_QUIET_MS - 1000, a);
+    app.db.prepare('UPDATE wake_runs_by_pc SET last_activity_at=? WHERE agent_id=?').run(Date.now() - WAKE_QUIET_MS - 1000, a);
     const run = app.connector.wakeRuns(w.pc)[0]!;
     expect(run.no_activity).toBe(true);
     expect(run.state).toBe('running');
@@ -178,7 +263,7 @@ describe('one clean record per run', () => {
       await cn('POST', '/wake/report', w.appKey, { ...run, last_activity: Date.now() });
       expect(app.connector.wakeRuns(w.pc)[0]).toMatchObject({ state: 'running', task: 'task_f', waiting_on: null, started_at: started });
     }
-    expect((app.db.prepare('SELECT COUNT(*) n FROM wake_runs WHERE agent_id=?').get(a) as { n: number }).n).toBe(1);
+    expect((app.db.prepare('SELECT COUNT(*) n FROM wake_runs_by_pc WHERE agent_id=?').get(a) as { n: number }).n).toBe(1);
     expect(audits(a, 'connector.wake_running')).toBe(1);
     expect(wakeAudits(a)).toBe(1);
   });
@@ -262,7 +347,7 @@ describe('one clean record per run', () => {
   it('keeps a bounded durable history of superseded attempt IDs per agent', async () => {
     const w = await world('wake-attempt-history'), a = w.agent('history agent');
     for (let i = 0; i < 68; i++) app.connector.wakeReport(w.pc, { agent_id: a, state: 'running', run: 'wake-history-' + i });
-    const retired = app.db.prepare('SELECT run_id FROM retired_wake_attempts WHERE agent_id=? ORDER BY sequence DESC')
+    const retired = app.db.prepare('SELECT run_id FROM retired_wake_attempts_by_pc WHERE agent_id=? ORDER BY sequence DESC')
       .all(a).map((row) => row.run_id);
     expect(retired).toHaveLength(64);
     expect(retired[0]).toBe('wake-history-66');
@@ -307,7 +392,7 @@ describe('a connector too old for delivery orders', () => {
 describe("the operator's Stop", () => {
   it('sends one stop order to the PC of the run, audited, and refuses an agent with no live run', async () => {
     const w = await world('wake-stop'), a = w.agent('stop agent');
-    expect((await api('GET', `/agents/${a}/wake`)).body).toEqual({ run: null });
+    expect((await api('GET', `/agents/${a}/wake`)).body).toEqual({ run: null, runs: [] });
     expect((await api('POST', `/agents/${a}/wake/stop`, {})).status).toBe(409);
     await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_s', session_id: 'sess-s', last_activity: Date.now() });
     expect((await api('GET', `/agents/${a}/wake`)).body.run).toMatchObject({ agent_id: a, state: 'running', task: 'task_s', pc: w.pc, no_activity: false });

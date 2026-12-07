@@ -3164,7 +3164,7 @@ export class Teams {
   requestReach(teamId: string, ids: string[], kind: string, since: number, marker: string, now: number): StatusDelivery {
     if (!ids.length) return { state: 'not_delivered', seen_at: null, problem: null, last_seen_at: null };
     const q = ids.map(() => '?').join(',');
-    const via = this.deliveryVia(ids, kind, since);
+    const via = this.deliveryVia(ids, kind, since, marker);
     // A request's notice is matched to the request's current attempt (REQUEST_NOTICE_ATTEMPT_SQL: its reopened_at), not by time: that is
     // what `since` stands for here, and a time filter would add nothing but could drop the notice written in the same millisecond.
     const { at: seen } = (kind === 'request'
@@ -3176,8 +3176,11 @@ export class Teams {
     if (seen) return { state: now - seen >= STATUS_NO_REPLY_MS ? 'no_reply' : 'seen', seen_at: seen, problem: null, last_seen_at: last, via };
     const t = this.team(teamId);
     if (t && t.status === 'paused') return { state: 'held', seen_at: null, problem: 'team_paused', last_seen_at: last, via: null };
-    const run = this.db.prepare(`SELECT problem FROM wake_runs WHERE agent_id IN (${q}) AND problem IS NOT NULL AND updated_at>=? ORDER BY updated_at DESC LIMIT 1`).get(...ids, since) as { problem: string } | undefined;
-    const refused = ids.map((a) => this.reach?.wakeRefused?.(a) ?? null);
+    const requestPc = kind === 'request' ? this.keys.teamMemberPc(teamId, ids[0]!, now) : undefined;
+    const run = this.db.prepare(`SELECT problem FROM wake_runs_by_pc WHERE agent_id IN (${q}) AND problem IS NOT NULL AND updated_at>=?
+      ${kind === 'request' ? 'AND machine_id=?' : ''} ORDER BY updated_at DESC LIMIT 1`)
+      .get(...ids, since, ...(kind === 'request' ? [requestPc ?? null] : [])) as { problem: string } | undefined;
+    const refused = ids.map((a) => kind === 'request' ? null : this.reach?.wakeRefused?.(a) ?? null);
     const off = refused.every((r) => r !== null) ? refused[0]! : null;
     const stopped = run && run.problem !== 'rate_limited', age = now - since;
     const state: StatusDelivery['state'] = stopped || off || (age >= STATUS_UNSEEN_MS && (last ?? 0) < since) ? 'not_delivered'
@@ -3185,10 +3188,14 @@ export class Teams {
     return { state, seen_at: null, problem: run ? run.problem : off, last_seen_at: last, via };
   }
   /** The PC's last answer to a delivery order of these agents that carried a `kind` item, answered since `since`, as where it went. */
-  private deliveryVia(ids: string[], kind: string, since: number): DeliveryVia | null {
+  private deliveryVia(ids: string[], kind: string, since: number, marker: string): DeliveryVia | null {
     const q = ids.map(() => '?').join(',');
+    const request = kind === 'request';
+    const match = request ? `json_extract(j.value,'$.request.id')=? AND json_extract(j.value,'$.request.attempt')=
+      (SELECT COALESCE(reopened_at,0) FROM requests WHERE id=?)` : "json_extract(j.value,'$.notice')=?";
     const o = this.db.prepare(`SELECT state, result FROM pc_actions WHERE kind='deliver' AND agent_id IN (${q}) AND state IN ('done','failed') AND COALESCE(finished_at, created_at)>=?
-      AND EXISTS (SELECT 1 FROM json_each(payload, '$.items') j WHERE json_extract(j.value, '$.notice')=?) ORDER BY COALESCE(finished_at, created_at) DESC LIMIT 1`).get(...ids, since, kind) as { state: string; result: string | null } | undefined;
+      AND EXISTS (SELECT 1 FROM json_each(payload, '$.items') j WHERE ${match}) ORDER BY COALESCE(finished_at, created_at) DESC,rowid DESC LIMIT 1`)
+      .get(...ids, since, ...(request ? [marker, marker] : [kind])) as { state: string; result: string | null } | undefined;
     if (!o) return null;
     let r: { via?: unknown; code?: unknown } | null = null;
     try { r = o.result ? JSON.parse(o.result) as { via?: unknown; code?: unknown } : null; } catch { r = null; }

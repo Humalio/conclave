@@ -7,7 +7,7 @@
  */
 import { requestSource } from './requestSource.js';
 import { plainNotice } from '../notices/l2.js';
-import { CURRENT_REQUEST_NOTICE_SQL } from '../notices/operatorRequest.js';
+import { CURRENT_REQUEST_NOTICE_SQL, REQUEST_NOTICE_ID_SQL } from '../notices/operatorRequest.js';
 import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
 import { hmacHex, randomToken, safeEqualHex, sha256Hex } from '../util/crypto.js';
@@ -480,6 +480,16 @@ export class Keys {
     if (c.status !== 'active') return c.status;
     if (c.expires_at !== null && now >= c.expires_at) return 'expired';
     return 'active';
+  }
+
+  /** The PC paired to the current membership's active session key. */
+  teamMemberPc(team: string, agent: string, now = Date.now()): string | null {
+    const member = this.db.prepare('SELECT credential_id FROM team_members WHERE team_id=? AND agent_id=? AND removed_at IS NULL')
+      .get(team, agent) as { credential_id: string } | undefined;
+    const key = member && this.credential(member.credential_id);
+    if (!key || key.kind !== 'session_key' || key.agent_id !== agent || key.succession === 'suspended'
+      || this.effectiveStatus(key, now) !== 'active') return null;
+    return key.bound_machine_id;
   }
 
   /**
@@ -997,11 +1007,14 @@ export class Keys {
   }
 
   // ───────────── Login tokens ─────────────
-  login(app: Credential, sessionKey: string, opts: { compact?: boolean; turn?: { runRef: string } } = {}): { token: string; credential: Credential; concurrent: boolean } {
+  turnLaunchGuard: ((launch: string, app: Credential, session: Credential, issuing: boolean) => void) | null = null;
+
+  login(app: Credential, sessionKey: string, opts: { compact?: boolean; turn?: { runRef: string; taskLaunch?: string } } = {}): { token: string; credential: Credential; concurrent: boolean } {
     const ses = this.verifyKey(sessionKey, 'session_key');
     if (ses.succession === 'suspended') throw new KeyError('suspended', 'this session key was moved by a checkout; its successor is in use');
     this.loginGuard?.(ses.id);
     if (ses.bound_machine_id && ses.bound_machine_id !== app.machine_id) throw new BoundElsewhereError(ses, app);
+    if (opts.turn?.taskLaunch) this.turnLaunchGuard?.(opts.turn.taskLaunch, app, ses, true);
     const now = Date.now();
     const live = (this.db.prepare('SELECT COUNT(*) n FROM session_tokens WHERE app_credential_id=? AND revoked_at IS NULL AND suspended_at IS NULL AND expires_at>?').get(app.id, now) as { n: number }).n;
     if (live >= app.max_live_sessions) throw new KeyError('rate_limited', `this app already has ${live} live sessions (limit ${app.max_live_sessions})`);
@@ -1019,8 +1032,8 @@ export class Keys {
     const newest = (this.db.prepare('SELECT COALESCE(MAX(seq),0) s FROM agent_notices WHERE agent_id=?').get(ses.agent_id!) as { s: number }).s;
     const acked = prev !== null ? Math.min(prev, newest) : firstOperatorNotice !== null ? firstOperatorNotice - 1 : newest;
     tx(this.db, () => {
-      this.db.prepare('INSERT INTO session_tokens(token_hash,app_credential_id,session_credential_id,notice_acked_seq,created_at,last_used_at,expires_at,compact,scope,run_ref) VALUES (?,?,?,?,?,?,?,?,?,?)')
-        .run(hash, app.id, ses.id, acked, now, now, now + (opts.turn ? TURN_TOKEN_MS : TOKEN_IDLE_MS), opts.compact ? 1 : 0, opts.turn ? 'turn' : 'login', opts.turn?.runRef ?? null);
+      this.db.prepare('INSERT INTO session_tokens(token_hash,app_credential_id,session_credential_id,notice_acked_seq,created_at,last_used_at,expires_at,compact,scope,run_ref,task_launch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+        .run(hash, app.id, ses.id, acked, now, now, now + (opts.turn ? TURN_TOKEN_MS : TOKEN_IDLE_MS), opts.compact ? 1 : 0, opts.turn ? 'turn' : 'login', opts.turn?.runRef ?? null, opts.turn?.taskLaunch ?? null);
       this.db.prepare(`INSERT INTO message_delivery_cursors(agent_id,token_hash,room_id,delivered_seq,acked_seq,updated_at)
         SELECT agent_id, ?, room_id, MAX(acked_seq), MAX(acked_seq), ? FROM message_delivery_cursors WHERE agent_id=? GROUP BY room_id`).run(hash, now, ses.agent_id!);
     });
@@ -1032,7 +1045,7 @@ export class Keys {
   resolveToken(app: Credential, token: string): { tokenHash: string; credential: Credential; agent: Agent; scope: 'login' | 'turn' } {
     if (!TOKEN_RE.test(token)) throw new KeyError('login_required', 'missing or malformed session_token; call session_login');
     const h = sha256Hex(token), now = Date.now();
-    const t = this.db.prepare('SELECT * FROM session_tokens WHERE token_hash=?').get(h) as { app_credential_id: string; session_credential_id: string; expires_at: number; revoked_at: number | null; revoked_reason: string | null; suspended_at: number | null; scope: string } | undefined;
+    const t = this.db.prepare('SELECT * FROM session_tokens WHERE token_hash=?').get(h) as { app_credential_id: string; session_credential_id: string; expires_at: number; revoked_at: number | null; revoked_reason: string | null; suspended_at: number | null; scope: string; task_launch_id: string | null } | undefined;
     if (!t || t.app_credential_id !== app.id) throw new KeyError('login_required', 'unknown session_token; call session_login');
     if (t.revoked_at === null && t.suspended_at !== null) throw new KeyError('key_inactive', 'this session moved to another place (checkout); it is suspended until the move ends');
     if (t.revoked_at !== null) {
@@ -1043,6 +1056,7 @@ export class Keys {
     if (t.expires_at <= now) throw new KeyError('login_required', 'session_token expired; call session_login again');
     const c = this.credential(t.session_credential_id)!;
     if (this.effectiveStatus(c) !== 'active') throw new KeyError('key_inactive', `your session key is ${this.effectiveStatus(c)}`);
+    if (t.task_launch_id) this.turnLaunchGuard?.(t.task_launch_id, app, c, false);
     // A turn token is never slid by use: only the connector's renewal extends it, so a run the connector no longer vouches for runs out.
     if (t.scope === 'turn') this.db.prepare('UPDATE session_tokens SET last_used_at=? WHERE token_hash=?').run(now, h);
     else this.db.prepare('UPDATE session_tokens SET last_used_at=?, expires_at=? WHERE token_hash=?').run(now, now + TOKEN_IDLE_MS, h);
@@ -1074,19 +1088,21 @@ export class Keys {
   /** Extends a live turn token of this PC by another TURN_TOKEN_MS. Refused once it ended, expired or is not this PC's. */
   renewTurn(app: Credential, token: string): { expires_at: number } {
     const now = Date.now(), h = sha256Hex(token);
-    const t = this.db.prepare('SELECT app_credential_id, session_credential_id, expires_at, revoked_at, suspended_at, scope FROM session_tokens WHERE token_hash=?').get(h) as { app_credential_id: string; session_credential_id: string; expires_at: number; revoked_at: number | null; suspended_at: number | null; scope: string } | undefined;
+    const t = this.db.prepare('SELECT app_credential_id, session_credential_id, expires_at, revoked_at, suspended_at, scope, task_launch_id FROM session_tokens WHERE token_hash=?').get(h) as { app_credential_id: string; session_credential_id: string; expires_at: number; revoked_at: number | null; suspended_at: number | null; scope: string; task_launch_id: string | null } | undefined;
     if (!t || t.scope !== 'turn' || t.app_credential_id !== app.id || t.revoked_at !== null || t.suspended_at !== null || t.expires_at <= now) throw new KeyError('login_required', 'this turn token cannot be renewed');
     const c = this.credential(t.session_credential_id);
     if (!c || this.effectiveStatus(c) !== 'active') throw new KeyError('key_inactive', 'the agent key behind this turn token is not active');
+    if (t.task_launch_id) this.turnLaunchGuard?.(t.task_launch_id, app, c, false);
     const expires_at = now + TURN_TOKEN_MS;
     this.db.prepare('UPDATE session_tokens SET expires_at=? WHERE token_hash=?').run(expires_at, h);
     return { expires_at };
   }
 
-  /** The agent of a live turn token of this PC, or null. */
-  turnAgent(app: Credential, token: string): string | null {
-    const r = this.db.prepare("SELECT c.agent_id a FROM session_tokens t JOIN credentials c ON c.id=t.session_credential_id WHERE t.token_hash=? AND t.app_credential_id=? AND t.scope='turn' AND t.revoked_at IS NULL AND t.expires_at>?").get(sha256Hex(token), app.id, Date.now()) as { a: string | null } | undefined;
-    return r?.a ?? null;
+  /** The session credential of a live turn token of this PC, or null. */
+  turnCredential(app: Credential, token: string): { id: string; agent_id: string } | null {
+    return (this.db.prepare(`SELECT c.id,c.agent_id FROM session_tokens t JOIN credentials c ON c.id=t.session_credential_id
+      WHERE t.token_hash=? AND t.app_credential_id=? AND t.scope='turn' AND t.revoked_at IS NULL AND t.suspended_at IS NULL
+      AND t.expires_at>? AND c.agent_id IS NOT NULL`).get(sha256Hex(token), app.id, Date.now()) as { id: string; agent_id: string } | undefined) ?? null;
   }
 
   /** Ends a turn token of this PC at once. Returns whether one was live. */
@@ -1163,7 +1179,17 @@ export class Keys {
       Settled ones are skipped, not acknowledged: the cursor is cumulative and must not clear unrelated notices. */
   pendingNotices(tokenHash: string, agentId: string): Notice[] {
     const acked = (this.db.prepare('SELECT notice_acked_seq s FROM session_tokens WHERE token_hash=?').get(tokenHash) as { s: number } | undefined)?.s ?? 0;
-    return this.db.prepare(`SELECT n.* FROM agent_notices n WHERE n.agent_id=? AND n.seq>? AND ${currentNotice(this.ownerGrantSql())} ORDER BY n.seq`).all(agentId, acked) as unknown as Notice[];
+    const notices = this.db.prepare(`SELECT n.* FROM agent_notices n WHERE n.agent_id=? AND n.seq>? AND ${currentNotice(this.ownerGrantSql())} ORDER BY n.seq`).all(agentId, acked) as unknown as Notice[];
+    if (!notices.some(n => n.kind === 'request' || n.kind === 'request_completion')) return notices;
+    const origin = this.tokenOrigin(tokenHash);
+    if (origin.via !== 'turn') return notices;
+    const teamOf = this.db.prepare(`SELECT r.team_id FROM agent_notices n JOIN requests r ON r.id=CASE WHEN n.kind='request_completion'
+      THEN (SELECT request_id FROM tasks WHERE id=n.ref_task_id) ELSE ${REQUEST_NOTICE_ID_SQL} END WHERE n.id=?`);
+    return notices.filter(n => {
+      if (n.kind !== 'request' && n.kind !== 'request_completion') return true;
+      const request = teamOf.get(n.id) as { team_id: string } | undefined;
+      return !!request && !!origin.machine_id && this.teamMemberPc(request.team_id, agentId) === origin.machine_id;
+    });
   }
   /** The agent's newest notices for the console Inbox, newest first, each with `current` (1 unless the hub settled it
       before delivery, so it never reaches the agent). Read only: it confirms nothing (dashboard-ux.md, Agent page). */

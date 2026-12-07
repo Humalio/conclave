@@ -343,17 +343,17 @@ describe('a note is a question the next report answers (docs/blueprint.md ยง6, ย
       .run(coordA, other.seq + 1, rq.requested_at + 1000, rq.requested_at + 2000);
     expect(at(5 * 60_000)).toMatchObject({ state: 'waiting', seen_at: null });
     // A rate-limited run resumes by itself: still waiting, naming the problem.
-    app.db.prepare("INSERT INTO wake_runs(agent_id,machine_id,state,updated_at,problem) VALUES (?,?,'paused',?,'rate_limited')").run(coordA, pcId, rq.requested_at + 1000);
+    app.db.prepare("INSERT INTO wake_runs_by_pc(agent_id,machine_id,state,updated_at,problem) VALUES (?,?,'paused',?,'rate_limited')").run(coordA, pcId, rq.requested_at + 1000);
     expect(at(60_000)).toMatchObject({ state: 'waiting', problem: 'rate_limited' });
     // A woken run that stopped on a problem since the request: not delivered at once, naming the problem.
-    app.db.prepare("INSERT INTO wake_runs(agent_id,machine_id,state,updated_at,problem) VALUES (?,?,'stopped',?,'claude_signed_out') ON CONFLICT(agent_id) DO UPDATE SET problem=excluded.problem, updated_at=excluded.updated_at").run(coordA, pcId, rq.requested_at + 1000);
+    app.db.prepare("INSERT INTO wake_runs_by_pc(agent_id,machine_id,state,updated_at,problem) VALUES (?,?,'stopped',?,'claude_signed_out') ON CONFLICT(agent_id,machine_id) DO UPDATE SET problem=excluded.problem, updated_at=excluded.updated_at").run(coordA, pcId, rq.requested_at + 1000);
     expect(at(60_000)).toMatchObject({ state: 'not_delivered', problem: 'claude_signed_out' });
     // Fetched by the coordinator: seen, then no reply after 30 minutes without a report.
     const seenAt = rq.requested_at + 2 * 60_000;
     app.db.prepare('UPDATE agent_notices SET delivered_at=? WHERE id=?').run(seenAt, notice().id);
     expect(at(5 * 60_000)).toMatchObject({ state: 'seen', seen_at: seenAt, problem: null });
     expect(at(33 * 60_000).state).toBe('no_reply');
-    app.db.prepare('DELETE FROM wake_runs WHERE agent_id=?').run(coordA);
+    app.db.prepare('DELETE FROM wake_runs_by_pc WHERE agent_id=?').run(coordA);
   });
 });
 

@@ -77,21 +77,32 @@ export function registerAssistantApi(api: FastifyInstance, d: AssistantApiDeps, 
   // scope: current is the operator's open conversation; earlier is the operator's own requests outside it (cleared
   // conversations and their chats from before conversations), read-only in the console; without it, every request as before.
   api.get('/api/assistant/requests', async (req) => {
-    const q = z.object({ before: z.coerce.number().int().optional(), scope: z.enum(['current', 'earlier']).optional() }).parse(req.query ?? {});
+    const q = z.object({ before: z.coerce.number().int().optional(), before_id: z.string().min(1).max(100).optional(),
+      scope: z.enum(['current', 'earlier']).optional() }).refine((p) => p.before_id === undefined || p.before !== undefined).parse(req.query ?? {});
     const where: string[] = [], args: (string | number)[] = [];
     if (q.scope) { where.push(q.scope === 'current' ? 'conversation_id=?' : 'admin_id=? AND (conversation_id IS NULL OR conversation_id<>?)'); args.push(...(q.scope === 'earlier' ? [req.admin!.id] : []), core.conversation(req.admin!.id).id); }
-    if (q.before !== undefined) { where.push('created_at<?'); args.push(q.before); }
+    if (q.before !== undefined) {
+      if (q.before_id === undefined) { where.push('created_at<?'); args.push(q.before); }
+      else {
+        where.push('(created_at, rowid) < (?, COALESCE((SELECT rowid FROM assistant_requests WHERE id=? AND created_at=?), 0))');
+        args.push(q.before, q.before_id, q.before);
+      }
+    }
     const rows = db.prepare(`SELECT * FROM assistant_requests ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
       .all(...args, PAGE + 1) as unknown as RequestRow[];
     const page = rows.slice(0, PAGE);
-    return { requests: page.map(requestView), before: rows.length > PAGE ? page.at(-1)!.created_at : null, request_minutes: ASSISTANT_LIMITS.requestMs / 60_000 };
+    const boundary = rows.length > PAGE ? page.at(-1) : undefined;
+    return { requests: page.map(requestView), before: boundary?.created_at ?? null, before_id: boundary?.id ?? null,
+      request_minutes: ASSISTANT_LIMITS.requestMs / 60_000 };
   });
   // The only way a request comes to exist: a signed-in console session sends it.
   api.post('/api/assistant/requests', async (req) => {
-    const b = body(z.object({ text: z.string().max(ASSISTANT_LIMITS.requestText), allow_changes: z.boolean(), conversation_id: z.string().min(1).max(100).optional() }).strict(), req);
+    const b = body(z.object({ text: z.string().max(ASSISTANT_LIMITS.requestText), allow_changes: z.boolean(), conversation_id: z.string().min(1).max(100).optional(),
+      submission_key: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/).optional(), recover_existing: z.literal(true).optional() }).strict(), req);
     const sid = req.cookies['ah_admin'];
     if (!sid) throw new KeyError('denied', 'Only a signed-in console session sends a request.');
-    const q = core.send({ text: b.text, allowChanges: b.allow_changes, adminId: req.admin!.id, conversationId: b.conversation_id, sessionHash: Buffer.from(sha256Hex(sid), 'hex') }, actor(req));
+    const q = core.send({ text: b.text, allowChanges: b.allow_changes, adminId: req.admin!.id, conversationId: b.conversation_id,
+      submissionKey: b.submission_key, recoverExisting: b.recover_existing, sessionHash: Buffer.from(sha256Hex(sid), 'hex') }, actor(req));
     return { request: requestView(q) };
   });
   // The operator's open conversation (ADR-028), the same on every device, as one row of the Requests list: its last message
@@ -111,8 +122,10 @@ export function registerAssistantApi(api: FastifyInstance, d: AssistantApiDeps, 
   api.get('/api/assistant/conversation', async (req) => ({ conversation: conversationView(req.admin!.id) }));
   // Clear: a new conversation for every device; the old one is hidden, never deleted, and requests to teams and agents stay.
   api.post('/api/assistant/conversation/clear', async (req) => {
-    core.clear(req.admin!.id, actor(req));
-    return { conversation: conversationView(req.admin!.id) };
+    const b = body(z.object({ conversation_id: z.string().min(1).max(100).optional() }).strict(), req);
+    if (!b.conversation_id) throw new KeyError('invalid_argument', 'Refresh the Assistant conversation before clearing it.');
+    const { alreadyCleared } = core.clear(req.admin!.id, b.conversation_id, actor(req));
+    return { conversation: conversationView(req.admin!.id), already_cleared: alreadyCleared };
   });
 
   // The PC prompts made for a request: each holds an enrolment code, so they are answered to the operator only.

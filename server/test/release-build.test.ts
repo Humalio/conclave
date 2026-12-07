@@ -238,7 +238,7 @@ async ({ closeOnApprove, stopAfterClose, restartBeforeReview, coordinatorTurns, 
       const note = join(canonicalFolder(outside), 'notes.md');
       hub.teams.createByOperator(actor, { team_id: team.id, title: 'Write a note', description: `Write a file ${note} containing the word hello, with your Write tool, at exactly that path. Then submit the task.` });
       const refusedAt = performance.now();
-      const state = () => hub.db.prepare('SELECT state FROM wake_runs WHERE agent_id=?').get(agents.worker.id) as { state: string } | undefined;
+      const state = () => hub.db.prepare('SELECT state FROM wake_runs_by_pc WHERE agent_id=?').get(agents.worker.id) as { state: string } | undefined;
       while (performance.now() - refusedAt < 600_000 && state()?.state !== 'needs_approval') {
         const result = await request(ctx.hub, 'GET', '/connector/v1/orders');
         for (const order of result.json.orders) {

@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { atomicWrite, readJson, sha256, withLock } from './paths.mjs';
 
 export const SSH_TARGET = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+export const MAX_JOB_SSH_CALLS = 16;
 const pathFor = home => join(home, 'job-ssh.json');
 const readTargets = home => {
   const values = readJson(pathFor(home), []);
@@ -83,11 +84,17 @@ export async function preflightJobSsh(home, alias, hub, run = runSsh) {
     return approved;
   } catch (error) { return { problem: problem(error) }; }
 }
-export async function runJobSsh(grant, command, run = runSsh) {
+export async function runJobSsh(grant, command, run = runSsh, beforeExecute) {
   if (typeof command !== 'string' || !command.trim() || command.trimStart().startsWith('-') || command.length > 2000 || command.includes('\0'))
     return { error: 'Provide a remote command of at most 2,000 characters.' };
   const current = await resolveGrant(grant.home, grant.alias, grant.hub, run);
   if (current.grant?.digest !== grant.digest || current.grant?.revision !== grant.revision) return { error: 'The PC’s SSH approval changed. Stop and ask the operator.' };
+  try { beforeExecute?.(); }
+  catch (error) {
+    return { error: error.reason === 'ssh_outcome_unknown'
+      ? 'An earlier SSH command may have run. Verify the remote state before sending another work command.'
+      : 'Could not record this SSH attempt. Check the server before retrying.' };
+  }
   try {
     const { stdout, stderr } = await run([...flags, '--', grant.alias, command], 30000);
     return { exit: 0, stdout: String(stdout).slice(0, 4000), stderr: String(stderr).slice(0, 1000) };
@@ -95,4 +102,49 @@ export async function runJobSsh(grant, command, run = runSsh) {
     if (!Number.isInteger(error.code) || error.code === 255) return { error: 'SSH did not complete. Confirm the connection and job state before retrying.' };
     return { exit: error.code, stdout: String(error.stdout ?? '').slice(0, 4000), stderr: String(error.stderr ?? '').slice(0, 1000) };
   }
+}
+
+const attemptPurpose = ['work', 'verify'];
+const attemptOutcome = ['pending', 'passed', 'failed', 'unknown'];
+
+function readAttempts(receipt) {
+  const entries = readJson(receipt);
+  if (entries === undefined) return [];
+  return Array.isArray(entries) && entries.length <= MAX_JOB_SSH_CALLS && entries.every(entry =>
+    attemptPurpose.includes(entry?.purpose) && attemptOutcome.includes(entry?.outcome)) ? entries : null;
+}
+
+/** Record each attempt before invoking SSH. The receipt contains neither commands nor their output. */
+export function beginJobSshAttempt(receipt, purpose) {
+  return withLock(receipt, () => {
+    const entries = readAttempts(receipt);
+    if (!attemptPurpose.includes(purpose) || !entries || entries.length >= MAX_JOB_SSH_CALLS || entries.some(entry => entry.outcome === 'pending'))
+      throw new Error('The previous SSH attempt is unresolved or the command limit was reached.');
+    const lastUnknown = entries.findLastIndex(entry => entry.outcome === 'unknown');
+    if (purpose === 'work' && lastUnknown >= 0 && !entries.slice(lastUnknown + 1).some(entry => entry.purpose === 'verify' && entry.outcome === 'passed'))
+      throw Object.assign(new Error('The remote state needs to be verified.'), { reason: 'ssh_outcome_unknown' });
+    atomicWrite(receipt, JSON.stringify([...entries, { purpose, outcome: 'pending' }]), true);
+    return entries.length;
+  });
+}
+
+export function finishJobSshAttempt(receipt, attempt, result) {
+  return withLock(receipt, () => {
+    const entries = readAttempts(receipt);
+    if (entries?.[attempt]?.outcome !== 'pending') throw new Error('The SSH attempt could not be matched to its record.');
+    entries[attempt].outcome = result.exit === 0 ? 'passed' : Number.isInteger(result.exit) ? 'failed' : 'unknown';
+    atomicWrite(receipt, JSON.stringify(entries), true);
+  });
+}
+
+/** A later work command invalidates verification. An interrupted or unreadable older marker is uncertain. */
+export function readJobSshEvidence(receipt) {
+  if (!receipt) return null;
+  const entries = readAttempts(receipt);
+  if (!entries) return { attempted: 1, failed: 0, unknown: 1, verification: 'unknown' };
+  const last = entries.at(-1);
+  if (!last) return null;
+  return { attempted: entries.length, failed: entries.filter(entry => entry.outcome === 'failed').length,
+    unknown: entries.filter(entry => entry.outcome === 'unknown' || entry.outcome === 'pending').length,
+    verification: last.purpose === 'work' ? 'not_run' : last.outcome === 'pending' ? 'unknown' : last.outcome };
 }

@@ -9,7 +9,7 @@ const schema = {
   properties: { kind: { enum: ['answer', 'needs_tools', 'needs_clarification'] }, answer: { type: ['string', 'null'] } },
 };
 
-export function typedAnswer(stdout, client) {
+export function typedAnswerOutcome(stdout, client) {
   try {
     let value;
     if (client === 'claude') {
@@ -23,18 +23,27 @@ export function typedAnswer(stdout, client) {
       const reply = rows.findLast(row => row?.type === 'item.completed' && row.item?.type === 'agent_message');
       value = JSON.parse(reply?.item?.text ?? 'null');
     }
-    if (!value || value.kind !== 'answer' || typeof value.answer !== 'string' || Object.keys(value).length !== 2) return null;
-    const text = value.answer.trim();
-    return text && text.length <= 4000 ? text : null;
+    if (!value || !Object.hasOwn(value, 'answer') || Object.keys(value).length !== 2) return null;
+    const text = typeof value.answer === 'string' ? value.answer.trim() : '';
+    if (value.kind === 'answer') return text && text.length <= 4000 ? { kind: 'answer', answer: text } : null;
+    if (value.kind === 'needs_tools' && value.answer === null) return { kind: 'needs_tools' };
+    if (value.kind === 'needs_clarification' && (value.answer === null || (text && text.length <= 500)))
+      return { kind: 'needs_clarification', ...(text ? { question: text } : {}) };
+    return null;
   } catch { return null; }
 }
 
-export async function answerOnly({ home, client, program, model, text, env, observe, signal }) {
+export function typedAnswer(stdout, client) {
+  const parsed = typedAnswerOutcome(stdout, client);
+  return parsed?.kind === 'answer' ? parsed.answer : null;
+}
+
+export async function answerOnlyOutcome({ home, client, program, model, text, env, observe, signal }) {
   if (!['claude', 'codex'].includes(client)) return null;
   const base = join(home, 'answer-only');
   await mkdir(base, { recursive: true });
   const folder = await mkdtemp(join(base, 'run-'));
-  const prompt = 'Return an answer only when the operator’s request can be answered from the facts it gives, without tools, external changes, or clarification. Otherwise return needs_tools or needs_clarification with answer null.\n\n' + text;
+  const prompt = 'Return an answer only when the operator’s request can be answered from the facts it gives, without tools, external changes, or clarification. If tools or an external action are needed, return needs_tools with answer null. If the operator must clarify something first, return needs_clarification and put one short question in answer.\n\n' + text;
   try {
     let args;
     if (client === 'codex') {
@@ -52,10 +61,15 @@ export async function answerOnly({ home, client, program, model, text, env, obse
     processResult.child.stdin?.end();
     const result = await processResult;
     await observe?.(result.stdout);
-    return typedAnswer(result.stdout, client);
+    return typedAnswerOutcome(result.stdout, client);
   } catch (error) {
     if (typeof error?.stdout === 'string') await observe?.(error.stdout);
     return null;
   }
   finally { await rm(folder, { recursive: true, force: true }).catch(() => {}); }
+}
+
+export async function answerOnly(options) {
+  const result = await answerOnlyOutcome(options);
+  return result?.kind === 'answer' ? result.answer : null;
 }

@@ -42,7 +42,7 @@ async function trial(mode: 'denial' | 'late', run: (w: any) => Promise<void>) {
     app.teams.start(team.id, system);
     const ca = 'e'.repeat(64), label = target.role;
     bindFolder(home, folder, { hubId, caSha256: ca, agent: label });
-    const ctx = { hubKey: hubId, hub: { origin }, section: { hub_id: hubId, ca_sha256: ca, agents: { [label]: { session_key: target.secret } } }, auth: {} };
+    const ctx = { hubKey: hubId, hub: { origin }, section: { hub_id: hubId, ca_sha256: ca, agents: { [label]: { session_key: target.secret } } }, auth: {}, wakeBudget: false };
     const exchange = async (method: string, route: string, headers: HeadersInit, body?: unknown) => {
       const r = await fetch(origin + route, { method, headers: { ...headers, ...(body ? { 'content-type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(5000) });
@@ -78,7 +78,9 @@ async function trial(mode: 'denial' | 'late', run: (w: any) => Promise<void>) {
       await wake.adopt(ctx);
       await wake.tick(ctx);
     };
-    expect((await cn('POST', '/check-in', { version: CONNECTOR_VERSION })).status).toBe(200);
+    const checkIn = await cn('POST', '/check-in', { version: CONNECTOR_VERSION });
+    expect(checkIn.status).toBe(200);
+    ctx.wakeBudget = checkIn.json.token_wake_budget === true;
     const localRun = () => wake!.state(ctx.hubKey).agents[target.agent_id]?.run;
     const deliver = async (order: any) => {
       const result = await wake!.onDeliver(ctx, order, ORDER_REASONS);
@@ -187,14 +189,14 @@ it('retries the same assigned task after a permission refusal and rejects Stop w
   });
 });
 
-it('gives an unread late request one inbox follow-up and stops when the scripted worker reads nothing', async () => {
+it('gives a late request its own delivery and stops when the scripted worker reads nothing', async () => {
   await trial('late', async ({ ask, get, mcp, drain, localRun, settle, checks, prompts, launches, release }) => {
     const first = await ask('Check the totals.');
     expect((await drain()).state).toBe('reported');
     await mcp('request_reply', { request_id: first, text: 'Totals checked.', final: true });
     const second = await ask('Also check the dates.');
-    expect((await drain()).state).toBe('done');
-    expect(localRun().late).toHaveLength(1);
+    expect((await drain()).state).toBe('open');
+    expect(localRun().late ?? []).toHaveLength(0);
     release();
     await settle();
     expect(checks.map((check) => check.pending_requests)).toEqual([1, 1]);
@@ -211,7 +213,7 @@ it('carries a pre-pause unread request into Resume after recreating the connecto
     expect((await drain()).state).toBe('reported');
     await mcp('request_reply', { request_id: first, text: 'Totals checked.', final: true });
     const second = await ask('Also check the dates.');
-    expect((await drain()).state).toBe('done');
+    expect((await drain()).state).toBe('open');
     expect((await api('POST', '/teams/' + team.id + '/pause', { reason: 'Switching laptops' })).status).toBe(200);
     release();
     await settle();
@@ -233,5 +235,20 @@ it('carries a pre-pause unread request into Resume after recreating the connecto
     await settle();
     expect((await get(second)).state).toBe('done');
     expect(launches()).toBe(2);
+  });
+});
+
+it('skips the separate launch when the running inbox already answered the late request', async () => {
+  await trial('late', async ({ ask, get, mcp, drain, settle, launches, release }) => {
+    const first = await ask('Check the totals.');
+    expect((await drain()).state).toBe('reported');
+    await mcp('request_reply', { request_id: first, text: 'Totals checked.', final: true });
+    const second = await ask('Also check the dates.');
+    expect((await drain()).state).toBe('open');
+    await mcp('request_reply', { request_id: second, text: 'Dates checked.', final: true });
+    release();
+    await settle();
+    expect((await get(second)).state).toBe('done');
+    expect(launches()).toBe(1);
   });
 });

@@ -349,6 +349,7 @@ export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
   'request.answer_only': 'work',
   'request.dismiss': 'work',
   'request.reopen': 'work',
+  'request.retry': 'work',
   'request.restore': 'work',
   'task.accept': 'work',
   'task.approve': 'work',

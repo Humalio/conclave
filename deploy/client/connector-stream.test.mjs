@@ -110,6 +110,8 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
   const s = { tokenAsks: [], openTimes: [], streams: [], opens: 0, checkIns: 0, polls: 0, results: [], installs: new Set(), plain: 0 };
   let retryAfter = 0, queue = [], mode = 'stream', measureOnly = false, resultFail = 0, resultStatus = 200;
   let jobPlan = null, repeatOrders = false, answerPlan = null, rejectFirstAdmission = false, withholdUpdate = false;
+  let legacySshRefusal = false;
+  let stopOnlyOrders = false;
   let generation = 0;
   const approvals = new Map(), approvalPolls = [];
   const workerKey = (app) => `${app}_${generation}`;
@@ -125,8 +127,15 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
       const app = key === APP || key === workerKey(APP) ? APP : key === workerKey(SECOND_APP) ? SECOND_APP : null;
       if (!app) return json(401, { error: 'unauthorized' });
       const url = new URL(req.url, 'https://x');
-      if (url.pathname === '/connector/v1/check-in') { s.checkIns++; return json(200, { ok: true, orders: jobPlan || repeatOrders ? queue.length : 0, ignored_agents: 0, ...(jobPlan ? { solo_jobs: true } : {}), ...(measureOnly ? { measure_only: true } : {}) }); }
-      if (url.pathname === '/connector/v1/solo-job/plan' && jobPlan) return json(200, { ...jobPlan, job_id: JSON.parse(raw).job_id });
+      if (url.pathname === '/connector/v1/check-in') { s.checkIns++; return json(200, { ok: true, orders: jobPlan || repeatOrders ? queue.length : 0, ignored_agents: 0, ...(stopOnlyOrders ? { stop_only_orders: true } : {}), ...(jobPlan ? { solo_jobs: true } : {}), ...(jobPlan?.ssh_evidence ? { solo_ssh_evidence: true } : {}), ...(jobPlan?.additional_source ? { solo_additional_source: true } : {}), ...(measureOnly ? { measure_only: true } : {}) }); }
+      if (url.pathname === '/connector/v1/solo-job/plan' && jobPlan) {
+        if (legacySshRefusal) return json(409, { error: 'invalid_state', message: 'This order requires a connector with SSH job support.' });
+        const body = JSON.parse(raw);
+        if (jobPlan.ssh_evidence && (!body.ssh_jobs || !body.ssh_evidence)) return json(400, { error: 'missing_fixture_capability' });
+        if (Boolean(jobPlan.additional_source) !== Object.hasOwn(body, 'additional_source') ||
+            (jobPlan.additional_source && body.additional_source !== true)) return json(400, { error: 'incorrect_folder_capability' });
+        return json(200, { ...jobPlan, job_id: body.job_id });
+      }
       if (url.pathname === '/connector/v1/stream') {
         s.opens++; s.installs.add(url.searchParams.get('installation'));
         if (mode === 'blocked') return; // a proxy that never lets the stream open
@@ -138,7 +147,13 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
         return;
       }
       if (url.pathname === '/connector/v1/orders') {
-        const take = () => { const o = queue.filter(o => !withholdUpdate || o.kind !== 'update'); if (!repeatOrders) queue = []; return o; };
+        const onlyStop = stopOnlyOrders && url.searchParams.get('stop_only') === '1';
+        const isStop = o => o.kind === 'deliver' && o.payload?.reason === 'stop';
+        const take = () => {
+          const o = queue.filter(o => onlyStop ? isStop(o) : !withholdUpdate || o.kind !== 'update');
+          if (!repeatOrders) queue = onlyStop ? queue.filter(o => !isStop(o)) : [];
+          return o;
+        };
         if (entered !== generation) return json(200, { orders: [] });
         if (url.searchParams.get('wait')) {
           s.polls++;
@@ -175,7 +190,7 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
     });
   });
   const ping = () => { for (const r of s.streams) { try { r.write('event: orders\ndata: {}\n\n'); } catch { /* closed */ } } };
-  const reset = () => { generation++; for (const r of s.streams) { try { r.end(); } catch { /* closed */ } } retryAfter = 0; Object.assign(s, { tokenAsks: [], openTimes: [], streams: [], opens: 0, checkIns: 0, polls: 0, results: [], installs: new Set(), plain: 0 }); queue = []; mode = 'stream'; measureOnly = repeatOrders = rejectFirstAdmission = withholdUpdate = false; jobPlan = answerPlan = null; approvals.clear(); approvalPolls.length = 0; };
+  const reset = () => { generation++; for (const r of s.streams) { try { r.end(); } catch { /* closed */ } } retryAfter = 0; Object.assign(s, { tokenAsks: [], openTimes: [], streams: [], opens: 0, checkIns: 0, polls: 0, results: [], installs: new Set(), plain: 0 }); queue = []; mode = 'stream'; measureOnly = repeatOrders = rejectFirstAdmission = withholdUpdate = legacySshRefusal = stopOnlyOrders = false; jobPlan = answerPlan = null; approvals.clear(); approvalPolls.length = 0; };
 
   before(async () => {
     pki = makePki('stream-test-ca'); other = makePki('another-ca');
@@ -233,6 +248,41 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
       finish({ state: 'done', result: { answer: 'fixture' } });
       assert.ok(await waitFor(() => s.results.some(r => r.id === 'pca_job')));
     } finally { finish({ state: 'failed', result: { problem: 'interrupted' } }); await w.stop(); jobPlan = null; }
+  });
+
+  test('an updated hub negotiates a second folder while old hubs receive no extra plan fields', async () => {
+    reset();
+    const order = 'pca_two_sources', id = 'job_two_sources_fixture';
+    jobPlan = { operation: 'solo_start', job_id: id, additional_source: true };
+    queue = [{ id: order, kind: 'check', payload: { operation: 'solo_start', job_id: id } }];
+    let advertised;
+    const w = run(freshHome(), { noStream: true, intervalMs: 30, runSoloJob: async ({ plan }) => {
+      advertised = plan.additional_source;
+      return { state: 'done', result: { answer: 'fixture' } };
+    } });
+    try {
+      assert.ok(await waitFor(() => s.results.some(r => r.id === order)));
+      assert.equal(advertised, true);
+      assert.equal(s.results.find(r => r.id === order).state, 'done');
+    } finally { await w.stop(); }
+  });
+
+  for (const variant of ['old plan', 'old refusal', 'receipt capable']) test(`SSH dispatch protects remote work with the ${variant} hub`, async () => {
+    reset();
+    const capable = variant === 'receipt capable', id = 'job_sshcapfixture', order = 'pca_sshcap';
+    legacySshRefusal = variant === 'old refusal';
+    jobPlan = { operation: 'solo_start', job_id: id, ssh_target: 'fixture', ...(capable ? { ssh_evidence: true } : {}) };
+    queue = [{ id: order, kind: 'check', payload: { operation: 'solo_start', job_id: id } }];
+    let launches = 0;
+    const ready = { answer: 'Verified result', ssh: { attempted: 2, failed: 0, unknown: 0, verification: 'passed' } };
+    const w = run(freshHome(), { noStream: true, intervalMs: 30, runSoloJob: async () => { launches++; return { state: 'done', result: ready }; } });
+    try {
+      assert.ok(await waitFor(() => s.results.some(r => r.id === order)));
+      assert.equal(launches, capable ? 1 : 0);
+      assert.deepEqual(s.results.find(r => r.id === order), capable
+        ? { id: order, state: 'done', result: ready }
+        : { id: order, state: 'failed', result: { problem: 'file_run_failed' } });
+    } finally { await w.stop(); }
   });
 
   for (const [mode, operation] of [['manual', 'solo_start'], ['automatic', 'solo_cleanup']]) {
@@ -391,6 +441,58 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
     assert.equal(s.results.length, 1, 'exactly once');
     assert.deepEqual(pendingResults(home, hubKey), [], 'the outbox is empty once the hub has it');
     await w.stop();
+  });
+
+  test('a full outbox retains finished work and waits to take new orders until there is capacity', async () => {
+    reset();
+    resultFail = 10_000;
+    const home = freshHome(), hubKey = `hub-stream@${caFingerprint(pki.ca)}`;
+    const ids = Array.from({ length: 201 }, (_, i) => `pca_backlog_${i}`);
+    // At its intake limit, the worker can still journal the result of an order already in progress.
+    for (const id of ids) {
+      queueResult(home, hubKey, id, 'done', null);
+      markHandled(home, hubKey, id);
+    }
+    assert.deepEqual(pendingResults(home, hubKey).map(row => row.id), ids);
+    const w = run(home, { intervalMs: 150 });
+    try {
+      assert.ok(await waitFor(() => s.streams.length === 1 && s.checkIns >= 2));
+      const newId = 'pca_backlog_new';
+      queue = [deliver(ids[0]), deliver(newId)];
+      const previousCheckIns = s.checkIns;
+      ping();
+      assert.ok(await waitFor(() => s.checkIns > previousCheckIns));
+      assert.equal(wasHandled(home, hubKey, newId), false);
+      assert.equal(s.plain, 0, 'pending orders stay at the hub during result backpressure');
+      assert.deepEqual(pendingResults(home, hubKey).map(row => row.id), ids);
+      resultFail = 0;
+      assert.ok(await waitFor(() => s.results.length === ids.length + 1, 20_000));
+      assert.deepEqual(s.results.map(row => row.id).sort(), [...ids, newId].sort());
+      assert.deepEqual(pendingResults(home, hubKey), []);
+    } finally { resultFail = 0; await w.stop(); }
+  });
+
+  test('a full outbox takes an operator Stop from a capable hub while leaving new work queued', async () => {
+    reset();
+    stopOnlyOrders = true;
+    resultFail = 10_000;
+    const home = freshHome(), hubKey = `hub-stream@${caFingerprint(pki.ca)}`;
+    for (let i = 0; i < 200; i++) queueResult(home, hubKey, `pca_pending_${i}`, 'done', null);
+    const w = run(home, { intervalMs: 150 });
+    const pending = deliver('pca_pending_new');
+    const stop = { id: 'pca_pending_stop', kind: 'deliver', payload: { agent_id: 'agent-live1', items: [], reason: 'stop' } };
+    try {
+      assert.ok(await waitFor(() => s.streams.length === 1));
+      queue = [pending, stop];
+      ping();
+      assert.ok(await waitFor(() => wasHandled(home, hubKey, stop.id)));
+      assert.equal(wasHandled(home, hubKey, pending.id), false);
+      assert.deepEqual(queue, [pending]);
+      assert.equal(pendingResults(home, hubKey).at(-1).id, stop.id);
+      resultFail = 0;
+      assert.ok(await waitFor(() => s.results.some(result => result.id === pending.id), 20_000));
+      assert.equal(s.results.filter(result => result.id === stop.id).length, 1);
+    } finally { resultFail = 0; await w.stop(); }
   });
 
   test('"not found" from the hub means it has the result already: the entry is dropped and not sent again', async () => {

@@ -37,11 +37,17 @@ describe('the Status card', () => {
     expect(wakeRow(run({ state: 'ended' }))).not.toContain('Stop is in');
     expect(wakeRow(null)).toBe('');
   });
+  it('distinguishes simultaneous runs by PC even when they have no task', () => {
+    expect(wakeRow(run({ task: null, pc_name: 'First fixture PC' }))).toContain('First fixture PC · active');
+    expect(wakeRow(run({ task: null, pc_name: 'Second fixture PC' }))).toContain('Second fixture PC · active');
+    expect(js).toContain("shownWakeRuns.map(wakeRow).join('')");
+  });
 });
 
 describe('Stop', () => {
   it('sits in the agent page ⋯ as a destructive row while the run lives, never as a red button on the card', () => {
-    expect(js).toContain("wk?.run && WAKE_LIVE.includes(wk.run.state) ? { label: 'Stop the run the hub started', icon: 'x', bad: true, fn: () => wakeStopSheet(id, null, wk.run.run_id) } : { label: 'Wake again', icon: 'rot', fn: () => run(() => wakeAgain(id)) }");
+    expect(js).toContain('liveWakeRuns.map(wake => ({ label: wake.pc_name ? `Stop run on ${wake.pc_name}`');
+    expect(js).toContain('fn: () => wakeStopSheet(id, null, wake)');
     expect(js).toContain("S.me?.role === 'admin' ? api('/agents/' + u + '/wake').catch(() => null) : null]);");
     expect(between('const WAKE_ST = ', 'VIEWS.ses = async')).not.toContain('btn bad');
   });
@@ -50,7 +56,7 @@ describe('Stop', () => {
     expect(sheet).toContain("tone: 'bad', label: 'Stop the run', dismiss: 'Keep it running'");
     expect(sheet).toContain("anything the hub and git don't hold");
     expect(sheet).toContain('recorded in the audit log');
-    expect(sheet).toContain('post(`/agents/${encodeURIComponent(agentId)}/wake/stop`, attempt ? { run_id: attempt } : {})');
+    expect(sheet).toContain('post(`/agents/${encodeURIComponent(agentId)}/wake/stop`, { run_id: wake.run_id, pc_id: wake.pc })');
   });
   it('never calls an offline PC asleep', () => {
     expect(js).not.toMatch(/PC asleep/i);

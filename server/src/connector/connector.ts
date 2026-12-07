@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
 import { WakeBudget, type WakeCounters } from './wakeBudget.js';
-import { SOLO_ORDER_WAIT_MS, SoloJobs, soloResult } from './soloJobs.js';
+import { CLIENT_SETUP, SOLO_ORDER_WAIT_MS, SoloJobs, soloResult } from './soloJobs.js';
 import { reportedWorkClient, type WorkDestination } from './workDestination.js';
 export { DESTINATION_RE } from './workDestination.js';
 import type { Requests } from '../teams/requests.js';
@@ -101,9 +101,15 @@ export const WAKE_PROBLEMS = ['model_credentials', 'rate_limited', 'model_unavai
 export const WAKE_STATES = ['running', 'waiting', 'paused_usage', 'needs_approval', 'ended', 'stopped'] as const;
 /** The states of a run that still lives, which Stop can end. */
 const WAKE_LIVE: readonly string[] = ['running', 'waiting', 'paused_usage'];
+const WAKE_ORDER = "(state IN ('running','waiting','paused_usage')) DESC, updated_at DESC, machine_id";
+type WakeRunRow = {
+  agent_id: string; machine_id: string; state: string; run_id: string | null; task_id: string | null;
+  session_id: string | null; waiting_on: string | null; started_at: number | null; last_activity_at: number | null;
+  resumes_at: number | null; problem: string | null; updated_at: number;
+};
 const RETIRED_WAKE_ATTEMPTS = 64;
 export const DELIVER_REASONS = ['pc_offline', 'chat_in_use', 'wake_held', 'agent_unknown'] as const;
-interface DeliveryItem { notice: string; task?: string; turn?: string; request?: { id: string; attempt: number } }
+interface DeliveryItem { notice: string; task?: string; turn?: string; route_epoch?: number; request?: { id: string; attempt: number } }
 /** Where a delivered item went (docs/connector.md, Delivery orders): a run the wake started, or the chat that was already open. */
 export const DELIVER_VIA = ['new_session', 'open_session'] as const;
 /**
@@ -223,7 +229,7 @@ export const LEFTOVER_KIND_WORDS = ['unfinished_move', 'ca_setting', 'old_keys',
 export const KEY_STORES = ['dpapi', 'keychain', 'secret_service', 'file', 'service'] as const;
 interface ReportRow {
   machine_id: string; version: string | null; platform: string | null; node: string | null; git: string | null; clients: string;
-  auto_update: number | null; remote_cleanup: number | null; solo_file_jobs: number; solo_claude_jobs: number; solo_hermes_jobs: number; solo_ssh_jobs: number; remove_with_last_hub: number | null; usage_opt_in: number | null;
+  auto_update: number | null; remote_cleanup: number | null; solo_file_jobs: number; solo_claude_jobs: number; solo_hermes_jobs: number; solo_ssh_evidence: number; remove_with_last_hub: number | null; usage_opt_in: number | null;
   agents: string; destinations: string | null; isolation: string | null; key_store: string | null; legacy_leftovers: number | null; legacy_leftover_kinds: string | null; hermes_models: string | null; first_check_in_at: number; last_check_in_at: number;
 }
 interface ActionRow {
@@ -278,8 +284,22 @@ export class Connector {
 
   constructor(private db: Db, private keys: Keys, private audit: Audit, private pepper: string, private prices: Record<string, ModelPrice> = {}, private now: () => number = Date.now) {
     this.wakeBudget = new WakeBudget(db, now);
+    keys.turnLaunchGuard = (id, app, session, issuing) => {
+      const launch = this.taskWakeLaunch(id);
+      if (launch && launch.ended_at === null && launch.machine_id === app.machine_id && launch.agent_id === session.agent_id &&
+          this.taskTeam(launch.task_id) === launch.team_id && this.teamPc(launch.team_id, launch.agent_id) === launch.machine_id &&
+          this.taskRouteEpoch(launch.team_id, launch.agent_id) === launch.route_epoch) {
+        if (!issuing) return;
+        const held = this.heldTurn(launch.task_id, launch.agent_id);
+        if (held && this.sameAssignment(launch.task_id, launch.agent_id, launch.turn_id, held) &&
+            this.db.prepare('SELECT 1 FROM team_members WHERE team_id=? AND agent_id=? AND credential_id=? AND removed_at IS NULL')
+              .get(launch.team_id, launch.agent_id, session.id)) return;
+      }
+      throw new KeyError('login_required', 'This task wake is no longer assigned to this session on this PC.');
+    };
     this.streams = new Streams(now);
-    this.soloJobs = new SoloJobs(db, now, pc => this.streams.signal(pc));
+    this.soloJobs = new SoloJobs(db, now, pc => this.streams.signal(pc), (pc, destination, approval) =>
+      this.status(pc).destinations?.some(entry => entry.id === destination && entry.approval === approval) ?? false);
     this.upSince = now();
     // A second stream from another installation or address may be a copied app key pushing the real connector off: the console alerts.
     this.streams.onReplaced = (pc, was, to) => this.audit.alert('warning', 'connector_stream_replaced', pc, { pc, was, now: to });
@@ -363,8 +383,8 @@ export class Connector {
       // The app key it checked in with is the one a key handover for this PC is bound to (a bridge key leaves it as it was).
       if (had) this.db.prepare('UPDATE connector_reports SET version=?,platform=?,node=?,git=?,clients=?,auto_update=?,remote_cleanup=?,remove_with_last_hub=?,usage_opt_in=?,agents=?,destinations=?,isolation=?,key_store=?,legacy_leftovers=?,last_check_in_at=?,app_credential_id=COALESCE(?, app_credential_id) WHERE machine_id=?').run(...vals, now, appCredentialId, machineId);
       else this.db.prepare('INSERT INTO connector_reports(version,platform,node,git,clients,auto_update,remote_cleanup,remove_with_last_hub,usage_opt_in,agents,destinations,isolation,key_store,legacy_leftovers,first_check_in_at,last_check_in_at,app_credential_id,machine_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(...vals, now, now, appCredentialId, machineId);
-      this.db.prepare('UPDATE connector_reports SET solo_file_jobs=?,solo_claude_jobs=?,solo_hermes_jobs=?,solo_ssh_jobs=? WHERE machine_id=?').run(
-        r.switches?.solo_files_opt_in === true ? 1 : 0, r.switches?.solo_claude_opt_in === true ? 1 : 0, r.switches?.solo_hermes_opt_in === true ? 1 : 0, r.switches?.solo_ssh_opt_in === true ? 1 : 0, machineId);
+      this.db.prepare('UPDATE connector_reports SET solo_file_jobs=?,solo_claude_jobs=?,solo_hermes_jobs=?,solo_ssh_evidence=? WHERE machine_id=?').run(
+        r.switches?.solo_files_opt_in === true ? 1 : 0, r.switches?.solo_claude_opt_in === true ? 1 : 0, r.switches?.solo_hermes_opt_in === true ? 1 : 0, r.switches?.solo_ssh_evidence_opt_in === true ? 1 : 0, machineId);
       // Each loaded module keeps its own switches, as this check-in reports them (null: not reported); core keeps none.
       for (const m of this.contrib.checkInSwitches) m.report({ db: this.db, now }, machineId, Object.fromEntries(m.fields.map((f) => [f, r.switches?.[f] ?? null])));
       this.db.prepare('UPDATE connector_reports SET legacy_leftover_kinds=? WHERE machine_id=?').run(r.legacy_leftover_kinds === undefined || r.legacy_leftover_kinds === null ? null : JSON.stringify(r.legacy_leftover_kinds), machineId);
@@ -510,26 +530,19 @@ export class Connector {
    * only (no keys, no access, no new token) and lives 15 minutes unless the connector renews it. Every issue is audited. Two live
    * bindings are looked for at the renewal (renewTurn), not here: a probe's token is issued and revoked at once and never renewed.
    */
-  issueTurn(machineId: string, sessionKey: string, runRef: string): { token: string; agent_id: string; label: string | null; expires_at: number } {
+  issueTurn(machineId: string, sessionKey: string, runRef: string, taskLaunch?: string): { token: string; agent_id: string; label: string | null; expires_at: number } {
     const app = this.keys.machineAppCredential(machineId);
     if (!app) throw fail('forbidden', 'This PC has no active app key.');
-    const { token, credential } = this.keys.login(app, sessionKey, { turn: { runRef } });
+    const { token, credential } = this.keys.login(app, sessionKey, { turn: { runRef, ...(taskLaunch ? { taskLaunch } : {}) } });
     const end = (reason: string) => { if (this.keys.revokeTurn(app, token, reason)) this.audit.event({ kind: 'system', id: null }, 'connector.turn_token_end', { kind: 'agent', id: credential.agent_id! }, { pc: machineId, reason }); };
-    // A paused team gets no new turn, a team paused for a move included; only the move's own turns (handout, resume) run then.
-    // The refusal names the team, when it was paused and by whom, so the agent's chat can say so (docs/connector.md, "A paused team").
-    if (this.turns?.paused?.(credential.agent_id!) && !this.moveOpen?.(credential.agent_id!)) {
-      end('paused');
-      const t = this.turns.pausedTeam?.(credential.agent_id!) ?? null;
-      throw new KeyError('paused', `The team is paused${t ? ` (${t.name})` : ''}: no turn starts until it resumes.`, t ? { team: t.name, paused_at: t.paused_at, paused_by: t.by } : undefined);
-    }
-    // A lockdown of the agent or its PC refuses the turn at once, as it refuses the renewal.
-    const hold = this.turnHold?.(credential.agent_id!, machineId) ?? null;
-    if (hold?.code === 'lockdown') { end('lockdown'); throw fail('lockdown', 'A lockdown holds this agent or its PC: no turn starts until it is lifted.'); }
+    const hold = this.turnHold?.(credential.agent_id!, machineId, credential.id, false);
+    if (hold) { end(hold.code); throw new KeyError(hold.code, hold.message, hold.details); }
     this.audit.event({ kind: 'system', id: null }, 'connector.turn_token', { kind: 'agent', id: credential.agent_id! }, { pc: machineId, run: runRef });
     return { token, agent_id: credential.agent_id!, label: this.keys.agent(credential.agent_id!)?.label ?? null, expires_at: Date.now() + 15 * 60_000 };
   }
   /** Set in app.ts: why an agent's run may not keep its turn token (its team is paused, or a lockdown holds it or its PC), or null. */
-  turnHold: ((agentId: string, machineId: string) => { code: 'paused' | 'lockdown'; message: string } | null) | null = null;
+  turnHold: ((agentId: string, machineId: string, credential: string, renewing: boolean) =>
+    { code: 'paused' | 'lockdown'; message: string; details?: { team: string; paused_at: number | null; paused_by: 'operator' | 'coordinator' | null } } | null) | null = null;
   /**
    * Renews a run's turn token for another 15 minutes. A paused team, or a lockdown of the agent or its PC, refuses the renewal and
    * ends the token at once (docs/connector.md, "Nothing is capped by length"): the connector then ends the run after its current call.
@@ -537,11 +550,11 @@ export class Connector {
   renewTurn(machineId: string, token: string) {
     const app = this.keys.machineAppCredential(machineId);
     if (!app) throw fail('forbidden', 'This PC has no active app key.');
-    const agentId = this.keys.turnAgent(app, token);
-    const hold = agentId ? this.turnHold?.(agentId, machineId) ?? null : null;
-    if (hold) {
-      if (this.keys.revokeTurn(app, token, hold.code)) this.audit.event({ kind: 'system', id: null }, 'connector.turn_token_end', { kind: 'agent', id: agentId! }, { pc: machineId, reason: hold.code });
-      throw fail(hold.code, hold.message);
+    const credential = this.keys.turnCredential(app, token);
+    const hold = credential && this.turnHold?.(credential.agent_id, machineId, credential.id, true);
+    if (credential && hold) {
+      if (this.keys.revokeTurn(app, token, hold.code)) this.audit.event({ kind: 'system', id: null }, 'connector.turn_token_end', { kind: 'agent', id: credential.agent_id }, { pc: machineId, reason: hold.code });
+      throw new KeyError(hold.code, hold.message, hold.details);
     }
     const renewed = this.keys.renewTurn(app, token);
     this.twoBindings(machineId, app, token);
@@ -670,7 +683,7 @@ export class Connector {
 
   // ───── the wake (docs/connector.md, "The wake") ─────
   /** Set in app.ts: the task turns the hub keeps (who each task waits on), read-only, for the completion check. */
-  turns: { held(agentId: string): { task_id: string; phase: string }[]; open(taskId: string): boolean; paused?(agentId: string): boolean; pausedTeam?(agentId: string): { name: string; paused_at: number | null; by: 'operator' | 'coordinator' | null } | null; delivered?(taskId: string, agentId: string): boolean } | null = null;
+  turns: { held(agentId: string): { task_id: string; phase: string }[]; open(taskId: string): boolean; paused?(agentId: string, machineId: string): boolean; delivered?(taskId: string, agentId: string): boolean } | null = null;
   /** Set in app.ts: whether standby holds an agent's wakes (teams/dynamics.ts). A reset and a stop still go. */
   wakeHold: ((agentId: string) => 'stopping' | 'standby' | null) | null = null;
   /** Set in app.ts: whether a checkout or transfer of the agent, or of its team, is open. */
@@ -680,8 +693,8 @@ export class Connector {
    */
   pauseHold: ((agentId: string, task?: string, team?: string) => boolean) | null = null;
   /** Accepted operator requests still awaiting pickup, after filtering their team and workflow state. */
-  pendingRequests: ((agentId: string) => { team_id: string }[]) | null = null;
-  answerOnlyRequests: Requests | null = null;
+  pendingRequests: ((agentId: string) => { id: string; team_id: string; reopened_at: number | null }[]) | null = null;
+  requests: Requests | null = null;
   /** Set by the Assistant: whether the agent holds the role. The holder's Assistant wake passes standby (docs/assistant.md#standby). */
   holdsAssistant: ((agentId: string) => boolean) | null = null;
   /** Set by the Assistant: told when a turn of an agent ended (docs/assistant.md#requests). */
@@ -710,20 +723,27 @@ export class Connector {
   }
   /**
    * What the connector reports about a run it started for one of this PC's agents (docs/connector.md, "The wake"): its state, the task
-   * and session, and when it last did anything. Numbers and fixed words only. One row per agent holds its latest run, and one run is one
+   * and session, and when it last did anything. Numbers and fixed words only. One row per agent and PC holds its latest run, and one run is one
    * clean record: it starts once (`started_at`, one `connector.wake_running` entry), a heartbeat changes nothing but the activity time,
    * and "waiting" is a field, not a state: an item for another task queued behind the run sets `waiting_on`, the run keeps its state,
    * start and task, and nothing is audited. A pause or a needed approval is audited once when it begins; a return to running within the
    * same run is not a new start. Reports naming recently superseded run IDs cannot replace the current attempt.
    */
-  wakeReport(machineId: string, b: { agent_id: string; state: (typeof WAKE_STATES)[number]; run?: string; turn?: string; task?: string; session_id?: string; last_activity?: number; resumes_at?: number; waiting_on?: string; problem?: (typeof WAKE_PROBLEMS)[number]; denial?: { tool: string; path?: string } }) {
-    if (!this.ownAgents(machineId).has(b.agent_id)) throw fail('not_found', 'Agent not found on this PC');
-    const now = this.now();
-    const was = this.db.prepare('SELECT state, run_id, task_id, session_id, started_at, last_activity_at FROM wake_runs WHERE agent_id=?').get(b.agent_id) as
-      { state: string; run_id: string | null; task_id: string | null; session_id: string | null; started_at: number | null; last_activity_at: number | null } | undefined;
-    const r = this.pcText(machineId, b);
-    if (r.run && this.db.prepare('SELECT 1 FROM retired_wake_attempts WHERE agent_id=? AND run_id=?').get(r.agent_id, r.run)) return { ok: true };
+  wakeReport(machineId: string, b: { agent_id: string; state: (typeof WAKE_STATES)[number]; run?: string; turn?: string; task?: string; route_epoch?: number; session_id?: string; last_activity?: number; resumes_at?: number; waiting_on?: string; problem?: (typeof WAKE_PROBLEMS)[number]; denial?: { tool: string; path?: string } }) {
+    const was = this.db.prepare('SELECT * FROM wake_runs_by_pc WHERE agent_id=? AND machine_id=?').get(b.agent_id, machineId) as WakeRunRow | undefined;
     const live = !!was && WAKE_LIVE.includes(was.state);
+    const bound = this.ownAgents(machineId).has(b.agent_id);
+    if (!bound) {
+      // The authenticated PC can close the exact run it previously started after losing the agent binding.
+      if ((b.state !== 'ended' && b.state !== 'stopped') || !b.run || b.run !== was?.run_id)
+        throw fail('not_found', 'Agent not found on this PC');
+      if (!live) return { ok: true };
+    }
+    const now = this.now();
+    const report: typeof b = bound ? b : { agent_id: b.agent_id, run: b.run, state: b.state };
+    const r = this.pcText(machineId, report);
+    if (r.run && this.db.prepare('SELECT 1 FROM retired_wake_attempts_by_pc WHERE agent_id=? AND machine_id=? AND run_id=?')
+      .get(r.agent_id, machineId, r.run)) return { ok: true };
     // The same run: the same run id when both have one; otherwise the same task and, when both name one, the same session.
     const same = !!was && (r.run && was.run_id ? r.run === was.run_id
       : (r.task === undefined || r.task === was.task_id) && (r.session_id === undefined || was.session_id === null || r.session_id === was.session_id));
@@ -738,20 +758,20 @@ export class Connector {
       : r.last_activity ?? null;
     const write = (row: { state: string; run: string | null; task: string | null; session: string | null; waiting_on: string | null; started_at: number | null }) => tx(this.db, () => {
       if (was?.run_id && was.run_id !== row.run) {
-        this.db.prepare('INSERT OR IGNORE INTO retired_wake_attempts(agent_id,run_id) VALUES (?,?)').run(r.agent_id, was.run_id);
-        this.db.prepare(`DELETE FROM retired_wake_attempts WHERE sequence IN
-          (SELECT sequence FROM retired_wake_attempts WHERE agent_id=? ORDER BY sequence DESC LIMIT -1 OFFSET ?)`).run(r.agent_id, RETIRED_WAKE_ATTEMPTS);
+        this.db.prepare('INSERT OR IGNORE INTO retired_wake_attempts_by_pc(agent_id,machine_id,run_id) VALUES (?,?,?)').run(r.agent_id, machineId, was.run_id);
+        this.db.prepare(`DELETE FROM retired_wake_attempts_by_pc WHERE sequence IN
+          (SELECT sequence FROM retired_wake_attempts_by_pc WHERE agent_id=? AND machine_id=? ORDER BY sequence DESC LIMIT -1 OFFSET ?)`).run(r.agent_id, machineId, RETIRED_WAKE_ATTEMPTS);
       }
-      this.db.prepare(`INSERT INTO wake_runs(agent_id,machine_id,state,run_id,task_id,session_id,waiting_on,started_at,last_activity_at,resumes_at,problem,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(agent_id) DO UPDATE SET machine_id=excluded.machine_id,state=excluded.state,run_id=excluded.run_id,task_id=excluded.task_id,session_id=excluded.session_id,waiting_on=excluded.waiting_on,started_at=excluded.started_at,last_activity_at=excluded.last_activity_at,resumes_at=excluded.resumes_at,problem=excluded.problem,updated_at=excluded.updated_at`)
+      this.db.prepare(`INSERT INTO wake_runs_by_pc(agent_id,machine_id,state,run_id,task_id,session_id,waiting_on,started_at,last_activity_at,resumes_at,problem,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(agent_id,machine_id) DO UPDATE SET state=excluded.state,run_id=excluded.run_id,task_id=excluded.task_id,session_id=excluded.session_id,waiting_on=excluded.waiting_on,started_at=excluded.started_at,last_activity_at=excluded.last_activity_at,resumes_at=excluded.resumes_at,problem=excluded.problem,updated_at=excluded.updated_at`)
         .run(r.agent_id, machineId, row.state, row.run, row.task, row.session, row.waiting_on, row.started_at, activity, r.resumes_at ?? null, r.problem ?? null, now);
     });
     const ref = (task: string | null, session: string | null) => ({ pc: machineId, ...(task ? { task } : {}), ...(session ? { session } : {}) });
     if (r.state === 'waiting') {
       // An item queued behind the live run: the run keeps its state, task and start; only the field changes. No audit.
       if (live) {
-        this.db.prepare('UPDATE wake_runs SET waiting_on=?, updated_at=? WHERE agent_id=?')
-          .run(r.waiting_on ?? was!.task_id, now, r.agent_id);
+        this.db.prepare('UPDATE wake_runs_by_pc SET waiting_on=?, updated_at=? WHERE agent_id=? AND machine_id=?')
+          .run(r.waiting_on ?? was!.task_id, now, r.agent_id, machineId);
         return { ok: true };
       }
       write({ state: 'waiting', run: r.run ?? null, task: r.task ?? null, session: r.session_id ?? null, waiting_on: r.waiting_on ?? r.task ?? null, started_at: null });
@@ -768,7 +788,8 @@ export class Connector {
     } else if (r.state === 'ended') this.audit.settle('claude_signed_out', machineId);
     const task = r.task ?? (fresh ? null : was!.task_id), session = r.session_id ?? (fresh ? null : was!.session_id);
     // A turn the connector started on its own (an item it had refused, offered again) has no delivery order to report: its start is the delivery, so "not delivered: chat in use" ends here.
-    if (r.state === 'running' && fresh && task && (!r.turn || this.heldTurn(task, r.agent_id)?.id === r.turn)) {
+    if (r.state === 'running' && fresh && task && this.taskPc(task, r.agent_id) === machineId &&
+        (r.route_epoch ?? 0) === this.taskRouteEpoch(this.taskTeam(task), r.agent_id) && (!r.turn || this.heldTurn(task, r.agent_id)?.id === r.turn)) {
       try { this.turns?.delivered?.(task, r.agent_id); } catch { /* the console view never blocks a report */ }
     }
     if ((WAKE_LIVE.includes(r.state) && fresh) || (r.state !== 'running' && was?.state !== r.state)) this.audit.event({ kind: 'system', id: null }, `connector.wake_${r.state}`, { kind: 'agent', id: r.agent_id }, {
@@ -788,55 +809,86 @@ export class Connector {
       !!this.db.prepare("SELECT 1 FROM task_turns WHERE id=? AND task_id=? AND holder_agent_id=? AND phase='queued' AND close_reason='acted' AND closed_at=?")
         .get(prior, task, agent, current.opened_at);
   }
+  private taskWakeLaunch(id: string) {
+    return this.db.prepare('SELECT machine_id,agent_id,task_id,team_id,turn_id,route_epoch,ended_at FROM task_wake_launches WHERE id=?').get(id) as
+      { machine_id: string; agent_id: string; task_id: string; team_id: string; turn_id: string; route_epoch: number; ended_at: number | null } | undefined;
+  }
   /** Revalidate a queued task against the accepted turn immediately before the connector spends a model call. */
-  wakeValidate(machineId: string, input: { agent_id: string; task: string; turn?: string; order?: string }) {
-    const { agent_id: agent, task, turn: prior, order } = input;
-    if (!this.ownAgents(machineId).has(agent) || this.pcOfAgent(agent) !== machineId) return { state: 'stale' } as const;
+  wakeValidate(machineId: string, input: { agent_id: string; task: string; turn?: string; order?: string; route_epoch?: number }) {
+    const { agent_id: agent, task, turn: prior, order, route_epoch } = input;
+    const team = this.taskTeam(task);
+    if ((team ? this.teamPc(team, agent) : this.pcOfAgent(agent)) !== machineId) return { state: 'stale' } as const;
+    const currentEpoch = this.taskRouteEpoch(team, agent);
+    if ((route_epoch ?? 0) !== currentEpoch && (!order || route_epoch !== undefined)) return { state: 'stale' } as const;
     const current = this.heldTurn(task, agent);
     if (!current || (prior && (order ? prior !== current.id : !this.sameAssignment(task, agent, prior, current)))) return { state: 'stale' } as const;
     if (order) {
       const row = this.db.prepare("SELECT payload, created_at FROM pc_actions WHERE id=? AND machine_id=? AND agent_id=? AND kind='deliver' AND state IN ('fetched','done','failed')")
         .get(order, machineId, agent) as { payload: string; created_at: number } | undefined;
       const item = row && parse(row.payload, { items: [] as DeliveryItem[] }).items.find((i) => i.task === task);
-      if (!row || !item || (item.turn ? item.turn !== current.id : row.created_at < current.opened_at)) return { state: 'stale' } as const;
+      if (!row || !item || (item.route_epoch ?? 0) !== currentEpoch || (item.turn ? item.turn !== current.id : row.created_at < current.opened_at))
+        return { state: 'stale' } as const;
     }
     if (this.wakeHold?.(agent)) return { state: 'held', reason: 'wake_held' } as const;
     if (this.pauseHold?.(agent, task)) return { state: 'held', reason: 'team_paused' } as const;
     const taskRow = this.db.prepare('SELECT operator_brief FROM tasks WHERE id=?').get(task) as { operator_brief: string | null } | undefined;
-    return { state: 'ready', turn: current.id, ...(taskRow?.operator_brief ? { operator_brief: taskRow.operator_brief } : {}) } as const;
+    return { state: 'ready', turn: current.id, ...(currentEpoch ? { route_epoch: currentEpoch } : {}),
+      ...(taskRow?.operator_brief ? { operator_brief: taskRow.operator_brief } : {}) } as const;
   }
 
-  admitWake(machine: string, b: { agent_id: string; run: string; task?: string; order?: string; answer_only?: boolean }) {
+  admitWake(machine: string, b: { agent_id: string; run: string; task?: string; order?: string; turn?: string; route_epoch?: number; answer_only?: boolean }) {
     const agent = b.agent_id;
-    if (!this.ownAgents(machine).has(agent) || this.pcOfAgent(agent) !== machine) throw fail('not_found', 'Agent not found on this PC');
+    if (!b.task && !this.ownAgents(machine).has(agent)) throw fail('not_found', 'Agent not found on this PC');
     let task: string | null = null, request: string | null = null, team: string | undefined;
+    let scopedTeam = false;
+    let taskScope: { turn: string; epoch: number } | undefined;
     if (b.task) {
-      if (!this.heldTurn(b.task, agent)) return { state: 'stale' } as const;
+      const ready = this.wakeValidate(machine, { agent_id: agent, task: b.task, order: b.order, turn: b.turn, route_epoch: b.route_epoch });
+      if (ready.state !== 'ready') return { state: 'stale' } as const;
       const row = this.db.prepare('SELECT team_id,request_id FROM tasks WHERE id=?').get(b.task) as { team_id: string | null; request_id: string | null } | undefined;
-      if (row?.team_id) { task = b.task; request = row.request_id; team = row.team_id; }
+      if (row?.team_id) {
+        task = b.task; request = row.request_id; team = row.team_id; scopedTeam = true;
+        taskScope = { turn: ready.turn, epoch: ready.route_epoch ?? 0 };
+      }
     } else if (b.order) {
-      const order = this.db.prepare("SELECT payload FROM pc_actions WHERE id=? AND machine_id=? AND agent_id=? AND kind='deliver' AND state IN ('fetched','done')")
-        .get(b.order, machine, agent) as { payload: string } | undefined;
+      const orderId = b.order;
+      const order = this.db.prepare("SELECT payload FROM pc_actions WHERE id=? AND machine_id=? AND agent_id=? AND kind='deliver' AND state IN ('fetched','done','failed')")
+        .get(orderId, machine, agent) as { payload: string } | undefined;
+      if (!order) return { state: 'stale' } as const;
       if (order) {
         const payload = parse(order.payload, { items: [] as DeliveryItem[], team_scope: undefined as string | undefined });
         const refs = payload.items.flatMap(item => item.request ? [item.request] : []);
-        const lookup = this.db.prepare('SELECT team_id FROM requests WHERE id=? AND agent_id=? AND COALESCE(reopened_at,0)=? AND closed_at IS NULL AND dismissed_at IS NULL');
         const active = refs.flatMap(ref => {
-          const row = lookup.get(ref.id, agent, ref.attempt) as { team_id: string } | undefined;
-          return row ? [{ id: ref.id, team: row.team_id }] : [];
+          const scope = this.requestTeam(agent, ref);
+          return scope ? [{ ref, team: scope }] : [];
         });
         if (refs.length && !active.length) return { state: 'stale' } as const;
         const teams = new Set(active.map(x => x.team));
-        if (teams.size > 1 && [...teams].some(id => this.wakeBudget.config(id))) return { state: 'unscoped' } as const;
-        if (teams.size === 1) { team = active[0]!.team; request = active.length === 1 ? active[0]!.id : null; }
+        if (teams.size > 1) {
+          // A connector may still hold a legacy order that folded asks across teams. Replace it with scoped orders.
+          tx(this.db, () => {
+            this.db.prepare("UPDATE pc_actions SET state='expired', finished_at=?, result=NULL WHERE id=?").run(this.now(), orderId);
+            for (const { ref, team: scope } of active) this.deliver(agent, { notice: 'request', team: scope, request: ref });
+          });
+          return { state: 'stale' } as const;
+        }
+        if (teams.size === 1) {
+          team = active[0]!.team;
+          if (this.teamPc(team, agent) !== machine) return { state: 'stale' } as const;
+          scopedTeam = true;
+          request = active.length === 1 ? active[0]!.ref.id : null;
+        }
         if (!refs.length && payload.team_scope) {
           const member = this.db.prepare(`SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id
             WHERE m.agent_id=? AND m.team_id=? AND m.removed_at IS NULL AND t.status='running'`).get(agent, payload.team_scope);
-          if (!member) return { state: 'stale' } as const;
+          if (!member || this.teamPc(payload.team_scope, agent) !== machine || this.pauseHold?.(agent, undefined, payload.team_scope))
+            return { state: 'stale' } as const;
           team = payload.team_scope;
+          scopedTeam = true;
         }
       }
     }
+    if (!scopedTeam && this.pcOfAgent(agent) !== machine) throw fail('not_found', 'Agent not found on this PC');
     if (!team) {
       const rows = this.db.prepare(`SELECT DISTINCT m.team_id FROM team_members m JOIN teams t ON t.id=m.team_id
         WHERE m.agent_id=? AND m.removed_at IS NULL AND t.status='running'`).all(agent) as { team_id: string }[];
@@ -846,58 +898,87 @@ export class Connector {
     if (!team) return { state: 'unmetered' } as const;
     // The full wake supervises the process and can stop it at the team's turn limit.
     if (b.answer_only && this.wakeBudget.config(team)) return { state: 'standard_wake' } as const;
-    return this.wakeBudget.admit({ id: b.run, machine, agent, team, task, request }, this.status(machine).usage_opt_in === true);
+    const prior = this.taskWakeLaunch(b.run);
+    if (prior && (!taskScope || prior.ended_at !== null || prior.machine_id !== machine || prior.agent_id !== agent || prior.team_id !== team ||
+        prior.task_id !== task || prior.route_epoch !== taskScope.epoch || prior.turn_id !== taskScope.turn)) return { state: 'stale' } as const;
+    const admission = this.wakeBudget.admit({ id: b.run, machine, agent, team, task, request }, this.status(machine).usage_opt_in === true);
+    if (b.order) {
+      if (admission.state === 'held') this.db.prepare("UPDATE pc_actions SET result=? WHERE id=? AND state='fetched'")
+        .run(JSON.stringify({ wake_hold: admission.reason }), b.order);
+      else this.db.prepare("UPDATE pc_actions SET result=NULL WHERE id=? AND state='fetched' AND json_extract(result,'$.wake_hold') IS NOT NULL").run(b.order);
+    }
+    if (taskScope && admission.state === 'admitted') {
+      const now = this.now();
+      if (!prior) {
+        this.db.prepare(`DELETE FROM task_wake_launches AS l WHERE created_at<? AND NOT EXISTS
+          (SELECT 1 FROM session_tokens t WHERE t.task_launch_id=l.id AND t.revoked_at IS NULL AND t.expires_at>?)`)
+          .run(now - 86_400_000, now);
+        this.db.prepare(`INSERT INTO task_wake_launches(id,machine_id,agent_id,task_id,team_id,turn_id,route_epoch,created_at)
+          VALUES(?,?,?,?,?,?,?,?)`).run(b.run, machine, agent, task, team, taskScope.turn, taskScope.epoch, now);
+      }
+      return { ...admission, task_token: true } as const;
+    }
+    return admission;
   }
 
   settleWake(machine: string, b: { agent_id: string; run: string; counters: WakeCounters | null; cancelled?: boolean; budget_stop?: boolean }) {
-    if (!this.ownAgents(machine).has(b.agent_id)) throw fail('not_found', 'Agent not found on this PC');
+    const launch = this.taskWakeLaunch(b.run);
+    const ownsLaunch = launch?.machine_id === machine && launch.agent_id === b.agent_id;
+    if (!ownsLaunch && !this.ownAgents(machine).has(b.agent_id)) throw fail('not_found', 'Agent not found on this PC');
+    if (ownsLaunch && launch.ended_at === null) this.db.prepare('UPDATE task_wake_launches SET ended_at=? WHERE id=?').run(this.now(), b.run);
     this.wakeBudget.settle(machine, b.agent_id, b.run, this.status(machine).usage_opt_in === true ? b.counters : null, b.cancelled === true, b.budget_stop === true);
     return { ok: true };
   }
 
   private answerOnlyRef(machine: string, agent: string, order: string) {
-    if (!this.ownAgents(machine).has(agent) || this.pcOfAgent(agent) !== machine || this.wakeHold?.(agent) || this.isLocked(machine))
+    if (!this.ownAgents(machine).has(agent) || this.wakeHold?.(agent) || this.isLocked(machine))
       return null;
     const row = this.db.prepare("SELECT payload FROM pc_actions WHERE id=? AND machine_id=? AND agent_id=? AND kind='deliver' AND state IN ('fetched','done')")
       .get(order, machine, agent) as { payload: string } | undefined;
     const items = row ? parse(row.payload, { items: [] as DeliveryItem[] }).items : [];
-    return items.length === 1 ? items[0]?.request ?? null : null;
+    const ref = items.length === 1 ? items[0]?.request : undefined;
+    const team = ref && this.requestTeam(agent, ref, true);
+    return team && this.teamPc(team, agent) === machine ? ref : null;
   }
 
   answerOnlyPlan(machine: string, agent: string, order: string) {
     const ref = this.answerOnlyRef(machine, agent, order);
-    return { plan: ref ? this.answerOnlyRequests?.answerPlan(ref.id, agent, ref.attempt) ?? null : null };
+    return { plan: ref ? this.requests?.answerPlan(ref.id, agent, ref.attempt) ?? null : null };
   }
 
   finishAnswerOnly(machine: string, b: { agent_id: string; order: string; request_id: string; attempt: number; answer: string }) {
     const ref = this.answerOnlyRef(machine, b.agent_id, b.order);
-    if (!ref || ref.id !== b.request_id || ref.attempt !== b.attempt || !this.answerOnlyRequests)
+    if (!ref || ref.id !== b.request_id || ref.attempt !== b.attempt || !this.requests)
       throw fail('conflict', 'This answer no longer belongs to the delivered request.');
     const answer = this.pcText(machine, b.answer).trim();
     if (!answer) throw fail('invalid_argument', 'The answer is empty.');
-    return this.answerOnlyRequests.finishAnswer(ref.id, b.agent_id, ref.attempt, answer);
+    return this.requests.finishAnswer(ref.id, b.agent_id, ref.attempt, answer);
   }
   /** The completion check after a run: the open turns the agent still holds (a queued one was not acted on) and whether a task is still open. */
-  wakeCheck(machineId: string, agentId: string, task?: string) {
+  wakeCheck(machineId: string, agentId: string, task?: string, routeEpoch?: number) {
     if (!this.ownAgents(machineId).has(agentId)) throw fail('not_found', 'Agent not found on this PC');
+    const taskCurrent = !task || (this.taskPc(task, agentId) === machineId &&
+      this.taskRouteEpoch(this.taskTeam(task), agentId) === (routeEpoch ?? 0));
+    const taskOpen = task && this.turns ? taskCurrent && this.turns.open(task) : null;
     this.turnEnded?.(agentId);
     // On standby, the wake starts nothing more for the agent, as for a paused team. While a move of it is open it is not
     // told "paused", which would drop the waiting work: a resume that could not run still waits, or is tried again.
     if (this.wakeHold?.(agentId) === 'standby') {
       if (!this.moveOpen?.(agentId)) return { held: [], pending: 0, pending_requests: 0, task_open: false, paused: true };
-      return { held: [], pending: 0, pending_requests: 0, task_open: task && this.turns ? this.turns.open(task) : null, paused: false };
+      return { held: [], pending: 0, pending_requests: 0, task_open: taskOpen, paused: false };
     }
-    const held = (this.turns?.held(agentId) ?? []).filter((h) => !this.pauseHold?.(agentId, h.task_id))
+    const held = (this.turns?.held(agentId) ?? []).filter((h) => (h.task_id !== task || taskCurrent) &&
+      this.taskPc(h.task_id, agentId) === machineId && !this.pauseHold?.(agentId, h.task_id))
       .slice(0, 40).map((h) => ({ task: h.task_id, phase: h.phase }));
     // paused: the agent's team is paused (Stop team), so the wake starts nothing more for it; a turn already running ends as it is.
     // pending: work the agent has been sent and has not confirmed (work_ack, session_ack). The connector asks for it when an item reached a turn that was already ending: the turn may never have read it.
     const pendingTeamWork = this.db.prepare("SELECT team_id, COUNT(*) n FROM work_items WHERE agent_id=? AND acked_at IS NULL AND NOT (kind='channel_event' AND created_at<?) GROUP BY team_id")
       .all(agentId, this.now() - CHANNEL_EVENT_MS) as { team_id: string | null; n: number }[];
-    const pendingRequests = this.pendingRequests?.(agentId).length ?? 0;
-    const pending = pendingTeamWork.filter((w) => !w.team_id || !this.pauseHold?.(agentId, undefined, w.team_id))
+    const pendingRequests = this.pendingRequests?.(agentId).filter((request) => this.teamPc(request.team_id, agentId) === machineId).length ?? 0;
+    const pending = pendingTeamWork.filter((w) => !w.team_id || (this.teamPc(w.team_id, agentId) === machineId && !this.pauseHold?.(agentId, undefined, w.team_id)))
       .reduce((n, w) => n + w.n, pendingRequests);
     return { held, pending, pending_requests: pendingRequests,
-      task_open: task && this.turns ? this.turns.open(task) : null, paused: this.turns?.paused?.(agentId) ?? false };
+      task_open: taskOpen, paused: this.turns?.paused?.(agentId, machineId) ?? false };
   }
   /**
    * The model the operator chose for an agent of this PC (the console's Model row), asked by the connector before it starts a run: `chosen` is false
@@ -921,26 +1002,31 @@ export class Connector {
    * lives (reported within the quiet limit, or paused until a later time), and when it ended.
    */
   runOf(agentId: string, now = this.now()): { live: boolean; ended_at: number | null } {
-    const w = this.db.prepare('SELECT state, resumes_at, updated_at FROM wake_runs WHERE agent_id=?').get(agentId) as { state: string; resumes_at: number | null; updated_at: number } | undefined;
-    if (!w) return { live: false, ended_at: null };
-    const live = WAKE_LIVE.includes(w.state) && (now - w.updated_at < WAKE_QUIET_MS || (w.resumes_at ?? 0) > now);
-    return { live, ended_at: w.state === 'ended' || w.state === 'stopped' ? w.updated_at : null };
+    const rows = this.db.prepare('SELECT state, resumes_at, updated_at FROM wake_runs_by_pc WHERE agent_id=? ORDER BY updated_at DESC')
+      .all(agentId) as { state: string; resumes_at: number | null; updated_at: number }[];
+    const live = rows.some(w => WAKE_LIVE.includes(w.state) && (now - w.updated_at < WAKE_QUIET_MS || (w.resumes_at ?? 0) > now));
+    const newest = rows[0];
+    return { live, ended_at: !live && (newest?.state === 'ended' || newest?.state === 'stopped') ? newest.updated_at : null };
   }
   /** The runs of this PC's agents, for the console: a run with no activity for 30 minutes is flagged (nothing stops by itself). */
   wakeRuns(machineId: string) {
-    const rows = this.db.prepare('SELECT * FROM wake_runs WHERE machine_id=? ORDER BY updated_at DESC').all(machineId) as unknown as { agent_id: string; state: string; run_id: string | null; task_id: string | null; session_id: string | null; waiting_on: string | null; started_at: number | null; last_activity_at: number | null; resumes_at: number | null; problem: string | null; updated_at: number }[];
-    const now = this.now();
-    return rows.map((w) => ({ agent_id: w.agent_id, state: w.state, run_id: w.run_id, task: w.task_id, session_id: w.session_id, waiting_on: w.waiting_on, started_at: w.started_at, last_activity_at: w.last_activity_at, resumes_at: w.resumes_at, problem: w.problem,
-      no_activity: w.state === 'running' && now - (w.last_activity_at ?? w.updated_at) >= WAKE_QUIET_MS }));
+    return (this.db.prepare('SELECT * FROM wake_runs_by_pc WHERE machine_id=? ORDER BY updated_at DESC').all(machineId) as WakeRunRow[])
+      .map(w => this.viewWakeRun(w));
   }
 
-  /** One agent's woken run, wherever it runs (the agent page's Status card), or null when the connector never reported one. */
-  wakeRunOf(agentId: string) {
-    const w = this.db.prepare('SELECT machine_id FROM wake_runs WHERE agent_id=?').get(agentId) as { machine_id: string } | undefined;
-    if (!w) return null;
-    const r = this.wakeRuns(w.machine_id).find((x) => x.agent_id === agentId)!;
-    const title = r.task ? (this.db.prepare('SELECT title FROM tasks WHERE id=?').get(r.task) as { title: string } | undefined)?.title ?? null : null;
-    return { ...r, pc: w.machine_id, pc_name: this.keys.machine(w.machine_id)?.name ?? null, task_title: title };
+  private viewWakeRun(w: WakeRunRow) {
+    return { agent_id: w.agent_id, state: w.state, run_id: w.run_id, task: w.task_id, session_id: w.session_id, waiting_on: w.waiting_on,
+      started_at: w.started_at, last_activity_at: w.last_activity_at, resumes_at: w.resumes_at, problem: w.problem,
+      no_activity: w.state === 'running' && this.now() - (w.last_activity_at ?? w.updated_at) >= WAKE_QUIET_MS };
+  }
+
+  /** One agent's latest report from each PC, with running work first on the Status card. */
+  wakeRunsOf(agentId: string) {
+    const rows = this.db.prepare(`SELECT w.*, m.name AS pc_name, t.title AS task_title FROM wake_runs_by_pc w
+      LEFT JOIN machines m ON m.id=w.machine_id LEFT JOIN tasks t ON t.id=w.task_id
+      WHERE w.agent_id=? ORDER BY (w.state IN ('running','waiting','paused_usage')) DESC, w.updated_at DESC, w.machine_id`)
+      .all(agentId) as (WakeRunRow & { pc_name: string | null; task_title: string | null })[];
+    return rows.map(w => ({ ...this.viewWakeRun(w), pc: w.machine_id, pc_name: w.pc_name, task_title: w.task_title }));
   }
   /**
    * The operator's Stop (docs/connector.md, "The wake"): one `deliver` order with reason `stop` and no items, to the PC the run
@@ -948,11 +1034,15 @@ export class Connector {
    * whatever only the run held (its unsaved files, its unsent words) is lost, the hub's records and git are not. A run that is not
    * live, or a PC that is suspended or disconnected, is refused.
    */
-  stopRun(agentId: string, actor: Actor, expectedRun?: string): { order: string } {
-    const w = this.db.prepare('SELECT machine_id, state, task_id, run_id FROM wake_runs WHERE agent_id=?').get(agentId) as
-      { machine_id: string; state: string; task_id: string | null; run_id: string | null } | undefined;
-    if (!w || !WAKE_LIVE.includes(w.state)) throw fail('invalid_state', 'This agent has no woken run to stop.');
-    if (expectedRun && expectedRun !== w.run_id) throw fail('conflict', 'This run has already changed. Refresh the agent status before stopping its current run.');
+  stopRun(agentId: string, actor: Actor, expectedRun?: string | null, expectedPc?: string): { order: string } {
+    const rows = this.db.prepare('SELECT * FROM wake_runs_by_pc WHERE agent_id=?').all(agentId) as WakeRunRow[];
+    const live = rows.filter(w => WAKE_LIVE.includes(w.state));
+    const matching = live.filter(w => (!expectedPc || w.machine_id === expectedPc) && (expectedRun === undefined || w.run_id === expectedRun));
+    if (matching.length > 1) throw fail('conflict', 'Choose the PC of the run you want to stop.');
+    const w = matching[0];
+    if (!w && (expectedPc || expectedRun !== undefined) && live.length)
+      throw fail('conflict', 'This run has already changed. Refresh the agent status before stopping its current run.');
+    if (!w) throw fail('invalid_state', 'This agent has no woken run to stop.');
     const pc = w.machine_id;
     if (this.keys.machine(pc)?.status !== 'active' || this.disconnected(pc)) throw fail('invalid_state', 'The PC of this run has no access now, so it cannot be told to stop.');
     if (this.tooOld(pc, 'deliver')) throw this.tooOldFail(pc);
@@ -980,9 +1070,10 @@ export class Connector {
    * cannot take the order. The notice is the turn's own (review, changes requested, or assigned). Audited (`connector.wake_again`).
    */
   wakeAgain(agentId: string, actor: Actor, task?: string, team?: string): { order: string; task: string | null; pc: string; pc_name: string | null } {
-    const w = this.db.prepare('SELECT state, task_id, problem FROM wake_runs WHERE agent_id=?').get(agentId) as
-      { state: string; task_id: string | null; problem: string | null } | undefined;
-    if (w && WAKE_LIVE.includes(w.state)) throw fail('invalid_state', 'This agent is in a woken turn now: wait for it to end, or stop it first.');
+    const defaultPc = this.pcOfAgent(agentId);
+    const currentOnPc = (pc: string | null) => this.db.prepare('SELECT * FROM wake_runs_by_pc WHERE agent_id=? AND machine_id=?')
+      .get(agentId, pc) as WakeRunRow | undefined;
+    const w = currentOnPc(defaultPc);
     const held = this.turns?.held(agentId) ?? [];
     const intendedTask = task ?? (!team && (w?.state === 'needs_approval' || w?.problem === 'work_scope_lost') ? w.task_id : null);
     const pick = intendedTask ? held.find((h) => h.task_id === intendedTask) : team ? undefined : held[0];
@@ -990,20 +1081,24 @@ export class Connector {
     const request = pick ? undefined : this.pendingRequests?.(agentId).find((p) => !team || p.team_id === team);
     if (!pick && !request) throw fail('invalid_state', 'Nothing waits on this agent, so there is nothing to wake it for.');
     if (this.pauseHold?.(agentId, pick?.task_id, request?.team_id)) throw fail('paused', "The agent's team is paused: the work is held until the team resumes, and the resume wakes the agent for it.");
-    const pc = this.pcOfAgent(agentId);
-    if (!pc) throw fail('invalid_state', 'This agent has no PC with the connector, so the hub cannot wake it.');
+    const pc = request ? this.teamPc(request.team_id, agentId) : pick ? this.taskPc(pick.task_id, agentId) : defaultPc;
+    const current = pc === defaultPc ? w : currentOnPc(pc);
+    if (current && WAKE_LIVE.includes(current.state))
+      throw fail('invalid_state', 'This agent is in a woken turn now: wait for it to end, or stop it first.');
+    if (!pc) throw fail('invalid_state', "The recipient's team key is not paired to a PC.");
     if (this.keys.machine(pc)?.status !== 'active' || this.measureOnly(pc) || this.disconnected(pc)) throw fail('invalid_state', "The agent's PC has no access now, so it cannot be woken.");
     if (this.tooOld(pc, 'deliver')) throw this.tooOldFail(pc);
     const status = pick ? (this.db.prepare('SELECT status FROM tasks WHERE id=?').get(pick.task_id) as { status: string } | undefined)?.status : undefined;
     const notice = request ? 'request' : pick?.phase === 'review' ? 'review_requested' : status === 'changes_requested' ? 'changes_requested' : 'task_assigned';
-    const r = this.deliver(agentId, { notice, task: pick?.task_id, team: request?.team_id, from: 'operator' });
+    const r = this.deliver(agentId, { notice, task: pick?.task_id, team: request?.team_id, from: 'operator',
+      ...(request ? { request: { id: request.id, attempt: request.reopened_at ?? 0 } } : {}) });
     if (!r) throw fail('invalid_state', "The agent's PC does not take a wake for it now (the agent is on standby, or the PC is too old for this notice).");
     this.audit.event(actor, 'connector.wake_again', { kind: 'agent', id: agentId }, { pc, order: r.order, ...(pick ? { task: pick.task_id } : { team: request!.team_id }), notice, ...(r.folded ? { folded: true } : {}) });
     return { order: r.order, task: pick?.task_id ?? null, pc, pc_name: this.keys.machine(pc)?.name ?? null };
   }
 
   /** The PC's connector status, every field null until reported (docs/connector.md, "PC status"). */
-  private runProblems(machineId: string) { return (this.db.prepare('SELECT agent_id, problem, resumes_at FROM wake_runs WHERE machine_id=? AND problem IS NOT NULL ORDER BY updated_at DESC').all(machineId) as unknown as { agent_id: string; problem: string; resumes_at: number | null }[]); }
+  private runProblems(machineId: string) { return (this.db.prepare('SELECT agent_id, problem, resumes_at FROM wake_runs_by_pc WHERE machine_id=? AND problem IS NOT NULL ORDER BY updated_at DESC').all(machineId) as unknown as { agent_id: string; problem: string; resumes_at: number | null }[]); }
   status(machineId: string) {
     const r = this.db.prepare('SELECT * FROM connector_reports WHERE machine_id=?').get(machineId) as unknown as ReportRow | undefined;
     const approved = this.approvedVersions();
@@ -1022,7 +1117,7 @@ export class Connector {
       online, status: held ?? (online ? 'online' as const : 'offline' as const), first_check_in_at: r.first_check_in_at, last_check_in_at: r.last_check_in_at,
       work_unavailable: workUnavailable,
       version: r.version, platform: r.platform, node: r.node, git: r.git, clients: parse(r.clients, [] as unknown[]),
-      auto_update: bool(r.auto_update), remote_cleanup: bool(r.remote_cleanup), solo_file_jobs: r.solo_file_jobs === 1, solo_claude_jobs: r.solo_claude_jobs === 1, solo_hermes_jobs: r.solo_hermes_jobs === 1, solo_ssh_jobs: r.solo_ssh_jobs === 1, remove_connector_with_last_hub: bool(r.remove_with_last_hub), usage_opt_in: bool(r.usage_opt_in),
+      auto_update: bool(r.auto_update), remote_cleanup: bool(r.remote_cleanup), solo_file_jobs: r.solo_file_jobs === 1, solo_claude_jobs: r.solo_claude_jobs === 1, solo_hermes_jobs: r.solo_hermes_jobs === 1, solo_ssh_jobs: r.solo_file_jobs === 1 && r.solo_ssh_evidence === 1, remove_connector_with_last_hub: bool(r.remove_with_last_hub), usage_opt_in: bool(r.usage_opt_in),
       destinations: parse(r.destinations, null as { id: string; label: string; approval?: string; source_read?: true; source_approval?: string }[] | null), isolation: r.isolation, key_store: r.key_store, legacy_leftovers: bool(r.legacy_leftovers), legacy_leftover_kinds: parse(r.legacy_leftover_kinds, null as string[] | null), hermes_models: parse(r.hermes_models, [] as string[]),
       version_status: vs, update_available: newer.length ? newer[newer.length - 1]! : null, update_needed: vs === 'retired' || newer.length > 0,
       can_open_console: Boolean(online && r.isolation === 'standard' && r.version && cmpVersion(r.version, OPEN_CONSOLE_VERSION) >= 0
@@ -1411,7 +1506,7 @@ export class Connector {
     return this.view(this.db.prepare('SELECT * FROM pc_actions WHERE id=?').get(id) as unknown as ActionRow);
   }
   /** The connector's pinned poll: the PC's queued orders, each moved to fetched (one-time). */
-  fetchOrders(machineId: string, retryUpdate = false) {
+  fetchOrders(machineId: string, retryUpdate = false, stopOnly = false) {
     if (this.isLocked(machineId)) return [];
     const now = this.now(), kinds = this.handable(machineId);
     return tx(this.db, () => {
@@ -1422,23 +1517,48 @@ export class Connector {
         OR (state='fetched' AND ((kind='update' AND ?) OR COALESCE(handed_at, fetched_at, 0)<=?) AND (kind IN ('restore','release','pack') OR fetched_at>?)))
         AND (kind<>'check' OR COALESCE(json_extract(payload,'$.operation'),'') NOT IN ('open_console','work_access') OR expires_at>?)
         AND (kind<>'update' OR COALESCE(json_extract(result,'$.phase'),'')<>'awaiting_check_in')
-        AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY created_at`).all(machineId, now, now, now - SOLO_ORDER_WAIT_MS, retryUpdate ? 1 : 0, now - REHAND_MS, now - FETCHED_TTL_MS, now, ...kinds) as unknown as ActionRow[];
-      const currentRequest = this.db.prepare('SELECT 1 FROM requests WHERE id=? AND agent_id=? AND COALESCE(reopened_at,0)=? AND closed_at IS NULL AND dismissed_at IS NULL');
-      const out = rows.filter((r) => !this.standbyHolds(r) && !this.keyAway(r)).flatMap((r) => {
+        AND (?=0 OR kind='deliver' AND json_extract(payload,'$.reason')='stop')
+        AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY created_at`).all(machineId, now, now, now - SOLO_ORDER_WAIT_MS, retryUpdate ? 1 : 0, now - REHAND_MS, now - FETCHED_TTL_MS, now, stopOnly ? 1 : 0, ...kinds) as unknown as ActionRow[];
+      const out = rows.filter((r) => !this.standbyHolds(r)).flatMap((r) => {
         if (r.kind !== 'deliver') return [r];
-        const payload = parse(r.payload, { items: [] as DeliveryItem[] });
-        if (!Array.isArray(payload.items)) return [r];
-        const items = payload.items.filter(i => !i.request || currentRequest.get(i.request.id, r.agent_id, i.request.attempt));
-        if (items.length === payload.items.length) return [r];
+        const payload = parse(r.payload, { items: [] as DeliveryItem[], team_scope: undefined as string | undefined });
+        if (!Array.isArray(payload.items)) return this.keyAway(r) ? [] : [r];
+        let changedPc = !!(payload.team_scope && r.agent_id && this.teamPc(payload.team_scope, r.agent_id) !== machineId);
+        const wrongTeamPc = changedPc;
+        const items = payload.items.filter(i => {
+          if (i.task && r.agent_id) {
+            const team = this.taskTeam(i.task);
+            if (!team) return !wrongTeamPc;
+            if (this.teamPc(team, r.agent_id) === machineId && (i.route_epoch ?? 0) === this.taskRouteEpoch(team, r.agent_id)) return true;
+            changedPc = true;
+            // Re-route an unhanded assignment, never an attempt which the old PC could already have launched.
+            const current = this.heldTurn(i.task, r.agent_id);
+            if (r.state === 'queued' && current && (i.turn ? i.turn === current.id : r.created_at >= current.opened_at))
+              this.deliver(r.agent_id, { notice: i.notice, task: i.task, team });
+            return false;
+          }
+          if (!i.request) return !wrongTeamPc;
+          if (!r.agent_id) return false;
+          const team = this.requestTeam(r.agent_id, i.request);
+          if (!team) return false;
+          if (this.teamPc(team, r.agent_id) === machineId) return true;
+          changedPc = true;
+          // A fetched order may already have started. An operator can explicitly retry it on the new PC.
+          if (r.state === 'queued') this.deliver(r.agent_id, { notice: 'request', team, request: i.request });
+          return false;
+        });
+        if (items.length === payload.items.length && !(wrongTeamPc && !items.length)) return this.keyAway(r) ? [] : [r];
         if (!items.length) {
           this.db.prepare("UPDATE pc_actions SET state='expired', finished_at=?, result=? WHERE id=?")
-            .run(now, JSON.stringify({ code: 'request_closed', reason: 'The request was closed or reopened before delivery.' }), r.id);
+            .run(now, JSON.stringify(changedPc
+              ? { code: payload.items.some(item => item.task) ? 'task_pc_changed' : 'request_pc_changed', reason: 'The recipient no longer uses this PC for this team.' }
+              : { code: 'request_closed', reason: 'The request was closed or reopened before delivery.' }), r.id);
           return [];
         }
         // Inside the fetch's BEGIN IMMEDIATE transaction (tx above): two overlapping fetches cannot both rewrite or hand out a stale payload.
         const next = JSON.stringify({ ...payload, items });
         this.db.prepare('UPDATE pc_actions SET payload=? WHERE id=?').run(next, r.id);
-        return [{ ...r, payload: next }];
+        return this.keyAway(r) ? [] : [{ ...r, payload: next }];
       });
       for (const r of out) this.db.prepare("UPDATE pc_actions SET state='fetched', fetched_at=COALESCE(fetched_at,?), handed_at=? WHERE id=?").run(now, now, r.id);
       // `assistant` is the hub's own mark: a connector refuses a payload key it does not know. An agent's message goes after the
@@ -1686,7 +1806,7 @@ export class Connector {
       throw fail('invalid_argument', 'Give a full local folder path without parent segments.');
     }
     const unavailable = (reason: string) => ({ write: null, commands: null, reason });
-    const pc = this.pcOfAgent(agentId);
+    const pc = this.teamPc(teamId, agentId);
     if (!pc) return unavailable('no_connector');
     const eligible = () => this.keys.machine(pc)?.status === 'active' && !this.disconnected(pc) && !this.isLocked(pc) && !this.measureOnly(pc);
     if (!eligible()) return unavailable('pc_unavailable');
@@ -1717,7 +1837,7 @@ export class Connector {
       if (!row || row.state === 'expired') break;
       if (row.state === 'failed') return unavailable('check_failed');
       if (row.state === 'done') {
-        if (this.pcOfAgent(agentId) !== pc || !eligible()) return unavailable('pc_changed');
+        if (this.teamPc(teamId, agentId) !== pc || !eligible()) return unavailable('pc_changed');
         const { code } = parse(row.result, {} as { code?: string });
         // From 1.0.20 the connector says whether the agent's runs may use the shell: files_allowed then means commands are off.
         if (code === 'files_and_commands_allowed') return { write: true, commands: true, reason: code };
@@ -1733,18 +1853,62 @@ export class Connector {
 
   /** The route of a task notice at hand-off time. An open order does not mean the session has started. */
   taskWakeRoute(agentId: string, taskId: string): 'manual' | 'connector' | 'waiting' {
-    const pc = this.pcOfAgent(agentId);
+    const pc = this.taskPc(taskId, agentId);
     if (!pc) return 'manual';
     if (this.wakeHold?.(agentId) || this.pauseHold?.(agentId, taskId)) return 'waiting';
     const order = this.db.prepare(`SELECT 1 FROM pc_actions p
       WHERE p.machine_id=? AND p.agent_id=? AND p.kind='deliver' AND p.state IN ('queued','fetched') AND p.expires_at>?
-      AND EXISTS (SELECT 1 FROM json_each(p.payload,'$.items') i WHERE json_extract(i.value,'$.task')=?)
-      LIMIT 1`).get(pc, agentId, this.now(), taskId);
+      AND EXISTS (SELECT 1 FROM json_each(p.payload,'$.items') i WHERE json_extract(i.value,'$.task')=?
+        AND COALESCE(json_extract(i.value,'$.route_epoch'),0)=?)
+      LIMIT 1`).get(pc, agentId, this.now(), taskId, this.taskRouteEpoch(this.taskTeam(taskId), agentId));
     return order ? 'connector' : 'waiting';
   }
   private pcOfAgent(agentId: string): string | null {
     const r = this.db.prepare("SELECT bound_machine_id m FROM credentials WHERE kind='session_key' AND agent_id=? AND status='active' AND bound_machine_id IS NOT NULL ORDER BY created_at DESC LIMIT 1").get(agentId) as { m: string } | undefined;
     return r?.m ?? null;
+  }
+  private taskTeam(task: string): string | null {
+    const row = this.db.prepare('SELECT team_id FROM tasks WHERE id=?').get(task) as { team_id: string | null } | undefined;
+    return row?.team_id ?? null;
+  }
+  private taskPc(task: string, agent: string): string | null {
+    const team = this.taskTeam(task);
+    return team ? this.teamPc(team, agent) : this.pcOfAgent(agent);
+  }
+  private taskRouteEpoch(team: string | null, agent: string): number {
+    if (!team) return 0;
+    const row = this.db.prepare('SELECT epoch FROM task_wake_route_epochs WHERE team_id=? AND agent_id=?')
+      .get(team, agent) as { epoch: number } | undefined;
+    return row?.epoch ?? 0;
+  }
+  private requestTeam(agent: string, ref: NonNullable<DeliveryItem['request']>, includeClosed = false): string | null {
+    const row = this.db.prepare(`SELECT r.team_id FROM requests r JOIN team_members m ON m.team_id=r.team_id AND m.agent_id=r.agent_id AND m.removed_at IS NULL
+      JOIN teams t ON t.id=r.team_id WHERE r.id=? AND r.agent_id=? AND COALESCE(r.reopened_at,0)=? AND r.dismissed_at IS NULL
+      AND (? OR (r.closed_at IS NULL AND t.status='running'))`).get(ref.id, agent, ref.attempt, includeClosed ? 1 : 0) as { team_id: string } | undefined;
+    if (!includeClosed && row && this.requests?.isDone(ref.id)) return null;
+    return row?.team_id ?? null;
+  }
+  private teamPc(team: string, agent: string): string | null {
+    return this.keys.teamMemberPc(team, agent, this.now());
+  }
+  /** Why this exact request cannot start on its recipient's connector. */
+  requestWakeIssue(team: string, agent: string, id: string, attempt: number): string | null {
+    const pc = this.teamPc(team, agent);
+    if (!pc) return 'no_paired_pc';
+    if (this.keys.machine(pc)?.status !== 'active' || this.disconnected(pc) || this.isLocked(pc) || this.measureOnly(pc)) return 'pc_unavailable';
+    const report = this.db.prepare('SELECT version,last_check_in_at,usage_opt_in FROM connector_reports WHERE machine_id=?').get(pc) as
+      { version: string | null; last_check_in_at: number; usage_opt_in: number | null } | undefined;
+    if (!report || this.now() - report.last_check_in_at >= ONLINE_MS) return 'pc_offline';
+    if (!this.takes(pc, 'deliver') || !this.takesNotice(pc, 'request')) return 'connector_too_old';
+    if (this.wakeHold?.(agent)) return 'wake_held';
+    const order = this.db.prepare(`SELECT state,result FROM pc_actions p WHERE kind='deliver' AND agent_id=? AND machine_id=? AND state<>'expired'
+      AND EXISTS (SELECT 1 FROM json_each(p.payload,'$.items') i WHERE json_extract(i.value,'$.request.id')=? AND json_extract(i.value,'$.request.attempt')=?)
+      ORDER BY created_at DESC,p.rowid DESC LIMIT 1`).get(agent, pc, id, attempt) as { state: string; result: string | null } | undefined;
+    if (!order) return 'request_not_queued';
+    const { code, wake_hold } = parse(order.result, {} as { code?: string; wake_hold?: string });
+    if (order.state === 'failed' && (code === 'wake_held' || code === 'agent_unknown')) return code;
+    if (order.state === 'fetched' && wake_hold) return this.wakeBudget.currentHold(team, report.usage_opt_in === 1);
+    return null;
   }
   /**
    * The hub's delivery order (docs/connector.md, "Delivery orders"): an item that needs a turn waits on this agent. Ids only. Items for
@@ -1762,16 +1926,20 @@ export class Connector {
     if (!assistant && item.notice !== 'standby_stop' && this.wakeHold?.(agentId)) return null;
     // A paused team's agents get no wakes (docs/workflow-reference.md, "Writing to a paused team"): the notice waits, and the
     // resume gives each member with waiting work one wake for all of it.
-    if (!assistant && this.pauseHold?.(agentId, item.task, item.team)) return null;
-    const pc = this.pcOfAgent(agentId);
+    const team = item.request ? this.requestTeam(agentId, item.request) : item.task ? this.taskTeam(item.task) ?? item.team : item.team;
+    if (item.request && (!team || (item.team && item.team !== team))) return null;
+    if (!assistant && this.pauseHold?.(agentId, item.task, team ?? undefined)) return null;
+    const teamScope = team ?? undefined;
+    const pc = teamScope ? this.teamPc(teamScope, agentId) : this.pcOfAgent(agentId);
     if (!pc || this.keys.machine(pc)?.status !== 'active' || this.measureOnly(pc) || this.disconnected(pc)) return null;
     const now = this.now();
     const agentMsg = item.notice === 'message' && item.from !== 'operator';
     const v = this.reportedVersion(pc), native = v !== null && cmpVersion(v, NOTICE_NATIVE_FROM) >= 0;
     const turn = item.task ? this.heldTurn(item.task, agentId)?.id : undefined;
-    const teamScope = !item.task && !item.request ? item.team : undefined;
+    const routeEpoch = item.task ? this.taskRouteEpoch(team ?? null, agentId) : undefined;
     const entry: DeliveryItem = { notice: (!native && NOTICE_WIRE[item.notice]) || item.notice,
-      ...(item.task ? { task: item.task } : {}), ...(turn ? { turn } : {}), ...(item.request ? { request: item.request } : {}) };
+      ...(item.task ? { task: item.task } : {}), ...(routeEpoch ? { route_epoch: routeEpoch } : {}),
+      ...(turn ? { turn } : {}), ...(item.request ? { request: item.request } : {}) };
     if (!this.takesNotice(pc, item.notice)) {
       if (this.reportedVersion(pc) !== null) { try { this.onDelivery?.(agentId, [entry], { delivered: false, reason: 'connector_too_old' }); } catch { /* the console view never blocks the notice */ } }
       return null;
@@ -1795,7 +1963,8 @@ export class Connector {
       const candidates = (this.db.prepare("SELECT id, payload, release_at FROM pc_actions WHERE machine_id=? AND kind='deliver' AND state='queued' AND expires_at>? AND agent_id=? AND order_reason IS NULL AND COALESCE(json_extract(payload,'$.assistant'),0)=? AND COALESCE(json_extract(payload,'$.agent_msg'),0)=? ORDER BY rowid")
         .all(pc, now, agentId, assistant ? 1 : 0, agentMsg ? 1 : 0) as { id: string; payload: string; release_at: number | null }[])
         .map((o) => ({ ...o, order: parse(o.payload, { agent_id: agentId, items: [] as DeliveryItem[], team_scope: undefined as string | undefined }) }))
-        .filter((o) => o.order.team_scope === teamScope && o.order.items.every((i) => i.task === entry.task && i.turn === entry.turn));
+        .filter((o) => o.order.team_scope === teamScope && o.order.items.every((i) => i.task === entry.task && i.turn === entry.turn &&
+          (i.route_epoch ?? 0) === (entry.route_epoch ?? 0)));
       const duplicate = candidates.find((o) => o.order.items.some((i) => i.notice === entry.notice &&
         i.request?.id === entry.request?.id && i.request?.attempt === entry.request?.attempt));
       const open = duplicate ?? candidates.find((o) => o.order.items.length < DELIVER_ITEMS_MAX);
@@ -1816,30 +1985,32 @@ export class Connector {
     });
   }
   /**
-   * A reason order (Start team, write the handout, resume after a move): one per agent and reason while it is open, so pressing
-   * again gives the same order and a member gets exactly one turn for it. Never folded into an item order, and no item folds
-   * into it. `why` says why none was made: no PC holds the agent's key, that PC cannot be told, or the agent is on standby.
+   * A reason order (Start team, write the handout, resume after a move). A team-scoped order follows its member key and pressing
+   * again in that team reuses the open order. Move orders use their existing agent route. Reason orders never fold into item orders.
    */
-  deliverReason(agentId: string, reason: OrderReason): { order: string; already: boolean } | { order: null; why: 'no_pc' | 'pc_unavailable' | 'standby' } {
+  deliverReason(agentId: string, reason: OrderReason, team?: string): { order: string; already: boolean } | { order: null; why: 'no_pc' | 'pc_unavailable' | 'standby' } {
     if (!MOVE_REASONS.includes(reason) && this.wakeHold?.(agentId)) return { order: null, why: 'standby' };
-    const pc = this.pcOfAgent(agentId);
+    const pc = team ? this.teamPc(team, agentId) : this.pcOfAgent(agentId);
     if (!pc) return { order: null, why: 'no_pc' };
     if (this.keys.machine(pc)?.status !== 'active' || this.measureOnly(pc) || this.disconnected(pc)) return { order: null, why: 'pc_unavailable' };
     this.expire();
     return tx(this.db, () => {
-      const open = this.db.prepare("SELECT id FROM pc_actions WHERE machine_id=? AND kind='deliver' AND state IN ('queued','fetched') AND agent_id=? AND order_reason=?").get(pc, agentId, reason) as { id: string } | undefined;
+      const open = this.db.prepare(`SELECT id FROM pc_actions WHERE machine_id=? AND kind='deliver' AND state IN ('queued','fetched')
+        AND agent_id=? AND order_reason=? AND json_extract(payload,'$.team_scope') IS ?`).get(pc, agentId, reason, team ?? null) as { id: string } | undefined;
       if (open) return { order: open.id, already: true };
       const id = `pca_${randomToken(10)}`, now = this.now();
       this.db.prepare("INSERT INTO pc_actions(id,machine_id,kind,state,payload,created_at,created_by,expires_at,agent_id,order_reason) VALUES (?,?,'deliver','queued',?,?,?,?,?,?)")
-        .run(id, pc, JSON.stringify({ agent_id: agentId, items: [], reason }), now, 'hub', now + ORDER_TTL_MS, agentId, reason);
+        .run(id, pc, JSON.stringify({ agent_id: agentId, items: [], reason, ...(team ? { team_scope: team } : {}) }), now, 'hub', now + ORDER_TTL_MS, agentId, reason);
       this.streams.signal(pc);
       return { order: id, already: false };
     });
   }
   /** The latest reason order of an agent, for the console: its state and, when no turn started, the PC's code. */
-  reasonOrderOf(agentId: string, reason: OrderReason): { order: string; state: string; code: string | null; created_at: number; finished_at: number | null } | null {
+  reasonOrderOf(agentId: string, reason: OrderReason, team?: string): { order: string; state: string; code: string | null; created_at: number; finished_at: number | null } | null {
     this.expire();
-    const r = this.db.prepare("SELECT id, state, result, created_at, finished_at FROM pc_actions WHERE kind='deliver' AND agent_id=? AND order_reason=? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(agentId, reason) as { id: string; state: string; result: string | null; created_at: number; finished_at: number | null } | undefined;
+    const r = this.db.prepare(`SELECT id, state, result, created_at, finished_at FROM pc_actions WHERE kind='deliver' AND agent_id=?
+      AND order_reason=? AND json_extract(payload,'$.team_scope') IS ? ORDER BY created_at DESC, rowid DESC LIMIT 1`)
+      .get(agentId, reason, team ?? null) as { id: string; state: string; result: string | null; created_at: number; finished_at: number | null } | undefined;
     if (!r) return null;
     const code = parse(r.result, {} as { code?: string }).code;
     return { order: r.id, state: r.state, code: typeof code === 'string' ? code : null, created_at: r.created_at, finished_at: r.finished_at };
@@ -1854,13 +2025,14 @@ export class Connector {
     return code === 'wake_held' || code === 'agent_unknown' ? code : null;
   }
   /** The wake's latest report for an agent (running, waiting, ended, ...), or null: fixed words and ids only, for Start team. */
-  wakeStateOf(agentId: string): { state: string; task: string | null; updated_at: number; problem: string | null } | null {
-    const w = this.db.prepare('SELECT state, task_id, problem, updated_at FROM wake_runs WHERE agent_id=?').get(agentId) as { state: string; task_id: string | null; problem: string | null; updated_at: number } | undefined;
+  wakeStateOf(agentId: string, task?: string, pc?: string): { state: string; task: string | null; updated_at: number; problem: string | null } | null {
+    const w = this.db.prepare(`SELECT * FROM wake_runs_by_pc WHERE agent_id=?${task ? ' AND task_id=?' : ''}${pc ? ' AND machine_id=?' : ''} ORDER BY ${WAKE_ORDER} LIMIT 1`)
+      .get(agentId, ...(task ? [task] : []), ...(pc ? [pc] : [])) as WakeRunRow | undefined;
     return w ? { state: w.state, task: w.task_id, updated_at: w.updated_at, problem: w.problem } : null;
   }
   /** Whether an agent's PC is online now (null: no PC holds its key). */
-  pcOnlineOf(agentId: string): boolean | null {
-    const pc = this.pcOfAgent(agentId);
+  pcOnlineOf(agentId: string, team?: string): boolean | null {
+    const pc = team ? this.teamPc(team, agentId) : this.pcOfAgent(agentId);
     return pc ? this.status(pc).online : null;
   }
   /**
@@ -1920,8 +2092,9 @@ export class Connector {
         state = 'failed';
         const typed = soloResult.safeParse(result);
         const files = typed.success && typed.data && 'outputs' in typed.data ? typed.data.outputs : undefined;
+        const ssh = typed.success && typed.data && 'ssh' in typed.data ? typed.data.ssh : undefined;
         // The rejected preview and the cleanup catalog have independent trust boundaries.
-        clean = { problem: 'no_answer' as const };
+        clean = { problem: 'no_answer' as const, ...(ssh ? { ssh } : {}) };
         if (files) {
           try { clean = soloResult.parse(this.pcText(machineId, { ...clean, outputs: files })); }
           catch (catalogError) {
@@ -1930,8 +2103,10 @@ export class Connector {
         }
       }
       return tx(this.db, () => {
-        this.soloJobs.receive(machineId, id, state, clean);
-        this.db.prepare('UPDATE pc_actions SET state=?, finished_at=? WHERE id=?').run(state, this.now(), id);
+        const jobState = this.soloJobs.receive(machineId, id, state, clean);
+        const retryReceipt = action === 'solo_start' && state === 'failed' && clean && 'problem' in clean && clean.problem === CLIENT_SETUP
+          ? JSON.stringify({ problem: CLIENT_SETUP }) : null;
+        this.db.prepare('UPDATE pc_actions SET state=?, finished_at=?, result=? WHERE id=?').run(jobState ?? state, this.now(), retryReceipt, id);
         return { ok: true };
       });
     }
@@ -1948,7 +2123,9 @@ export class Connector {
         this.db.prepare("UPDATE pc_actions SET release_at=? WHERE machine_id=? AND kind='deliver' AND state='queued' AND agent_id=? AND order_reason IS NULL AND json_extract(payload,'$.agent_msg')=1 AND release_at>? AND release_at<?").run(due, machineId, p.agent_id, now, due);
       }
       const code = (clean as { code?: string } | null)?.code;
-      try { this.onDelivery?.(p.agent_id, p.items, state === 'done' ? { delivered: true } : { delivered: false, reason: [...DELIVER_REASONS, ...this.contrib.deliveryReasons].includes(code ?? '') ? code! : null }); } catch { /* the console view never blocks the result */ }
+      const items = p.items.filter(item => !item.task || (this.taskPc(item.task, p.agent_id) === machineId &&
+        (item.route_epoch ?? 0) === this.taskRouteEpoch(this.taskTeam(item.task), p.agent_id)));
+      try { this.onDelivery?.(p.agent_id, items, state === 'done' ? { delivered: true } : { delivered: false, reason: [...DELIVER_REASONS, ...this.contrib.deliveryReasons].includes(code ?? '') ? code! : null }); } catch { /* the console view never blocks the result */ }
     }
     const spec: OrderKindSpec | undefined = this.contrib.orderKinds.get(a.kind);
     if (spec) {

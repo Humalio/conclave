@@ -5,12 +5,14 @@
  * team: a move's request becomes a `write_handout` order, and once the target PC restored the agents each gets a `resume` order.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { HAS_ACCOUNT_PROVIDER } from './builtins.js';
 import { mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
 import { testConfig, adminLogin } from './hub.js';
+import { intakeOpen } from './intake.js';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -68,7 +70,7 @@ describe('Start team', () => {
     for (const a of [c, w]) {
       const o = reasonOrders(a, 'team_start');
       expect(o).toHaveLength(1);
-      expect(JSON.parse(o[0]!.payload)).toEqual({ agent_id: a, items: [], reason: 'team_start' });
+      expect(JSON.parse(o[0]!.payload)).toEqual({ agent_id: a, items: [], reason: 'team_start', team_scope: tid });
     }
     expect(audits('team.start_turns')).toBe(before + 1);
     // Pressed again while the orders are open: the same orders, no second turn.
@@ -92,6 +94,53 @@ describe('Start team', () => {
     const third = await api('POST', `/teams/${tid}/start-turns`);
     expect(third.body.members[0]).toMatchObject({ agent_id: c, already: false });
     expect(reasonOrders(c, 'team_start')).toHaveLength(2);
+  });
+
+  it('keeps Start, Pause and Resume on the selected team PC for a shared coordinator', async () => {
+    intakeOpen(app);
+    const first = await pc(), second = await pc();
+    const agent = app.keys.createAgent('Coordinator with paired PCs', null, sys);
+    const make = async (target: typeof first) => {
+      const credential = app.keys.createSessionKey({ agentId: agent.id, label: 'Coordinator', machineId: target.id }, sys);
+      const { id } = app.teams.create({ name: `paired team ${++n}`, goal: 'Respond', members: [
+        { agent_id: agent.id, role: 'coordinator', credential_id: credential.credential.id },
+      ] }, sys);
+      app.teams.start(id, sys);
+      expect((await cn('POST', '/check-in', target.key, { version: '1.0.22' })).status).toBe(200);
+      return { id, credential };
+    };
+    const a = await make(first), b = await make(second);
+    app.db.prepare('UPDATE credentials SET created_at=? WHERE id=?').run(Date.now() - 10_000, a.credential.credential.id);
+    const getOrders = async (target: typeof first) => (await cn('GET', '/orders', target.key)).body.orders;
+    const issue = async (target: typeof first, t: typeof a, run: string) => cn('POST', '/turn-tokens', target.key, { session_key: t.credential.secret, run });
+    const start = async (t: typeof a) => (await api('POST', `/teams/${t.id}/start-turns`)).body.members[0];
+    const startA = await start(a), startB = await start(b);
+    expect(startA.order).not.toBe(startB.order);
+    expect(await start(a)).toMatchObject({ order: startA.order, already: true });
+    expect(await start(b)).toMatchObject({ order: startB.order, already: true });
+    for (const [t, target, original] of [[a, first, startA], [b, second, startB]] as const) {
+      expect(await getOrders(target)).toEqual([{ id: original.order, kind: 'deliver', payload: { agent_id: agent.id, reason: 'team_start', items: [] } }]);
+      expect((await cn('POST', '/wake/admit', target.key, { agent_id: agent.id, order: original.order, run: randomUUID() })).body).toMatchObject({ state: 'admitted' });
+      expect((await cn('POST', `/orders/${original.order}/result`, target.key, { state: 'done' })).status).toBe(200);
+      expect((await api('GET', `/teams/${t.id}/start-turns`)).body.members[0].order).toMatchObject({ order: original.order, state: 'done' });
+    }
+    const turnA = await issue(first, a, 'turn-a'), turnB = await issue(second, b, 'turn-b');
+    expect(turnA.status).toBe(200);
+    expect(turnB.status).toBe(200);
+    app.teams.pause(b.id, 'admin', sys);
+    expect((await cn('POST', '/turn-tokens/renew', first.key, { token: turnA.body.token })).status).toBe(200);
+    expect((await cn('POST', '/turn-tokens/renew', second.key, { token: turnB.body.token })).body.error).toBe('paused');
+    expect((await issue(second, b, 'again-b')).body.error).toBe('paused');
+    expect((await cn('POST', '/wake/check', first.key, { agent_id: agent.id })).body.paused).toBe(false);
+    expect((await cn('POST', '/wake/check', second.key, { agent_id: agent.id })).body.paused).toBe(true);
+    const ask = await api('POST', '/asks', { team_id: b.id, text: 'Check the fixtures.' });
+    expect(ask.body.request).toMatchObject({ state: 'waiting', reason: 'team_paused' });
+    app.teams.resume(b.id, sys);
+    expect(await getOrders(first)).toEqual([]);
+    const resumed = await getOrders(second);
+    expect(resumed).toHaveLength(1);
+    expect(resumed[0].payload.items).toEqual([{ notice: 'team_resumed' }, { notice: 'request' }]);
+    expect((await issue(second, b, 'resumed-b')).status).toBe(200);
   });
 
   it('is refused on a paused team, which is resumed first', async () => {

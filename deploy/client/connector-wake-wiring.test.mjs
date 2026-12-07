@@ -36,7 +36,7 @@ const until = async (fn, ms = 15000) => { const t0 = Date.now(); while (Date.now
 
 /** A stub hub over HTTPS for the broker's turn-token routes. */
 function stubHub(pki) {
-  const hub = { issued: new Set(), revoked: [], n: 0 };
+  const hub = { issued: new Set(), issueBodies: [], revoked: [], n: 0 };
   hub.server = https.createServer({ key: pki.leafKey, cert: pki.leafPem }, (req, res) => {
     let raw = '';
     req.on('data', (c) => { raw += c; });
@@ -47,7 +47,7 @@ function stubHub(pki) {
         return json(200, { jsonrpc: '2.0', id: msg.id, result });
       }
       const act = req.url.slice('/connector/v1/turn-tokens'.length).replace(/^\//, '') || 'issue';
-      if (act === 'issue') { const t = `tok-${++hub.n}`; hub.issued.add(t); return json(200, { token: t, agent_id: 'agent-w', label: 'Wire agent', expires_at: Date.now() + 900_000 }); }
+      if (act === 'issue') { const t = `tok-${++hub.n}`; hub.issued.add(t); hub.issueBodies.push(msg); return json(200, { token: t, agent_id: 'agent-w', label: 'Wire agent', expires_at: Date.now() + 900_000 }); }
       if (act === 'renew') return hub.issued.has(msg.token) ? json(200, { expires_at: Date.now() + 900_000 }) : json(404, { error: 'unknown' });
       if (act === 'revoke') { hub.issued.delete(msg.token); hub.revoked.push({ token: msg.token, reason: msg.reason }); return json(200, { ok: true }); }
       return json(404, {});
@@ -85,7 +85,17 @@ const kid = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { std
 writeFileSync(${JSON.stringify(pids)}, JSON.stringify({ parent: process.pid, child: kid.pid }));
 process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's-wire' }) + '\\n'); setInterval(() => {}, 1000);`);
     const sent = [];
-    const stubReq = async (_h, _m, path, o = {}) => { sent.push(path); return path === '/connector/v1/turn-tokens' ? { status: 200, json: { token: 'ah_turn_x', agent_id: 'agent-w' } } : { status: 200, json: path.endsWith('/wake/check') ? { held: [], task_open: true, paused: false } : path.endsWith('/wake/validate') ? { state: 'ready' } : {} }; };
+    let admission;
+    w.ctx.wakeBudget = true;
+    const stubReq = async (_h, _m, path, o = {}) => {
+      sent.push(path);
+      if (path.endsWith('/wake/admit')) {
+        admission = o.body.run;
+        return { status: 200, json: { state: 'admitted', input_cap: null, deadline: null, task_token: true } };
+      }
+      if (path === '/connector/v1/turn-tokens') return { status: 200, json: { token: 'ah_turn_x', agent_id: 'agent-w' } };
+      return { status: 200, json: path.endsWith('/wake/check') ? { held: [], task_open: true, paused: false } : path.endsWith('/wake/validate') ? { state: 'ready' } : {} };
+    };
     approveFolderByConnector(w.home, w.folder, resolveFolder(w.home, w.folder).binding);
     const broker = await startBroker({ home: w.home, log: (m) => lines.push(m), deps: { renewMs: 3_600_000 } });
     const wake = createWake({ home: w.home, log: () => {}, broker, deps: { request: stubReq, bin: () => process.execPath, args: () => [prog] } });
@@ -97,6 +107,8 @@ process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_i
       assert.ok(alive(parent) && alive(child), 'the run and its child are up');
       // The run asks the broker for its turn token (as its hook does), and leaves a transcript holding a key.
       assert.equal((await askBroker(w.home, { op: 'turn', folder: w.folder, pid: parent })).ok, true);
+      assert.match(admission, /^[a-f0-9-]{36}$/);
+      assert.equal(hub.issueBodies.at(-1).task_launch, admission);
       const t = join(w.base, 'transcript.jsonl');
       writeFileSync(t, JSON.stringify({ role: 'assistant', text: `here is the key ${SES}` }) + '\n');
       await askBroker(w.home, { op: 'transcript', folder: w.folder, path: t });
@@ -105,11 +117,12 @@ process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_i
       await broker.renewAll();
       await until(() => !alive(parent) && !alive(child), 10000);
       assert.equal(broker.runs.size, 0, 'the broker forgot the run');
-      assert.equal(wake.state('hk').agents['agent-w']?.run ?? null, null, 'the wake holds no run any more');
+      assert.equal(wake.state(w.hubKey).agents['agent-w']?.run ?? null, null, 'the wake holds no run any more');
       assert.ok(sent.includes('/connector/v1/wake/report'), 'the hub is told');
       assert.ok(lines.some((l) => /was stopped/.test(l)), 'the woken run was stopped');
       assert.ok(lines.some((l) => /long-lived key was found in the transcript/.test(l)), 'the transcript was scanned and the key found');
       assert.equal(hub.revoked.length, revoked, 'the refused token is not revoked again');
+      assert.equal(broker.taskLaunches.size, 0, 'the broker forgot the task scope');
     } finally { await broker.close(); await hub.close(); try { await wake.stopFolder(w.folder, w.hubKey); } catch { /* ended */ } }
   }, 60000);
 
@@ -123,6 +136,7 @@ process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_i
     wireRefusal(broker, wake);
     try {
       assert.equal((await askBroker(w.home, { op: 'turn', folder: w.folder, pid: process.pid })).ok, true);
+      assert.equal('task_launch' in hub.issueBodies.at(-1), false);
       const t = join(w.base, 'hand.jsonl');
       writeFileSync(t, JSON.stringify({ role: 'assistant', text: `key ${SES}` }) + '\n');
       await askBroker(w.home, { op: 'transcript', folder: w.folder, path: t });

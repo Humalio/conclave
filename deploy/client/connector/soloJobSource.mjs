@@ -12,20 +12,41 @@ export function requestedProjectPath(path) {
   return dirname(clean) === clean ? null : clean.replace(/[\\/]$/, '');
 }
 
-// Match only complete, explicit paths. A quoted path can contain spaces. A bare
-// path must be a single token at the end of a line, so a parent or prefix will not match.
+export function knownProjectDestination(home, path, hubKey) {
+  const requested = requestedProjectPath(path);
+  if (!requested) return null;
+  const matches = listDestinations(home).filter(d => sourceAccess(d, hubKey) &&
+    pathKey(requestedProjectPath(d.path)) === pathKey(requested) && sameDirectory(d.path, d.identity));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+// Match known complete paths with spaces, as well as explicitly quoted or line-final paths.
+// Leave briefs naming several folders to the agent so it can request the actual source first.
 export function preflightFolder(home, brief, hubKey) {
   const paths = new Set();
-  for (const match of brief.matchAll(/(["'`])([^\r\n]+?)\1|“([^”\r\n]+)”|‘([^’\r\n]+)’|(?:^|[\t ])([^\s"'`“”‘’]+)[\t ]*$/gm)) {
-    const path = requestedProjectPath(match[2] ?? match[3] ?? match[4] ?? match[5]);
+  const quotes = /(["'`])([^\r\n]+?)\1|“([^”\r\n]+)”|‘([^’\r\n]+)’/g;
+  for (const match of brief.matchAll(quotes)) {
+    const path = requestedProjectPath(match[2] ?? match[3] ?? match[4]);
     if (path) paths.add(pathKey(path));
+  }
+  const unquoted = brief.replace(quotes, '\u0000');
+  for (const match of unquoted.matchAll(/(?:^|[\t ])([^\s"'`“”‘’\x00]+)[\t ]*$/gm)) {
+    const path = requestedProjectPath(match[1]);
+    if (path) paths.add(pathKey(path));
+  }
+  const natural = process.platform === 'win32' ? unquoted.replace(/\//g, '\\').toLowerCase() : unquoted;
+  for (const d of listDestinations(home)) {
+    if (!sourceAccess(d, hubKey)) continue;
+    const path = requestedProjectPath(d.path);
+    if (!path || !/[ \t]/.test(path)) continue;
+    const key = pathKey(path);
+    const needle = (process.platform === 'win32' ? path.toLowerCase() : path).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?:^|[\\s(])${needle}(?=[\\t ]*(?:$|[\\r\\n,;)]|\\.(?=$|\\s)))`).test(natural)) paths.add(key);
   }
   if (paths.size !== 1) return null;
   const [path] = paths;
-  const matches = listDestinations(home).filter(d => sourceAccess(d, hubKey) &&
-    pathKey(requestedProjectPath(d.path)) === path && sameDirectory(d.path, d.identity));
-  if (matches.length !== 1) return null;
-  const destination = matches[0];
+  const destination = knownProjectDestination(home, path, hubKey);
+  if (!destination) return null;
   return { path: destination.path, reason: 'The job brief names this project folder.', detected_destination: destination.id };
 }
 
@@ -33,7 +54,14 @@ export function approvedProjectSource(home, target, request, hubKey) {
   const grant = resolveSourceDestination(home, hubKey, target);
   const requested = requestedProjectPath(request.path);
   if ((request.detected_destination && request.detected_destination !== grant?.id) || !grant || !requested || pathKey(requestedProjectPath(grant.path)) !== pathKey(requested)) return null;
-  return { home, hubKey, target, path: grant.path, identity: grant.identity, mode: target.mode === 'edit' && (request.mode === 'edit' || request.detected_destination) ? 'edit' : 'read', checks: target.checks, canApply: grant.source_write === true };
+  return { home, hubKey, target, path: grant.path, identity: grant.identity, mode: target.mode === 'edit' && (request.mode === 'edit' || !request.mode && request.detected_destination) ? 'edit' : 'read', checks: target.checks, canApply: grant.source_write === true };
+}
+
+export function sourceSelectionMismatch(home, target, request, hubKey) {
+  const selected = resolveSourceDestination(home, hubKey, target);
+  const requested = requestedProjectPath(request.path);
+  const selectedPath = requestedProjectPath(selected?.path);
+  return Boolean(selectedPath && requested && pathKey(selectedPath) !== pathKey(requested));
 }
 
 const MAX_READ = 48 * 1024;
@@ -59,8 +87,7 @@ function targetOf(source, rel, directory) {
   return at;
 }
 
-export function projectReader(source) {
-  let total = 0;
+export function projectReader(source, readBudget = { bytes: 0 }) {
   return {
     verify() { targetOf(source, '', true); },
     list(path) {
@@ -80,7 +107,7 @@ export function projectReader(source) {
     read(path) {
       const file = targetOf(source, path, false), before = lstatSync(file, { bigint: true });
       if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(MAX_READ) ||
-          total + Number(before.size) > MAX_TURN_READ) throw new Error('File or turn read limit reached.');
+          readBudget.bytes + Number(before.size) > MAX_TURN_READ) throw new Error('File or turn read limit reached.');
       const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       let bytes;
       try {
@@ -98,7 +125,7 @@ export function projectReader(source) {
       } finally { closeSync(fd); }
       if (bytes.includes(0) || holdsKey(bytes)) throw new Error('Binary or protected content.');
       const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-      total += bytes.length;
+      readBudget.bytes += bytes.length;
       return text;
     },
   };

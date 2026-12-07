@@ -30,5 +30,12 @@
   "0258_solo_hermes_jobs.sql": "dde72de73eba807d243cd5db9873b2112d2f0c6919ed7d56603860eb2ac67a77",
   "0259_solo_team_jobs.sql": "066963f0f5b5e8b11c3c30045f8573c10ee8c3284cec8ce41b0067265b86b36f",
   "0260_solo_apply_project.sql": "f294e8754cdaf069fd5f8a865dc2287e4e4c1767e771e8a294fee17762d48715",
-  "0261_solo_ssh_access.sql": "327d2651e1747fa14b1947213466817317cd03db059a7c51ff5e77abc467f0de"
+  "0261_solo_ssh_access.sql": "327d2651e1747fa14b1947213466817317cd03db059a7c51ff5e77abc467f0de",
+  "0262_solo_job_recovery.sql": "040d6bed9b8e6a7ac08b8a765c0a3341ad622b5b9aa5dcf347bcef27e79b72bd",
+  "0263_solo_prior_folder.sql": "8befcf34bb635865849e15718d50195a8441ec56c29daffbc77fea73e6c86c1c",
+  "0264_solo_start_receipts.sql": "ed013e0b22436627ee607587babf0d7fb24eb521921e9936a87b330d97aa33ea",
+  "0265_wake_runs_by_pc.sql": "92863d0607e698c0e41dee745b2e5564967f046a86b78f75e4bd41e27e671a47",
+  "0266_assistant_submission_receipts.sql": "a4a6db64e09a06d0480ef3e62b9ac642b1d7979cef77e9ac60db5af0b2c491aa",
+  "0267_task_wake_route_epochs.sql": "36dd07d2d9ed4ca7c36086b2d0551baaa34132378578d1a55ecf4d3cdfa2149b",
+  "0268_task_wake_token_launches.sql": "59a97537b047ddd1359cb0ddfa10e663e2206c8a6c3d6c959325f303b5dfc8a5"
 }

@@ -17,6 +17,7 @@ export type WakeCounters = z.infer<typeof counterSchema>;
 type Wake = { id: string; machine: string; agent: string; team: string; task: string | null; request: string | null };
 export type BudgetAdmission = { state: 'admitted'; input_cap: number | null; deadline: number | null } |
   { state: 'held'; reason: 'usage_disabled' | 'input_budget' | 'launch_budget'; resumes_at: number };
+type HoldReason = Extract<BudgetAdmission, { state: 'held' }>['reason'];
 const dayOf = (now: number) => now - now % DAY;
 
 export class WakeBudget {
@@ -49,6 +50,18 @@ export class WakeBudget {
       runs: runs.map(({ counters, ...run }) => ({ ...run, counters: counters ? JSON.parse(counters) as WakeCounters : null })) };
   }
 
+  currentHold(team: string, optedIn: boolean): HoldReason | null {
+    return this.hold(team, this.config(team), optedIn, dayOf(this.clock()));
+  }
+
+  private hold(team: string, config: BudgetConfig | null, optedIn: boolean, day: number): HoldReason | null {
+    if (!config) return null;
+    if (!optedIn) return 'usage_disabled';
+    const t = this.totals(team, day);
+    if (t.launches >= config.max_launches) return 'launch_budget';
+    return t.input + t.reserved + config.reserve_input > config.daily_input ? 'input_budget' : null;
+  }
+
   admit(run: Wake, optedIn: boolean): BudgetAdmission {
     const now = this.clock(), day = dayOf(now);
     return tx(this.db, () => {
@@ -57,9 +70,7 @@ export class WakeBudget {
         .get(run.id) as { machine_id: string; agent_id: string; team_id: string; reserved_input: number; opened_at: number; ended_at: number | null } | undefined;
       if (prior && prior.machine_id === run.machine && prior.agent_id === run.agent && prior.team_id === run.team && prior.ended_at === null)
         return { state: 'admitted', input_cap: config ? prior.reserved_input : null, deadline: config ? prior.opened_at + config.max_turn_ms : null };
-      const t = config ? this.totals(run.team, day) : null;
-      const reason = config && t ? !optedIn ? 'usage_disabled' : t.launches >= config.max_launches ? 'launch_budget'
-        : t.input + t.reserved + config.reserve_input > config.daily_input ? 'input_budget' : null : null;
+      const reason = this.hold(run.team, config, optedIn, day);
       if (reason) {
         this.db.prepare('UPDATE team_wake_budgets SET denied_at=?,denial=? WHERE team_id=?').run(now, reason, run.team);
         return { state: 'held', reason, resumes_at: day + DAY };

@@ -341,7 +341,8 @@ describe('team_check_work_access', () => {
     expect(code(await X.C('team_check_work_access', { ...args, folder: '../work' }))).toBe('invalid_argument');
     const pc = app.keys.createMachine('worker-pc', null, sys).id;
     const device = app.keys.createAppKey({ machineId: pc, appName: 'conclave-connector', maxLiveSessions: 10 }, sys);
-    app.keys.createSessionKey({ agentId: X.w1.id, label: 'bound worker', machineId: pc }, sys);
+    const membership = app.teams.members(X.tid).find(member => member.agent_id === X.w1.id)!;
+    app.db.prepare('UPDATE credentials SET bound_machine_id=? WHERE id=?').run(pc, membership.credential_id);
     app.connector.checkIn(pc, { version: '1.0.16' });
     expect((await X.C('team_check_work_access', args)).structuredContent).toMatchObject({ write: null, commands: null, reason: 'connector_too_old' });
 
@@ -438,7 +439,8 @@ describe('hand-off results (§8.4, TASKFLOW-5)', () => {
   it('leaves connector-managed assignments to the hub, including when its PC is suspended', async () => {
     const X = await team();
     const pc = app.keys.createMachine('handoff-pc', null, sys).id;
-    app.keys.createSessionKey({ agentId: X.w1.id, label: 'bound worker', machineId: pc }, sys);
+    const membership = app.teams.members(X.tid).find(member => member.agent_id === X.w1.id)!;
+    app.db.prepare('UPDATE credentials SET bound_machine_id=? WHERE id=?').run(pc, membership.credential_id);
     const task = await mkTask(X);
     const queued = await X.C('task_assign', { task_id: task.id, agent_id: X.w1.id });
     expect(queued.structuredContent.handoff).toMatchObject({ to: X.w1.id, wake: 'connector' });

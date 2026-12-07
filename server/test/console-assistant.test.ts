@@ -24,7 +24,7 @@ import { mdInline, mdRender, mdPlain } from '../public/md.js';
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 // @ts-expect-error plain browser module, no types
-import { rqCtxOf, rqModeWords } from '../public/asks.js';
+import { createAssistantSender, rqCtxOf, rqModeWords } from '../public/asks.js';
 const read = (f: string) => readFileSync(join(process.cwd(), 'public', f), 'utf8').replace(/\r\n/g, '\n');
 const js = read('app.js'), html = read('index.html'), css = read('style.css');
 const cut = (from: string, to: string) => { const a = js.indexOf(from), b = js.indexOf(to, a); expect(a, from).toBeGreaterThan(-1); expect(b, to).toBeGreaterThan(a); return js.slice(a, b); };
@@ -62,8 +62,15 @@ type El = Record<string, any>;
 function consoleWith(me: Record<string, unknown> = { id: 'me', role: 'admin', totp_enrolled: false, modules: [{ id: 'assistant', on: true }] }, els: Record<string, El> = {}, over: Record<string, unknown> = {}) {
   const log = { toasts: [] as [string, boolean | undefined][], reread: 0, sheets: [] as { onClose: () => void }[] };
   const S: Record<string, any> = { me, teams: [], pcs: [] };
+  const receipts = new Map<string, string>();
   const names: Record<string, unknown> = {
-    S, api, post, rqCtxOf, rqModeWords, moduleAssistantKinds: new Map(), enabledModuleValue: () => undefined, mdInline, mdRender, mdPlain, MU: { on: false, me: null },
+    S, api, post, rqCtxOf, rqModeWords, createAssistantSender, moduleAssistantKinds: new Map(), enabledModuleValue: () => undefined, mdInline, mdRender, mdPlain, MU: { on: false, me: null },
+    accountDraft: (ns: string, id: string, value?: string | null) => {
+      const key = `${ns}:${S.me?.id}:${id}`;
+      if (value === undefined) return receipts.get(key) ?? null;
+      if (value === null) receipts.delete(key); else receipts.set(key, value);
+      return null;
+    },
     agLabel: (id: string) => (id === holder?.id ? holder.label : id === other?.id ? other.label : id),
     toast: (m: string, bad?: boolean) => log.toasts.push([m, bad]), nyAfter: async () => { log.reread++; },
     openSheet: (o: { onClose: () => void }) => { log.sheets.push(o); return { isConnected: false }; }, run: (f: () => unknown) => f(),
@@ -226,6 +233,7 @@ describe('the chat, its changes and Undo', () => {
     const allow = { classList: { contains: () => true, remove: vi.fn() }, setAttribute: vi.fn(), disabled: false };
     const els = { '#asText': field('Make the directive shorter.'), '#asGo': field(), '#asAllow': allow, '#asErr': field(), '#asLog': { scrollTop: 0, scrollHeight: 0 } } as Record<string, El>;
     const { F } = consoleWith(undefined, els);
+    await F.asstRead();
     await F.asstSend({});
     expect([els['#asText']!.value, allow.classList.remove.mock.calls[0]![0], els['#asGo']!.disabled]).toEqual(['', 'on', false]);
     expect(allow.setAttribute).toHaveBeenCalledWith('aria-checked', 'false');
@@ -348,16 +356,56 @@ describe('the chat, its changes and Undo', () => {
     const allow = { classList: { contains: () => true, remove: vi.fn() }, setAttribute: vi.fn(), disabled: false };
     const els = { '#asText': field('Pause Builders.'), '#asGo': field(), '#asAllow': allow, '#asErr': field(), '#asWhy': field(), '#asRole': field(), '#asTop': field(), '#asSend': field(), '#asLog': { scrollTop: 0, scrollHeight: 0, clientHeight: 0, contains: () => false, innerHTML: '' } } as Record<string, El>;
     const { F } = consoleWith(undefined, els, { post: sent });
-    Object.assign(F.ASST, { sh: { isConnected: true }, status: { role: { yours: true, agent_label: 'a', expires_at: Date.now() } } });
+    Object.assign(F.ASST, { sh: { isConnected: true }, conversation: 'conv_fixture', status: { role: { yours: true, agent_label: 'a', expires_at: Date.now() } } });
     const first = F.asstSend({});
     F.asstDraw();
     expect([els['#asGo']!.disabled, allow.disabled, els['#asText']!.disabled]).toEqual([true, true, false]);
     // Ctrl+Enter or a second tap, also after the redraw.
     await F.asstSend({});
     els['#asText']!.value = 'And then report.';
-    land({ request: { id: 'r9', sent_at: 1, replies: [], changes: [], cards: [] } });
+    land({ request: { id: 'r9', conversation_id: 'conv_fixture', text: 'Pause Builders.', allow_changes: true, sent_at: 1, replies: [], changes: [], cards: [] } });
     await first;
     expect([sent.mock.calls.length, els['#asText']!.value, els['#asGo']!.disabled, allow.disabled]).toEqual([1, 'And then report.', false, false]);
+  });
+  it('recovers a committed message after reload and lets a deliberate next send use the edited permission', async () => {
+    const conversationId = (await api('/assistant/conversation')).conversation.id as string;
+    const original = { text: 'Record a single interrupted send.', allow_changes: false, conversation_id: conversationId };
+    const edited = { ...original, text: 'Act after I review the log.', allow_changes: true };
+    const receipts = new Map<string, string>();
+    const receipt = (id: string, value?: string | null) => {
+      if (value === undefined) return receipts.get(id) ?? null;
+      if (value === null) receipts.delete(id); else receipts.set(id, value);
+      return null;
+    };
+    let accepted: { id: string } | undefined;
+    const first = createAssistantSender({ owner: () => 'operator', receipt, post: async (route: string, payload: unknown) => {
+      accepted = (await post(route, payload)).request;
+      throw new Error('Connection interrupted after submit');
+    } });
+    await expect(first(original)).rejects.toThrow('Connection interrupted after submit');
+    expect(receipts.size).toBe(1);
+    const reopened = createAssistantSender({ owner: () => 'operator', receipt, post });
+    expect(await reopened(edited)).toMatchObject({ id: accepted!.id, text: original.text, allow_changes: false });
+    expect(receipts.size).toBe(0);
+    const next = await reopened(edited);
+    expect(next).toMatchObject({ text: edited.text, allow_changes: true });
+    expect(next.id).not.toBe(accepted!.id);
+    expect(app.db.prepare('SELECT COUNT(*) AS n FROM assistant_requests WHERE text=?').get(original.text)).toEqual({ n: 1 });
+    expect(app.db.prepare("SELECT COUNT(*) AS n FROM agent_notices WHERE kind='assistant_request' AND body LIKE ?")
+      .get(`%${accepted!.id}%`)).toEqual({ n: 1 });
+  });
+  it('reads the next page with both cursor fields and inserts tied messages in sending order', async () => {
+    const read = vi.fn(async (path: string) => {
+      if (path === '/assistant/requests') return { requests: [{ id: 'm4' }, { id: 'm3' }], before: 42, before_id: 'm3' };
+      if (path === '/assistant/requests?before=42&before_id=m3') return { requests: [{ id: 'm2' }, { id: 'm1' }], before: null, before_id: null };
+      return {};
+    });
+    const { F } = consoleWith(undefined, {}, { api: read });
+    await F.asstRead();
+    await F.asstAct(button('older'));
+    expect(read).toHaveBeenLastCalledWith('/assistant/requests?before=42&before_id=m3');
+    expect([...F.ASST.map.keys()]).toEqual(['m1', 'm2', 'm3', 'm4']);
+    expect(F.ASST.before).toBeNull();
   });
   /** A panel that can be closed and opened again while the hub has not answered yet: each opening has its own fields. */
   const reopened = (post: unknown) => {

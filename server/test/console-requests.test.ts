@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mdPlain } from '../public/md.js';
 // @ts-expect-error plain browser module, no types
-import { rqLine, rqSeg, rqTag, rqCounts, rqMatch, rqSort, rqFanW, rqCut, rqVia, RQ_FILTERS, createAsksView, rqShort, rqCommon, rqWho, rqSentTo,
+import { rqLine, rqSeg, rqTag, rqCounts, rqMatch, rqSort, rqFanW, rqCut, rqVia, RQ_FILTERS, createAsksView, createAssistantSender, rqShort, rqCommon, rqWho, rqSentTo,
   rqCtxText, rqCtxOf, rqModeWords, RQ_CLEAR_CONFIRM, rqAsstRow, rqAsstTag, rqWhoMatch, rqCountsAll } from '../public/asks.js';
 
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
@@ -63,7 +63,7 @@ describe('the request line', () => {
     expect(rqSeg(l.mode, wait)).toBe('dotted');
     expect(rqSeg(l.mode, l.outcome)).toBe('dotted');
     expect(rqLine(req({ state: 'waiting', reason: 'claude_signed_out' })).after.at(-1)).toMatchObject({ state: 'warn', label: 'Waiting: Claude signed out' });
-    expect(rqTag(req({ state: 'waiting', reason: 'wake_held' }))).toEqual(['Waiting: wake held', 'bad']);
+    expect(rqTag(req({ state: 'waiting', reason: 'wake_held' }))).toEqual(['Waiting: waking paused', 'bad']);
   });
   it('says under a sent request where its wake went on the PC, and nothing before the PC answered', async () => {
     expect(rqVia(req({ state: 'sent', via: 'open_session' }))).toBe('Sent to your open session.');
@@ -97,6 +97,15 @@ describe('the request line', () => {
 });
 
 describe('the inline answer', () => {
+  it('shows recovery on the affected request and explains a usage hold without offering another launch', async () => {
+    const draw = async (q: ReturnType<typeof req>) => (await createAsksView(stubUi([q])).asks('')).b;
+    const retry = await draw(req({ state: 'waiting', reason: 'no_reply', recovery: { action: 'retry' } }));
+    expect(retry).toContain('Retry request');
+    expect(retry).not.toContain('Wake again');
+    const budget = await draw(req({ state: 'waiting', reason: 'launch_budget', recovery: null }));
+    expect(budget).toContain('This team has reached its launch limit.');
+    expect(budget).not.toContain('data-ql-retry');
+  });
   it('marks the question stop as waiting for you and renders its options and the revision under the line', async () => {
     const q = req({ state: 'needs_you', needs_you: [{ decision_id: 'dec_1', question: 'Plant PC or cloud?', options: [{ key: 'a', label: 'Plant PC' }, { key: 'b', label: 'Cloud' }], recommended: 'b', status: 'open', options_version: 4, allows_text: true }],
       items: [{ type: 'question', id: 'dec_1', title: 'Plant PC or cloud?', status: 'open', created_at: now - 5 * m }] });
@@ -341,7 +350,7 @@ describe('who answers a request', () => {
     expect(gx.b).toContain('title="Nobody can answer: this team has no agents yet." disabled>');
     const src = createAsksViewSrc();
     expect(src).toContain("const canSend = (to) => (to?.asst ? !asstWhy() : !!to?.agent);");
-    expect(src).toContain("b.disabled = sending || !txt.value.trim() || !canSend(st.to); };");
+    expect(src).toContain("b.disabled = sending || !txt.value.trim() || !canSend(st.to);");
     // Each choice draws the foot again: who answers, Ask's title and the paused note follow it.
     expect(src).toContain("const drawFoot = () => { $('#rqFt').innerHTML = footH(st.to, team); $('#rqPz').innerHTML = st.to?.asst ? '' : pzH(st.to); grow(); };");
   });
@@ -397,10 +406,15 @@ function mounted(over: Record<string, unknown> = {}) {
   const els: Record<string, Record<string, any>> = Object.fromEntries(['.ql', '#rqAsk', '#rqText', '#rqGo', '#rqTo', '#rqFt', '#rqPz', '#rqList', '#rqDis', '#rqAMenu'].map((k) => [k, mk(k)]));
   els['#rqAsk'].querySelector = (q: string) => els[q] || null;
   const ui: Record<string, any> = {
-    ...stubUi(), $: (q: string) => els[q] || null, post: async (u: string, b: unknown) => { posts.push([u, b]); return {}; },
+    ...stubUi(), $: (q: string) => els[q] || null, post: async (u: string, b: unknown) => {
+      posts.push([u, b]);
+      if (u === '/assistant/requests') return { request: { id: 'ra_sent', ...b as object } };
+      return u === '/asks' ? { request: { id: 'rq_sent', text: (b as { text: string }).text } } : {};
+    },
     openSheet: (o: Record<string, unknown>) => { const sh: Record<string, any> = { ...o, querySelector: (q: string) => (q === '[data-ql-list]' ? list : null), addEventListener: (t: string, h: (e: unknown) => void) => { sh[t] = h; } }; sheets.push(sh); return sh; },
     ...over,
   };
+  ui.sendAssistant = createAssistantSender({ post: ui.post, owner: () => 'fixture-operator', receipt: () => null });
   const view = createAsksView(ui);
   const target = (hits: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ closest: (q: string) => hits[q] ?? null, ...extra });
   const fire = (id: string, type: string, t: unknown) => (on[id + ':' + type] || []).forEach((h) => h({ target: t, preventDefault: () => {}, stopPropagation: () => {} }));
@@ -447,7 +461,7 @@ describe('Requests as the one place to ask anyone (ADR-028)', () => {
       post: async (_url: string, body: { submission_key: string; text: string }) => {
         sent.push(body);
         if (sent.length === 1) throw new Error('The successful response never arrived');
-        return {};
+        return { request: { id: 'rq_first', text: body.text } };
       },
       run: (fn: () => Promise<unknown>) => { pending = fn().catch((error: unknown) => error); },
     };
@@ -478,6 +492,40 @@ describe('Requests as the one place to ask anyone (ADR-028)', () => {
     }
   });
 
+  it('recovers the committed request after an edit and leaves the new words for a deliberate second Ask', async () => {
+    const sent: { submission_key: string; text: string; recover_existing: boolean }[] = [];
+    const messages: string[] = [];
+    let response: Promise<unknown> | undefined;
+    const p = mounted({
+      post: async (_url: string, body: typeof sent[number]) => {
+        sent.push(body);
+        if (sent.length === 1) throw new Error('The successful response never arrived');
+        return { request: { id: 'rq_saved', text: sent.length === 2 ? sent[0]!.text : body.text } };
+      },
+      toast: (message: string) => messages.push(message),
+      run: (fn: () => Promise<unknown>) => { response = fn().catch((error: unknown) => error); },
+    });
+    try {
+      (await p.view.treqs('team_a')).after();
+      const input = p.els['#rqText'];
+      const edit = (text: string) => { input.value = text; p.fire('#rqText', 'input', input); };
+      const submit = () => p.els['#rqAsk'].onsubmit({ preventDefault: () => {} });
+      const original = 'Check the totals.';
+      const edited = '  Check the following week too.\n';
+      edit(original); submit();
+      expect(await response).toBeInstanceOf(Error);
+      edit('');
+      edit(edited); submit(); await response;
+      expect(sent[1]).toEqual({ ...sent[0], text: edited, recover_existing: true });
+      expect(input.value).toBe(edited);
+      expect(messages).toContain('Original request found. Your edit is still a draft.');
+      submit(); await response;
+      expect(sent[2]?.submission_key).not.toBe(sent[0]?.submission_key);
+      expect(sent[2]?.text).toBe(edited);
+      expect(input.value).toBe('');
+    } finally { clearInterval(p.view.state.timer); }
+  });
+
   it.each(['', 'Check the following week too.'])('reconciles delayed Send after reopening the composer while preserving edits (%s)', async (nextDraft) => {
     const response = Promise.withResolvers<unknown>();
     let send: Promise<unknown> | undefined;
@@ -494,7 +542,7 @@ describe('Requests as the one place to ask anyone (ADR-028)', () => {
         p.els['#rqText'].value = nextDraft;
         p.fire('#rqText', 'input', p.els['#rqText']);
       }
-      response.resolve({});
+      response.resolve({ request: { id: 'rq_first', text: 'Check the totals.' } });
       await send;
       expect(p.els['#rqText'].value).toBe(nextDraft);
       expect(p.els['#rqGo'].disabled).toBe(!nextDraft);
@@ -513,7 +561,7 @@ describe('Requests as the one place to ask anyone (ADR-028)', () => {
       p.reopenComposer();
       (await p.view.treqs('team_p')).after();
       api.calls.length = 0;
-      response.resolve({});
+      response.resolve({ request: { id: 'rq_first', text: 'Check the totals.' } });
       await send;
       expect(api.calls).toEqual([]);
     } finally { clearInterval(p.view.state.timer); }
@@ -530,7 +578,7 @@ describe('Requests as the one place to ask anyone (ADR-028)', () => {
       p.els['#rqAsk'].onsubmit({ preventDefault: () => {} });
       p.els['#rqText'].value = 'Check the next week too.';
       p.fire('#rqText', 'input', p.els['#rqText']);
-      response.resolve({});
+      response.resolve({ request: { id: 'ra_sent', text: 'Check the totals.', allow_changes: false, conversation_id: 'cv_1' } });
       await send;
       expect(p.els['#rqText'].value).toBe('Check the next week too.');
       expect(p.els['#rqGo'].disabled).toBe(false);
@@ -604,7 +652,7 @@ describe('Requests as the one place to ask anyone (ADR-028)', () => {
       p.els['#rqText'].value = 'Which tasks are blocked?';
       p.els['#rqAsk'].onsubmit({ preventDefault: () => {} });
       await new Promise((r) => setTimeout(r, 0));
-      expect(p.posts[0]).toEqual(['/assistant/requests', { text: 'Context: this page, Acme (team team_acme).\n\nWhich tasks are blocked?', allow_changes: false, conversation_id: 'cv_1' }]);
+      expect(p.posts[0]).toEqual(['/assistant/requests', { text: 'Context: this page, Acme (team team_acme).\n\nWhich tasks are blocked?', allow_changes: false, conversation_id: 'cv_1', submission_key: expect.stringMatching(/^[a-f0-9]{32}$/), recover_existing: true }]);
     } finally { clearInterval(p.view.state.timer); }
     // A screen with no project, team or agent: This page is off and says why.
     const none = await createAsksView({ ...stubUi(), api: apiFor(), asstOn: () => true, openedFrom: () => 'asst', pageCtx: () => null }).asks('');
@@ -637,9 +685,10 @@ describe('Requests as the one place to ask anyone (ADR-028)', () => {
         p.fire('#rqAsk', 'click', p.target({ '#rqAMenu': p.els['#rqAMenu'] }));
         const menu = p.sheets.at(-1)!;
         expect(menu.html).toBe('<div class="sheet-list" role="menu"><button type="button" class="sheet-item bad" role="menuitem" data-ql-clear><i data-i="rot"></i><span>Clear conversation</span></button></div>');
+        p.view.state.A.conv = convOf({ id: 'cv_new' });
         menu.click({ target: p.target({ '[data-ql-clear]': {} }) });
         await new Promise((r) => setTimeout(r, 0));
-        expect(p.posts.map((x) => x[0])).toEqual(yes ? ['/assistant/conversation/clear'] : []);
+        expect(p.posts).toEqual(yes ? [['/assistant/conversation/clear', { conversation_id: 'cv_1' }]] : []);
       } finally { clearInterval(p.view.state.timer); }
     }
   });
@@ -837,7 +886,7 @@ describe('the Backlog screen: its title and Chat with coordinator', () => {
       p.els['#rqAsk'].onsubmit({ preventDefault: () => {} });
       await new Promise((r) => setTimeout(r, 0));
       expect(p.posts[0]).toEqual(['/asks', { team_id: 'team_a', agent_id: 'agt_lead', text: 'About the backlog: the tide chart first, please.',
-        submission_key: expect.stringMatching(/^[0-9a-f]{32}$/) }]);
+        submission_key: expect.stringMatching(/^[0-9a-f]{32}$/), recover_existing: true }]);
       // The words are used once: opening Requests again starts empty.
       p.els['#rqText'].value = '';
       (await p.view.treqs('team_a')).after();

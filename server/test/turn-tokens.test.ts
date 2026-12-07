@@ -312,6 +312,32 @@ describe('the isolation level shows on the PC', () => {
 });
 
 describe('a paused team or a lockdown ends the run\'s token at its next renewal', () => {
+  it.each([true, false])('uses the team binding on a shared PC (shared key %s)', async (sharedKey) => {
+    const w = await world(`turn-same-pc-${sharedKey ? 'shared' : 'separate'}`), a = w.agent('same PC worker');
+    const b = sharedKey ? { credential: a.cred, secret: a.key } : app.keys.createSessionKey({ agentId: a.id, label: 'Second team', machineId: w.pc }, sys);
+    const make = (credential: string, label: string) => {
+      const { id } = app.teams.create({ name: label, goal: 'g', members: [{ agent_id: a.id, role: 'coordinator', credential_id: credential }] }, sys);
+      app.teams.start(id, sys);
+      return id;
+    };
+    const first = make(a.cred.id, 'First binding'), second = make(b.credential.id, 'Second binding');
+    const firstStart = await api('POST', `/teams/${first}/start-turns`, {}), secondStart = await api('POST', `/teams/${second}/start-turns`, {});
+    expect(firstStart.body.members[0].order).toMatch(/^pca_/);
+    expect(secondStart.body.members[0].order).toMatch(/^pca_/);
+    expect(firstStart.body.members[0].order).not.toBe(secondStart.body.members[0].order);
+    const t1 = await issue(w, a.key, 'running-a'), t2 = await issue(w, b.secret, 'running-b');
+    expect(t1.status).toBe(200);
+    expect(t2.status).toBe(200);
+    app.teams.pause(second, 'admin', sys);
+    expect((await cn('POST', '/turn-tokens/renew', w.appKey, { token: t1.body.token })).status).toBe(200);
+    expect((await cn('POST', '/turn-tokens/renew', w.appKey, { token: t2.body.token })).status).toBe(sharedKey ? 200 : 409);
+    const write = await rpc(asToken(t1.body.token), 'team_complete', { team_id: second, summary: 'Complete' });
+    expect(write.body.result?.isError).toBe(true);
+    expect(write.body.result?.content?.[0]?.text).toMatch(sharedKey ? /paused/i : /denied/i);
+    expect(app.teams.team(second)?.status).toBe('paused');
+    app.teams.pause(first, 'admin', sys);
+    expect((await cn('POST', '/turn-tokens/renew', w.appKey, { token: t1.body.token })).body.error).toBe('paused');
+  });
   it('renews while the team runs, refuses and ends the token once it is paused, and renews again for a new token after resume', async () => {
     const w = await world('turn-pause'), a = w.agent('pause worker'), c = w.agent('pause coord');
     const tid = app.teams.create({ name: 'TP', goal: 'g', members: [{ agent_id: c.id, role: 'coordinator', credential_id: c.cred.id }, { agent_id: a.id, role: 'worker', credential_id: a.cred.id }] }, sys).id;

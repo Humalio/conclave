@@ -20,6 +20,16 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
   const { keys, connector: cn } = d;
   const idOf = (req: FastifyRequest) => (req.params as { id: string }).id;
   const pc = (req: FastifyRequest) => { const id = idOf(req); if (!keys.machine(id)) throw new KeyError('not_found', 'PC not found'); return id; };
+  const soloOrder = z.string().regex(/^pca_[A-Za-z0-9_-]{1,80}$/);
+  const validateSoloPlacement = (b: z.infer<typeof workDestination> & { work_kind: 'files' | 'answer'; ssh_target?: string }) => {
+    cn.validateWorkDestination(b);
+    const status = cn.status(b.machine_id);
+    if (b.ssh_target && (b.work_kind !== 'files' || !status.solo_ssh_jobs)) throw new KeyError('invalid_state', 'Choose Files and a connector that supports SSH jobs.');
+    if (b.work_kind === 'answer' && b.client === 'hermes') throw new KeyError('invalid_state', 'Hermes is available for file jobs.');
+    if (b.work_kind === 'files' && (!status.solo_file_jobs || (b.client === 'claude' && !status.solo_claude_jobs) ||
+        (b.client === 'hermes' && !status.solo_hermes_jobs)))
+      throw new KeyError('invalid_state', 'This connector does not support file jobs with the selected client.');
+  };
 
   api.get('/api/solo-jobs', async () => {
     cn.expireNow();
@@ -27,24 +37,30 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
   });
   api.post('/api/solo-jobs', async (req) => {
     const b = workDestination.extend({ work_kind: soloWorkKind.default('answer'), run_as: soloRunAs.default('agent'), brief: z.string().max(4000).refine(s => s.trim().length > 0),
-      ssh_target: soloSshTarget.optional(), start_key: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/) }).parse(req.body ?? {});
-    return { job: cn.soloJobs.start(b, actor(req), () => {
-      cn.validateWorkDestination(b);
-      const status = cn.status(b.machine_id);
-      if (b.ssh_target && (b.work_kind !== 'files' || !status.solo_ssh_jobs)) throw new KeyError('invalid_state', 'Choose Files and a connector that supports SSH jobs.');
+      ssh_target: soloSshTarget.optional(), start_key: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/),
+      recover_existing: z.literal(true).optional() }).parse(req.body ?? {});
+    return cn.soloJobs.start(b, actor(req), () => {
       if (b.run_as === 'team' && b.work_kind !== 'files') throw new KeyError('invalid_argument', 'Choose Files for a temporary team.');
-      if (b.work_kind === 'answer' && b.client === 'hermes') throw new KeyError('invalid_state', 'Hermes is available for file jobs.');
-      if (b.work_kind === 'files' && (!status.solo_file_jobs || (b.client === 'claude' && !status.solo_claude_jobs) ||
-          (b.client === 'hermes' && !status.solo_hermes_jobs)))
-        throw new KeyError('invalid_state', 'This connector does not support file jobs with the selected client.');
-    }) };
+      validateSoloPlacement(b);
+    }, b.recover_existing);
   });
   api.post('/api/solo-jobs/:id/retry-ssh', async (req) => {
-    const b = z.object({ order: z.string().regex(/^pca_[A-Za-z0-9_-]{1,80}$/) }).strict().parse(req.body ?? {});
+    const b = z.object({ order: soloOrder }).strict().parse(req.body ?? {});
     return { job: cn.soloJobs.retrySsh(jobId.parse(idOf(req)), b.order, actor(req)) };
   });
+  api.post('/api/solo-jobs/:id/retry-setup', async (req) => {
+    const { order } = z.object({ order: soloOrder }).strict().parse(req.body ?? {});
+    return { job: cn.soloJobs.retrySetup(jobId.parse(idOf(req)), order, actor(req)) };
+  });
+  api.post('/api/solo-jobs/:id/continue', async (req) => {
+    const { order, ...choice } = z.union([
+      z.object({ order: soloOrder, work_kind: z.literal('files') }).strict(),
+      z.object({ order: soloOrder, clarification: z.string().trim().min(1).max(1000) }).strict(),
+    ]).parse(req.body ?? {});
+    return { job: cn.soloJobs.continueText(jobId.parse(idOf(req)), order, choice, actor(req), validateSoloPlacement) };
+  });
   api.post('/api/solo-jobs/:id/folder-decision', async (req) => {
-    const b = z.object({ order: z.string().regex(/^pca_[A-Za-z0-9_-]{1,80}$/), grant: soloFolderGrant.nullable() }).strict().parse(req.body ?? {});
+    const b = z.object({ order: soloOrder, grant: soloFolderGrant.nullable() }).strict().parse(req.body ?? {});
     return { job: cn.soloJobs.decideFolder(jobId.parse(idOf(req)), b.order, b.grant, actor(req), (machine_id, grant, client) => {
         const folder = cn.status(machine_id).destinations?.find(d => d.id === grant.destination_id && d.source_read === true);
         if (!folder?.approval || folder.source_approval !== grant.approval)
@@ -80,12 +96,16 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
     z.object({}).strict().parse(req.body ?? {});
     return cn.disconnect(pc(req), actor(req));
   });
-  // The agent's woken run and the operator's Stop (docs/connector.md, "The wake"). Admin only, as every route here.
+  // The agent's woken runs and the operator's Stop (docs/connector.md, "The wake"). Admin only, as every route here.
   const agent = (req: FastifyRequest) => { const id = idOf(req); if (!keys.agent(id)) throw new KeyError('not_found', 'agent not found'); return id; };
-  api.get('/api/agents/:id/wake', async (req) => ({ run: cn.wakeRunOf(agent(req)) }));
+  api.get('/api/agents/:id/wake', async (req) => {
+    const runs = cn.wakeRunsOf(agent(req));
+    return { run: runs[0] ?? null, runs };
+  });
   api.post('/api/agents/:id/wake/stop', async (req) => {
-    const b = z.object({ run_id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/).optional() }).strict().parse(req.body ?? {});
-    return cn.stopRun(agent(req), actor(req), b.run_id);
+    const id = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
+    const b = z.object({ run_id: id.nullable().optional(), pc_id: id.optional() }).strict().parse(req.body ?? {});
+    return cn.stopRun(agent(req), actor(req), b.run_id, b.pc_id);
   });
   // Wake again: one new delivery of work the agent holds; a team filter selects its pending operator requests.
   api.post('/api/agents/:id/wake/again', async (req) => {

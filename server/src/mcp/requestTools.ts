@@ -23,7 +23,8 @@ export function registerRequestTools(reg: Reg, d: { requests: Requests; ToolErro
 
   reg('request_list', `The operator's open requests to you, oldest first: what they asked and how far it got. Answer each with the real thing, giving its request_id: a task for work (task_create), a question when you need a decision (team_ask), a report for status (bp_report); request_reply only for a short answer. ${NOTE}`,
     {}, true, async (ctx) => run(() => {
-      const L = requests.forAgent(who(ctx).agentId);
+      const { agentId, tokenHash } = who(ctx);
+      const L = requests.forAgent(agentId, tokenHash);
       return { text: L.length ? `Open requests from the operator:\n${L.map(line).join('\n')}` : 'No open requests from the operator.', data: { requests: L.map(data) } };
     }));
 

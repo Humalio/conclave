@@ -69,6 +69,54 @@ describe('on-demand jobs on Home', () => {
     expect(js).toContain('Work already started can still continue on the PC');
   });
 
+  it('offers a read-only second source and opens the current job after a stale decision', async () => {
+    const form: { onsubmit?: (e: { preventDefault: () => void }) => Promise<void> } = {};
+    const select: { value: string; onchange?: () => void } = { value: '' };
+    const allow = { disabled: true };
+    const deny: { onclick?: () => Promise<void> } = {};
+    const options = { source_approval: 'current', source_read: true };
+    const state = { me: 'operator', pcs: [{ id: 'pc_one', name: 'Lab PC', connector: { destinations: [
+      { ...options, id: 'dst_first', label: 'First source' },
+      { ...options, id: 'dst_second', label: 'Second source' },
+      { ...options, id: 'dst_placement', label: 'Outputs', source_read: false },
+    ] } }] };
+    const buttons = new Map<string, unknown>([
+      ['form', form], ['[data-solo-source]', select], ['[data-solo-allow]', allow], ['[data-solo-deny]', deny],
+    ]);
+    let rendered = { title: '', html: '' };
+    const grants: unknown[] = [];
+    const view = { sh: {} };
+    const currentJob = { id: 'job_one', state: 'queued' };
+    const reopened: string[] = [];
+    let updated: unknown;
+    let changed = false;
+    const folderSheet = js.slice(js.indexOf('async function reviewSoloFolder('), js.indexOf('async function reviewSoloJob('));
+    const review = new Function('S', 'readCatalog', 'openSheet', 'esc', '$', 'SOLO_PROBLEMS', 'post', 'SHEET', 'updateSoloJob', 'refresh',
+      'api', 'reviewSoloJob', 'closeSheet', folderSheet + '\nreturn reviewSoloFolder;')(
+      state, async () => {}, (sheet: typeof rendered) => { rendered = sheet; return view.sh; },
+      String, (selector: string) => buttons.get(selector), {}, async (_path: string, grant: unknown) => {
+        if (changed) throw Object.assign(new Error('This folder request has already changed.'), { status: 409 });
+        grants.push(grant);
+        return {};
+      }, view, (job: unknown) => { updated = job; }, async () => {}, async () => ({ jobs: [currentJob] }),
+      (id: string) => { reopened.push(id); }, () => {});
+    await review({ id: 'job_one', machine_id: 'pc_one', folder_request: {
+      path: '/second', prior_path: '/first', prior_destination: 'dst_first', mode: 'edit', order: 'order_two',
+    } });
+    expect(rendered.title).toBe('Second folder access');
+    expect(rendered.html).toContain('/first');
+    expect(rendered.html).toContain('value="dst_second"');
+    expect(rendered.html).not.toMatch(/dst_first|dst_placement|data-solo-access/);
+    select.value = 'dst_second';
+    select.onchange!();
+    await form.onsubmit!({ preventDefault() {} });
+    expect(grants).toEqual([{ order: 'order_two', grant: { destination_id: 'dst_second', approval: 'current', mode: 'read' } }]);
+    changed = true;
+    await deny.onclick!();
+    expect(updated).toEqual(currentJob);
+    expect(reopened).toEqual(['job_one']);
+  });
+
   it('keeps the active row during cleanup and removes it only with a removal receipt', () => {
     const state = { jobs: [{ id: 'job_one', state: 'ready' }], read: 0 };
     const source = js.slice(js.indexOf('function updateSoloJob('), js.indexOf('const soloText'));

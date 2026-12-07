@@ -84,6 +84,7 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
   const isAlive = deps.alive ?? alive;
   const runs = new Map(); // pid -> run
   const launcherRuns = deps.launcherRuns ?? new Set();
+  const taskLaunches = new Map(); // hub and folder -> admitted wake ID
   const auth = (run) => ({ Authorization: `Bearer ${run.appKey}` });
   const fresh = () => `r-${randomBytes(6).toString('hex')}`;
   // Into the open chat: the one open `listen` of each signed-in relay (pid -> answer), and each nudge waiting for its relay (id -> settle).
@@ -171,7 +172,8 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
     if (have) await endRun(have, 'turn_ended', { timeoutMs: REPLACE_REVOKE_MS });
     for (let attempt = 0; attempt < 2; attempt++) {
       const asked = Date.now();
-      const r = await request(ctx.hub, 'POST', '/connector/v1/turn-tokens', { body: { session_key: ctx.sessionKey, run: fresh() }, headers: { Authorization: `Bearer ${ctx.appKey}` }, timeoutMs: TOKEN_MS }).catch((e) => ({ status: 0, reason: e.reason }));
+      const taskLaunch = taskLaunches.get(`${ctx.hubKey}|${pathKey(ctx.folder)}`);
+      const r = await request(ctx.hub, 'POST', '/connector/v1/turn-tokens', { body: { session_key: ctx.sessionKey, run: fresh(), ...(taskLaunch ? { task_launch: taskLaunch } : {}) }, headers: { Authorization: `Bearer ${ctx.appKey}` }, timeoutMs: TOKEN_MS }).catch((e) => ({ status: 0, reason: e.reason }));
       ms.token = Date.now() - asked;
       if (r.status === 200 && typeof r.json?.token === 'string') {
         const run = { pid: q.pid, folder: ctx.folder, folderKey: pathKey(ctx.folder), label: bound.agent, hubKey: ctx.hubKey, hub: ctx.hub, caPem: ctx.caPem, appKey: ctx.appKey, sessionKey: ctx.sessionKey, token: r.json.token, agentId: r.json.agent_id ?? null, agentLabel: r.json.label ?? null, expires_at: r.json.expires_at ?? null, transcript: null, startedAt: Date.now() };
@@ -303,7 +305,7 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
 
   // `onRefused(run)` is set by the worker: it stops the wake's run in that folder and answers true when there was one.
   const api = {
-    address, runs, endRun, renewAll, launcherRuns, onRefused: deps.onRefused ?? null,
+    address, runs, endRun, renewAll, launcherRuns, taskLaunches, onRefused: deps.onRefused ?? null,
     /**
      * Asks the open chat of that agent to post `line` into its own session. Resolves `turn_started`, `not_confirmed`, `failed`,
      * `no_listener` (no signed-in relay of the agent is listening: an older connector or Claude Code, another client, or none) or

@@ -53,7 +53,7 @@ describe('an agent whose last wake failed', () => {
     expect(js).toContain("kv('Wakes', `<span class=\"kv-wake\">${pill('Last wake failed', 'bad')} <span class=\"kv-sub\">${wbAt(wb) ? esc(wbAt(wb)) + ' · ' : ''}Claude Code signed out on ${esc(wbPc(wb))}</span></span>`)");
     expect(js).toContain("+ wbNote(wb, '', S.me?.role === 'admin' ? ` <span class=\"wb-act\">${wakeBtn(id)}</span>` : '')");
     // Wake again is in the agent page's ⋯ while no woken run lives.
-    expect(js).toContain(": { label: 'Wake again', icon: 'rot', fn: () => run(() => wakeAgain(id)) }");
+    expect(js).toMatch(/\.\.\.\(liveWakeRuns\.length \? liveWakeRuns\.map\(wake =>[^\n]+wakeStopSheet\(id, null, wake\)[^\n]*\n\s+: \[\{ label: 'Wake again'/);
   });
   it('reads from the hub\'s agent list, and nothing shows once the next run worked', () => {
     S.agents[0]!.wake_block = block;

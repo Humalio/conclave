@@ -616,12 +616,14 @@ export class NeedsYou {
    * the failure (they already acted). It resolves on the agent's page (Model, Change), so it offers Open.
    */
   private failedRunRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }) {
-    type F = { agent_id: string; problem: string; updated_at: number; team_id: string | null };
-    for (const w of this.db.prepare(`SELECT w.agent_id, w.problem, w.updated_at, (SELECT m.team_id FROM team_members m WHERE m.agent_id=w.agent_id AND m.removed_at IS NULL LIMIT 1) AS team_id
-        FROM wake_runs w JOIN agents a ON a.id=w.agent_id
+    type F = { agent_id: string; machine_id: string; problem: string; updated_at: number; team_id: string | null };
+    for (const w of this.db.prepare(`SELECT w.agent_id, w.machine_id, w.problem, w.updated_at,
+        COALESCE((SELECT t.team_id FROM tasks t WHERE t.id=w.task_id), (SELECT tm.team_id FROM team_members tm JOIN credentials c ON c.id=tm.credential_id
+          WHERE tm.agent_id=w.agent_id AND tm.removed_at IS NULL AND c.bound_machine_id=w.machine_id ORDER BY tm.team_id LIMIT 1)) AS team_id
+        FROM wake_runs_by_pc w JOIN agents a ON a.id=w.agent_id
         WHERE w.problem IN ('model_unavailable','model_credentials') AND a.status<>'archived' AND (a.model_chosen_at IS NULL OR a.model_chosen_at < w.updated_at)`).all() as unknown as F[]) {
       const who = this.agentName(w.agent_id), unserved = w.problem === 'model_unavailable';
-      out.push({ id: `runfail:${w.agent_id}`, kind: 'run_failed', source: { kind: 'agent', id: w.agent_id, version: `${w.problem}:${w.updated_at}` }, scope: scope(w.team_id),
+      out.push({ id: `runfail:${w.agent_id}:${w.machine_id}`, kind: 'run_failed', source: { kind: 'agent', id: w.agent_id, version: `${w.problem}:${w.updated_at}` }, scope: scope(w.team_id),
         title: `${who}'s last run failed`, reason: unserved ? "Last run failed: the model isn't served (400)" : 'Last run failed: the model credentials are missing or invalid',
         open: { kind: 'agent', id: w.agent_id, team_id: w.team_id }, by: who, actions: [], at: w.updated_at,
         summary: unserved ? "The agent's model is listed by its PC but its endpoint refuses it, so its work waits. Choose another model on its page (Model, Change)." : 'On its PC, run hermes model once as the user of that PC, or choose another model on its page.' });
@@ -634,11 +636,13 @@ export class NeedsYou {
    * so the row offers Open. What was refused comes from the run's audit entry; the row clears when the agent's next run reports.
    */
   private refusedRunRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }) {
-    type R = { agent_id: string; updated_at: number; team_id: string | null; details: string | null; pc: string | null };
-    for (const w of this.db.prepare(`SELECT w.agent_id, w.updated_at, m.name AS pc,
-        (SELECT tm.team_id FROM team_members tm WHERE tm.agent_id=w.agent_id AND tm.removed_at IS NULL LIMIT 1) AS team_id,
-        (SELECT e.details FROM audit_events e WHERE e.action='connector.wake_needs_approval' AND e.target_kind='agent' AND e.target_id=w.agent_id ORDER BY e.id DESC LIMIT 1) AS details
-        FROM wake_runs w JOIN agents a ON a.id=w.agent_id LEFT JOIN machines m ON m.id=w.machine_id
+    type R = { agent_id: string; machine_id: string; updated_at: number; team_id: string | null; details: string | null; pc: string | null };
+    for (const w of this.db.prepare(`SELECT w.agent_id, w.machine_id, w.updated_at, m.name AS pc,
+        COALESCE((SELECT t.team_id FROM tasks t WHERE t.id=w.task_id), (SELECT tm.team_id FROM team_members tm JOIN credentials c ON c.id=tm.credential_id
+          WHERE tm.agent_id=w.agent_id AND tm.removed_at IS NULL AND c.bound_machine_id=w.machine_id ORDER BY tm.team_id LIMIT 1)) AS team_id,
+        (SELECT e.details FROM audit_events e WHERE e.action='connector.wake_needs_approval' AND e.target_kind='agent' AND e.target_id=w.agent_id
+          AND json_extract(e.details,'$.pc')=w.machine_id ORDER BY e.id DESC LIMIT 1) AS details
+        FROM wake_runs_by_pc w JOIN agents a ON a.id=w.agent_id LEFT JOIN machines m ON m.id=w.machine_id
         WHERE w.state='needs_approval' AND a.status<>'archived'`).all() as unknown as R[]) {
       const who = this.agentName(w.agent_id), pc = w.pc ?? 'its PC';
       let denial: { tool?: string; path?: string } = {};
@@ -647,7 +651,7 @@ export class NeedsYou {
       const command = tool === 'Bash';
       // FolderSettings: the connector held the wake itself, because what a run in the folder obeys (hooks, servers, settings) changed or was never allowed; `path` then names what changed.
       const settings = tool === 'FolderSettings';
-      out.push({ id: `runrefused:${w.agent_id}`, kind: 'run_refused', source: { kind: 'agent', id: w.agent_id, version: `needs_approval:${w.updated_at}` }, scope: scope(w.team_id),
+      out.push({ id: `runrefused:${w.agent_id}:${w.machine_id}`, kind: 'run_refused', source: { kind: 'agent', id: w.agent_id, version: `needs_approval:${w.updated_at}` }, scope: scope(w.team_id),
         title: settings ? `${who}'s runs wait for its folder to be allowed again` : `${who}'s run stopped at a step its PC does not allow`,
         reason: settings ? (path ?? "Its folder's settings need the PC user's allowance") : command ? 'It tried to run a shell command' : path ? `It tried to change ${path}` : tool ? `Its PC refused ${tool}` : 'Its PC refused a step',
         open: { kind: 'agent', id: w.agent_id, team_id: w.team_id }, by: who, actions: [], at: w.updated_at,

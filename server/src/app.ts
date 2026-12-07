@@ -193,7 +193,10 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
     // Completion asks for a request reply, not another turn on the finished task.
     const completion = kind === 'request_completion';
     const task = !completion && ref?.kind === 'task' ? ref.id : undefined;
-    const request = ref?.kind === 'request' ? { id: ref.id, attempt: Number(ref.state ?? 0) } : undefined;
+    const request = ref?.kind === 'request' ? { id: ref.id, attempt: Number(ref.state ?? 0) } : completion && ref?.kind === 'task'
+      ? db.prepare('SELECT r.id, COALESCE(r.reopened_at,0) attempt FROM requests r JOIN tasks t ON t.request_id=r.id WHERE t.id=?')
+        .get(ref.id) as { id: string; attempt: number } | undefined
+      : undefined;
     connector.deliver(agentId, { notice: completion ? 'request' : kind, task, team, request });
   };
   keys.onAccessEnded = (e) => { if (e.machine) connector.accessEnded(e.machine); if (e.credential) connector.streams.closeCredential(e.credential); };
@@ -228,10 +231,15 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   connector.wakeHold = (agentId) => teams.dynamics.wakeHold(agentId);
   connector.moveOpen = (agentId) => teams.dynamics.moving(agentId);
   connector.pauseHold = (agentId, task, team) => teams.wakePaused(agentId, task, team);
-  teams.onResumeWake = (agentId, items, team) => { for (const i of items) connector.deliver(agentId, { ...i, team }); };
+  teams.onResumeWake = (agentId, items, team) => {
+    for (const i of items) {
+      if (i.notice !== 'request') connector.deliver(agentId, { ...i, team });
+      else for (const r of requests.awaitingWake(agentId).filter((r) => r.team_id === team))
+        connector.deliver(agentId, { notice: 'request', team, request: { id: r.id, attempt: r.reopened_at ?? 0 } });
+    }
+  };
   connector.turns = { held: (a) => teams.turns.held(a).map((h) => ({ task_id: h.task_id, phase: h.turn.phase })), open: (t) => teams.turns.current(t) !== null,
-    paused: (a) => teams.pausedTeamOf(a) !== null && !teams.teamsOf(a).some((t) => t.status === 'running' && !teams.wakePaused(a, undefined, t.id)),
-    pausedTeam: (a) => { const t = teams.pausedTeamOf(a); return t ? { name: t.name, paused_at: t.paused_at, by: t.paused_reason === 'admin' ? 'operator' : t.paused_reason === 'coordinator' ? 'coordinator' : null } : null; }, delivered: (t, a) => teams.turns.delivered(t, a) };
+    delivered: (t, a) => teams.turns.delivered(t, a) };
   // Notices follow the owner, and an owner whose account ends tells their agents at once (docs/authorization.md#owner-enforcement).
   keys.noticeFilter = (agentId, ref) => ownerScope.maySeeNotice(agentId, ref);
   users.onOwnerAccess = (userId, why) => {
@@ -288,11 +296,24 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   const access = new Access(db, keys, audit);
   const lockdown = new Lockdown(db, vault.alias, (tool) => modules.readOnlyTool(tool));
   connector.streams.allowed = (pc) => connector.streamAllowed(pc, lockdown.pc(pc));
-  connector.turnHold = (agentId, pc) => {
+  const pausedOnPc = (agentId: string, pc: string, credential?: string, renewing = false) => {
+    const active = teams.teamsOf(agentId).filter(team => team.status === 'running' || team.status === 'paused');
+    const byKey = credential ? active.filter(team => teams.members(team.id).some(member => member.agent_id === agentId && member.credential_id === credential)) : [];
+    const byPc = active.filter(team => keys.teamMemberPc(team.id, agentId) === pc);
+    const scoped = byKey.length ? byKey : byPc.length ? byPc : active;
+    const held = (team: (typeof scoped)[number]) => teams.wakePaused(agentId, undefined, team.id) &&
+      !(renewing && team.paused_reason?.startsWith('checkout:'));
+    return scoped.every(held) ? scoped[0] ?? null : null;
+  };
+  connector.turns.paused = (agentId, pc) => pausedOnPc(agentId, pc) !== null;
+  connector.turnHold = (agentId, pc, credential, renewing) => {
     if (lockdown.agent(agentId) || lockdown.pc(pc)) return { code: 'lockdown', message: 'A lockdown holds this agent or its PC: the turn token ends.' };
-    // A checkout's own pause (reason checkout:<id>) holds the team while its work moves; the resume run it starts keeps its token.
-    const paused = db.prepare("SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id WHERE m.agent_id=? AND m.removed_at IS NULL AND t.status='paused' AND (t.paused_reason IS NULL OR t.paused_reason NOT LIKE 'checkout:%') LIMIT 1").get(agentId);
-    return paused ? { code: 'paused', message: 'The team is paused: the turn token ends, and the run with it after its current call.' } : null;
+    const paused = pausedOnPc(agentId, pc, credential, renewing);
+    if (!paused || (!renewing && paused.paused_reason?.startsWith('checkout:') && connector.moveOpen?.(agentId))) return null;
+    const by = paused.paused_reason === 'admin' ? 'operator' : paused.paused_reason === 'coordinator' ? 'coordinator' : null;
+    return { code: 'paused', message: renewing ? 'The team is paused: the turn token ends, and the run with it after its current call.'
+      : `The team is paused (${paused.name}): no turn starts until it resumes.`,
+      details: { team: paused.name, paused_at: paused.paused_at, paused_by: by } };
   };
   connector.locked = (pc) => lockdown.pc(pc);
   connector.handoversLocked = (pc) => lockdown.writes() || lockdown.pc(pc);
@@ -320,18 +341,19 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   const decisions = new Decisions(db, keys, teams, audit, store, vault);
   // Requests (docs/workflow-reference.md, "Requests"): one thread per operator ask; a paused team keeps them for its resume.
   const requests = new Requests(db, keys, teams, audit);
+  requests.wakeIssue = (team, agent, id, attempt) => connector.requestWakeIssue(team, agent, id, attempt);
   teams.onTaskEnded = (taskId, status, actor) => {
     decisions.closeForTask(taskId, status);
     if (status === 'done') {
       // The recipient already closing this task can send the final reply in the current turn.
       // The completion notice remains durable for reconciliation if that turn ends first.
-      const live = actor.kind === 'agent' && actor.id ? connector.wakeStateOf(actor.id) : null;
+      const live = actor.kind === 'agent' && actor.id ? connector.wakeStateOf(actor.id, taskId) : null;
       const activeFinisher = live?.state === 'running' && live.task === taskId ? actor.id ?? undefined : undefined;
       requests.notifyTaskCompletion(taskId, activeFinisher);
     }
   };
   connector.pendingRequests = (agentId) => requests.awaitingWake(agentId);
-  connector.answerOnlyRequests = requests;
+  connector.requests = requests;
   teams.requestsWaiting = (teamId, agentId) => requests.awaitingWake(agentId).filter((r) => r.team_id === teamId).length;
   // Team approvals (docs/modules.md, "Team approvals"): who besides the operator approves a team's items. Core alone: nobody.
   const approvals = users.approvals({ audit, alias: vault.alias, enabled: additionalAccounts });

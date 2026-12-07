@@ -120,7 +120,12 @@ describe('the Assistant conversation', () => {
     const before = (app.db.prepare('SELECT COUNT(*) n FROM assistant_requests').get() as { n: number }).n;
     const replies = (app.db.prepare('SELECT COUNT(*) n FROM assistant_replies').get() as { n: number }).n;
     const asks = (app.db.prepare('SELECT COUNT(*) n FROM requests').get() as { n: number }).n;
-    const next = (await ok('POST', '/assistant/conversation/clear', {})).conversation;
+    expect((await api('POST', '/assistant/conversation/clear', {})).status).toBe(400);
+    expect((await api('POST', '/assistant/conversation/clear', { conversation_id: 'conv_unknown' })).status).toBe(404);
+    expect((await ok('GET', '/assistant/conversation')).conversation.id).toBe(conv);
+    const cleared = await ok('POST', '/assistant/conversation/clear', { conversation_id: conv });
+    expect(cleared.already_cleared).toBe(false);
+    const next = cleared.conversation;
     expect(next.id).not.toBe(conv);
     expect(next).toMatchObject({ state: null, requests: 0, earlier: before });
     // Nothing deleted: requests, replies, and requests to teams and agents are all still there.
@@ -140,6 +145,12 @@ describe('the Assistant conversation', () => {
     const q = (await ok('POST', '/assistant/requests', { text: 'Fresh start', allow_changes: false })).request;
     expect(q.conversation_id).toBe(next.id);
     expect(notices(holder.id, 'assistant_request').at(-1)!.body).toContain('its first message: start fresh');
+    const clearNotices = notices(holder.id, 'assistant_clear').length;
+    const replay = await ok('POST', '/assistant/conversation/clear', { conversation_id: conv }, await adminLogin(base));
+    expect(replay).toMatchObject({ conversation: { id: next.id, requests: 1 }, already_cleared: true });
+    expect(notices(holder.id, 'assistant_clear')).toHaveLength(clearNotices);
+    expect(app.db.prepare("SELECT target_id FROM audit_events WHERE action='assistant.conversation_clear'").all()).toEqual([{ target_id: conv }]);
+    expect((await ok('GET', '/assistant/requests?scope=current')).requests.map((r: any) => r.id)).toEqual([q.id]);
   });
   it('earlier chats are the operator\'s own: another administrator\'s requests are neither listed nor counted', async () => {
     const cols = (app.db.prepare('PRAGMA table_info(assistant_requests)').all() as { name: string }[]).map((c) => c.name);
@@ -152,6 +163,29 @@ describe('the Assistant conversation', () => {
     const mine = (app.db.prepare("SELECT COUNT(*) n FROM assistant_requests WHERE admin_id<>'adm_someone_else'").get() as { n: number }).n;
     const c = (await ok('GET', '/assistant/conversation')).conversation;
     expect(c.earlier).toBe(mine - c.requests);
+  });
+  it('pages Assistant messages sent at the same time without skipping or duplicating them', async () => {
+    const clock = app.assistant.core.clock;
+    const at = clock() + 1;
+    const { conversation } = await ok('GET', '/assistant/conversation');
+    const ids: string[] = [];
+    app.assistant.core.clock = () => at;
+    try {
+      for (let i = 0; i < 23; i++) {
+        const { request } = await ok('POST', '/assistant/requests', {
+          text: `History fixture ${i + 1}`, allow_changes: false, conversation_id: conversation.id,
+        });
+        ids.unshift(request.id);
+      }
+    } finally { app.assistant.core.clock = clock; }
+    const path = '/assistant/requests?scope=current';
+    const first = await ok('GET', path);
+    expect(first.requests.map((q: any) => q.id)).toEqual(ids.slice(0, 20));
+    expect(first).toMatchObject({ before: at, before_id: ids[19] });
+    const legacy = await ok('GET', `${path}&before=${first.before}`);
+    const next = await ok('GET', `${path}&before=${first.before}&before_id=${first.before_id}`);
+    expect(next.requests.map((q: any) => q.id)).toEqual([...ids.slice(20), ...legacy.requests.map((q: any) => q.id)]);
+    expect(next).toMatchObject({ before: null, before_id: null });
   });
 });
 

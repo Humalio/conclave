@@ -229,7 +229,9 @@ const NEVER = list(`
   POST /api/solo-jobs
   POST /api/solo-jobs/:id/abandon
   POST /api/solo-jobs/:id/accept
+  POST /api/solo-jobs/:id/continue
   POST /api/solo-jobs/:id/folder-decision
+  POST /api/solo-jobs/:id/retry-setup
   POST /api/solo-jobs/:id/retry-ssh
   PUT /api/teams/:id/wake-budget
   PUT /api/teams/:id/answer-only
@@ -247,6 +249,7 @@ const NEVER = list(`
   POST /api/asks
   POST /api/asks/:id/close
   POST /api/asks/:id/reopen
+  POST /api/asks/:id/retry
   POST /api/asks/:id/dismiss
   POST /api/asks/:id/restore
   POST /api/agents/:id/wake/again

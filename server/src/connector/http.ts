@@ -162,9 +162,10 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   }));
   f.post('/connector/v1/check-in', withPc((pc, req, cred) => {
     const { body, switches } = takeSwitches(req.body ?? {});
-    return { ...connector.checkIn(pc, { ...CheckInBody.parse(body), switches }, cred), token_wake_budget: true,
-      ...(switches.solo_job_opt_in ? { solo_jobs: true } : {}), ...(switches.solo_files_opt_in ? { solo_files: true, solo_folder_access: true, solo_folder_preflight: true, solo_project_edits: true, solo_teams: true, solo_apply: true } : {}),
-      ...(switches.solo_claude_opt_in ? { solo_claude: true } : {}), ...(switches.solo_hermes_opt_in ? { solo_hermes: true } : {}), ...(switches.solo_ssh_opt_in ? { solo_ssh: true } : {}) };
+    return { ...connector.checkIn(pc, { ...CheckInBody.parse(body), switches }, cred), token_wake_budget: true, stop_only_orders: true,
+      ...(switches.solo_job_opt_in ? { solo_jobs: true } : {}), ...(switches.solo_files_opt_in ? { solo_files: true, solo_folder_access: true, solo_folder_preflight: true, solo_additional_source: true, solo_project_edits: true, solo_teams: true, solo_apply: true } : {}),
+      ...(switches.solo_claude_opt_in ? { solo_claude: true } : {}), ...(switches.solo_hermes_opt_in ? { solo_hermes: true } : {}),
+      ...(switches.solo_files_opt_in && switches.solo_ssh_evidence_opt_in ? { solo_ssh: true, solo_ssh_evidence: true } : {}) };
   }, true));
   // Key handovers waiting for this app key (docs/connector.md, "Receiving a rotated key or a recruit"): descriptions and public key ids, no secret.
   // The app key only: a bridge key or a turn token gets nothing here.
@@ -188,10 +189,12 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   f.get('/connector/v1/orders', async (req, reply) => {
     const who = pcOf(req, false);
     if ('refused' in who) return withPc(() => null)(req, reply);
-    const w = Math.min(Number((req.query as { wait?: string }).wait ?? 0) || 0, LONG_POLL_MAX_S);
+    const query = req.query as { wait?: string; stop_only?: string };
+    const w = Math.min(Number(query.wait ?? 0) || 0, LONG_POLL_MAX_S);
+    const stopOnly = query.stop_only === '1';
     return run(reply, async () => {
       // Short polls let a worker retry an update it deferred while draining local work. Long polls keep the normal retry delay.
-      let orders = connector.fetchOrders(who.pc, w <= 0);
+      let orders = connector.fetchOrders(who.pc, w <= 0, stopOnly);
       if (!orders.length && w > 0 && !connector.measureOnly(who.pc)) {
         const ac = new AbortController();
         req.raw.once('close', () => ac.abort());
@@ -200,7 +203,7 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
         // Access may have ended while waiting: the same check as at the start.
         const again = pcOf(req, false);
         if ('refused' in again) return withPc(() => null)(req, reply);
-        orders = connector.fetchOrders(who.pc);
+        orders = connector.fetchOrders(who.pc, false, stopOnly);
       }
       return { orders };
     });
@@ -219,8 +222,11 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   });
   f.post('/connector/v1/solo-job/plan', withPc((pc, req) => {
     if (connector.isLocked(pc)) throw new KeyError('lockdown', 'This PC is locked down.');
-    const b = z.object({ job_id: jobId, order: z.string().regex(/^pca_[A-Za-z0-9_-]{1,80}$/), file_jobs: z.boolean().optional(), folder_jobs: z.boolean().optional(), folder_preflight: z.boolean().optional(), ssh_jobs: z.boolean().optional(), project_edits: z.boolean().optional(), claude_jobs: z.boolean().optional(), hermes_jobs: z.boolean().optional(), team_jobs: z.boolean().optional(), apply_jobs: z.boolean().optional() }).strict().parse(req.body ?? {});
-    return connector.soloJobs.plan(pc, b.order, b.job_id, { files: b.file_jobs === true, folders: b.folder_jobs === true, preflight: b.folder_preflight === true, ssh: b.ssh_jobs === true, edits: b.project_edits === true, claude: b.claude_jobs === true, hermes: b.hermes_jobs === true, teams: b.team_jobs === true, apply: b.apply_jobs === true });
+    const b = z.object({ job_id: jobId, order: z.string().regex(/^pca_[A-Za-z0-9_-]{1,80}$/), file_jobs: z.boolean().optional(), folder_jobs: z.boolean().optional(), folder_preflight: z.boolean().optional(), additional_source: z.boolean().optional(), ssh_jobs: z.boolean().optional(), ssh_evidence: z.boolean().optional(), project_edits: z.boolean().optional(), claude_jobs: z.boolean().optional(), hermes_jobs: z.boolean().optional(), team_jobs: z.boolean().optional(), apply_jobs: z.boolean().optional() }).strict().parse(req.body ?? {});
+    return connector.soloJobs.plan(pc, b.order, b.job_id, { files: b.file_jobs === true, folders: b.folder_jobs === true, preflight: b.folder_preflight === true,
+      additionalSource: b.additional_source === true,
+      ssh: b.ssh_jobs === true && b.ssh_evidence === true && connector.status(pc).solo_ssh_jobs,
+      edits: b.project_edits === true, claude: b.claude_jobs === true, hermes: b.hermes_jobs === true, teams: b.team_jobs === true, apply: b.apply_jobs === true });
   }));
   f.post('/connector/v1/orders/:id/result', withPc(async (pc, req) => {
     const b = z.object({ state: z.enum(['done', 'failed']), result: z.unknown().optional() }).strict().parse(req.body ?? {});
@@ -279,8 +285,8 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   // Turn tokens (docs/connector.md, "Isolation levels"): the connector asks for one per run, renews it while the run lives and ends it with the turn.
   // The session key goes in this body only, from the connector to the hub; a session never sees one.
   f.post('/connector/v1/turn-tokens', withPc((pc, req) => {
-    const b = z.object({ session_key: z.string().min(10).max(200), run: z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/) }).strict().parse(req.body ?? {});
-    return connector.issueTurn(pc, b.session_key, b.run);
+    const b = z.object({ session_key: z.string().min(10).max(200), run: z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/), task_launch: z.uuid().optional() }).strict().parse(req.body ?? {});
+    return connector.issueTurn(pc, b.session_key, b.run, b.task_launch);
   }, false, true)); // a suspended PC hears so (423 suspended), so its chats can say it rather than blame the key
   f.post('/connector/v1/turn-tokens/renew', withPc((pc, req) => connector.renewTurn(pc, z.object({ token: z.string().max(100) }).strict().parse(req.body ?? {}).token)));
   f.post('/connector/v1/turn-tokens/revoke', withPc((pc, req) => {
@@ -295,12 +301,15 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   f.post('/connector/v1/folders', withPc((pc, req) => connector.proposeFolders(pc, z.object({ folders: z.array(z.object({ agent: z.string().max(100), agent_id: z.string().max(100).optional(), path: z.string().max(600) }).strict()).max(200) }).strict().parse(req.body ?? {}).folders)));
   // The wake: a run's state (a heartbeat rides on it) and the completion check after it (docs/connector.md, "The wake").
   const wakeId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
-  f.post('/connector/v1/wake/report', withPc((pc, req) => connector.wakeReport(pc, z.object({ agent_id: wakeId, state: z.enum(WAKE_STATES), run: wakeId.optional(), turn: wakeId.optional(), task: wakeId.optional(), session_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/).optional(), last_activity: count.optional(), resumes_at: count.optional(), waiting_on: wakeId.optional(), problem: z.enum(WAKE_PROBLEMS).optional(), denial: z.object({ tool: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/), path: z.string().max(200).optional() }).strict().optional() }).strict().parse(req.body ?? {}))));
-  f.post('/connector/v1/wake/check', withPc((pc, req) => { const b = z.object({ agent_id: wakeId, task: wakeId.optional() }).strict().parse(req.body ?? {}); return connector.wakeCheck(pc, b.agent_id, b.task); }));
+  f.post('/connector/v1/wake/report', withPc((pc, req) => connector.wakeReport(pc, z.object({ agent_id: wakeId, state: z.enum(WAKE_STATES), run: wakeId.optional(), turn: wakeId.optional(), task: wakeId.optional(), route_epoch: count.optional(), session_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/).optional(), last_activity: count.optional(), resumes_at: count.optional(), waiting_on: wakeId.optional(), problem: z.enum(WAKE_PROBLEMS).optional(), denial: z.object({ tool: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/), path: z.string().max(200).optional() }).strict().optional() }).strict().parse(req.body ?? {}))));
+  f.post('/connector/v1/wake/check', withPc((pc, req) => {
+    const b = z.object({ agent_id: wakeId, task: wakeId.optional(), route_epoch: count.optional() }).strict().parse(req.body ?? {});
+    return connector.wakeCheck(pc, b.agent_id, b.task, b.route_epoch);
+  }));
   f.post('/connector/v1/wake/validate', withPc((pc, req) => connector.wakeValidate(pc,
-    z.object({ agent_id: wakeId, task: wakeId, turn: wakeId.optional(), order: wakeId.optional() }).strict().parse(req.body ?? {}))));
+    z.object({ agent_id: wakeId, task: wakeId, turn: wakeId.optional(), order: wakeId.optional(), route_epoch: count.optional() }).strict().parse(req.body ?? {}))));
   f.post('/connector/v1/wake/admit', withPc((pc, req) => connector.admitWake(pc, z.object({
-    agent_id: wakeId, run: z.uuid(), task: wakeId.optional(), order: wakeId.optional(), answer_only: z.boolean().optional(),
+    agent_id: wakeId, run: z.uuid(), task: wakeId.optional(), order: wakeId.optional(), turn: wakeId.optional(), route_epoch: count.optional(), answer_only: z.boolean().optional(),
   }).strict().parse(req.body ?? {}))));
   f.post('/connector/v1/wake/settle', withPc((pc, req) => connector.settleWake(pc, z.object({
     agent_id: wakeId, run: z.uuid(), counters: counterSchema.nullable(), cancelled: z.boolean().optional(), budget_stop: z.boolean().optional(),

@@ -41,9 +41,9 @@ import { pruneShortLogins, syncShortLogins } from './shortLogin.mjs';
 import { runReach, logReach } from './reach.mjs';
 import { runningAgents } from './run.mjs';
 import { validateOrder, wasHandled, markHandled, ORDER_REASONS } from './orders.mjs';
-import { runSoloJob } from './soloJob.mjs';
+import { forgetSoloCompletion, runSoloJob } from './soloJob.mjs';
 import { localContainerRuntime } from './container-runtime.mjs';
-import { sendResult, flushOutbox } from './outbox.mjs';
+import { sendResult, flushOutbox, resultOutboxFull } from './outbox.mjs';
 import { updateTo, pickUpdate, updateLine, failedVersions } from './update.mjs';
 import { confirm, launcherPath, readBuilds, markUp, UP_MS } from './builds.mjs';
 import { platformId } from './release.mjs';
@@ -235,7 +235,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   const interval = deps.intervalMs ?? CHECK_IN_MS;
   const bridges = new Map();
   const budgetHubs = new Set();
-  const soloHubs = new Set(), soloFileHubs = new Set(), soloFolderHubs = new Set(), soloPreflightHubs = new Set(), soloEditHubs = new Set(), soloClaudeHubs = new Set(), soloHermesHubs = new Set(), soloTeamHubs = new Set(), soloApplyHubs = new Set(), soloSshHubs = new Set();
+  const soloHubs = new Set(), soloFileHubs = new Set(), soloFolderHubs = new Set(), soloPreflightHubs = new Set(), soloEditHubs = new Set(), soloClaudeHubs = new Set(), soloHermesHubs = new Set(), soloTeamHubs = new Set(), soloApplyHubs = new Set(), soloSshHubs = new Set(), soloAdditionalSourceHubs = new Set();
   // Vault sync (docs/vault-sync.md): the mirrors of this PC, one loop each, nudged by the stream's `vault_changed`.
   const syncHost = createSyncHost({ home, log: (m) => log(m), ...(deps.syncHost ?? {}) });
   // The context reader's state per session the connector started, kept in memory: each check-in reads only what was added.
@@ -252,8 +252,21 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   const sleep = (ms) => new Promise((r) => { const t = setTimeout(r, ms); signal?.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); });
 
   // A result is kept in the outbox before it is sent and resent at every check-in until the hub has it (outbox.mjs).
-  const result = (hubKey, hub, auth, id, state, res) => sendResult({ home, hubKey, hub, auth, request, log }, id, state, res);
+  const outboxContext = (hubKey, hub, auth) => ({ home, hubKey, hub, auth, request, log,
+    onSoloSettled: (jobId, orderId) => forgetSoloCompletion(home, hubKey, jobId, orderId) });
+  const result = (hubKey, hub, auth, id, state, res, soloJob) => sendResult(outboxContext(hubKey, hub, auth), id, state, res, soloJob);
   const inflight = new Set();
+  const resultIntakePaused = new Set();
+  const stopOnlyHubs = new Set();
+  const intakePaused = (hubKey, section) => {
+    if (!resultOutboxFull(home, hubKey)) {
+      resultIntakePaused.delete(hubKey);
+      return false;
+    }
+    if (!resultIntakePaused.has(hubKey)) log(`hub ${section.hub_id}: new orders wait until queued results can be delivered`);
+    resultIntakePaused.add(hubKey);
+    return true;
+  };
   const wakeTicks = new Map(), wakeDeliveries = new Map();
   const moreDeliveries = new Set();
   const updateChecked = new Map(), updateHolds = new Map(), updateCandidates = new Map();
@@ -322,10 +335,12 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   let containersSweptAt = 0;
 
   async function orders(hubKey, section, hub, auth, given) {
+    let stopOnly = intakePaused(hubKey, section);
+    if (stopOnly && !given && !stopOnlyHubs.has(hubKey)) return;
     section = sectionNow(hubKey, section);
     let list = given;
     if (!list) {
-      const r = await request(hub, 'GET', '/connector/v1/orders', { headers: auth });
+      const r = await request(hub, 'GET', '/connector/v1/orders' + (stopOnly ? '?stop_only=1' : ''), { headers: auth });
       if (r.status !== 200 || !Array.isArray(r.json?.orders)) return;
       list = r.json.orders;
     }
@@ -343,6 +358,8 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       // one that was cut short by a crash is not marked, so it runs now.
       const key = `${hubKey}:${raw.id}`;
       if (wasHandled(home, hubKey, raw.id) || inflight.has(key)) continue;
+      stopOnly ||= intakePaused(hubKey, section);
+      if (stopOnly && !(raw?.kind === 'deliver' && raw.payload?.reason === 'stop')) continue;
       const job = raw.kind === 'check' && ['solo_start', 'solo_cleanup'].includes(raw.payload?.operation);
       const delivery = raw.kind === 'deliver' && !['reset', 'stop'].includes(raw.payload?.reason);
       if (job && (activeJob || updating || updateWaiting())) continue; // The hub will offer it again.
@@ -382,15 +399,26 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         await result(hubKey,hub,auth,raw.id,outcome.state,outcome.result);
       } else if (kind === 'check' && ['solo_start', 'solo_cleanup'].includes(payload.operation)) {
         if (measured.has(hubKey)) {
-          await result(hubKey, hub, auth, raw.id, 'failed', { problem: payload.operation === 'solo_start' ? 'client_missing' : 'cleanup_off' });
+          await result(hubKey, hub, auth, raw.id, 'failed', { problem: payload.operation === 'solo_start' ? 'client_missing' : 'cleanup_off' }, payload.job_id);
           return;
         }
         const plan = await request(hub, 'POST', '/connector/v1/solo-job/plan', { headers: auth, body: { order: raw.id, job_id: payload.job_id, ...(soloFileHubs.has(hubKey) ? { file_jobs: true } : {}), ...(soloFolderHubs.has(hubKey) ? { folder_jobs: true } : {}),
-          ...(soloPreflightHubs.has(hubKey) ? { folder_preflight: true } : {}), ...(soloSshHubs.has(hubKey) ? { ssh_jobs: true } : {}),
+          ...(soloPreflightHubs.has(hubKey) ? { folder_preflight: true } : {}), ...(soloSshHubs.has(hubKey) ? { ssh_jobs: true, ssh_evidence: true } : {}),
+          ...(soloAdditionalSourceHubs.has(hubKey) ? { additional_source: true } : {}),
           ...(soloEditHubs.has(hubKey) ? { project_edits: true } : {}), ...(soloClaudeHubs.has(hubKey) ? { claude_jobs: true } : {}), ...(soloHermesHubs.has(hubKey) ? { hermes_jobs: true } : {}), ...(soloTeamHubs.has(hubKey) ? { team_jobs: true } : {}), ...(soloApplyHubs.has(hubKey) ? { apply_jobs: true } : {}) } }).catch(() => null);
+        // A job already queued on a hub without SSH receipts cannot run safely. Its old result parser still accepts this failure.
+        const oldSshRefusal = !soloSshHubs.has(hubKey) && plan?.status === 409
+          && plan.json?.message === 'This order requires a connector with SSH job support.';
+        const oldSshPlan = plan?.status === 200 && plan.json?.job_id === payload.job_id && plan.json.operation === 'solo_start'
+          && plan.json.ssh_target && (!soloSshHubs.has(hubKey) || plan.json.ssh_evidence !== true);
+        if (oldSshRefusal || oldSshPlan) {
+          log(`hub ${section.hub_id}: SSH job refused before launch because the hub cannot record verification`);
+          await result(hubKey, hub, auth, raw.id, 'failed', { problem: 'file_run_failed' }, payload.job_id);
+          return;
+        }
         if (plan?.status !== 200 || plan.json?.job_id !== payload.job_id || plan.json.operation !== payload.operation) return 'wait';
         const outcome = await (deps.runSoloJob ?? runSoloJob)({ home, hubKey, plan: plan.json, orderId: raw.id, signal: jobSignal });
-        await result(hubKey, hub, auth, raw.id, outcome.state, outcome.result);
+        await result(hubKey, hub, auth, raw.id, outcome.state, outcome.result, payload.job_id);
       }
       else if (kind !== 'update' && measured.has(hubKey)) await result(hubKey, hub, auth, raw.id, 'failed', { reason: ORDER_REASONS.measure_only });
       else if (kind === 'check' && payload.operation === 'work_access') {
@@ -567,7 +595,9 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         const gone = r.reason === 'no_open' || r.status === 404 || r.status === 501;
         const until = Date.now() + (deps.longPollWindowMs ?? (gone ? 5 * 60_000 : 60_000));
         while (!sig.aborted && !restart && Date.now() < until) {
-          const p = await request(hub, 'GET', `/connector/v1/orders?wait=${deps.longPollWait ?? 25}`, { headers: auth, timeoutMs: ((deps.longPollWait ?? 25) + 10) * 1000 }).catch((e) => ({ status: 0, reason: e.reason }));
+          const stopOnly = intakePaused(hubKey, section);
+          if (stopOnly && !stopOnlyHubs.has(hubKey)) { await sleepOn(sig, 5000); continue; }
+          const p = await request(hub, 'GET', `/connector/v1/orders?wait=${deps.longPollWait ?? 25}${stopOnly ? '&stop_only=1' : ''}`, { headers: auth, timeoutMs: ((deps.longPollWait ?? 25) + 10) * 1000 }).catch((e) => ({ status: 0, reason: e.reason }));
           if (p.status === 200 && Array.isArray(p.json?.orders)) { if (p.json.orders.length) await orders(hubKey, section, hub, auth, p.json.orders).catch((e) => log(`hub ${section.hub_id}: orders failed (${e.reason ?? e.message})`)); }
           else if (p.status === 401 || p.status === 403) return;
           else await sleepOn(sig, 5000);
@@ -678,16 +708,17 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     if (!c.ok) { forgetUpdates(hubKey); log(`hub ${section.hub_id}: not contacted (${c.reason})`); return; }
     const hub = c.hub, auth = { Authorization: `Bearer ${section.app_key}` };
     let r;
-    try { r = await request(hub, 'POST', '/connector/v1/check-in', { body: { ...report(home, hubKey, pc, section, contextCache, soloHubs.has(hubKey)), solo_job_opt_in: true, solo_files_opt_in: true, solo_claude_opt_in: true, solo_hermes_opt_in: true, solo_ssh_opt_in: true }, headers: auth }); } catch (e) { forgetUpdates(hubKey); log(`hub ${section.hub_id}: check-in failed (${e.reason})`); return; }
+    try { r = await request(hub, 'POST', '/connector/v1/check-in', { body: { ...report(home, hubKey, pc, section, contextCache, soloHubs.has(hubKey)), solo_job_opt_in: true, solo_files_opt_in: true, solo_claude_opt_in: true, solo_hermes_opt_in: true, solo_ssh_evidence_opt_in: true }, headers: auth }); } catch (e) { forgetUpdates(hubKey); log(`hub ${section.hub_id}: check-in failed (${e.reason})`); return; }
     if (r.json?.solo_jobs === true) soloHubs.add(hubKey); else soloHubs.delete(hubKey);
     if (r.json?.solo_files === true) soloFileHubs.add(hubKey); else soloFileHubs.delete(hubKey);
     if (r.json?.solo_folder_preflight === true) soloPreflightHubs.add(hubKey); else soloPreflightHubs.delete(hubKey);
+    if (r.json?.solo_additional_source === true) soloAdditionalSourceHubs.add(hubKey); else soloAdditionalSourceHubs.delete(hubKey);
     if (r.json?.solo_folder_access === true) soloFolderHubs.add(hubKey); else soloFolderHubs.delete(hubKey);
     if (r.json?.solo_project_edits === true) soloEditHubs.add(hubKey); else soloEditHubs.delete(hubKey);
     if (r.json?.solo_claude === true) soloClaudeHubs.add(hubKey); else soloClaudeHubs.delete(hubKey);
     if (r.json?.solo_hermes === true) soloHermesHubs.add(hubKey); else soloHermesHubs.delete(hubKey);
     if (r.json?.solo_teams === true) soloTeamHubs.add(hubKey); else soloTeamHubs.delete(hubKey);
-    if (r.json?.solo_ssh === true) soloSshHubs.add(hubKey); else soloSshHubs.delete(hubKey);
+    if (r.json?.solo_ssh_evidence === true) soloSshHubs.add(hubKey); else soloSshHubs.delete(hubKey);
     if (r.json?.solo_apply === true) soloApplyHubs.add(hubKey); else soloApplyHubs.delete(hubKey);
     // Any answer at all (even a refusal or a 5xx) shows a hub is there: the watchdog restarts a worker that gets no answer, not one that is refused,
     // because a suspended PC or a revoked key is a normal state and a restart would not change it.
@@ -708,10 +739,11 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       return;
     }
     if (r.status !== 200) { log(`hub ${section.hub_id}: check-in answered ${r.status}`); return; }
+    if (r.json?.stop_only_orders === true) stopOnlyHubs.add(hubKey); else stopOnlyHubs.delete(hubKey);
     okAt = Date.now(); refusedAt = null;
     noteAnswer(section.hub_id);
     noteAlive(section.hub_id);
-    await flushOutbox({ home, hubKey, hub, auth, request, log }).catch((e) => log(`hub ${section.hub_id}: results not sent (${e.reason ?? e.message})`));
+    await flushOutbox(outboxContext(hubKey, hub, auth)).catch((e) => log(`hub ${section.hub_id}: results not sent (${e.reason ?? e.message})`));
     await auditGrandfathered(hubKey, section, hub, auth);
     await auditPickupAllowed(hubKey, section, hub, auth);
     await reportDenied(hubKey, section, hub, auth);
@@ -752,7 +784,8 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     if (measured.has(hubKey) && hardwareOptIn(home)) await sendSamples(section, hub, auth, measured.get(hubKey));
     if (r.json?.handovers > 0) await handovers(hubKey, section);
     await setupStep(hubKey, section);
-    if (r.json?.orders > 0 || updateHolds.has(hubKey)) await orders(hubKey, section, hub, auth).catch((e) => log(`hub ${section.hub_id}: orders failed (${e.reason ?? e.message})`));
+    if (r.json?.orders > 0 || updateHolds.has(hubKey) || resultIntakePaused.has(hubKey))
+      await orders(hubKey, section, hub, auth).catch((e) => log(`hub ${section.hub_id}: orders failed (${e.reason ?? e.message})`));
     if (restart) return;
     if (!measured.has(hubKey)) await resumeRestores(hubKey, section, hub, auth).catch((e) => log(`hub ${section.hub_id}: restore failed (${e.reason ?? e.message})`));
     if (!restart && !updating && autoUpdateOn(home)) await checkAutomaticUpdate(hubKey, hub, auth);

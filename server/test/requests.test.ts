@@ -90,6 +90,157 @@ beforeAll(async () => {
 afterAll(async () => { await app?.close(); });
 
 describe('request retries and changes of attempt', () => {
+  it('wakes two teams on their respective PCs for concurrent Asks to the same coordinator', async () => {
+    const agent = app.keys.createAgent('Coordinator on two PCs', null, sys);
+    const keyOne = app.keys.createSessionKey({ agentId: agent.id, label: 'First binding', machineId: connPc }, sys);
+    const keyTwo = app.keys.createSessionKey({ agentId: agent.id, label: 'Second binding' }, sys);
+    const otherPc = bindAll([keyTwo.credential.id], '1.0.22');
+    const otherAppKey = app.keys.createAppKey({ machineId: otherPc, appName: 'conclave-connector', maxLiveSessions: 10 }, sys).secret;
+    app.connector.checkIn(connPc, { version: '1.0.22', usage_opt_in: true });
+    app.db.prepare('UPDATE credentials SET created_at=? WHERE id=?').run(Date.now() - 10_000, keyOne.credential.id);
+    const make = async (label: string, credential_id: string) => {
+      const { id } = app.teams.create({ name: label, goal: 'Respond',
+        members: [{ agent_id: agent.id, role: 'coordinator', credential_id }] }, sys);
+      app.teams.start(id, sys);
+      expect((await api('PUT', `/teams/${id}/answer-only`, { enabled: true })).status).toBe(200);
+      return id;
+    };
+    const firstTeam = await make('First binding team', keyOne.credential.id);
+    const secondTeam = await make('Second binding team', keyTwo.credential.id);
+    const first = 'First team question.', second = 'Second team question.';
+    const [one, two] = await Promise.all([api('POST', '/asks', { team_id: firstTeam, text: first, answer_only: true }),
+      api('POST', '/asks', { team_id: secondTeam, text: second, answer_only: true })]);
+    expect(one.body.request).toMatchObject({ state: 'sent', reason: null });
+    expect(two.body.request).toMatchObject({ state: 'sent', reason: null });
+    const [ordersOne, ordersTwo] = [connPc, otherPc].map(pc => app.connector.fetchOrders(pc).filter(row => row.payload.agent_id === agent.id));
+    expect(ordersOne).toHaveLength(1);
+    expect(ordersTwo).toHaveLength(1);
+    const [orderOne, orderTwo] = [ordersOne[0]!.id, ordersTwo[0]!.id];
+    expect(app.connector.wakeCheck(connPc, agent.id).pending_requests).toBe(1);
+    expect(app.connector.wakeCheck(otherPc, agent.id).pending_requests).toBe(1);
+    const callOne = await mcp(connKey, { token: app.connector.issueTurn(connPc, keyOne.secret, randomUUID()).token });
+    const callTwo = await mcp(otherAppKey, { token: app.connector.issueTurn(otherPc, keyTwo.secret, randomUUID()).token });
+    for (const [call, own, remote] of [[callOne, one.body.request, two.body.request], [callTwo, two.body.request, one.body.request]] as const) {
+      const inbox = await call('request_list');
+      expect(ok(inbox).requests.map((r: { id: string }) => r.id)).toEqual([own.id]);
+      expect(ok(inbox).notices.map((n: { body: string }) => n.body).join('\n')).toContain(own.text);
+      expect(text(inbox)).not.toContain(remote.text);
+      const wrongReply = await call('request_reply', { request_id: remote.id, text: 'Wrong PC', final: true });
+      expect(wrongReply.isError).toBe(true);
+    }
+    for (const [pc, good, wrong, words] of [[connPc, orderOne, orderTwo, first], [otherPc, orderTwo, orderOne, second]] as const) {
+      const start = (order: string) => app.connector.admitWake(pc, { agent_id: agent.id, order, run: randomUUID() });
+      expect(start(wrong)).toEqual({ state: 'stale' });
+      expect(start(good)).toMatchObject({ state: 'admitted' });
+      expect(app.connector.answerOnlyPlan(pc, agent.id, wrong)).toEqual({ plan: null });
+      const plan = app.connector.answerOnlyPlan(pc, agent.id, good).plan!;
+      expect(plan.text).toBe(words);
+      expect(app.connector.finishAnswerOnly(pc, { agent_id: agent.id, order: good, request_id: plan.id, attempt: plan.attempt, answer: 'Confirmed' }))
+        .toEqual({ ok: true, replayed: false });
+    }
+    expect(await get(one.body.request.id)).toMatchObject({ state: 'done' });
+    expect(await get(two.body.request.id)).toMatchObject({ state: 'done' });
+  });
+
+  it('waits for the selected team key, redirects an unhanded Ask, and retries a fetched Ask on the new PC', async () => {
+    const agent = app.keys.createAgent('Moving Ask recipient', null, sys);
+    const teamKey = app.keys.createSessionKey({ agentId: agent.id, label: 'Selected key' }, sys).credential;
+    app.keys.createSessionKey({ agentId: agent.id, label: 'Other key', machineId: connPc }, sys);
+    app.connector.checkIn(connPc, { version: '1.0.22' });
+    const { id: team } = app.teams.create({ name: 'Moving Ask team', goal: 'Respond',
+      members: [{ agent_id: agent.id, role: 'coordinator', credential_id: teamKey.id }] }, sys);
+    app.teams.start(team, sys);
+    const fetchFor = (pc: string) => app.connector.fetchOrders(pc).filter(row => row.payload.agent_id === agent.id);
+    const queued = await ask(team, 'Queued on the selected key');
+    expect(await get(queued.id)).toMatchObject({ state: 'waiting', reason: 'no_paired_pc' });
+    expect(fetchFor(connPc)).toEqual([]);
+    const move = (pc: string) => app.db.prepare('UPDATE credentials SET bound_machine_id=? WHERE id=?').run(pc, teamKey.id);
+    const otherPc = bindAll([teamKey.id], '1.0.22');
+    expect(app.connector.wakeAgain(agent.id, sys, undefined, team).pc).toBe(otherPc);
+    move(connPc);
+    expect(fetchFor(otherPc)).toEqual([]);
+    const old = fetchFor(connPc);
+    expect(old).toHaveLength(1);
+    move(otherPc);
+    expect(app.connector.admitWake(connPc, { agent_id: agent.id, order: old[0]!.id, run: randomUUID() })).toEqual({ state: 'stale' });
+    expect(fetchFor(otherPc)).toEqual([]);
+    expect(await get(queued.id)).toMatchObject({ state: 'waiting', reason: 'request_not_queued' });
+    expect((await api('POST', `/asks/${queued.id}/retry`, { reopened_at: null })).body.request).toMatchObject({ state: 'sent' });
+    expect(fetchFor(otherPc)).toHaveLength(1);
+  });
+
+  it('keeps two asks to one coordinator in different team orders and explains a real budget denial on its own request', async () => {
+    const coordinator = app.keys.createAgent('Shared Ask coordinator', null, sys);
+    const session = app.keys.createSessionKey({ agentId: coordinator.id, label: 'Coordinator', machineId: connPc }, sys);
+    const make = (name: string) => {
+      const { id } = app.teams.create({ name, goal: 'Answer operators',
+        members: [{ agent_id: coordinator.id, role: 'coordinator', credential_id: session.credential.id }] }, sys);
+      app.teams.start(id, sys);
+      return id;
+    };
+    const limited = make('Limited Asks'), ordinary = make('Ordinary Asks');
+    app.connector.checkIn(connPc, { version: '1.0.22', usage_opt_in: true });
+    const budget = app.connector.wakeBudget;
+    budget.set(limited, { daily_input: 100, reserve_input: 20, max_launches: 1, max_turn_ms: 60_000 });
+    const first = await ask(limited, 'Explain the first status.'), second = await ask(ordinary, 'Explain the second status.');
+    const outgoing = app.connector.fetchOrders(connPc).filter((row) => row.payload.agent_id === coordinator.id);
+    expect(outgoing).toHaveLength(2);
+    const run = () => ({ agent_id: coordinator.id, run: randomUUID(), order: outgoing[0]!.id });
+    expect(app.connector.admitWake(connPc, run())).toMatchObject({ state: 'admitted', input_cap: 20 });
+    expect(app.connector.admitWake(connPc, run())).toMatchObject({ state: 'held', reason: 'launch_budget' });
+    expect(await get(first.id)).toMatchObject({ state: 'waiting', reason: 'launch_budget', recovery: null });
+    expect(app.connector.admitWake(connPc, { ...run(), order: outgoing[1]!.id })).toMatchObject({ state: 'admitted', input_cap: null });
+    expect(await get(second.id)).toMatchObject({ state: 'sent', reason: null });
+    budget.set(limited, null);
+    expect(await get(first.id)).toMatchObject({ state: 'sent', reason: null });
+  });
+
+  it('reassigns an existing ask after departure and rejects the former recipient and stale retry', async () => {
+    const make = (label: string, pc?: string) => {
+      const agent = app.keys.createAgent(label, null, sys);
+      const session = app.keys.createSessionKey({ agentId: agent.id, label, ...(pc ? { machineId: pc } : {}) }, sys);
+      return { agent_id: agent.id, role: 'coordinator' as const, credential_id: session.credential.id };
+    };
+    const previous = make('Earlier recipient'), replacement = make('Replacement coordinator', connPc);
+    const { id: team } = app.teams.create({ name: 'Ask recovery team', goal: 'Respond', members: [previous, replacement] }, sys);
+    app.teams.start(team, sys);
+    const intent = { team_id: team, agent_id: previous.agent_id, text: '  Keep the exact report\r\n', submission_key: 'persistent-reassign-fixture' };
+    const made = await api('POST', '/asks', intent);
+    expect(made.status).toBe(200);
+    const request = made.body.request.id;
+    expect(made.body.request).toMatchObject({ state: 'waiting', reason: 'no_paired_pc', recovery: { action: 'retry' }, text: intent.text });
+    expect(app.requests.forAgent(previous.agent_id).map((r) => r.id)).toContain(request);
+    app.teams.removeMember(team, previous.agent_id, sys);
+    expect(app.requests.forAgent(previous.agent_id)).toEqual([]);
+    expect(await get(request)).toMatchObject({ state: 'waiting', reason: 'recipient_unavailable',
+      recovery: { action: 'reassign', recipient_id: replacement.agent_id } });
+    const reopened_at = null, agent_id = replacement.agent_id;
+    const sent = await api('POST', `/asks/${request}/retry`, { reopened_at, agent_id });
+    expect(sent.status).toBe(200);
+    expect(sent.body.request).toMatchObject({ id: request, agent_id, text: intent.text, reopened_at: expect.any(Number) });
+    expect((await api('POST', `/asks/${request}/retry`, { reopened_at, agent_id })).status).toBe(409);
+    expect((await api('POST', '/asks', intent)).body.request.id).toBe(request);
+    expect(app.requests.forAgent(replacement.agent_id).map((r) => r.id)).toContain(request);
+  });
+
+  it('lets the operator retry the same ask when the agent read it but did not answer', async () => {
+    const agent = app.keys.createAgent('Silent recipient', null, sys);
+    const { credential } = app.keys.createSessionKey({ agentId: agent.id, label: 'Coordinator', machineId: connPc }, sys);
+    const { id: team } = app.teams.create({ name: 'Unanswered Asks', goal: 'Respond',
+      members: [{ agent_id: agent.id, role: 'coordinator', credential_id: credential.id }] }, sys);
+    app.teams.start(team, sys);
+    app.connector.checkIn(connPc, { version: '1.0.22' });
+    const request = await ask(team, 'Check the fixture status.');
+    const ago = Date.now() - 31 * 60_000;
+    app.db.prepare('UPDATE requests SET created_at=?, updated_at=? WHERE id=?').run(ago, ago, request.id);
+    app.db.prepare("UPDATE agent_notices SET delivered_at=? WHERE ref_id=? AND kind='request'").run(ago, request.id);
+    expect(await get(request.id)).toMatchObject({ state: 'waiting', reason: 'no_reply', recovery: { action: 'retry' } });
+    const retry = await api('POST', `/asks/${request.id}/retry`, { reopened_at: null });
+    expect(retry.status).toBe(200);
+    expect(retry.body.request).toMatchObject({ id: request.id, agent_id: agent.id, state: 'sent', reopened_at: expect.any(Number) });
+    expect(app.connector.fetchOrders(connPc).filter((order) => order.payload.agent_id === agent.id)).toHaveLength(1);
+  });
+
   it('attributes the first request-only wake and reserves capacity before admitting another', async () => {
     const X = await team();
     app.connector.checkIn(connPc, { version: '1.0.20', usage_opt_in: true });
@@ -257,6 +408,13 @@ describe('request retries and changes of attempt', () => {
     expect(outcomes[1]!.body.request.id).toBe(id);
     expect(notices(X.c.id, 'request')).toHaveLength(1);
     expect((await api('POST', '/asks', { ...intent, text: 'Check the dates' })).status).toBe(409);
+    const edited = await api('POST', '/asks', { ...intent, text: 'Check the dates', recover_existing: true });
+    expect(edited.status).toBe(200);
+    expect(edited.body.request).toMatchObject({ id, text: intent.text });
+    expect(notices(X.c.id, 'request')).toHaveLength(1);
+    expect((await api('POST', '/asks', { ...intent, team_id: 'team-different-fixture', recover_existing: true })).status).toBe(409);
+    expect((await api('POST', '/asks', { ...intent, agent_id: X.w.id, recover_existing: true })).status).toBe(409);
+    expect((await api('POST', '/asks', { ...intent, answer_only: true, recover_existing: true })).status).toBe(409);
     const distinct = await api('POST', '/asks', { ...intent, submission_key: 'intentional-second-request' });
     expect(distinct.status).toBe(200);
     expect(distinct.body.request.id).not.toBe(id);
@@ -532,12 +690,11 @@ describe('requests', () => {
     bindAll([X.w.cred], '1.0.11');
     const r = await ask(X.id, 'Is the nightly build green?', X.w.id);
     const pc = (app.db.prepare('SELECT bound_machine_id m FROM credentials WHERE id=?').get(X.w.cred) as { m: string }).m;
-    const lastOrder = () => (app.db.prepare("SELECT id FROM pc_actions WHERE kind='deliver' AND agent_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(X.w.id) as { id: string }).id;
+    const originalOrder = (app.db.prepare("SELECT id FROM pc_actions WHERE kind='deliver' AND agent_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(X.w.id) as { id: string }).id;
     // The PC answers the order (the connector's result route, with a fetched order).
     const answer = (state: 'done' | 'failed', result: unknown) => {
-      const id = lastOrder();
-      app.db.prepare("UPDATE pc_actions SET state='fetched', fetched_at=? WHERE id=?").run(Date.now(), id);
-      app.connector.reportOrder(pc, id, state, result);
+      app.db.prepare("UPDATE pc_actions SET state='fetched', fetched_at=? WHERE id=?").run(Date.now(), originalOrder);
+      app.connector.reportOrder(pc, originalOrder, state, result);
     };
     expect(await get(r.id)).toMatchObject({ state: 'sent', via: null });
     answer('failed', { code: 'chat_in_use', reason: 'Not delivered: the agent chat is in use.' });
@@ -579,7 +736,7 @@ describe('requests', () => {
     expect(orders(X.c.id)).toEqual([]);
     expect(await get(r.id)).toMatchObject({ state: 'waiting', reason: 'team_paused' });
     app.teams.resume(X.id, sys);
-    expect(orders(X.c.id)).toEqual([[{ notice: 'team_resumed' }, { notice: 'plan_request' }]]);
+    expect(orders(X.c.id)).toEqual([[{ notice: 'team_resumed' }, { notice: 'plan_request', request: { id: r.id, attempt: 0 } }]]);
     expect(notices(X.c.id, 'team_resumed').at(-1)).toContain('a request from the operator (request_list)');
     expect((await get(r.id)).state).toBe('sent');
   });
@@ -681,7 +838,7 @@ describe('requests', () => {
     const task = ok(await X.c.call('task_create', { team_id: X.id, request_id: request.id, title: 'Reconcile events',
       description: 'Implementation notes', reviewer: X.r.id, operator_request: { source: 'Requests', start_now: true } })).task;
     expect(app.teams.task(task.id)?.operator_brief).toBe(original);
-    expect(original).toBe(words.trim());
+    expect(original).toBe(words);
     ok(await X.c.call('task_update', { task_id: task.id, version: task.version, description: 'New implementation notes' }));
     expect(app.teams.task(task.id)).toMatchObject({ description: 'New implementation notes', operator_brief: original });
     expect(() => app.db.prepare('UPDATE tasks SET operator_brief=? WHERE id=?').run('changed', task.id)).toThrow(/immutable/);

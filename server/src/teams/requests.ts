@@ -8,6 +8,7 @@ import type { Db } from '../db/db.js';
 import type { Keys } from '../keys/keys.js';
 import type { Audit, Actor } from '../audit/audit.js';
 import type { Teams, Who, DeliveryVia } from './teams.js';
+import { STATUS_NO_REPLY_MS } from './teams.js';
 import { tx } from '../db/db.js';
 import { randomToken } from '../util/crypto.js';
 import { KeyError } from '../keys/keys.js';
@@ -24,6 +25,7 @@ export interface RequestView {
   state: RequestState; reason: string | null; done_by: 'final_reply' | 'closed' | 'tasks_done' | null; done_at: number | null; last_item_at: number;
   /** Where its wake went on the agent's PC, while nothing else has happened yet (Teams.requestReach): the console's "where it went" line. */
   via: DeliveryVia | null;
+  recovery: { action: 'retry' | 'reassign'; recipient_id?: string; recipient_label?: string | null } | null;
   needs_you: { decision_id: string; question: string; options: { key: string; label: string }[]; recommended: string | null; status: string; options_version: number; allows_text: boolean;
     /** A relayed question (status relayed): what the coordinator recorded as the operator's answer, for Confirm or Overturn. */
     relayed: { option: string | null; option_label: string | null; text: string | null; source: string | null; by: string | null; by_label: string | null; at: number | null } | null }[];
@@ -71,6 +73,7 @@ export function requestSettlementTime(db: Db, requestId: string | null | undefin
 }
 
 export class Requests {
+  wakeIssue: ((team: string, agent: string, id: string, attempt: number) => string | null) | null = null;
   constructor(private db: Db, private keys: Keys, private teams: Teams, private audit: Audit, private now: () => number = () => Date.now()) {}
 
   private row(id: string): RequestRow | undefined { return this.db.prepare('SELECT * FROM requests WHERE id=?').get(id) as unknown as RequestRow | undefined; }
@@ -78,9 +81,9 @@ export class Requests {
   private label(agentId: string): string | null { return this.keys.agent(agentId)?.label ?? null; }
 
   /** The operator asks: the recipient (the team's coordinator unless another member is named) is woken at once with the words. */
-  create(a: { team_id: string; agent_id?: string; text: string; submission_key?: string; answer_only?: boolean }, actor: Actor): RequestView {
-    const text = a.text.trim();
-    if (!text) throw fail('invalid_argument', 'Write what you ask.');
+  create(a: { team_id: string; agent_id?: string; text: string; submission_key?: string; answer_only?: boolean; recover_existing?: true }, actor: Actor): RequestView {
+    const text = a.text;
+    if (!text.trim()) throw fail('invalid_argument', 'Write what you ask.');
     if (text.length > MAX_TEXT) throw fail('invalid_argument', `A request holds at most ${MAX_TEXT} characters.`);
     const author = actor.id ?? actor.kind;
     return tx(this.db, () => {
@@ -88,7 +91,11 @@ export class Requests {
         const receipt = this.db.prepare('SELECT * FROM requests WHERE author=? AND submission_key=?')
           .get(author, a.submission_key) as unknown as RequestRow | undefined;
         if (receipt) {
-          if (receipt.team_id !== a.team_id || receipt.text !== text || (a.agent_id && receipt.agent_id !== a.agent_id) ||
+          const recipient = a.agent_id && receipt.agent_id !== a.agent_id && receipt.reopened_at
+            ? this.db.prepare("SELECT json_extract(details,'$.agent') AS agent FROM audit_events WHERE action='request.create' AND target_kind='request' AND target_id=? ORDER BY id LIMIT 1").get(receipt.id) as { agent: string } | undefined
+            : null;
+          if (receipt.team_id !== a.team_id || (receipt.text !== text && !a.recover_existing) ||
+              (a.agent_id && receipt.agent_id !== a.agent_id && recipient?.agent !== a.agent_id) ||
               !!(receipt as RequestRow & { answer_only?: number }).answer_only !== !!a.answer_only)
             throw fail('conflict', 'This submission key already belongs to a different request.');
           return this.view(receipt);
@@ -128,6 +135,7 @@ export class Requests {
   answerPlan(id: string, agent: string, attempt: number): { id: string; attempt: number; text: string } | null {
     const r = this.row(id) as (RequestRow & { answer_only?: number }) | undefined;
     if (!r?.answer_only || r.agent_id !== agent || (r.reopened_at ?? 0) !== attempt || r.closed_at !== null || r.dismissed_at !== null ||
+        !this.teams.roleOf(r.team_id, agent) ||
         !this.db.prepare("SELECT 1 FROM team_answer_only a JOIN teams t ON t.id=a.team_id WHERE a.team_id=? AND t.status='running'").get(r.team_id)) return null;
     const view = this.view(r);
     return view.state === 'sent' || view.state === 'seen' ? { id, attempt, text: r.text } : null;
@@ -136,7 +144,8 @@ export class Requests {
   finishAnswer(id: string, agent: string, attempt: number, answer: string) {
     return tx(this.db, () => {
       const current = this.row(id);
-      if (!current || current.agent_id !== agent || (current.reopened_at ?? 0) !== attempt || current.closed_at !== null || current.dismissed_at !== null)
+      if (!current || current.agent_id !== agent || (current.reopened_at ?? 0) !== attempt || current.closed_at !== null || current.dismissed_at !== null ||
+          !this.teams.roleOf(current.team_id, agent))
         throw fail('conflict', 'This answer belongs to an earlier request attempt.');
       const saved = this.db.prepare(`SELECT r.text FROM answer_only_receipts a JOIN request_replies r ON r.id=a.reply_id
         WHERE a.request_id=? AND a.attempt=?`).get(id, attempt) as { text: string } | undefined;
@@ -208,6 +217,27 @@ export class Requests {
     return tx(this.db, () => {
       this.db.prepare('UPDATE requests SET closed_at=NULL, closed_by=NULL, dismissed_at=NULL, dismissed_by=NULL, dismissed_closed=0, reopened_at=?, updated_at=? WHERE id=?').run(now, now, id);
       this.audit.event(actor, 'request.reopen', { kind: 'request', id }, {});
+      this.wake(id);
+      return this.view(this.must(id));
+    });
+  }
+
+  /** Retry a stalled dispatch in the same thread. A new attempt fences older notices and final answers. */
+  retry(id: string, actor: Actor, o: { reopened_at: number | null; agent_id?: string }): RequestView {
+    return tx(this.db, () => {
+      const request = this.must(id);
+      if (request.reopened_at !== o.reopened_at) throw fail('conflict', 'This request changed since you last saw it. Refresh before retrying.');
+      const current = this.view(request);
+      if (current.state !== 'waiting' || !current.recovery)
+        throw fail('invalid_state', 'This request is not waiting for a delivery retry.');
+      const team = this.teams.mustTeam(request.team_id);
+      const recipient = o.agent_id ?? request.agent_id;
+      const member = this.teams.members(team.id).find((m) => m.agent_id === recipient);
+      if (!member) throw fail('invalid_argument', 'Choose an active member of this team.');
+      this.mustRun(team, member);
+      const at = Math.max(this.now(), current.last_item_at + 1, (request.reopened_at ?? 0) + 1);
+      this.db.prepare('UPDATE requests SET agent_id=?, reopened_at=?, updated_at=? WHERE id=?').run(recipient, at, at, id);
+      this.audit.event(actor, 'request.retry', { kind: 'request', id }, { from: request.agent_id, agent: recipient, attempt: at });
       this.wake(id);
       return this.view(this.must(id));
     });
@@ -289,6 +319,11 @@ export class Requests {
     return { ...this.view(r), items: this.items(r) };
   }
 
+  isDone(id: string): boolean {
+    const activity = this.activities('id=?', [id])[0];
+    return !!activity && this.status(activity, this.now()).state === 'done';
+  }
+
   /** Read just the linked facts used for state and sorting. Item text, labels and task phases are expanded only for displayed requests. */
   private activities(where: string, args: string[]): RequestActivity[] {
     return this.db.prepare(`WITH matching AS (
@@ -352,8 +387,23 @@ export class Requests {
     return {
       id: r.id, team_id: r.team_id, team_name: team?.name ?? null, project_id: r.project_id, agent_id: r.agent_id, agent_label: this.label(r.agent_id),
       text: r.text, author: 'operator', created_at: r.created_at, updated_at: r.updated_at, closed_at: r.closed_at, closed_by: r.closed_by ? 'operator' : null, reopened_at: r.reopened_at, dismissed_at: r.dismissed_at ?? null,
-      ...status, needs_you,
+      ...status, needs_you, recovery: this.recovery(r, status),
     };
+  }
+
+  private recovery(r: RequestRow, status: RequestStatus): RequestView['recovery'] {
+    if (status.state !== 'waiting' || !status.reason) return null;
+    if (['decision_needs_info', 'decision_corrected', 'task_blocked', 'task_overdue', 'team_paused', 'team_inactive',
+      'usage_disabled', 'input_budget', 'launch_budget'].includes(status.reason)) return null;
+    if (status.reason === 'recipient_unavailable') {
+      const current = this.teams.members(r.team_id).find((m) => {
+        const key = this.keys.credential(m.credential_id);
+        return m.agent_id !== r.agent_id && m.role === 'coordinator' && this.keys.agent(m.agent_id)?.status === 'active'
+          && key && this.keys.effectiveStatus(key, this.now()) === 'active';
+      });
+      return current ? { action: 'reassign', recipient_id: current.agent_id, recipient_label: this.label(current.agent_id) } : null;
+    }
+    return { action: 'retry' };
   }
 
   /**
@@ -388,8 +438,20 @@ export class Requests {
       const since = r.reopened_at ?? 0;
       const reach = this.teams.requestReach(r.team_id, [r.agent_id], 'request', Math.max(r.created_at, since), r.id, now);
       const anyAnswer = r.last_created_at !== null && r.last_created_at >= since;
-      if (reach.state === 'held') { state = 'waiting'; reason = 'team_paused'; }
+      const team = this.teams.team(r.team_id);
+      const member = this.teams.members(r.team_id).find((m) => m.agent_id === r.agent_id);
+      const key = member && this.keys.credential(member.credential_id);
+      const recipient = member && key && this.keys.effectiveStatus(key, now) === 'active' && this.keys.agent(r.agent_id)?.status === 'active';
+      const issue = !reach.seen_at && !anyAnswer ? this.wakeIssue?.(r.team_id, r.agent_id, r.id, since) : null;
+      if (team?.status === 'paused') { state = 'waiting'; reason = 'team_paused'; }
+      else if (team?.status !== 'running') { state = 'waiting'; reason = 'team_inactive'; }
+      else if (!recipient) { state = 'waiting'; reason = 'recipient_unavailable'; }
+      else if (issue) { state = 'waiting'; reason = issue; }
       else if (reach.state === 'not_delivered' && reach.problem) { state = 'waiting'; reason = reach.problem; }
+      else if ((reach.state === 'no_reply' || reach.state === 'not_delivered') &&
+        now - Math.max(r.created_at, since, reach.seen_at ?? 0, r.last_item_at ?? 0) >= STATUS_NO_REPLY_MS) {
+        state = 'waiting'; reason = 'no_reply';
+      }
       else state = reach.seen_at || anyAnswer ? 'seen' : 'sent';
       if (state === 'sent') via = reach.via ?? null;
     }
@@ -399,14 +461,25 @@ export class Requests {
   // ───────────── agents ─────────────
 
   /** The agent's open requests (not done), oldest first. */
-  forAgent(agentId: string): RequestView[] {
-    return (this.db.prepare('SELECT * FROM requests WHERE agent_id=? AND closed_at IS NULL ORDER BY created_at').all(agentId) as unknown as RequestRow[]).map((r) => this.view(r)).filter((v) => v.state !== 'done');
+  forAgent(agentId: string, tokenHash?: string): RequestView[] {
+    const origin = tokenHash ? this.keys.tokenOrigin(tokenHash) : null;
+    return (this.db.prepare(`SELECT r.* FROM requests r JOIN team_members m ON m.team_id=r.team_id AND m.agent_id=r.agent_id AND m.removed_at IS NULL
+      JOIN teams t ON t.id=r.team_id AND t.status IN ('running','paused') WHERE r.agent_id=? AND r.closed_at IS NULL ORDER BY r.created_at`)
+      .all(agentId) as unknown as RequestRow[]).filter(r => origin?.via !== 'turn'
+        || (!!origin.machine_id && this.keys.teamMemberPc(r.team_id, agentId, this.now()) === origin.machine_id))
+      .map((r) => this.view(r)).filter((v) => v.state !== 'done');
+  }
+
+  private canActFrom(w: Who, team: string): boolean {
+    const origin = this.keys.tokenOrigin(w.tokenHash);
+    return origin.via !== 'turn' || (!!origin.machine_id && this.keys.teamMemberPc(team, w.agentId, this.now()) === origin.machine_id);
   }
 
   /** A short answer from the agent the request was sent to; final: true says the ask is answered (the request is done). */
   reply(w: Who, a: { request_id: string; text: string; final?: boolean; reopened_at?: number }): RequestView {
     const r = this.row(a.request_id);
-    if (!r || r.agent_id !== w.agentId) throw fail('not_found', 'No request with this id was sent to you: request_list lists yours.');
+    if (!r || r.agent_id !== w.agentId || !this.teams.roleOf(r.team_id, w.agentId) || !this.canActFrom(w, r.team_id))
+      throw fail('not_found', 'No request with this id was sent to you: request_list lists yours.');
     const current = this.view(r);
     if (current.state === 'done') throw fail('invalid_state', 'This request is done: the operator reopens it if they need more.');
     if (r.reopened_at !== null && a.final && a.reopened_at !== r.reopened_at)
@@ -430,13 +503,15 @@ export class Requests {
   resolve(w: Who, teamId: string, requestId: string | undefined): string | null {
     if (requestId) {
       const r = this.row(requestId);
-      if (!r || (r.agent_id !== w.agentId && this.teams.roleOf(r.team_id, w.agentId) !== 'coordinator')) throw fail('not_found', 'No request with this id was sent to you or your team: request_list lists yours.');
+      const role = r && this.teams.roleOf(r.team_id, w.agentId);
+      if (!r || !role || (r.agent_id !== w.agentId && role !== 'coordinator') || !this.canActFrom(w, r.team_id))
+        throw fail('not_found', 'No request with this id was sent to you or your team: request_list lists yours.');
       if (r.team_id !== teamId) throw fail('invalid_argument', `Request ${r.id} belongs to another team: link it from a task, question or report of that team.`);
       if (this.view(r).state === 'done') throw fail('invalid_state', `Request ${r.id} is done: the operator reopens it if they need more.`);
       return r.id;
     }
     const t = this.db.prepare("SELECT created_at, scope FROM session_tokens WHERE token_hash=?").get(w.tokenHash) as { created_at: number; scope: string } | undefined;
-    if (!t || t.scope !== 'turn') return null;
+    if (!t || t.scope !== 'turn' || !this.teams.roleOf(teamId, w.agentId) || !this.canActFrom(w, teamId)) return null;
     // reopened_at is a logical attempt ID: a rapid reopen can advance it past the wall clock used for turn tokens.
     const open = (this.db.prepare(`SELECT r.* FROM requests r WHERE r.agent_id=? AND r.team_id=? AND r.closed_at IS NULL AND r.created_at<=?
       AND (r.reopened_at IS NULL OR EXISTS (SELECT 1 FROM agent_notices n WHERE n.created_at<=? AND ${REQUEST_NOTICE_ATTEMPT_SQL}))`)
@@ -468,6 +543,7 @@ export class Requests {
   awaitingWake(agentId: string): RequestView[] {
     const rows = this.db.prepare(`SELECT r.*, MAX(n.kind='request_completion') AS completion_pending
       FROM requests r JOIN teams t ON t.id=r.team_id
+      JOIN team_members m ON m.team_id=r.team_id AND m.agent_id=r.agent_id AND m.removed_at IS NULL
       JOIN agent_notices n ON n.agent_id=r.agent_id AND (n.delivered_at IS NULL OR n.kind='request_completion')
       LEFT JOIN tasks k ON n.kind='request_completion' AND k.id=n.ref_task_id
       WHERE r.agent_id=? AND r.closed_at IS NULL AND r.dismissed_at IS NULL AND t.status='running'

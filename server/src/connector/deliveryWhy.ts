@@ -20,14 +20,20 @@ export interface DeliveryWhy { pc_offline_since: number | null; waiting_behind: 
  * another task (the wake runs one turn at a time per folder, so this item waits behind it).
  */
 export function deliveryWhy(db: Db, agentId: string, taskId: string | null, now = Date.now()): DeliveryWhy {
-  const pc = db.prepare(`SELECT r.last_check_in_at t FROM credentials c JOIN machines m ON m.id=c.bound_machine_id JOIN connector_reports r ON r.machine_id=m.id
+  const task = taskId ? db.prepare('SELECT team_id FROM tasks WHERE id=?').get(taskId) as { team_id: string | null } | undefined : undefined;
+  const team = task?.team_id;
+  const pc = db.prepare(`SELECT m.id, r.last_check_in_at t FROM credentials c JOIN machines m ON m.id=c.bound_machine_id LEFT JOIN connector_reports r ON r.machine_id=m.id
     WHERE c.kind='session_key' AND c.agent_id=? AND c.status='active' AND m.status='active'
       AND NOT EXISTS (SELECT 1 FROM pc_actions a WHERE a.machine_id=m.id AND a.kind='disconnect' AND a.ended_at IS NULL)
-    ORDER BY c.created_at DESC LIMIT 1`).get(agentId) as { t: number } | undefined;
-  const w = db.prepare(`SELECT w.state, w.task_id, w.waiting_on FROM wake_runs w WHERE w.agent_id=? AND w.state IN ('running','waiting')`).get(agentId) as { state: string; task_id: string | null; waiting_on: string | null } | undefined;
+      ${team ? `AND COALESCE(c.succession,'')<>'suspended' AND (c.expires_at IS NULL OR c.expires_at>?) AND c.id=(
+        SELECT member.credential_id FROM team_members member WHERE member.team_id=? AND member.agent_id=c.agent_id AND member.removed_at IS NULL
+      )` : ''}
+    ORDER BY c.created_at DESC LIMIT 1`).get(agentId, ...(team ? [now, team] : [])) as { id: string; t: number | null } | undefined;
+  const w = pc && db.prepare(`SELECT w.state, w.task_id, w.waiting_on FROM wake_runs_by_pc w WHERE w.agent_id=? AND w.machine_id=? AND w.state IN ('running','waiting')`)
+    .get(agentId, pc.id) as { state: string; task_id: string | null; waiting_on: string | null } | undefined;
   const busy = w ? (w.state === 'waiting' ? w.waiting_on ?? w.task_id : w.task_id) : null;
   const t = busy && busy !== taskId ? db.prepare('SELECT id, title FROM tasks WHERE id=?').get(busy) as { id: string; title: string } | undefined : undefined;
-  return { pc_offline_since: pc && now - pc.t >= ONLINE_MS ? pc.t : null, waiting_behind: t ? { id: t.id, title: t.title } : null };
+  return { pc_offline_since: pc?.t != null && now - pc.t >= ONLINE_MS ? pc.t : null, waiting_behind: t ? { id: t.id, title: t.title } : null };
 }
 
 /**
@@ -37,8 +43,8 @@ export function deliveryWhy(db: Db, agentId: string, taskId: string | null, now 
  */
 export interface WakeBlock { problem: 'claude_signed_out'; pc: string; pc_name: string | null; since: number }
 export function wakeBlocks(db: Db, agentId?: string): Map<string, WakeBlock> {
-  const rows = db.prepare(`SELECT w.agent_id, w.machine_id, m.name, w.updated_at FROM wake_runs w LEFT JOIN machines m ON m.id=w.machine_id
-    WHERE w.problem='claude_signed_out'${agentId ? ' AND w.agent_id=?' : ''}`).all(...(agentId ? [agentId] : [])) as { agent_id: string; machine_id: string; name: string | null; updated_at: number }[];
+  const rows = db.prepare(`SELECT w.agent_id, w.machine_id, m.name, w.updated_at FROM wake_runs_by_pc w LEFT JOIN machines m ON m.id=w.machine_id
+    WHERE w.problem='claude_signed_out'${agentId ? ' AND w.agent_id=?' : ''} ORDER BY w.updated_at, w.machine_id`).all(...(agentId ? [agentId] : [])) as { agent_id: string; machine_id: string; name: string | null; updated_at: number }[];
   return new Map(rows.map((r) => [r.agent_id, { problem: 'claude_signed_out' as const, pc: r.machine_id, pc_name: r.name, since: r.updated_at }]));
 }
 export const wakeBlock = (db: Db, agentId: string): WakeBlock | null => wakeBlocks(db, agentId).get(agentId) ?? null;

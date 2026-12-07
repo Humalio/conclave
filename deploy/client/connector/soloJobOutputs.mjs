@@ -1,5 +1,5 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { sameDirectory } from './destinations.mjs';
 import { folderIdentity, sha256 } from './paths.mjs';
 
@@ -44,6 +44,14 @@ export function inspectJobOutputs(workspace) {
 export const describeJobOutputs = files => files.map(({ name, bytes }) => ({ name, bytes }));
 
 const matches = (file, expected) => file.id === expected.id && file.hash === expected.hash && file.bytes === expected.bytes;
+const stagePrefix = jobId => `.conclave-kept-${jobId}-`;
+const exportStage = (name, jobId) => typeof name === 'string' && (/^\.conclave-kept-[A-Za-z0-9]{6}$/.test(name) ||
+  (name.startsWith(stagePrefix(jobId)) && /^[A-Za-z0-9]{6}$/.test(name.slice(stagePrefix(jobId).length))));
+
+function missing(path) {
+  try { lstatSync(path); return false; }
+  catch (error) { if (error.code === 'ENOENT') return true; throw error; }
+}
 
 export function checkRetainedFiles(prior, jobId) {
   const directory = join(prior.root, jobId + '-kept');
@@ -78,26 +86,54 @@ export function cleanJobOutputs({ workspace, prior, jobId, keep, catalog, save, 
   if (retained.size) try {
     if (!prior.exportIdentity) {
       if (!currentWorkspace()) return 'outputs_changed';
-      mkdirSync(exportDir, { mode: 0o700 });
-      const exportIdentity = folderIdentity(exportDir);
+      if (!missing(exportDir)) return 'export_failed';
+      // Record the private directory before copying. Retries trust its identity at either path.
+      const stage = mkdtempSync(join(prior.root, stagePrefix(jobId)));
+      const exportIdentity = folderIdentity(stage);
       if (!exportIdentity) return 'export_failed';
-      prior = { ...prior, exportIdentity, keep: [...retained] };
+      prior = { ...prior, exportIdentity, exportStage: basename(stage), keep: [...retained] };
       save(prior);
     }
-    if (!currentExport()) return 'export_failed';
+    const staged = !currentExport();
+    if (staged && (!exportStage(prior.exportStage, jobId) || !missing(exportDir))) return 'export_failed';
+    const target = staged ? join(prior.root, prior.exportStage) : exportDir;
+    const currentTarget = () => sameDirectory(prior.root, prior.rootIdentity) && sameDirectory(target, prior.exportIdentity);
+    if (!currentTarget() || (staged && readdirSync(target).some(name => !retained.has(name)))) return 'export_failed';
     for (const name of retained) {
-      const file = expected.get(name), to = join(exportDir, name);
-      if (!currentWorkspace() || !currentExport()) return 'export_failed';
+      const file = expected.get(name), to = join(target, name);
+      if (!currentWorkspace() || !currentTarget()) return 'export_failed';
+      let copy;
       try {
-        const exported = readOutput(to);
-        if (exported.hash !== file.hash || exported.bytes !== file.bytes) return 'export_failed';
-        continue;
+        copy = readOutput(to);
       } catch (error) { if (error.code !== 'ENOENT') return 'export_failed'; }
+      if (copy && copy.hash === file.hash && copy.bytes === file.bytes) continue;
       const source = readOutput(join(workspace, name));
       if (!matches(source, file)) return 'outputs_changed';
+      // Only a journaled file in the private directory can be retried as a partial copy.
+      if (copy) {
+        if (!staged || prior.exportPending !== name || copy.bytes >= file.bytes ||
+            !copy.data.equals(source.data.subarray(0, copy.bytes)) || !currentTarget() || !matches(readOutput(to), copy))
+          return 'export_failed';
+        unlinkSync(to);
+      }
+      if (staged) {
+        prior = { ...prior, exportPending: name };
+        save(prior);
+      }
       writeFileSync(to, source.data, { flag: 'wx', mode: 0o600, flush: true });
       const exported = readOutput(to);
       if (exported.hash !== file.hash || exported.bytes !== file.bytes) return 'export_failed';
+    }
+    if (staged) {
+      if (!currentWorkspace() || !currentTarget() || readdirSync(target).some(name => !retained.has(name))) return 'export_failed';
+      // Node's portable rename cannot reserve an absent directory name atomically on POSIX.
+      if (!missing(exportDir)) return 'export_failed';
+      renameSync(target, exportDir);
+    }
+    if (!currentExport() || !checkRetainedFiles(prior, jobId)) return 'export_failed';
+    if (prior.exportPending) {
+      const { exportPending, ...verified } = prior;
+      prior = verified;
     }
   } catch { return 'export_failed'; }
 
