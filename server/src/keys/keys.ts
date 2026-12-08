@@ -20,6 +20,8 @@ import { inForceSql, type OwnerReach } from '../directives/reachSql.js';
 import { validModel } from '../checkout/fields.js';
 import { peopleOf } from '../modules/people.js';
 
+/** What a run the connector started may do (migration 0271): shell commands, and any approved work folder besides its own. */
+export interface RunAccess { shell: boolean; folders: boolean }
 export type KeyKind = 'app_key' | 'session_key';
 export type KeyStatus = 'active' | 'suspended' | 'revoked';
 
@@ -1009,7 +1011,7 @@ export class Keys {
   // ───────────── Login tokens ─────────────
   turnLaunchGuard: ((launch: string, app: Credential, session: Credential, issuing: boolean) => void) | null = null;
 
-  login(app: Credential, sessionKey: string, opts: { compact?: boolean; turn?: { runRef: string; taskLaunch?: string } } = {}): { token: string; credential: Credential; concurrent: boolean } {
+  login(app: Credential, sessionKey: string, opts: { compact?: boolean; turn?: { runRef: string; taskLaunch?: string; access?: RunAccess } } = {}): { token: string; credential: Credential; concurrent: boolean } {
     const ses = this.verifyKey(sessionKey, 'session_key');
     if (ses.succession === 'suspended') throw new KeyError('suspended', 'this session key was moved by a checkout; its successor is in use');
     this.loginGuard?.(ses.id);
@@ -1033,8 +1035,9 @@ export class Keys {
     const newest = (this.db.prepare('SELECT COALESCE(MAX(seq),0) s FROM agent_notices WHERE agent_id=?').get(ses.agent_id!) as { s: number }).s;
     const acked = prev !== null ? Math.min(prev, newest) : firstOperatorNotice !== null ? firstOperatorNotice - 1 : newest;
     tx(this.db, () => {
-      this.db.prepare('INSERT INTO session_tokens(token_hash,app_credential_id,session_credential_id,notice_acked_seq,created_at,last_used_at,expires_at,compact,scope,run_ref,task_launch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-        .run(hash, app.id, ses.id, acked, now, now, now + (opts.turn ? TURN_TOKEN_MS : TOKEN_IDLE_MS), opts.compact ? 1 : 0, opts.turn ? 'turn' : 'login', opts.turn?.runRef ?? null, opts.turn?.taskLaunch ?? null);
+      this.db.prepare('INSERT INTO session_tokens(token_hash,app_credential_id,session_credential_id,notice_acked_seq,created_at,last_used_at,expires_at,compact,scope,run_ref,task_launch_id,run_access) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(hash, app.id, ses.id, acked, now, now, now + (opts.turn ? TURN_TOKEN_MS : TOKEN_IDLE_MS), opts.compact ? 1 : 0, opts.turn ? 'turn' : 'login', opts.turn?.runRef ?? null, opts.turn?.taskLaunch ?? null,
+          opts.turn?.access ? JSON.stringify({ shell: opts.turn.access.shell, folders: opts.turn.access.folders }) : null);
       this.db.prepare(`INSERT INTO message_delivery_cursors(agent_id,token_hash,room_id,delivered_seq,acked_seq,updated_at)
         SELECT agent_id, ?, room_id, MAX(acked_seq), MAX(acked_seq), ? FROM message_delivery_cursors WHERE agent_id=? GROUP BY room_id`).run(hash, now, ses.agent_id!);
     });
@@ -1112,6 +1115,17 @@ export class Keys {
     return Number(r.changes) > 0;
   }
 
+  /**
+   * Whether a session is a run the connector started without shell commands and without any work folder (its connector said so
+   * with the turn key, migration 0271). Such a run cannot do code work; a login, a run with either, and a run whose connector
+   * did not say are not limited. The fact lives and ends with that turn key: a later key is judged by its own.
+   */
+  limitedRun(tokenHash: string | undefined): boolean {
+    if (!tokenHash) return false;
+    const r = this.db.prepare("SELECT run_access a FROM session_tokens WHERE token_hash=? AND scope='turn'").get(tokenHash) as { a: string | null } | undefined;
+    if (!r?.a) return false;
+    try { const a = JSON.parse(r.a) as Partial<RunAccess>; return a.shell === false && a.folders === false; } catch { return false; }
+  }
   /** How a session logged in: a login or a connector turn, and the PC (of its app key) and run. */
   tokenOrigin(tokenHash: string): { via: 'login' | 'turn'; machine_id: string | null; run_ref: string | null } {
     const r = this.db.prepare('SELECT t.scope s, t.run_ref r, a.machine_id m FROM session_tokens t LEFT JOIN credentials a ON a.id=t.app_credential_id WHERE t.token_hash=?').get(tokenHash) as { s: string; r: string | null; m: string | null } | undefined;

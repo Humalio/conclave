@@ -168,7 +168,8 @@ export class Handovers {
   list(app: Credential): HandoverListing[] {
     const rows = this.db.prepare(`SELECT id, handover, team_id, expires_at, approved_body FROM onboarding_requests WHERE ${OPEN} AND app_credential_id=? AND expires_at>? ORDER BY filed_at`).all(app.id, this.now()) as { id: string; handover: HandoverKind; team_id: string | null; expires_at: number; approved_body: string | null }[];
     return rows.map((r) => {
-      const slots = this.db.prepare("SELECT agent_id, label, credential_id FROM onboarding_slots WHERE request_id=? AND status<>'closed' ORDER BY rowid").all(r.id) as { agent_id: string; label: string; credential_id: string | null }[];
+      // The agent's name as it is now: the slot keeps the name it had when the request was approved.
+      const slots = this.db.prepare("SELECT s.agent_id, COALESCE(a.label, s.label) AS label, s.credential_id FROM onboarding_slots s LEFT JOIN agents a ON a.id=s.agent_id WHERE s.request_id=? AND s.status<>'closed' ORDER BY s.rowid").all(r.id) as { agent_id: string; label: string; credential_id: string | null }[];
       const agents = slots.map((s) => {
         const c = r.handover === 'rotate' && s.credential_id ? this.keys.credential(s.credential_id) : null;
         return { agent_id: s.agent_id, label: s.label, key_id: c && this.keys.hasSecret(c.id) ? c.key_id : null };

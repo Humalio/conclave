@@ -11,14 +11,14 @@ const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace
 const line = (head: string) => { const i = js.indexOf(head); expect(i, head).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n', i)); };
 const fn = (head: string) => { const i = js.indexOf(head); expect(i, head).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n}\n', i) + 2); };
 const tab = (head: string) => { const i = js.indexOf(head); expect(i, head).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n}\n', i)); };
-const auditMarkup = new Function('summary', `
-  ${['LOG_WINDOWS', 'LOG_HOURS', 'LOG_PATH', 'LOG_PROBLEMS', 'AU_WHAT'].map((key) => line('const ' + key + ' = ')).join('\n')}
-  const LOG_TABS = { calls: 'Calls' };
+const auditMarkup = new Function('summary', 'tab', `
+  ${['LOG_WINDOWS', 'LOG_HOURS', 'LOG_PATH', 'LOG_PROBLEMS', 'AU_STACK', 'auParts', 'AU_WHAT'].map((key) => line('const ' + key + ' = ')).join('\n')}
+  const LOG_TABS = { calls: 'Calls', audit: 'Audit', files: 'Files' };
   const api = async (url) => url.includes('/summary?') ? summary : { rows: [] };
   const esc = (value) => String(value);
-  const auTools = () => '';
+  const auTools = () => '', auRefs = async () => ({}), auActsKeys = () => [];
   ${fn('async function auditList(')}
-  return auditList('calls');
+  return auditList(tab || 'calls');
 `);
 
 describe('console: Auditing toolbar', () => {
@@ -50,11 +50,38 @@ describe('console: Auditing toolbar', () => {
     expect(emptyView.b).toContain('data-audit-export>Export filtered records</button>');
     expect(emptyView.b).not.toMatch(/>Window<|Download one part|still counting|class="stats|audit-log-breakdown/);
     const loneView = await auditMarkup({ ...empty, total: 1, countedFrom: 1, bars: [one, { ...second, total: 0 }] });
-    expect(loneView.b).toContain('<p class="meta">1 records');
+    expect(loneView.b).toContain('<div class="audit-log-key meta"><span>1 records</span>');
     expect(loneView.b).not.toMatch(/audit-log-bars|audit-log-breakdown/);
     const chart = await auditMarkup({ ...empty, total: 3, countedFrom: 1, bars: [one, second] });
-    expect(chart.b).toContain('<details class="audit-log-breakdown">');
+    expect(chart.b).not.toMatch(/<details|<summary|Activity breakdown/);
     expect(chart.b.match(/data-audit-bar=/g)).toHaveLength(2);
+  });
+
+  it('keeps the chart open, with a colour key and each bar stacked by kind', async () => {
+    const bars = [
+      { at: 1, label: '10 PM', total: 10, problems: 4, denied: 1 },
+      { at: 2, label: '11 PM', total: 5, problems: 0, denied: 0 },
+    ];
+    const calls = (await auditMarkup({ total: 15, problems: 4, denied: 1, countedFrom: 1, bars, top: [] }, 'calls')).b;
+    // The key: records, then OK, Failed and Denied with their counts; each applies the matching result filter.
+    expect(calls).toContain('<div class="audit-log-key meta"><span>15 records</span>');
+    expect(calls).toContain('data-audit-key="0" aria-label="Show ok"><i class="au-sw au-info" aria-hidden="true"></i>OK <b>11</b>');
+    expect(calls).toContain('data-audit-key="1" aria-label="Show failed"><i class="au-sw au-warn" aria-hidden="true"></i>Failed <b>3</b>');
+    expect(calls).toContain('data-audit-key="2" aria-label="Show denied"><i class="au-sw au-bad" aria-hidden="true"></i>Denied <b>1</b>');
+    // Each bar: blue, amber and red parts in proportion, and a tooltip with the split; empty parts are left out.
+    expect(calls).toContain('title="10 PM · 10 · OK 6 · Failed 3 · Denied 1"');
+    expect(calls).toContain('<i class="au-info" style="flex-grow:6"></i><i class="au-warn" style="flex-grow:3"></i><i class="au-bad" style="flex-grow:1"></i></button>');
+    expect(calls).toContain('title="11 PM · 5 · OK 5"');
+    // Audit: ordinary events and security; Events has no filter of its own, Security opens the Security view.
+    const audit = (await auditMarkup({ total: 15, problems: 4, denied: 0, countedFrom: 1, bars, top: [] }, 'audit')).b;
+    expect(audit).toContain('<span><i class="au-sw au-info" aria-hidden="true"></i>Events <b>11</b></span>');
+    expect(audit).toContain('data-audit-key="1" aria-label="Show security"');
+    expect(audit).not.toContain('Denied');
+    const stack = new Function(`${line('const AU_STACK = ')}\nreturn AU_STACK;`)();
+    expect(stack.calls.map((part: unknown[]) => part[2])).toEqual([{ result: 'ok', mode: 'all' }, { result: 'failed', mode: 'all' }, { result: 'denied', mode: 'all' }]);
+    expect(stack.audit[1][2]).toEqual({ mode: 'problems' });
+    expect(stack.files.map((part: unknown[]) => part[2])).toEqual([null, { mode: 'problems' }, null]);
+    expect(js).toContain("$$('[data-audit-key]').forEach((b) => b.onclick = () => relaunch(AU_STACK[tab][Number(b.dataset.auditKey)][2]));");
   });
 
   it('builds one row: the search box with the chips, the segment, then Filters with the chip count', () => {

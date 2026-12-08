@@ -19,7 +19,7 @@ const fn = (head: string) => part(head, '\n}\n');
 
 const SRC = [part('function mdText(', '\n'), ...['ic', 'esc', 'ago', 'plural', 'trunc', 'cap', 'pill'].map(line), part('const NY_KIND = ', '};\n'), line('nyKind'), fn('function nyOpenAttr('),
   line('nyActAttrs'), line('nyLaterBtn'), line('nyPinBtn'), fn('function awBtns('), line('nyUntil'), line('nyOffline'), line('nySum'), line('NY_EFFECT_MAX'), part('const nyWho = ', '; };\n'), line('nyTeamOf'), line('nyHeadLine'), line('nyHead'), fn('function nyOpsLine('),
-  line('nyReplyBtn'), line('nyReplyBox'), line('nyOpenBtn'), line('nyActBtn'), line('nyRelayDecision'), line('nyDecisionTitle'), fn('function nyBody('), fn('function nyQCard('), part('const nyCardBox = ', '</article>`;\n'), fn('function nyCard(')].join('\n');
+  line('nyReplyBtn'), line('nyReplyBox'), line('nyOpenBtn'), line('nyActBtn'), line('nyRelayDecision'), line('nyDecisionTitle'), fn('function nyBody('), fn('function nyQCard('), part('const nyCardBox = ', '</article>`;\n'), fn('function nyReadyCard('), fn('function nyCard(')].join('\n');
 const card = (r: unknown) => {
   const ctx: Record<string, unknown> = { S: { teams: [{ id: 'team_a', name: 'Conclave Developers' }] }, Date, mdPlain, mdDoc: (t: string) => `<p>${t}</p>`, NAV_NAMES: new Map([['prj_c', 'Conclave']]), BP_KIND: {}, dt: () => '', bpArg: () => '', bpItemArg: () => '', r };
   vm.createContext(ctx);
@@ -89,6 +89,34 @@ describe("Needs you cards lead with the item's title", () => {
     expect(card(other)).toContain('<p class="ny-sum">Inside your ceiling</p>');
     // A blocked task's summary is the hub's (the block reason) when it sends one.
     expect(card({ ...blocked, summary: 'Waits for the brief.' })).toContain('<p class="ny-sum">Waits for the brief.</p>');
+  });
+
+  it("a team's Ready tasks get their own card: what it is, a question, the tasks inside and Start on each", () => {
+    const k = (n: number, extra = {}) => ({ id: 'k' + n, title: 'Task ' + n, version: n + 1, project: 'Conclave', found_from: null, ...extra });
+    const ready = { ...other, id: 'backlog:team_a', kind: 'backlog', title: 'Drafts & Backlog · 1 ready in Conclave Developers', reason: 'Conclave Developers', summary: 'Cards ready to start',
+      actions: [], open: { kind: 'preparation', id: 'team_a', team_id: 'team_a' }, detail: { kind: 'ready', total: 1, tasks: [k(1, { title: 'Photograph the **dump-resistor** bay', found_from: 'team' })] } };
+    const one = card(ready);
+    expect(one).toContain('<span>Ready to start · Conclave Developers · 2m ago</span>');
+    expect(one).not.toMatch(/New brief|Preparation|Drafts &amp; Backlog|Cards ready to start/);
+    expect(one).toContain('<h3 class="ny-msg">Start this task?</h3>');
+    expect(one).toContain('data-task="team_a|k1">Photograph the dump-resistor bay</button>');
+    expect(one).toContain('<p class="prep-meta"><span>Conclave</span><span aria-hidden="true">·</span><span>Found by the team</span></p>');
+    // One Start, the Planning page's (team, task and version), as the card's main button; ⋯ keeps Pin to top and Later.
+    expect(acts(one)).toContain('<button type="button" class="btn pri" data-ny-start="team_a|k1|2" aria-label="Start implementation: Photograph the dump-resistor bay">Start</button>');
+    expect(one.match(/data-ny-start=/g)).toHaveLength(1);
+    expect(one).toContain('>Pin to top</button>');
+    expect(one).toContain('>Later</button>');
+    const many = card({ ...ready, detail: { kind: 'ready', total: 5, tasks: [k(1), k(2), k(3)] } });
+    expect(many).toContain('<h3 class="ny-msg">5 tasks waiting to start</h3>');
+    expect(many.match(/class="btn sm pri" data-ny-start="team_a\|k\d\|\d"/g)).toHaveLength(3);
+    expect(acts(many)).toContain('<button type="button" class="btn ghost" data-go="prep" data-arg="team=team_a">See all 5 in Planning</button>');
+    // The tasks sit in the Planning page's row look.
+    expect(many.match(/<div class="prep-card ny-ready-row"><div class="prep-main"><button type="button" class="prep-title"/g)).toHaveLength(3);
+    // Start sends what the Planning page's Start sends, and says the same.
+    const start = part('const nyStart = ', '\n});\n');
+    expect(start).toContain("post('/teams/' + encodeURIComponent(team) + '/preparation/go', { cards: [{ id, version: Number(version) }] })");
+    expect(start).toContain("toast(result.cards?.find((item) => item.note)?.note || 'Task opened')");
+    expect(js).toContain("'/preparation/go',\n      {cards:items.map(({id,version})=>({id,version}))");
   });
 
   it('at most three buttons on the card, the main decision first; the rest and Later are in ⋯', () => {

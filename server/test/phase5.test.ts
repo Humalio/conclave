@@ -269,7 +269,7 @@ describe('shares and channels admin', () => {
     await SA('share_upload', { share_id: sid, files: [{ path: 'a.txt', content: 'hello' }], final: true });
     expect((await SR('share_read', { share_id: sid, version: 1, path: 'a.txt' })).isError).toBeFalsy();
     const list = await api('GET', '/shares');
-    expect(list.body.shares.find((s: any) => s.id === sid)).toMatchObject({ status: 'open', recipients: [`agent:${R.agent.id}`] });
+    expect(list.body.shares.find((s: any) => s.id === sid)).toMatchObject({ status: 'open', recipients: [`agent:${R.agent.id}`], exts: ['txt'] });
     expect((await api('GET', `/shares/${sid}/versions`)).body.versions[0].files[0].path).toBe('a.txt');
     expect((await api('GET', `/shares/${sid}/feedback`)).status).toBe(200);
     expect((await api('POST', `/shares/${sid}/revoke`)).body.share.status).toBe('revoked');

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.6 · Runs without access step back
+
+- A run without shell or folder access hands the task back instead of leaving it blocked, and Codex runs report their access the same way. The turn-key retry keeps its time limit. Connector 1.0.26 sends the access information; older connectors keep working and send none.
+- Migration 0271 adds the access columns on sessions and turns.
+- The Usage page shows number tiles and task rows with bars, the Planning and Needs you screens are decluttered, short fold-outs show their content, and the PC page shows each agent's current name.
+
 ## 2.0.5 · Delegated work and a simpler console
 
 - Coordinators and solo agents can make job decisions within the permissions set for their PC. Held work and requests can resume without sending routine decisions to the operator.

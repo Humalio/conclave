@@ -18,7 +18,7 @@ describe('Home Backlog card tag row and the tag list screens', () => {
     expect(css).toMatch(/--r-chip:3px/);
   });
   it('picks the tag on the planning board and edits the list in Project settings', () => {
-    expect(js).toContain('aria-label="Tag" data-prep-tag');
+    expect(js).toContain("{heading:'Tag'}");
     expect(js).toContain("id=\"twTags\"");
     expect(js).toContain('/preview');
     expect(js).toContain("'PUT', body");

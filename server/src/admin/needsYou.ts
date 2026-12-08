@@ -59,7 +59,9 @@ export type NeedsDetail =
   | { kind: 'blocked'; reason: string | null; blocked_by: string | null; blocked_at: number | null; assignee: string | null }
   | { kind: 'proposal'; ops: { op: string; kind: string | null }[] }
   | { kind: 'review'; summary: string | null; description: string | null; assignee: string | null; review_rounds: number }
-  | { kind: 'folders'; pc: string; paths: { path: string; agent?: string }[] };
+  | { kind: 'folders'; pc: string; paths: { path: string; agent?: string }[] }
+  /** A team's Ready tasks (Drafts & Backlog), the first three in the Planning page's order, with what its Start sends; total counts them all. */
+  | { kind: 'ready'; total: number; tasks: { id: string; title: string; version: number; project: string | null; found_from: string | null }[] };
 /** Where the row opens: the source record, by kind and id. */
 export interface NeedsOpen { kind: string; id: string; team_id?: string | null; project_id?: string | null }
 /** An unclear requirement as its row carries it: what the answerer needs to read, and the revision they saw (for item_rev). */
@@ -511,18 +513,19 @@ export class NeedsYou {
    */
   private deliveryRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }) {
     type W = { id: string; team_id: string; title: string; version: number; status: string; overdue_at: number | null; holder: string; phase: string;
-      opened_at: number; seen_at: number | null; delivered_at: number | null; delivery_reason: string | null; pickup: number; lease: number };
+      opened_at: number; seen_at: number | null; delivered_at: number | null; delivery_reason: string | null; pickup: number; lease: number; wait: number | null };
     const now = Date.now();
     const rows = this.db.prepare(`SELECT k.id, k.team_id, k.title, k.version, k.status, k.overdue_at, u.holder_agent_id AS holder, u.phase, u.opened_at,
-        u.seen_at, u.delivered_at, u.delivery_reason, t.pickup_minutes AS pickup, t.lease_minutes AS lease
+        u.seen_at, u.delivered_at, u.delivery_reason, t.pickup_minutes AS pickup, t.lease_minutes AS lease, u.access_wait_at AS wait
       FROM task_turns u JOIN tasks k ON k.id=u.task_id JOIN teams t ON t.id=u.team_id
       WHERE u.closed_at IS NULL AND t.status='running'
         AND ((k.status='in_progress' AND k.overdue_at IS NOT NULL)
-          OR ((u.seen_at IS NULL OR u.phase='queued') AND COALESCE(u.seen_at,u.delivered_at,u.opened_at) + t.pickup_minutes*60000 < ?))`).all(now) as unknown as W[];
+          OR ((u.seen_at IS NULL OR u.phase='queued') AND COALESCE(u.seen_at,u.delivered_at,u.opened_at) + t.pickup_minutes*60000 < ?)
+          OR (u.access_wait_at IS NOT NULL AND u.access_wait_at + t.pickup_minutes*60000 < ?))`).all(now, now) as unknown as W[];
     const hasCoord = this.db.prepare(`SELECT 1 FROM team_members m JOIN agents a ON a.id=m.agent_id
       WHERE m.team_id=? AND m.role='coordinator' AND m.removed_at IS NULL AND a.status<>'archived' AND m.agent_id<>? LIMIT 1`);
     const span = (ms: number) => { const m = Math.max(1, Math.round(ms / 60000)); return m < 90 ? `${m} minute${m === 1 ? '' : 's'}` : `${Math.round(m / 6) / 10} hours`; };
-    const pickupStart = (k: W) => k.seen_at ?? k.delivered_at ?? k.opened_at;
+    const pickupStart = (k: W) => k.wait ?? k.seen_at ?? k.delivered_at ?? k.opened_at;
     type Item = { k: W; overdue: boolean; who: string; state: string | null; stage: 'read' | 'delivered' | 'unreached'; why: ReturnType<typeof deliveryWhy> | null; cat: string; cause: string; canRe: boolean };
     const items: Item[] = [];
     for (const k of rows) {
@@ -530,6 +533,12 @@ export class NeedsYou {
       if (this.d.teams.dynamics.state(k.team_id, k.holder)) continue;
       const overdue = k.status === 'in_progress' && k.overdue_at !== null, who = this.agentName(k.holder);
       if (hasCoord.get(k.team_id, k.holder)) continue;
+      // A run without shell or folders stepped back from it (Teams.blockOwn) and no session with access took it since the pickup time.
+      if (k.wait !== null) {
+        items.push({ k, overdue: false, who, state: 'Waiting for a session with access', stage: 'read', why: null, cat: 'access',
+          cause: `A background run of ${who} on its PC could not do it: it needs a session with shell or folder access. Its reason is in the task's history.`, canRe: REASSIGN_FROM.includes(k.status) });
+        continue;
+      }
       const why = k.delivered_at || k.seen_at ? null : deliveryWhy(this.db, k.holder, k.id, now);
       const busy = !!why?.waiting_behind || k.delivery_reason === 'chat_in_use';
       if (!overdue) {
@@ -571,7 +580,7 @@ export class NeedsYou {
       }
       out.push({
         id: `delivery:${k.id}`, kind: overdue ? 'overdue' : 'undelivered',
-        source: { kind: 'task', id: k.id, version: `${k.version}:${k.opened_at}:${k.delivered_at ?? ''}:${k.seen_at ?? ''}:${k.delivery_reason ?? ''}` }, scope: scope(k.team_id),
+        source: { kind: 'task', id: k.id, version: `${k.version}:${k.opened_at}:${k.delivered_at ?? ''}:${k.seen_at ?? ''}:${k.delivery_reason ?? ''}${k.wait ? `:${k.wait}` : ''}` }, scope: scope(k.team_id),
         title: k.title,
         reason: overdue ? `Past its check-in time · ${who} still holds it` : `${state} · waiting for ${who} to ${doing} it`,
         open: { kind: 'task', id: k.id, team_id: k.team_id },
@@ -695,7 +704,10 @@ export class NeedsYou {
       out.push({ id:'backlog:'+k.team_id,kind:'backlog',source:{kind:'team',id:k.team_id,version:k.n+':'+k.changed},scope:scope(k.team_id),
         // The title names the team: Home lists several teams' rows side by side, and its compact row shows no team.
         title:'Drafts & Backlog · '+k.n+' ready in '+this.teamName(k.team_id),reason:this.teamName(k.team_id),open:{kind:'preparation',id:k.team_id,team_id:k.team_id},
-        summary:'Cards ready to start',actions:[],at:k.since });
+        summary:'Cards ready to start',actions:[],at:k.since,
+        detail:{ kind:'ready', total:k.n, tasks:this.db.prepare(`SELECT k.id,k.title,k.version,p.name project,k.found_from FROM tasks k JOIN teams t ON t.id=k.team_id
+          LEFT JOIN projects p ON p.id=t.project_id WHERE k.team_id=? AND k.status='backlog' AND k.prep_stage='ready' AND k.postponed_at IS NULL
+          ORDER BY COALESCE(k.prep_rank,0),k.rowid LIMIT 3`).all(k.team_id) as { id:string; title:string; version:number; project:string|null; found_from:string|null }[] } });
     }
     if (want('onboarding')) for (const q of (this.d.onboarding?.list('submitted') ?? []).filter((x) => x.kind !== 'checkout')) {
       out.push({ id: `onboarding:${q.id}`, kind: 'onboarding', source: { kind: 'onboarding_request', id: q.id, version: String(q.version) }, scope: scope(q.team_id ?? null),

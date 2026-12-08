@@ -112,8 +112,10 @@ describe('the entrances', () => {
     expect(h).toMatch(/^<button type="button" class="btn sm pri" data-clarify="p1\|AN-R1"/);
     expect(h).toContain('data-ny-later="ny_1|1"');
   });
-  it('makes the item page\'s Unclear pill open the sheet, and routes data-clarify', () => {
-    expect(js).toContain('class="pill warn pill-btn" data-clarify=');
+  it('puts a Clarify button in the amber box under the item title, and routes data-clarify', () => {
+    expect(js).toContain('<div class="bp-unclear" role="note">');
+    expect(js).toContain('<button type="button" class="btn pri" data-clarify=');
+    expect(js).not.toContain('class="pill warn pill-btn" data-clarify=');
     expect(js).toContain("const clr = t.closest('[data-clarify]'); if (clr)");
     expect(js).toContain("'unclear', 'unclear_ask', 'stories'");
   });

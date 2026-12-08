@@ -109,6 +109,8 @@ process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_i
       assert.equal((await askBroker(w.home, { op: 'turn', folder: w.folder, pid: parent })).ok, true);
       assert.match(admission, /^[a-f0-9-]{36}$/);
       assert.equal(hub.issueBodies.at(-1).task_launch, admission);
+      // A run the connector started says what it may do with its key: here no shell and no work folder (migration 0271).
+      assert.deepEqual(hub.issueBodies.at(-1).access, { shell: false, folders: false });
       const t = join(w.base, 'transcript.jsonl');
       writeFileSync(t, JSON.stringify({ role: 'assistant', text: `here is the key ${SES}` }) + '\n');
       await askBroker(w.home, { op: 'transcript', folder: w.folder, path: t });
@@ -137,6 +139,7 @@ process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_i
     try {
       assert.equal((await askBroker(w.home, { op: 'turn', folder: w.folder, pid: process.pid })).ok, true);
       assert.equal('task_launch' in hub.issueBodies.at(-1), false);
+      assert.equal('access' in hub.issueBodies.at(-1), false, 'a chat a person opened says nothing about its access');
       const t = join(w.base, 'hand.jsonl');
       writeFileSync(t, JSON.stringify({ role: 'assistant', text: `key ${SES}` }) + '\n');
       await askBroker(w.home, { op: 'transcript', folder: w.folder, path: t });
@@ -151,12 +154,12 @@ process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_i
 
 describe('the real wake launch', () => {
   /** Runs one real launch (the real program lookup and the real arguments); only the spawn is replaced, to see what it was given. */
-  async function launch(provider, { before = null, state = 'reported' } = {}) {
+  async function launch(provider, { before = null, state = 'reported', workFolder = true, validate = { state: 'ready' } } = {}) {
     const pki = testCa('Launch CA'), hub = { origin: 'https://127.0.0.1:1' };
     const w = world(pki, hub);
     const { bindFolder } = await import('./connector/registry.mjs');
     const work = join(w.base, 'project'); mkdirSync(work);
-    if (provider === 'claude') assert.equal(addWorkFolder(w.home, { hub_id: 'hub-wire', agent: 'dev' }, work).ok, true);
+    if (provider === 'claude' && workFolder) assert.equal(addWorkFolder(w.home, { hub_id: 'hub-wire', agent: 'dev' }, work).ok, true);
     if (provider === 'codex') bindFolder(w.home, w.folder, { hubId: 'hub-wire', caSha256: caFingerprint(pki.caPem), agent: 'dev', provider: 'codex' });
     const exe = (n) => (WIN ? `${n}.exe` : n);
     const trusted = join(w.base, 'trusted-bin'), planted = join(w.folder, 'bin');
@@ -169,10 +172,11 @@ describe('the real wake launch', () => {
     const spawn = (file, args, opts) => { calls.push({ file, args, opts }); const c = new EventEmitter(); c.pid = process.pid; c.unref = () => {}; queueMicrotask(() => c.emit('spawn')); return c; };
     const reports = [];
     before?.(w);
-    const stubReq = async (_h, _m, path, o = {}) => (path.endsWith('/wake/report') && reports.push(o.body), { status: 200, json: path === '/connector/v1/turn-tokens' ? { token: 'ah_turn_x', agent_id: 'agent-w' } : path.endsWith('/wake/validate') ? { state: 'ready' } : {} });
+    const stubReq = async (_h, _m, path, o = {}) => (path.endsWith('/wake/report') && reports.push(o.body), { status: 200, json: path === '/connector/v1/turn-tokens' ? { token: 'ah_turn_x', agent_id: 'agent-w' } : path.endsWith('/wake/validate') ? validate : {} });
     const wake = createWake({ home: w.home, log: () => {}, deps: { request: stubReq, spawn, startTime: () => 1, kill: () => {}, isAlive: () => true } });
     try {
-      assert.equal((await wake.onDeliver(w.ctx, order(1, [{ notice: 'task_assigned', task: TASK }]), ORDER_REASONS)).state, state);
+      const r = await wake.onDeliver(w.ctx, order(1, [{ notice: 'task_assigned', task: TASK }]), ORDER_REASONS);
+      if (state) assert.equal(r.state, state);
     } finally { process.env[key] = was; }
     return { calls, trusted, planted, w, exe, work: canonicalFolder(work), reports };
   }
@@ -233,6 +237,50 @@ describe('the real wake launch', () => {
     assert.equal(calls.length, 1);
   });
 
+  // A run without shell commands or a work folder cannot do code work (migration 0271): it is told not to block, and once one
+  // stepped back from a task the hub says the turn needs access, so no such run starts for it again.
+  const STEP_BACK = /This run has no shell commands and no work folder\. If this task needs code or a shell, do not block it/;
+  const promptOf = (call) => call.args[call.args.indexOf('-p') + 1];
+  test('a run without shell or a work folder is told not to block; a run with a work folder is not', async () => {
+    const limited = await launch('claude', { workFolder: false });
+    assert.equal(limited.calls.length, 1);
+    assert.match(promptOf(limited.calls[0]), STEP_BACK);
+    const full = await launch('claude');
+    assert.equal(full.calls.length, 1);
+    assert.doesNotMatch(promptOf(full.calls[0]), STEP_BACK);
+  });
+  test('a turn that waits for a session with access starts no run without shell or folders, and a run with a work folder still starts', async () => {
+    const waiting = { state: 'ready', needs_access: true };
+    const limited = await launch('claude', { workFolder: false, validate: waiting, state: null });
+    assert.equal(limited.calls.length, 0, 'no limited run is started again for it');
+    assert.equal(limited.reports.some((b) => b?.state === 'running'), false);
+    const again = await launch('claude', { workFolder: false, validate: waiting, state: null });
+    assert.equal(again.calls.length, 0, 'nor on a second wake');
+    const full = await launch('claude', { validate: waiting });
+    assert.equal(full.calls.length, 1, 'a run with a work folder can do it');
+  });
+
+  // A woken Codex run says the same: shell is a sandbox that lets its commands change files, folders a repository in its folder.
+  const codexSays = (x, { sandbox = null, repo = false } = {}) => {
+    if (sandbox) { const p = join(x.folder, '.codex', 'config.toml'); mkdirSync(join(x.folder, '.codex'), { recursive: true }); writeFileSync(p, `sandbox_mode = "${sandbox}"\n` + (existsSync(p) ? readFileSync(p, 'utf8') : '')); }
+    if (repo) mkdirSync(join(x.folder, '.git'), { recursive: true });
+  };
+  const codexPrompt = (call) => call.args.find((a) => STEP_BACK.test(String(a))) ?? null;
+  test('a Codex run in a read-only sandbox with no repository is told not to block, and is not started again for a turn that waits', async () => {
+    const limited = await launch('codex');
+    assert.equal(limited.calls.length, 1);
+    assert.ok(codexPrompt(limited.calls[0]), 'the step-back line is in its prompt');
+    const waiting = await launch('codex', { validate: { state: 'ready', needs_access: true }, state: null });
+    assert.equal(waiting.calls.length, 0, 'no such Codex run starts for a turn that waits for access');
+  });
+  test('a Codex run that can change files, or works in its own clone, has access: no step-back line, and it starts for a waiting turn', async () => {
+    for (const setup of [{ sandbox: 'workspace-write' }, { repo: true }]) {
+      const r = await launch('codex', { before: (x) => codexSays(x, setup), validate: { state: 'ready', needs_access: true } });
+      assert.equal(r.calls.length, 1, JSON.stringify(setup));
+      assert.equal(codexPrompt(r.calls[0]), null, JSON.stringify(setup));
+    }
+  });
+
   test('Codex: the same lookup and no sandbox or approval flag', async () => {
     const { calls, trusted, planted, exe } = await launch('codex');
     assert.equal(calls.length, 1);
@@ -257,5 +305,49 @@ describe('the real wake launch', () => {
       for (const c of calls) assert.ok(!String(c[0]).toLowerCase().startsWith(w.folder.toLowerCase()), `nothing was started from the folder: ${c[0]}`);
       assert.ok(r);
     } finally { process.env[key] = was; }
+  });
+});
+
+describe('the access field on a run\'s turn key', () => {
+  /** A broker whose hub answers turn-token requests with `answer`; every call and its options are kept. */
+  async function brokerWith(answer) {
+    const pki = testCa('Access CA'), w = world(pki, { origin: 'https://127.0.0.1:1' });
+    approveFolderByConnector(w.home, w.folder, resolveFolder(w.home, w.folder).binding);
+    const calls = [];
+    const request = async (_hub, _m, path, o = {}) => {
+      if (path !== '/connector/v1/turn-tokens') return { status: 200, json: {} };
+      calls.push({ body: o.body, timeoutMs: o.timeoutMs });
+      return answer(o.body, calls.length);
+    };
+    const launcherRuns = new Set([pathKey(w.folder)]), launchAccess = new Map([[pathKey(w.folder), { shell: false, folders: false }]]);
+    const broker = await startBroker({ home: w.home, log: () => {}, deps: { renewMs: 3_600_000, request, launcherRuns, launchAccess } });
+    return { w, broker, calls };
+  }
+  const issued = { status: 200, json: { token: 'ah_turn_x', agent_id: 'agent-w', expires_at: Date.now() + 900_000 } };
+
+  test('a hub that does not know the field is asked again without it, with the same time limit, and is not sent it again', async () => {
+    const { w, broker, calls } = await brokerWith((body) => (body.access
+      ? { status: 400, json: { error: 'invalid_argument', message: 'body: Unrecognized key: "access"' } } : issued));
+    try {
+      assert.equal((await askBroker(w.home, { op: 'turn', folder: w.folder, pid: process.pid })).ok, true);
+      assert.equal(calls.length, 2);
+      assert.deepEqual(calls[0].body.access, { shell: false, folders: false });
+      assert.equal('access' in calls[1].body, false);
+      assert.equal(calls[1].timeoutMs, calls[0].timeoutMs, 'the retry keeps the time limit');
+      assert.ok(calls[1].timeoutMs > 0);
+      assert.equal((await askBroker(w.home, { op: 'turn', folder: w.folder, pid: process.pid })).ok, true);
+      assert.equal('access' in calls.at(-1).body, false, 'that hub is not sent the field again');
+    } finally { await broker.close(); }
+  });
+
+  test('any other 400 is that request\'s own answer: no retry without the field, and the field stays on for that hub', async () => {
+    const { w, broker, calls } = await brokerWith((_body, n) => (n === 1
+      ? { status: 400, json: { error: 'invalid_argument', message: 'run: Invalid input' } } : issued));
+    try {
+      await askBroker(w.home, { op: 'turn', folder: w.folder, pid: process.pid });
+      await askBroker(w.home, { op: 'turn', folder: w.folder, pid: process.pid });
+      assert.ok(calls.length >= 2);
+      assert.ok(calls.every((c) => c.body.access?.shell === false), JSON.stringify(calls.map((c) => c.body.access ?? null)));
+    } finally { await broker.close(); }
   });
 });

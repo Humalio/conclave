@@ -39,5 +39,6 @@
   "0267_task_wake_route_epochs.sql": "36dd07d2d9ed4ca7c36086b2d0551baaa34132378578d1a55ecf4d3cdfa2149b",
   "0268_task_wake_token_launches.sql": "59a97537b047ddd1359cb0ddfa10e663e2206c8a6c3d6c959325f303b5dfc8a5",
   "0269_team_change_proposals.sql": "d36041651ce9a278e6ccd61588c59293395745c54ad3cf43cc7f4b2d1bd29e2f",
-  "0270_solo_hermes_model.sql": "acf5b945a4ce9a40c1543a0a5c4743be0d1f4d9e950b530023cd983222bcdffe"
+  "0270_solo_hermes_model.sql": "acf5b945a4ce9a40c1543a0a5c4743be0d1f4d9e950b530023cd983222bcdffe",
+  "0271_limited_run_access.sql": "5190173d8cf08046872c1ce0a484d4c3fdb3ae8c9ac5f4155c8a5714581e8ca4"
 }

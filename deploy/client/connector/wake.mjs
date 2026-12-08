@@ -18,6 +18,7 @@
  * Everything the wake needs from outside is a dependency (`deps`) so a test runs it with a fake program and no hub.
  */
 import { join, dirname, delimiter, isAbsolute, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
 import { shimTarget, isOurShim } from './shim.mjs';
 import { spawn as spawnDefault } from 'node:child_process';
 import { openSync, closeSync, readFileSync, readdirSync, statSync, mkdirSync, existsSync, rmSync, realpathSync, lstatSync } from 'node:fs';
@@ -39,6 +40,7 @@ import { setWakeOwnsSession, resetIfIdle } from './reset.mjs';
 import { ORDER_REASONS } from './orders.mjs';
 import { clientFor } from './clients/index.mjs';
 import { failureOf } from './clients/hermes.mjs';
+import { codexRunAccess } from './clients/codex.mjs';
 import { usageOptIn, registerSession, recordUsageEvent, codexCheckpoint } from './usage.mjs';
 import { answerOnly } from './answerOnly.mjs';
 import { checkSignIn as signInOf, saveSignIn, SIGNIN_CHECK_MS } from './signin.mjs';
@@ -639,15 +641,17 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     return null;
   };
 
-  const markLaunch = (ctx, folder, taskLaunch) => {
+  const markLaunch = (ctx, folder, taskLaunch, access) => {
     const key = pathKey(folder);
     broker?.launcherRuns.add(key);
     if (taskLaunch) broker?.taskLaunches?.set(`${ctx.hubKey}|${key}`, taskLaunch);
+    if (access) broker?.launchAccess?.set(key, access); else broker?.launchAccess?.delete(key);
   };
   const clearLaunch = (ctx, folder) => {
     const key = pathKey(folder);
     broker?.launcherRuns.delete(key);
     broker?.taskLaunches?.delete(`${ctx.hubKey}|${key}`);
+    broker?.launchAccess?.delete(key);
   };
 
   /** Starts one turn. Returns the new state, or false if it could not start. */
@@ -688,7 +692,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     // begun on another model, so that run starts a new session and says so (the record of the run, and the log).
     const chosen = await applyChosenModel(ctx, agentId, client, folder, a.label);
     const taskWork = work.task && (work.turn || work.route_epoch !== undefined || work.items.some((item) => taskWorkNotices.has(item.notice)));
-    let operatorBrief = '', verifiedTeam;
+    let operatorBrief = '', verifiedTeam, needsAccess = false;
     if (taskWork) {
       const path = '/connector/v1/wake/validate';
       const receipt = work.order ?? work.receipt;
@@ -702,6 +706,8 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
         Object.assign(work, routeScope(check.json));
         if (typeof check.json.team_id === 'string') verifiedTeam = check.json.team_id;
         if (typeof check.json.operator_brief === 'string') operatorBrief = check.json.operator_brief;
+        // A run without shell or folders stepped back from this turn: it waits for a session with access, so no such run starts again.
+        needsAccess = check.json.needs_access === true;
       }
       else if (work.permissionRetry) return 'permission_wait';
       else if (!priorHub) return cannotStart(ctx, agentId, 'wake: the hub could not confirm the next task turn; it stays waiting');
@@ -749,6 +755,16 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       return 'permission_wait';
     }
     const access = provider === 'claude' ? { dirs: runFolders(home, bind), commands: commandsOn(home, bind, verifiedTeam) } : {};
+    // What this run may do, for the hub (its turn key) and for the prompt: known for Claude Code and Codex runs.
+    const workDirs = access.dirs?.filter(dir => pathKey(dir) !== pathKey(folder)) ?? [];
+    const runAccess = provider === 'claude' ? { shell: access.commands !== false, folders: workDirs.length > 0 }
+      : provider === 'codex' ? codexRunAccess(folder, clientEnv.CODEX_HOME ?? join(homedir(), '.codex')) : null;
+    const limited = !!runAccess && !runAccess.shell && !runAccess.folders;
+    if (needsAccess && limited) {
+      if (budget) cancelReservation(ctx, agentId, runId);
+      log(`wake: ${a.label}'s task ${work.task} waits for a session with shell or folder access; no run without them is started for it`);
+      return 'stale_work';
+    }
     mkdirSync(dirOf(home), { recursive: true });
     const out = join(dirOf(home), `run-${createHash('sha256').update(ctx.hubKey + agentId).digest('hex').slice(0, 12)}-${now()}-${++runSeq}.jsonl`);
     const fd = openSync(out, 'a');
@@ -757,17 +773,17 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     try {
       // The broker knows this folder as a launcher run (no click) for as long as the run lives, and not a moment longer: a chat a
       // person opens by hand afterwards waits for its click again. Nothing is written to approvals.json for it.
-      markLaunch(ctx, folder, budget?.task_token === true ? runId : null);
+      markLaunch(ctx, folder, budget?.task_token === true ? runId : null, runAccess);
       client.beforeRun?.(folder); // a Hermes agent home's .env is derived again from the user's own before every start
       const base = promptFor(work.items, work.task, work.reason);
       const taskPrompt = work.permissionRetry ? base + '\n\nThe PC user granted the permission that stopped your previous turn. Check the current task and any work already done before continuing.' : base;
-      const workDirs = access.dirs?.filter(dir => pathKey(dir) !== pathKey(folder)) ?? [];
       const workspace = workDirs.length ? '\n\nWork folders approved on this PC: ' + JSON.stringify(workDirs) +
         '. Start in the relevant work folder when the task needs the project checkout. Keep searches inside the listed work folders or your own workspace.' : '';
       const shell = access.commands === false && !work.reason && (work.task || !knowledgeOnly(work.items)) ? '\n\nShell commands (Bash) are disabled for this wake on this PC. Use the available file and hub tools. If shell commands are essential, tell the coordinator what needs to run.' : '';
+      const stepBack = limited && work.task ? '\n\nThis run has no shell commands and no work folder. If this task needs code or a shell, do not block it: end the run, and your working session will take it.' : '';
       const prompt = operatorBrief
-        ? taskPrompt + workspace + shell + '\n\nThe operator’s original brief (L1) follows verbatim. Use it as the acceptance contract. The task description contains the coordinator’s notes.\n\n' + operatorBrief
-        : taskPrompt + workspace + shell;
+        ? taskPrompt + workspace + shell + stepBack + '\n\nThe operator’s original brief (L1) follows verbatim. Use it as the acceptance contract. The task description contains the coordinator’s notes.\n\n' + operatorBrief
+        : taskPrompt + workspace + shell + stepBack;
       // What the run starts with is what the next one is held to (settingsHeld).
       if (provider === 'claude') setWakeBaseline(home, folder, { guard_sha256: guardHash(folder, home), guard_items: guardItems(folder, home) });
       const env = withShimOnPath(clientEnv, deps.shim);

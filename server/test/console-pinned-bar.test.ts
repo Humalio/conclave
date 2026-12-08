@@ -30,7 +30,7 @@ describe('the pinned teams bar', () => {
     expect(b).not.toContain('data-pin-needs');
     expect(b).toContain("${n ? `: ${n} waiting on you` : ''}"); // the tooltip says how many, without "open them"
     expect(b).not.toContain('open them');
-    expect(b).toContain('class="pinb-n" aria-label="${n} waiting on you"'); // the number badge stays
+    expect(b).toContain('class="pinb-n" aria-hidden="true">${n}'); // the number badge stays, read through the button's aria-label
     expect(b).toContain('title="${esc(t.name)}'); // the full name on hover
     expect(b).toContain('hidden = !L.length && !P.length'); // no pins: no bar, no space
   });
@@ -159,7 +159,7 @@ describe('the pinned teams bar', () => {
   });
   it('keeps pins available in both phone overflow menus with the same labels and counts', () => {
     expect(css).toMatch(/@media \(max-width:767\.98px\)\{\.pinbar\{display:none\}\}/);
-    expect(css).toMatch(/\.pinb-n\{[^}]*border-radius:var\(--r-chip\)/); // square chip corners
+    expect(css).toMatch(/\.pinbar \.pinb-n\{[^}]*border-radius:var\(--r-full\)/); // a round neutral count badge
     const build = new Function('pinProjects', 'pinTeams', 'pinProjectCount', 'pinCount', 'pinTeamGo', 'pinProjectMenu',
       `${line('pinProjectItem')}\n${line('pinTeamItem')}\n${body('pinMenuSections')}\nreturn pinMenuSections;`);
     const project = { name: 'A project' }, team = { name: 'A team', status: 'paused' };

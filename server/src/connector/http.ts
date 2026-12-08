@@ -333,8 +333,10 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   // Turn tokens (docs/connector.md, "Isolation levels"): the connector asks for one per run, renews it while the run lives and ends it with the turn.
   // The session key goes in this body only, from the connector to the hub; a session never sees one.
   f.post('/connector/v1/turn-tokens', withPc((pc, req) => {
-    const b = z.object({ session_key: z.string().min(10).max(200), run: z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/), task_launch: z.uuid().optional() }).strict().parse(req.body ?? {});
-    return connector.issueTurn(pc, b.session_key, b.run, b.task_launch);
+    const b = z.object({ session_key: z.string().min(10).max(200), run: z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/), task_launch: z.uuid().optional(),
+      // A run the connector started says what it may do (migration 0271); a chat a person opened says nothing.
+      access: z.object({ shell: z.boolean(), folders: z.boolean() }).strict().optional() }).strict().parse(req.body ?? {});
+    return connector.issueTurn(pc, b.session_key, b.run, b.task_launch, b.access);
   }, false, true)); // a suspended PC hears so (423 suspended), so its chats can say it rather than blame the key
   const renewRoute = '/connector/v1/turn-tokens/renew';
   f.post(renewRoute, withPc((pc, req) => {

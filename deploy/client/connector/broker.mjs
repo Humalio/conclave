@@ -42,6 +42,8 @@ const MAX_LINE = 16 * 1024;
 // A session waits 15 s for its token (brokerclient.mjs): ending the run it replaces and asking for the new token both fit inside that.
 const REPLACE_REVOKE_MS = 3_000;
 const TOKEN_MS = 10_000;
+/** A hub's 400 for a turn-token request that refuses the `access` field it does not know yet (before migration 0271). */
+export const refusesAccess = (r) => r?.status === 400 && /unrecognized key/i.test(String(r.json?.message ?? '')) && /["'`]access["'`]/.test(String(r.json?.message ?? ''));
 /** An answer that says nothing about the key: a hub that is starting, restarting, overloaded or behind a proxy that cannot reach it. */
 const passing = (status) => status >= 500 || status === 408 || status === 429;
 const MAX_ROLE_TEXT = 128 * 1024;
@@ -83,8 +85,13 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
   const secret = randomBytes(32).toString('hex');
   const isAlive = deps.alive ?? alive;
   const runs = new Map(); // pid -> run
+  const req = deps.request ?? request; // tests watch what is sent
   const launcherRuns = deps.launcherRuns ?? new Set();
   const taskLaunches = new Map(); // hub and folder -> admitted wake ID
+  // folder -> what a run the connector started there may do, {shell, folders}: sent with its turn key so the hub knows a run that
+  // cannot do code work (migration 0271). A chat a person opens is not in it and says nothing.
+  const launchAccess = deps.launchAccess ?? new Map();
+  const accessRefused = new Set(); // hubs that refused the access field
   const auth = (run) => ({ Authorization: `Bearer ${run.appKey}` });
   const fresh = () => `r-${randomBytes(6).toString('hex')}`;
   // Into the open chat: the one open `listen` of each signed-in relay (pid -> answer), and each nudge waiting for its relay (id -> settle).
@@ -115,7 +122,7 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
       else if (!r.ok) log(`broker: the transcript of ${run.label} could not be scanned`);
     }
     run.sessionKey = null;
-    if (revoke) await request(run.hub, 'POST', '/connector/v1/turn-tokens/revoke', { body: { token: run.token, reason: reason === 'leak_found' ? 'leak_found' : 'turn_ended' }, headers: auth(run), timeoutMs }).catch((e) => log(`broker: the turn token of ${run.label} could not be revoked (${e.reason ?? e.message})`));
+    if (revoke) await req(run.hub, 'POST', '/connector/v1/turn-tokens/revoke', { body: { token: run.token, reason: reason === 'leak_found' ? 'leak_found' : 'turn_ended' }, headers: auth(run), timeoutMs }).catch((e) => log(`broker: the turn token of ${run.label} could not be revoked (${e.reason ?? e.message})`));
     run.token = null;
   }
 
@@ -123,7 +130,7 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
   async function renewAll() {
     for (const run of [...runs.values()]) {
       if (!isAlive(run.pid)) { await endRun(run); continue; }
-      const r = await request(run.hub, 'POST', '/connector/v1/turn-tokens/renew', { body: { token: run.token }, headers: auth(run) }).catch((e) => ({ status: 0, reason: e.reason }));
+      const r = await req(run.hub, 'POST', '/connector/v1/turn-tokens/renew', { body: { token: run.token }, headers: auth(run) }).catch((e) => ({ status: 0, reason: e.reason }));
       if (r.status === 200) run.expires_at = r.json?.expires_at ?? run.expires_at;
       else if (r.status >= 400 && r.status < 500) {
         // A pause, a lockdown or a suspended key: a run the wake started is ended (its process tree, after the tool it is in), and its transcript is scanned either way.
@@ -173,7 +180,14 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const asked = Date.now();
       const taskLaunch = taskLaunches.get(`${ctx.hubKey}|${pathKey(ctx.folder)}`);
-      const r = await request(ctx.hub, 'POST', '/connector/v1/turn-tokens', { body: { session_key: ctx.sessionKey, run: fresh(), ...(taskLaunch ? { task_launch: taskLaunch } : {}) }, headers: { Authorization: `Bearer ${ctx.appKey}` }, timeoutMs: TOKEN_MS }).catch((e) => ({ status: 0, reason: e.reason }));
+      const access = launcherRuns.has(pathKey(ctx.folder)) && !accessRefused.has(ctx.hubKey) ? launchAccess.get(pathKey(ctx.folder)) : undefined;
+      let r = await req(ctx.hub, 'POST', '/connector/v1/turn-tokens', { body: { session_key: ctx.sessionKey, run: fresh(), ...(taskLaunch ? { task_launch: taskLaunch } : {}), ...(access ? { access } : {}) }, headers: { Authorization: `Bearer ${ctx.appKey}` }, timeoutMs: TOKEN_MS }).catch((e) => ({ status: 0, reason: e.reason }));
+      // A hub from before 0271 refuses the unknown field (its 400 names `access` as an unrecognized key): ask again without it,
+      // with the same time limit, and do not send it to that hub again. Any other 400 is that request's own answer.
+      if (access && refusesAccess(r)) {
+        accessRefused.add(ctx.hubKey);
+        r = await req(ctx.hub, 'POST', '/connector/v1/turn-tokens', { body: { session_key: ctx.sessionKey, run: fresh(), ...(taskLaunch ? { task_launch: taskLaunch } : {}) }, headers: { Authorization: `Bearer ${ctx.appKey}` }, timeoutMs: TOKEN_MS }).catch((e) => ({ status: 0, reason: e.reason }));
+      }
       ms.token = Date.now() - asked;
       if (r.status === 200 && typeof r.json?.token === 'string') {
         const run = { pid: q.pid, folder: ctx.folder, folderKey: pathKey(ctx.folder), label: bound.agent, hubKey: ctx.hubKey, hub: ctx.hub, caPem: ctx.caPem, appKey: ctx.appKey, sessionKey: ctx.sessionKey, token: r.json.token, agentId: r.json.agent_id ?? null, agentLabel: r.json.label ?? null, expires_at: r.json.expires_at ?? null, transcript: null, startedAt: Date.now() };
@@ -203,10 +217,10 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
         if (typeof q.folder !== 'string') return { ok: false, reason: 'bad_request' };
         const ctx = resolveContext(home, q.folder);
         if (!ctx.ok) return { ok: false, reason: ctx.reason };
-        const r = await request(ctx.hub, 'POST', '/connector/v1/turn-tokens', { body: { session_key: ctx.sessionKey, run: fresh() }, headers: { Authorization: `Bearer ${ctx.appKey}` } }).catch((e) => ({ status: 0, reason: e.reason }));
+        const r = await req(ctx.hub, 'POST', '/connector/v1/turn-tokens', { body: { session_key: ctx.sessionKey, run: fresh() }, headers: { Authorization: `Bearer ${ctx.appKey}` } }).catch((e) => ({ status: 0, reason: e.reason }));
         if (r.status === 0) return { ok: false, reason: r.reason ?? 'hub_unreachable' };
         if (r.status !== 200 || typeof r.json?.token !== 'string') return passing(r.status) ? { ok: false, reason: 'hub_unreachable' } : { ok: false, ...refusal(r) };
-        await request(ctx.hub, 'POST', '/connector/v1/turn-tokens/revoke', { body: { token: r.json.token, reason: 'turn_ended' }, headers: { Authorization: `Bearer ${ctx.appKey}` } }).catch(() => {});
+        await req(ctx.hub, 'POST', '/connector/v1/turn-tokens/revoke', { body: { token: r.json.token, reason: 'turn_ended' }, headers: { Authorization: `Bearer ${ctx.appKey}` } }).catch(() => {});
         return { ok: true };
       }
       case 'program': {
@@ -226,12 +240,12 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
         let agentId = ctx.binding.agent_id ?? null;
         if (!agentId) {
           // A folder registered without the agent's id: one turn token says who it is, and is revoked at once.
-          const t = await request(ctx.hub, 'POST', '/connector/v1/turn-tokens', { body: { session_key: ctx.sessionKey, run: fresh() }, headers }).catch((e) => ({ status: 0, reason: e.reason }));
+          const t = await req(ctx.hub, 'POST', '/connector/v1/turn-tokens', { body: { session_key: ctx.sessionKey, run: fresh() }, headers }).catch((e) => ({ status: 0, reason: e.reason }));
           if (t.status !== 200 || typeof t.json?.token !== 'string') return { ok: false, reason: t.status === 0 ? t.reason ?? 'hub_unreachable' : 'login_refused' };
           agentId = t.json.agent_id;
-          await request(ctx.hub, 'POST', '/connector/v1/turn-tokens/revoke', { body: { token: t.json.token, reason: 'turn_ended' }, headers }).catch(() => {});
+          await req(ctx.hub, 'POST', '/connector/v1/turn-tokens/revoke', { body: { token: t.json.token, reason: 'turn_ended' }, headers }).catch(() => {});
         }
-        const r = await request(ctx.hub, 'POST', '/connector/v1/agent-role', { body: { agent_id: agentId }, headers }).catch((e) => ({ status: 0, reason: e.reason }));
+        const r = await req(ctx.hub, 'POST', '/connector/v1/agent-role', { body: { agent_id: agentId }, headers }).catch((e) => ({ status: 0, reason: e.reason }));
         if (r.status === 0) return { ok: false, reason: r.reason ?? 'hub_unreachable' };
         // 404 is also what a hub older than the route answers: there is nothing to refresh from.
         if (r.status !== 200) return { ok: false, reason: r.status === 404 ? 'no_role_text' : 'login_refused' };
@@ -305,7 +319,7 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
 
   // `onRefused(run)` is set by the worker: it stops the wake's run in that folder and answers true when there was one.
   const api = {
-    address, runs, endRun, renewAll, launcherRuns, taskLaunches, onRefused: deps.onRefused ?? null,
+    address, runs, endRun, renewAll, launcherRuns, taskLaunches, launchAccess, onRefused: deps.onRefused ?? null,
     /**
      * Asks the open chat of that agent to post `line` into its own session. Resolves `turn_started`, `not_confirmed`, `failed`,
      * `no_listener` (no signed-in relay of the agent is listening: an older connector or Claude Code, another client, or none) or

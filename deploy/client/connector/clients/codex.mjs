@@ -26,6 +26,24 @@ export function codexPermission(p) {
   }
 }
 
+/** The top-level sandbox_mode of a Codex config file (before its first table), or null. */
+function sandboxOf(file) {
+  let text; try { text = readFileSync(file, 'utf8'); } catch { return null; }
+  const top = text.split(/^\s*\[/m)[0];
+  return /^\s*sandbox_mode\s*=\s*"([^"\n]*)"/m.exec(top)?.[1] ?? null;
+}
+
+/**
+ * What a woken Codex run may do, for the hub (its turn key) and for its prompt (migration 0271), in the same terms as a
+ * Claude Code run: shell is a sandbox that lets its commands change files (the folder's own .codex/config.toml, else the
+ * run's CODEX_HOME config; `codex exec` is read-only without one), folders is a repository in its folder (a Codex agent
+ * set up for code works in its own clone). A run with neither cannot do code work.
+ */
+export function codexRunAccess(folder, codexHome) {
+  const mode = sandboxOf(join(folder, '.codex', 'config.toml')) ?? (codexHome ? sandboxOf(join(codexHome, 'config.toml')) : null) ?? 'read-only';
+  return { shell: mode !== 'read-only', folders: existsSync(join(folder, '.git')) };
+}
+
 /**
  * The [mcp_servers.conclave] table for a Codex project config (.codex/config.toml). With approveTools (the auto
  * level, approval policy never) the server's tools are approved up front: default_tools_approval_mode = "approve".

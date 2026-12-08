@@ -138,7 +138,7 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     return (id: string) => {
       const x = v.get(id)?.turn;
       return x ? { phase: x.phase, holder: x.holder, holder_label: d.keys.agent(x.holder)?.label ?? x.holder, since: x.since, seen_at: x.seen_at, due_at: x.due_at,
-        delivered_at: x.delivered_at, delivery_reason: x.delivery_reason,
+        delivered_at: x.delivered_at, delivery_reason: x.delivery_reason, access_wait_at: x.access_wait_at ?? null,
         execution: running.get(id) ?? { state: 'unknown', at: null },
         ...(x.delivered_at || x.seen_at ? { pc_offline_since: null, waiting_behind: null } : deliveryWhy(d.db, x.holder, id)),
         // A turn its holder has not seen while the holder's wakes fail (Claude Code signed out on its PC) says so, even when delivered.

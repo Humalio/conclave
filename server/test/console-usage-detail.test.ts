@@ -13,7 +13,10 @@ describe('Usage overview and detail screens', () => {
     expect(js).toContain('const USAGE_TOP = 5;');
     expect(js).toContain('.slice(0, USAGE_TOP)');
     expect(js).toContain("usageAll('agents', nAgents, 'agent')");
-    expect(js).toContain('data-usage="tasks">Tasks measured · ${C.length} →'); expect(js).toContain('data-usage="agents">Agents · ${nAgents} →');
+    // The links are number tiles: the same button and data-usage, a number, its label and a chevron, with an accessible name.
+    expect(js).toContain('class="ut-tile" data-usage="tasks" aria-label="${esc(`Tasks measured: ${C.length}`)}"><span class="ut-tile-n">${C.length}</span><span class="ut-tile-l">Tasks measured</span>${ic(\'chev\')}</button>');
+    expect(js).toContain('class="ut-tile" data-usage="agents" aria-label="${esc(`Agents: ${nAgents}`)}"><span class="ut-tile-n">${nAgents}</span><span class="ut-tile-l">Agents</span>${ic(\'chev\')}</button>');
+    expect(css).toContain('.ut-tile{display:grid;');
     expect(js).not.toContain("overline('Tasks measured'"); expect(js).toContain('const usageWindow =');
     expect(js).toContain("Show all ${n} ${noun}");
     expect(js).not.toContain("ut-all"); expect(css).not.toContain("ut-all");
@@ -42,6 +45,18 @@ describe('Usage overview and detail screens', () => {
     expect(js).toContain('F.shown += 50');
     expect(js).toContain('Show more');
     expect(js).toContain('Overdue only');
+  });
+  it('shows the task rows as plain text rows with bars, the assignee under the title and three summary tiles', () => {
+    expect(js).toContain('<div class="ut-row ut-task" role="row" tabindex="0" data-task="');
+    expect(js).not.toContain('<a href="#" data-task="${esc(c.team_id)}');
+    expect(js).toContain("aria-label=\"Tasks measured\"");
+    expect(js).not.toContain("usageTh(F, 'elapsed_ms', 'Time')}</span><span class=\"ut-c ut-v\" role=\"columnheader\">Rounds");
+    expect(js).not.toMatch(/Rounds<\/span>/);
+    expect(js).toContain("sumTile(L.length, 'Tasks'), sumTile(med === null ? '—' : esc(dHM(med)), 'Median time'), sumTile(hasTok ? '≈ ' + esc(kTok(tok)) : '—', 'Total hub tokens')");
+    expect(js).toContain("bar(c.elapsed_ms, top.elapsed_ms, 'time'");
+    expect(js).toContain("bar(c.est_tokens, top.est_tokens, 'tokens'");
+    expect(js).toContain("e.key === 'Enter' || e.key === ' '");
+    expect(css).toContain('.ut-bar.time{--c:');
   });
   it('lays the tables out as a name and one line on a phone', () => {
     const phone = css.slice(css.lastIndexOf('/* Usage detail screens'));

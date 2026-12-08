@@ -11,7 +11,7 @@ const view = (head: string) => { const i = js.indexOf(head); expect(i, head).toB
 
 describe('console: tag display names outside the toolbar', () => {
   it('shows the scoped tag by its display name on the planning board', () => {
-    expect(js).toContain("tags.find((g) => g.tag === tag)?.name || '#'+tag");
+    expect(js).toContain("label:entry.name || '#'+entry.tag, icon:entry.tag === tag ? 'check' : 'tag'");
     expect(js).toContain("if (filters.get('t')) u.set('tag',filters.get('t'));");
   });
 

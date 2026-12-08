@@ -181,13 +181,16 @@ describe('Resume team', () => {
 });
 
 describe('Paused, said plainly', () => {
-  it('the pinned team chip says Paused in words, not only a dot', () => {
+  it('the pinned team button marks a paused team with a pause icon, a dimmed look and "(paused)" in its name', () => {
     const b = block('function renderPinBar()', '\n}\n');
-    expect(b).toContain("${t.status === 'paused' ? `<i class=\"pinb-st\">${ic('pause')}Paused</i>` : ''}");
+    expect(b).toContain("class=\"btn sm pinb${paused ? ' pinb-paused' : ''}\"");
+    expect(b).toContain("aria-label=\"${esc(t.name)}${paused ? ' (paused)' : ''}");
+    expect(b).toContain("${paused ? `<i class=\"pinb-ic\" aria-hidden=\"true\">${ic('pause')}</i>` : ''}");
     expect(b).not.toContain('<i class="dot warn" aria-hidden="true"></i>');
     expect(block('const pinTeamItem = ', '\n')).toContain("label: t.name + (t.status === 'paused' ? ' (paused)' : '')");
     expect(block('function pinProjectMenu(', '\n}\n')).toContain('.map(pinTeamItem)');
-    expect(css).toMatch(/\.pinbar \.pinb-st\{[^}]*background:var\(--warn-soft\)/);
+    expect(css).toMatch(/\.pinbar \.pinb\.pinb-paused\{[^}]*background:transparent/);
+    expect(css).toMatch(/\.pinbar \.pinb\.pinb-paused\{[^}]*border-style:dashed/);
   });
   it('the team header keeps its Paused pill', () => {
     expect(js).toContain("pill(teamStatusText(t), TEAM_TONE[t.status] || 'idle')");

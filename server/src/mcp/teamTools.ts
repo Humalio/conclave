@@ -68,6 +68,9 @@ export interface LocalTaskFiles {
 /** task_block's hint when the task has no open team question (docs/decisions.md). */
 export const BLOCK_ASK_HINT = 'If this waits for the operator, ask with `team_ask` so they can answer from Needs you.';
 
+/** What a run without shell or folders hears when it tries to block its own task (Teams.blockOwn). */
+export const STEP_BACK_TEXT = 'This task needs a session with shell or folder access. It stays assigned to you and waits for that session. Stop here.';
+
 /** messageBudget: charges one message to the sender's hourly limit and throws when it is spent (team_complete posts into the team room). */
 
 export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCtor, opts: { notePath?: (p: string) => string; messageBudget?: (credId: string) => void; decisions?: Decisions; checkoutSteps?: (teamId: string, agentId: string) => string | null; feedback?: TaskFeedback; attachments?: TaskAttachments; localFiles?: LocalTaskFiles; knowledgeSources?: (taskId: string, who: Who) => { path: string; anchor: string | null }[]; requests?: Requests; checkWorkAccess?: import('../connector/connector.js').Connector['checkWorkAccess']; taskWakeRoute?: import('../connector/connector.js').Connector['taskWakeRoute'] } = {}): void {
@@ -307,7 +310,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     const it = r.item as any;
     // A work item that delivers a task (assigned, review requested, changes requested) is a full read of that task.
     if (it.task?.id) {
-      teams.turns.read(it.task.id, who(ctx).agentId);
+      teams.seenBy(it.task.id, who(ctx));
       const ff = fromOf(ctx, it.task.id);
       if (ff.length) it.task = { ...it.task, from_feedback: ff };
     }
@@ -472,7 +475,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
       (t.team_id && teams.roleOf(t.team_id, me) === 'coordinator')
     ) ? { operator_brief: t.operator_brief } : {};
     // Reading one task in full marks its turn seen when the caller holds it; a list, even with detail "full", does not.
-    if (a.task_id && r.tasks.some((t) => t.id === a.task_id)) teams.turns.read(a.task_id, who(ctx).agentId);
+    if (a.task_id && r.tasks.some((t) => t.id === a.task_id)) teams.seenBy(a.task_id, who(ctx));
     const turns = teams.turns.views(r.tasks.map((t) => t.id));
     const turnOf = (t: TaskRow): TurnView | { turn: null; queue_position: null } => turns.get(t.id) ?? { turn: null, queue_position: null };
     const policies = new Map<string, ReturnType<typeof teams.reviewPolicy>>();
@@ -628,7 +631,10 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
   // waits for the operator reaches their Needs you list as something they can answer.
   reg('task_block', 'Coordinator: any task that has not ended (not done, cancelled or discarded; not in the backlog) -> blocked with a reason. The administrator is alerted. If the task waits for the operator, ask with team_ask too: a question in the reason alone gives them nothing to answer. Assignee: your own task (assigned, in_progress or changes_requested) -> blocked; the coordinators are told, not the operator, and task_unblock lifts it.', { task_id: taskId, reason: z.string().min(1).max(2000).describe(forOperator('What stops the work and what would unblock it.')) },
     true, async (ctx, a) => {
-      const t = await run(() => teams.stopTask(who(ctx), a, 'blocked')), o = one('Blocked', t);
+      const t = await run(() => teams.stopTask(who(ctx), a, 'blocked'));
+      // A run without shell or folders steps back from its own task instead (Teams.blockOwn): it is told what happens next.
+      if (t.stepped_back) return { text: STEP_BACK_TEXT, data: { task: teams.taskView(t), stepped_back: true } };
+      const o = one('Blocked', t);
       // The hint is for who answers to the operator; an assignee's own block goes to its coordinator.
       return opts.decisions && teams.roleOf(t.team_id!, who(ctx).agentId) === 'coordinator' && !opts.decisions.hasOpenQuestion(t.id) ? { ...o, text: `${o.text}
 ${BLOCK_ASK_HINT}` } : o;

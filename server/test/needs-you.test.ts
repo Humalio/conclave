@@ -517,6 +517,14 @@ describe('Needs you follow-ups (review of slice 4a)', () => {
     // Home lists several teams' rows side by side and its compact row shows no team, so the title names it.
     const name=(app.db.prepare('SELECT name FROM teams WHERE id=?').get(two) as {name:string}).name;
     expect(visible[0].title).toBe(`Drafts & Backlog · 2 ready in ${name}`);
+    // The card's tasks: the first three in the Planning page's order, with what Start sends (id and version).
+    const project=(app.db.prepare('SELECT p.name FROM teams t JOIN projects p ON p.id=t.project_id WHERE t.id=?').get(two) as {name:string}|undefined)?.name ?? null;
+    const version=(id:string)=>app.teams.task(id)!.version;
+    expect(visible[0].detail).toEqual({kind:'ready',total:2,tasks:[
+      {id:a.id,title:'First Ready',version:version(a.id),project,found_from:null},{id:b.id,title:'Second Ready',version:version(b.id),project,found_from:null}]});
+    app.db.prepare('UPDATE tasks SET prep_rank=-1 WHERE id=?').run(b.id);
+    const ranked=(await needs(admin,'?team='+two)).items.find((item:any)=>item.kind==='backlog');
+    expect(ranked.detail.tasks.map((k:any)=>k.title)).toEqual(['Second Ready','First Ready']);
     expect((await call(admin,'POST','/needs-you/act',{id:'backlog:x',version:'1',action:'accept',filter:{bogus:1}})).status).toBe(400);
   });
 

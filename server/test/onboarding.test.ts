@@ -743,6 +743,26 @@ describe('approval and pickup', () => {
     expect(green.steps.every((s: any) => s.state === 'done'), JSON.stringify(green.steps)).toBe(true);
     expect(green.retired.agents.map((a: any) => a.agent_id)).toEqual([cur.agent_id]);
   });
+  it('an agent renamed after its key was made shows its current name on the PC page, the request and the connector screen', async () => {
+    const pc = await addAndEnrol('renamed-agent-pc');
+    expect((await cnr('POST', '/check-in', pc.key, { version: '1.0.6' })).status).toBe(200);
+    const rid = await fileApproved(pc.key);
+    const p = await ob('POST', '/pickup', { key: pc.key, body: { request_id: rid } });
+    await ob('POST', '/pickup/confirm', { key: pc.key, body: { pickup_id: p.body.pickup_id, written: p.body.agents.map((x: { session_var: string }) => x.session_var) } });
+    const [a, other] = p.body.agents as { agent_id: string; label: string }[];
+    const slotLabel = (app.db.prepare('SELECT label FROM onboarding_slots WHERE agent_id=?').get(a!.agent_id) as { label: string }).label;
+    app.keys.updateAgent(a!.agent_id, { label: 'Chief of Staff' }, sys);
+    const t = (await api('GET', `/pcs/${pc.pc}/setup-timeline`)).body;
+    expect(t.agents.find((x: any) => x.agent_id === a!.agent_id).label).toBe('Chief of Staff');
+    expect(t.agents.find((x: any) => x.agent_id === other!.agent_id).label).toBe(other!.label);
+    expect((await cnr('GET', '/setup', pc.key)).body.agents.find((x: any) => x.agent_id === a!.agent_id).label).toBe('Chief of Staff');
+    expect((await api('GET', `/onboarding/${rid}`)).body.slots.find((s: any) => s.agent_id === a!.agent_id).label).toBe('Chief of Staff');
+    // Nothing stored changes: the slot keeps the name it was approved with.
+    expect((app.db.prepare('SELECT label FROM onboarding_slots WHERE agent_id=?').get(a!.agent_id) as { label: string }).label).toBe(slotLabel);
+    // Once retired, the clean-up line names it by its current name too.
+    app.keys.archiveAgent(a!.agent_id, sys);
+    expect((await api('GET', `/pcs/${pc.pc}/setup-timeline`)).body.retired.agents).toEqual([{ agent_id: a!.agent_id, label: 'Chief of Staff' }]);
+  });
   it('cancelling a pickup reopened by Re-enrol keeps the working agents as members', async () => {
     const pc = await addAndEnrol('reenrol-cancel-pc');
     const rid = await fileApproved(pc.key);

@@ -17,7 +17,7 @@ import type { Teams } from '../teams/teams.js';
 import type { Audit, Actor } from '../audit/audit.js';
 import { hmacHex, randomToken, safeEqualHex, sha256Hex } from '../util/crypto.js';
 import { KeyError } from '../keys/keys.js';
-import type { Keys } from '../keys/keys.js';
+import type { Keys, RunAccess } from '../keys/keys.js';
 import { screenPackResult } from '../checkout/packs.js';
 import type { LeakGuard } from '../guard/leakGuard.js';
 import type { Handovers } from '../keys/handover.js';
@@ -545,10 +545,10 @@ export class Connector {
    * only (no keys, no access, no new token) and lives 15 minutes unless the connector renews it. Every issue is audited. Two live
    * bindings are looked for at the renewal (renewTurn), not here: a probe's token is issued and revoked at once and never renewed.
    */
-  issueTurn(machineId: string, sessionKey: string, runRef: string, taskLaunch?: string): { token: string; agent_id: string; label: string | null; expires_at: number } {
+  issueTurn(machineId: string, sessionKey: string, runRef: string, taskLaunch?: string, access?: RunAccess): { token: string; agent_id: string; label: string | null; expires_at: number } {
     const app = this.keys.machineAppCredential(machineId);
     if (!app) throw fail('forbidden', 'This PC has no active app key.');
-    const { token, credential } = this.keys.login(app, sessionKey, { turn: { runRef, ...(taskLaunch ? { taskLaunch } : {}) } });
+    const { token, credential } = this.keys.login(app, sessionKey, { turn: { runRef, ...(taskLaunch ? { taskLaunch } : {}), ...(access ? { access } : {}) } });
     const end = (reason: string) => { if (this.keys.revokeTurn(app, token, reason)) this.audit.event({ kind: 'system', id: null }, 'connector.turn_token_end', { kind: 'agent', id: credential.agent_id! }, { pc: machineId, reason }); };
     const hold = this.turnHold?.(credential.agent_id!, machineId, credential.id, false);
     if (hold) { end(hold.code); throw new KeyError(hold.code, hold.message, hold.details); }
@@ -826,8 +826,8 @@ export class Connector {
     return { ok: true };
   }
   private heldTurn(task: string, agentId: string) {
-    return this.db.prepare('SELECT id, phase, opened_at, opened_by_kind, opened_by_id FROM task_turns WHERE task_id=? AND holder_agent_id=? AND closed_at IS NULL')
-      .get(task, agentId) as { id: string; phase: string; opened_at: number; opened_by_kind: string; opened_by_id: string | null } | undefined;
+    return this.db.prepare('SELECT id, phase, opened_at, opened_by_kind, opened_by_id, access_wait_at FROM task_turns WHERE task_id=? AND holder_agent_id=? AND closed_at IS NULL')
+      .get(task, agentId) as { id: string; phase: string; opened_at: number; opened_by_kind: string; opened_by_id: string | null; access_wait_at: number | null } | undefined;
   }
   private sameAssignment(task: string, agent: string, prior: string, current: NonNullable<ReturnType<Connector['heldTurn']>>): boolean {
     if (prior === current.id) return true;
@@ -860,8 +860,9 @@ export class Connector {
     if (this.wakeHold?.(agent)) return { state: 'held', reason: 'wake_held' } as const;
     if (this.pauseHold?.(agent, task)) return { state: 'held', reason: 'team_paused' } as const;
     const taskRow = this.db.prepare('SELECT operator_brief FROM tasks WHERE id=?').get(task) as { operator_brief: string | null } | undefined;
+    // needs_access: a run without shell or folders stepped back from this turn (Teams.blockOwn); the connector starts no such run for it.
     return { state: 'ready', turn: current.id, ...(team ? { team_id: team } : {}), ...(currentEpoch ? { route_epoch: currentEpoch } : {}),
-      ...(taskRow?.operator_brief ? { operator_brief: taskRow.operator_brief } : {}) } as const;
+      ...(taskRow?.operator_brief ? { operator_brief: taskRow.operator_brief } : {}), ...(current.access_wait_at !== null ? { needs_access: true } : {}) } as const;
   }
 
   admitWake(machine: string, b: { agent_id: string; run: string; task?: string; order?: string; turn?: string; route_epoch?: number; answer_only?: boolean }) {
@@ -1205,13 +1206,13 @@ export class Connector {
     // live: the agent's session keys the hub still accepts. A connected agent with none is never shown as Connected.
     // retired (docs/connector.md, "Only current agents count"): archived, or the PC confirmed its keys for a team and it is in no
     // live team any more. A vault agent (no team) stays current until archived. Retired agents never count in the steps.
-    const all = this.db.prepare(`SELECT s.agent_id, s.label, a.label AS hub_label, s.role, s.team_role, s.status, r.team_id, t.name AS team_name, a.connected_at, a.last_active_at, a.client,
+    const all = this.db.prepare(`SELECT s.agent_id, a.label, s.role, s.team_role, s.status, r.team_id, t.name AS team_name, a.connected_at, a.last_active_at, a.client,
         (SELECT COUNT(*) FROM credentials c WHERE c.agent_id=s.agent_id AND c.kind='session_key' AND c.status='active') AS live,
         CASE WHEN a.status='archived' THEN 1 WHEN r.team_id IS NOT NULL AND s.status='confirmed' AND NOT EXISTS (SELECT 1 FROM team_members tm JOIN teams t ON t.id=tm.team_id
           WHERE tm.agent_id=s.agent_id AND tm.removed_at IS NULL AND t.status NOT IN ('done','stopped')) THEN 1 ELSE 0 END AS retired
       FROM onboarding_slots s JOIN onboarding_requests r ON r.id=s.request_id JOIN agents a ON a.id=s.agent_id
         LEFT JOIN teams t ON t.id=r.team_id
-      WHERE r.machine_id=? AND r.kind<>'rotate' AND s.status<>'closed' ORDER BY s.created_at`).all(machineId) as { agent_id: string; label: string; hub_label: string; role: string; team_role: string; status: string; team_id: string | null; team_name: string | null; connected_at: number | null; last_active_at: number | null; client: string | null; live: number; retired: number }[];
+      WHERE r.machine_id=? AND r.kind<>'rotate' AND s.status<>'closed' ORDER BY s.created_at`).all(machineId) as { agent_id: string; label: string; role: string; team_role: string; status: string; team_id: string | null; team_name: string | null; connected_at: number | null; last_active_at: number | null; client: string | null; live: number; retired: number }[];
     const slots = all.filter((s) => !s.retired && !gone.has(s.agent_id));
     const retired = this.retiredOn(machineId, all);
 
@@ -1230,9 +1231,9 @@ export class Connector {
       const refused = s.status !== 'waiting' && !s.live;
       const state = refused ? 'key_refused' as const : s.connected_at ? 'connected' as const : 'ready_to_open' as const;
       const next: Next = refused ? { action: 'Give the agent a new key', who: 'you' } : s.connected_at ? null : s.status === 'waiting' ? { action: 'Continue setup on the PC', who: 'pc_user' } : { action: 'Open the agent on the PC', who: 'pc_user' };
-      // The connector's screen gets the hub label as it is now (the slot keeps the label from approval) and the agent's place.
+      // The agent's name as it is now, on the console and the connector's screen alike (the slot keeps the name from approval); the connector also gets its place.
       const place = opts.forConnector ? { role: s.role, team_role: s.team_role, team_name: s.team_name } : {};
-      agents.push({ agent_id: s.agent_id, label: opts.forConnector ? s.hub_label : s.label, team_id: s.team_id, state, client: s.client ?? 'claude', ...place, next, connected_at: s.connected_at, last_active_at: s.last_active_at, pc_reported: reportedRows.get(s.agent_id)?.state ?? null, pc_profile: pcProfileOf(reportedRows.get(s.agent_id)) });
+      agents.push({ agent_id: s.agent_id, label: s.label, team_id: s.team_id, state, client: s.client ?? 'claude', ...place, next, connected_at: s.connected_at, last_active_at: s.last_active_at, pc_reported: reportedRows.get(s.agent_id)?.state ?? null, pc_profile: pcProfileOf(reportedRows.get(s.agent_id)) });
     }
 
     type Step = { step: string; state: 'done' | 'waiting' | 'failed' | 'not_yet'; at: number | null; reason: string | null; next: { action: string; who: 'you' | 'pc_user' | 'agent' } | null };

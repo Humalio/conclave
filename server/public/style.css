@@ -186,6 +186,8 @@ svg.i{width:var(--icon);height:var(--icon);fill:none;stroke:currentColor;stroke-
 /* list row: 56 px (two lines) or 44 px (.one); leading column, title + meta, trailing items end on the card padding */
 .lrow{display:flex;align-items:center;gap:var(--s3);width:100%;height:56px;padding:7px 0 8px;border-top:1px solid var(--line);color:inherit;text-align:left;text-decoration:none;min-width:0}
 .lrow:first-child{border-top:0}
+/* File transfers with a type filter on: the first row shown has no divider, as the first row does (hidden rows go before it). */
+.lrow[data-shx]:not([hidden]):not(.lrow:not([hidden])~.lrow){border-top:0}
 .lrow.one{height:44px;padding:0}
 .lrow-lead{display:flex;align-items:center;justify-content:center;flex:none;width:32px}
 .lrow-lead.dot-lead{width:var(--s2)}
@@ -3081,6 +3083,14 @@ a.bp-xref svg.i{width:12px;height:12px;flex:none}
 .bp-ih{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--s2);flex-wrap:wrap;margin-bottom:var(--s2)}
 .bp-ih-t{margin:0;font:var(--t-title);min-width:0;overflow-wrap:anywhere}
 .bp-ih-p{display:flex;gap:var(--s1);flex-wrap:wrap}
+/* The item head: the meta line above the title, the title larger, and the unclear box (amber, squared) under it. */
+.bp-ih>.bp-ih-p,.bp-ih>.bp-ih-m{flex:1 1 100%;margin:0}
+.bp-ih>.bp-ih-t{flex:1 1 100%;font:var(--t-head)}
+.bp-unclear{flex:1 1 100%;min-width:0;max-width:100%;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s2);padding:var(--s2) var(--s3);border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);background:var(--warn-soft);border-radius:3px}
+.bp-unclear-txt{display:flex;flex-direction:column;gap:2px;flex:1 1 180px;min-width:0}
+.bp-unclear-txt b{color:var(--warn-t);font:var(--t-title)}
+.bp-unclear-txt .meta{white-space:normal;overflow-wrap:anywhere}
+.bp-unclear-q{margin:2px 0 0;font:var(--t-body);overflow-wrap:anywhere}
 .bp-acs{display:flex;flex-direction:column;gap:var(--s2)}
 .bp-ac{border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s3);display:grid;gap:var(--s2)}
 .bp-ac-h{display:flex;align-items:center;justify-content:space-between;gap:var(--s2)}
@@ -3828,6 +3838,10 @@ span.wn-gt{cursor:default}.wn-gt b{overflow:hidden;text-overflow:ellipsis;white-
 /* Inside the team page's Needs you section each card keeps its own surface, a step lighter than the section. */
 [data-ny-box="team"] .ny-card{background:var(--panel-2)}
 .ny-card{display:flex;flex-direction:column;gap:var(--s2);padding:var(--card-pad);background:var(--panel);border:1px solid var(--line);border-radius:var(--r-lg)}
+/* Ready to start: the tasks in the Planning page's row look; one task shows its whole title. */
+.ny-ready{min-width:0}
+.ny-ready .prep-card{padding-block:var(--s1)}
+.ny-ready .ny-ready-full{display:block;-webkit-line-clamp:unset;line-clamp:unset}
 .ny-hd{display:flex;gap:var(--s2);align-items:flex-start;margin:0;font:var(--t-meta);color:var(--muted);overflow-wrap:anywhere}
 .ny-hd svg{flex:none;width:14px;height:14px;margin-top:2px;color:var(--faint)}
 /* The summary under the title: secondary text, three lines at most, then an ellipsis. */
@@ -4166,9 +4180,11 @@ span.vp-tw{cursor:default}
 .cn-check-result .cn-checks{max-height:min(22rem,55vh);overflow-y:auto;margin:var(--s2) 0 0;padding-right:var(--s2)}
 .cn-checks li{display:flex;gap:var(--s2);align-items:flex-start;min-width:0;overflow-wrap:anywhere;padding:var(--s2) 0;border-top:1px solid var(--line)}
 .cn-checks li .meta{display:block;white-space:normal}
-.cn-old-setup summary{cursor:pointer;color:var(--muted)}
-.cn-old-setup .meta{margin-top:var(--s2);white-space:normal}
-.cn-old-setup p{margin:var(--s1) 0}
+.kv:has(.cn-old-setup){height:auto;min-height:var(--h-touch);padding:var(--s2) 0;align-items:flex-start}
+.kv-v:has(.cn-old-setup){white-space:normal}
+.cn-old-setup{text-align:right}
+.cn-old-setup .meta p{margin:0}
+.cn-old-setup .meta{margin-top:var(--s1);white-space:normal}
 .cn-checks li.ok>.i{color:var(--ok-t)}
 .cn-checks li.bad>.i{color:var(--bad-t)}
 .cn-list li{padding-left:12px;position:relative;overflow-wrap:anywhere}
@@ -4281,7 +4297,7 @@ span.vp-tw{cursor:default}
 .ut-row{display:grid;gap:var(--s3);align-items:center;min-height:56px;padding:var(--s2) var(--card-pad);border-top:1px solid var(--line);min-width:0}
 .ut-tbl>.ut-row:first-child{border-top:0}
 .ut-agents .ut-row{grid-template-columns:minmax(180px,1.6fr) repeat(9,minmax(60px,.7fr))}
-.ut-tasks .ut-row{grid-template-columns:minmax(200px,2fr) minmax(90px,1fr) repeat(5,minmax(64px,.6fr)) minmax(80px,.7fr)}
+.ut-tasks .ut-row{grid-template-columns:minmax(220px,2fr) minmax(150px,1fr) minmax(150px,1fr) minmax(64px,.5fr) minmax(150px,1fr)}
 .ut-head{min-height:44px;padding-block:0;font:var(--t-cap);letter-spacing:var(--track-cap);text-transform:uppercase;color:var(--faint)}
 .ut-c{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .ut-v{text-align:right;font-variant-numeric:tabular-nums}
@@ -4293,6 +4309,34 @@ span.vp-tw{cursor:default}
 .ut-th:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .ut-v .ut-th{justify-content:flex-end}
 .ut-go{display:flex;flex-wrap:wrap;gap:var(--s2);padding:var(--s3) var(--card-pad)}
+/* A number tile: the count large (the stat tiles' type), its label under it in secondary text, a chevron on the right.
+   The whole tile is the button; it wraps to the next line when the row is narrow. */
+.ut-tile{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:var(--s2);row-gap:2px;flex:1 1 150px;min-width:0;max-width:100%;padding:var(--s3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel);color:inherit;font:inherit;text-align:start;cursor:pointer}
+.ut-tile:hover{background:var(--panel-2)}
+.ut-tile:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ut-tile-n{grid-column:1;font:var(--t-num);font-variant-numeric:tabular-nums;color:var(--text)}
+.ut-tile-l{grid-column:1;font:var(--t-meta);color:var(--muted);overflow-wrap:anywhere}
+.ut-tile>svg.i{grid-column:2;grid-row:1 / span 2;width:16px;height:16px;color:var(--faint)}
+/* Summary tiles above the Tasks table: the same tile, read only (no chevron, no hover). */
+.ut-sum{display:flex;flex-wrap:wrap;gap:var(--s2);margin:0 0 var(--s3)}
+.ut-sum:empty{display:none}
+.ut-sum .ut-tile{flex:1 1 150px;cursor:default}
+.ut-sum .ut-tile:hover{background:var(--panel)}
+/* Task rows: plain text rows that open the task; the assignee and review wait sit under the title. */
+.ut-task{cursor:pointer}
+.ut-task:hover{background:var(--panel-2)}
+.ut-task:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.ut-tt{font:var(--t-body);color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ut-od{color:var(--warn-t)}
+/* A thin bar beside each number, scaled to the largest value in the list. One muted colour per column. */
+.ut-bar-w{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:var(--s2);min-width:0}
+.ut-bar{display:block;height:6px;border-radius:var(--r-chip);background:var(--panel-3);overflow:hidden}
+.ut-bar>i{display:block;height:100%;border-radius:inherit;background:var(--c)}
+.ut-bar.time{--c:color-mix(in srgb,var(--info) 42%,transparent)}
+.ut-bar.calls{--c:color-mix(in srgb,var(--ok) 38%,transparent)}
+.ut-bar.tokens{--c:color-mix(in srgb,var(--muted) 38%,transparent)}
+.ut-bar-v{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right;color:var(--text)}
+.ut-bar-l{font:var(--t-cap);color:var(--faint)}
 .ut-more{display:flex;justify-content:center;padding:var(--s3);border-top:1px solid var(--line)}
 @media (max-width:1359.98px){
   .ut-agents .ut-row{grid-template-columns:minmax(160px,1.4fr) repeat(9,minmax(52px,.6fr));gap:var(--s2)}
@@ -4302,8 +4346,11 @@ span.vp-tw{cursor:default}
   .ut-row,.ut-agents .ut-row,.ut-tasks .ut-row{grid-template-columns:minmax(0,1fr)}
   .ut-m{display:block;padding-left:calc(var(--s8) + var(--s3))}
   .ut-tasks .ut-t{gap:var(--s1)}
+  .ut-tt{white-space:normal;overflow-wrap:anywhere}
+  .ut-task{gap:var(--s2)}
+  .ut-bar-w{grid-template-columns:84px minmax(0,1fr) minmax(64px,auto)}
   .ut-more .btn{width:100%;min-height:var(--h-touch)}
-  .ut-go .btn{flex:1 1 100%;min-height:var(--h-touch)}
+  .ut-go .ut-tile{flex:1 1 150px}
 }
 
 /* The person page: one header line, one access row per project, a three-step dialog (docs/dashboard-ux.md) */
@@ -4335,10 +4382,14 @@ span.vp-tw{cursor:default}
 .pinbar .pinb>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pinbar .pinb[aria-current="page"]{border-color:var(--accent);color:var(--accent-t,var(--accent))}
 .pinbar .pinb .dot{width:6px;height:6px}
-.pinbar .pinb:has(.pinb-st){max-width:220px}
-.pinbar .pinb-st{display:inline-flex;align-items:center;gap:2px;flex:none;padding:0 var(--s1);border-radius:var(--r-chip);background:var(--warn-soft);color:var(--warn-t);font:var(--t-cap);font-style:normal}
-.pinbar .pinb-st>svg{width:11px;height:11px}
-.pinbar .pinb-n{display:inline-grid;place-items:center;min-width:16px;height:16px;padding:0 var(--s1);border-radius:var(--r-chip);background:var(--bad);color:#fff;font:var(--t-cap);font-variant-numeric:tabular-nums;font-style:normal}
+/* Calmer pinned team buttons: rounded, the name in medium weight; a paused team is dimmed with a pause icon and a dashed outline;
+   the waiting count is a neutral round badge (accent fill), not red. Red stays for real errors. */
+.pinbar .pinb{border-radius:var(--r-full);font-weight:500}
+.pinbar .pinb-ic{display:inline-flex;align-items:center;flex:none;color:var(--muted)}
+.pinbar .pinb-ic>svg{width:12px;height:12px}
+.pinbar .pinb.pinb-paused{background:transparent;color:var(--muted);border-style:dashed}
+.pinbar .pinb.pinb-paused .pinb-ic{color:var(--faint)}
+.pinbar .pinb-n{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:var(--r-full);background:var(--accent);color:#fff;font:var(--t-cap);font-variant-numeric:tabular-nums;font-style:normal}
 .pinbar .pinb[hidden]{display:none}
 @media (max-width:767.98px){.pinbar{display:none}}
 /* Teams list pills open the team's "waiting on you" sheet; on a phone that sheet is the whole screen. */
@@ -4584,11 +4635,18 @@ code.as-k{font:var(--t-id)}
 .audit-log-tools,.audit-log-tops section>div{display:flex;gap:var(--s2);flex-wrap:wrap;align-items:center;min-width:0}
 .audit-log-tools{margin-block-end:var(--s2)}
 .audit-log-summary [data-audit-export-status]:empty{display:none}
-.audit-log-breakdown>summary{cursor:pointer;font:var(--t-label)}
-.audit-log-breakdown>summary .meta{margin-inline-start:var(--s2)}
-.audit-log-breakdown[open]>summary,.audit-log-bars{margin-block-end:var(--s3)}
-.audit-log-bars{display:flex;gap:var(--s1);height:56px;align-items:end;overflow:hidden}
-.audit-log-bars button{flex:1;min-width:2px;height:var(--audit-height);border:0;background:var(--accent);border-radius:var(--r-sm)}
+/* Always open: the key line, then the bars stacked by kind (ordinary blue, problems amber, denied red). */
+.audit-log-key{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s3);margin-block-end:var(--s2)}
+.audit-log-key .btn{padding-inline:var(--s1);color:inherit;font:inherit}
+.audit-log-key .btn:hover{color:var(--text)}
+.audit-log-key>span+span{padding-inline:var(--s1)}
+.audit-log-key b{font-weight:600;color:var(--text)}
+.au-sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-inline-end:var(--s1);vertical-align:-1px}
+.au-info{background:var(--info)}.au-warn{background:var(--warn)}.au-bad{background:var(--bad)}
+.audit-log-bars{display:flex;gap:var(--s1);height:72px;align-items:end;overflow:hidden;margin-block-end:var(--s3)}
+.audit-log-bars button{flex:1;min-width:2px;height:var(--audit-height);border:0;padding:0;background:none;border-radius:var(--r-sm);overflow:hidden;display:flex;flex-direction:column-reverse;cursor:pointer}
+.audit-log-bars button i{display:block;flex-basis:0;min-height:2px}
+.audit-log-bars button:hover i,.audit-log-bars button:focus-visible i{filter:brightness(1.15)}
 .audit-log-tops{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:var(--s2)}
 .audit-log-tops h3{font:var(--t-title);margin:0 0 var(--s2)}
 .audit-log-tops button{height:auto;min-height:var(--h-ctl);max-width:100%;overflow-wrap:anywhere;white-space:normal;text-align:start}
@@ -4608,15 +4666,14 @@ code.as-k{font:var(--t-id)}
 .prep-dot-warn{background:var(--warn)}
 .prep-dot-idle{background:var(--idle)}
 .prep-n{min-width:1.5rem;padding:0 var(--s1);border-radius:var(--r-chip);background:var(--panel-3);color:var(--muted);font:var(--t-meta);text-align:center}
-.prep-why{flex:1 1 14rem;min-width:0;color:var(--muted);font:var(--t-meta)}
+.prep-sec-x{margin-inline-start:auto}
 .prep-stage-head{display:flex;align-items:center;justify-content:space-between;gap:var(--s2);min-height:var(--h-ctl)}
 .prep-stage-head>.overline{margin:0}
 .prep-chip{display:inline-flex;align-items:center;padding:0 var(--s2);border-radius:var(--r-chip);background:var(--panel-3);color:var(--muted);font:var(--t-meta);white-space:nowrap}
 .prep-chip.work{background:var(--info-soft);color:var(--info-t)}
 .prep-chip.wait{background:var(--panel-3);color:var(--muted)}
-.prep-card{display:flex;align-items:flex-start;flex-wrap:wrap;gap:var(--s2) var(--s3);min-width:0;padding:var(--s2) 0;border-bottom:1px solid var(--line)}
+.prep-card{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2) var(--s3);min-width:0;padding:var(--s2) 0;border-bottom:1px solid var(--line)}
 .prep-card:last-child{border-bottom:0}
-.prep-card .age{align-self:center;color:var(--muted);font:var(--t-meta);white-space:nowrap}
 .prep-grp{border-top:1px solid var(--line)}
 .prep-grp-h{display:flex;align-items:center;gap:var(--s2);width:100%;min-height:var(--h-ctl);padding:0;border:0;background:none;color:var(--text);font:var(--t-label);text-align:start;cursor:pointer}
 .prep-grp-n{flex:1;min-width:0;overflow-wrap:anywhere}
@@ -4627,20 +4684,20 @@ code.as-k{font:var(--t-id)}
 .prep-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;padding:0;border:0;background:none;color:var(--text);font:var(--t-label);text-align:left;cursor:pointer}
 .prep-title:hover,.prep-title:focus-visible{text-decoration:underline}
 .prep-meta{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s1) var(--s2);margin:var(--s1) 0 0;color:var(--muted);font:var(--t-meta)}
-.prep-meta .tag{border-radius:var(--r-chip)}
 .prep-note{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2);margin:0 0 var(--s3)}
 .prep-note svg{width:var(--icon);height:var(--icon);flex:none}
 .prep-toolbar,.prep-toolbar form,.prep-acts{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}
-.prep-acts{flex:none}
+.prep-acts{flex:none;gap:var(--s1)}
+/* The row's ⋯: a plain icon, no box, so Start stays its only strong control. */
+.prep-acts .prep-more-btn{color:var(--muted)}
+.prep-acts .prep-more-btn:hover,.prep-acts .prep-more-btn:focus-visible{background:var(--panel-3);color:var(--text)}
 .prep-toolbar{margin-block-end:var(--s2)}
 .prep-toolbar form{flex-wrap:nowrap;min-width:0}
 .prep-toolbar .inp{width:13rem;min-width:0}
-.prep-toolbar .sel{min-width:0;max-width:100%}
-.prep-scope{overflow-wrap:anywhere}
+.prep-toolbar [data-prep-filter] .prep-n{margin-inline-start:var(--s1);background:var(--accent-soft);color:var(--accent-t)}
 @media (max-width:599.98px){
   .prep-toolbar form{flex:1 0 100%}
   .prep-toolbar .inp{flex:1;width:auto}
-  .prep-card .age{display:none}
 }
 .prep-team+.prep-team{margin-block-start:var(--s3)}
 
@@ -4688,8 +4745,6 @@ code.as-k{font:var(--t-id)}
 .tf-r b{font:var(--t-title)}
 .tf-r small{font:var(--t-meta);color:var(--muted);overflow-wrap:anywhere}
 .tf-sec>.co-chk{margin-top:0}
-.tf-adv>summary{cursor:pointer;font:var(--t-meta);color:var(--muted)}
-.tf-adv[open]>summary{margin-bottom:var(--s3)}
 .tf-adv-in{display:grid;gap:var(--s3)}
 .tf-sum{margin:0;padding:var(--s3) var(--s4);border:1px solid var(--line-2);border-radius:var(--r-md);background:var(--panel-2);overflow-wrap:anywhere}
 .tf-sum.on{border-color:var(--accent)}
@@ -4776,7 +4831,7 @@ code.as-k{font:var(--t-id)}
 .ql-team-ms{display:grid;gap:2px;padding-inline-start:var(--s6)}
 .ql-pick-ag>span{font:var(--t-body)}
 @media (pointer:coarse){.ql-agents{min-height:var(--h-touch)}}
-/* Each request is its own card (task_2vnkq7kc6hwncja5): the ask, its state and the line stay inside it; a request that waits for the operator has an amber border. */
+/* Each request is its own card: the ask, its state and the line stay inside it; a request that waits for the operator has an amber border. */
 .ql-row{display:grid;gap:var(--s2);padding:var(--s3) var(--s4);min-inline-size:0;background:var(--panel-2);border:1px solid var(--line-2);border-radius:var(--r-md)}
 .ql-row.ql-s-needs_you{border-color:var(--warn)}
 .ql-hd{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s3);align-items:center;min-block-size:28px;cursor:pointer;border-radius:var(--r-sm)}

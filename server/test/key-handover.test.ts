@@ -101,6 +101,13 @@ describe('a rotation reaches the connector PC by key handover', () => {
     const list = (await call('GET', '/connector/v1/handovers', pc.key)).body.handovers;
     expect(list).toEqual([expect.objectContaining({ id: rot.body.handover.id, kind: 'rotate', agents: [{ agent_id: A.agent.id, label: A.agent.label, key_id: A.keyId }] })]);
     expect(list[0].description).toContain('(rotation)');
+    // Renamed after the handover was filed: the PC's list names the agent as it is now.
+    const was = A.agent.label;
+    app.keys.updateAgent(A.agent.id, { label: 'Quality Advisor' }, sys);
+    const renamed = (await call('GET', '/connector/v1/handovers', pc.key)).body.handovers[0];
+    expect(renamed.agents[0].label).toBe('Quality Advisor');
+    expect(renamed.description).toBe('New key for Quality Advisor (rotation)');
+    app.keys.updateAgent(A.agent.id, { label: was }, sys);
     expect(JSON.stringify(list)).not.toMatch(KEY_RE);
     // Picked up, not confirmed: the old key works, the new one does not yet.
     const p1 = await call('POST', '/onboard/pickup', pc.key, { request_id: rot.body.handover.id });

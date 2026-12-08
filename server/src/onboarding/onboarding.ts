@@ -1429,7 +1429,8 @@ export class Onboarding {
       written_by_agent: { trust: 'L2', label: `Written by the agent on ${pc?.name ?? r.machine_id}`, body },
       approved_body: approved,
       proposed_slots: proposed,
-      slots: this.slots(r.id).map((s) => ({ ...s, ceiling: parse<Rule[]>(s.ceiling, []), bound: !!s.bound })),
+      // Each agent by its name as it is now (the slot keeps the name from approval, which a rename does not change).
+      slots: this.slots(r.id).map((s) => ({ ...s, label: (s.agent_id && this.keys.agent(s.agent_id)?.label) || s.label, ceiling: parse<Rule[]>(s.ceiling, []), bound: !!s.bound })),
       history: (this.db.prepare('SELECT actor_kind, actor_id, action, details, created_at FROM onboarding_events WHERE request_id=? ORDER BY id').all(r.id) as { details: string }[]).map((e) => ({ ...e, details: parse(e.details, null) })),
       limits: this.settings(),
       // Hub text, not L2: the console shows it editable for a new team, and approval creates both (docs/directives.md#from-onboarding).

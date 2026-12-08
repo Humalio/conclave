@@ -2505,7 +2505,7 @@ export class Teams {
       this.putAddedRefs(w, t, add, 'task_progress', true);
     });
     this.turns.mirrorWork({ taskId: t.id });
-    this.turns.read(t.id, w.agentId, now); // an action on its turn: the holder has seen it
+    this.seenBy(t.id, w, now); // an action on its turn: the holder has seen it
     this.audit.settle('task_overdue', t.id); // news: no longer overdue
     if (a.note) this.event(t.id, t.status, t.status, this.ag(w.agentId), 'task_progress', a.note.slice(0, 500));
     return this.task(t.id)!;
@@ -2530,7 +2530,7 @@ export class Teams {
     if (a.until !== undefined) throw err('invalid_argument', submitted ? `until is a check-in time, and a task that is ${t.status} has none; send only a note.` : 'until is the assignee\'s check-in time; as a contributor, send only a note.');
     if (!a.note || !a.note.trim()) throw err('invalid_argument', submitted ? `note: say what to record; on a task that is ${t.status} the note is all task_progress records.` : 'note: say what you contributed; you are not the assignee, so the note is all task_progress records.');
     this.event(t.id, t.status, t.status, this.ag(w.agentId), 'task_progress', a.note.slice(0, 500));
-    this.turns.read(t.id, w.agentId); // only the open turn's holder changes: its note is an action, so it has seen the task
+    this.seenBy(t.id, w); // only the open turn's holder changes: its note is an action, so it has seen the task
     return this.task(t.id)!;
   }
   /** Capture the submission version before the connector starts reading files. */
@@ -2994,7 +2994,17 @@ export class Teams {
   dismissMany(teamId: string, taskIds: string[], dismissed: boolean, actor: Actor): TaskRow[] {
     return tx(this.db, () => [...new Set(taskIds)].map((id) => this.dismiss(teamId, id, dismissed, actor)));
   }
-  stopTask(w: Who, a: { task_id: string; reason: string }, to: 'blocked' | 'cancelled'): TaskRow {
+  /**
+   * `w` read the task in full or acted on it: its open turn is seen if `w` holds it (Turns.read). A session that can do the work (any
+   * but a run without shell or folders, Keys.limitedRun) also ends the turn's wait for a session with access: the work has its session.
+   */
+  seenBy(taskId: string, w: Who, now = Date.now()): boolean {
+    const seen = this.turns.read(taskId, w.agentId, now);
+    if (!this.keys.limitedRun(w.tokenHash))
+      this.db.prepare('UPDATE task_turns SET access_wait_at=NULL WHERE task_id=? AND holder_agent_id=? AND closed_at IS NULL AND access_wait_at IS NOT NULL').run(taskId, w.agentId);
+    return seen;
+  }
+  stopTask(w: Who, a: { task_id: string; reason: string }, to: 'blocked' | 'cancelled'): TaskRow & { stepped_back?: true } {
     this.tick();
     const { t, team } = this.mustTask(a.task_id);
     const role = this.roleOf(team.id, w.agentId);
@@ -3018,9 +3028,21 @@ export class Teams {
    * out while the team has a coordinator). Its event tool, own_block, is what tells it apart; the assignee lifts it with
    * task_unblock like any block it set.
    */
-  private blockOwn(w: Who, t: TaskRow, team: TeamRow, reason: string): TaskRow {
+  private blockOwn(w: Who, t: TaskRow, team: TeamRow, reason: string): TaskRow & { stepped_back?: true } {
     this.act(w, team, 'team.ask', 'block your task');
     if (!['assigned', 'in_progress', 'changes_requested'].includes(t.status)) throw err('invalid_state', t.status === 'blocked' ? 'The task is already blocked.' : `You can block your task while it is assigned, in progress or changes requested; it is ${t.status.replace('_', ' ')}.`);
+    // A run the connector started without shell commands or a work folder cannot do code work, and the assignee's own working
+    // session may be doing it right now: its block would stop that session. It steps back instead (migration 0271): the task keeps
+    // its status, its open turn waits for a session with access (no limited run is woken for it again, wakeValidate), and its
+    // reason is kept in the task's history. The first wait on a turn may tell the coordinators once more (deliveryUpkeep).
+    if (this.keys.limitedRun(w.tokenHash)) {
+      tx(this.db, () => {
+        this.db.prepare('UPDATE task_turns SET access_wait_at=COALESCE(access_wait_at,?), coord_notified_at=CASE WHEN access_wait_at IS NULL THEN NULL ELSE coord_notified_at END WHERE task_id=? AND closed_at IS NULL')
+          .run(Date.now(), t.id);
+        this.event(t.id, t.status, t.status, this.ag(w.agentId), 'access_step_back', reason.slice(0, 500));
+      });
+      return { ...this.task(t.id)!, stepped_back: true };
+    }
     tx(this.db, () => {
       this.db.prepare("UPDATE tasks SET status='blocked', blocked_reason=?, blocked_from=?, lease_expires_at=NULL, overdue_at=NULL, version=version+1, updated_at=? WHERE id=?").run(reason, t.status, Date.now(), t.id);
       this.event(t.id, t.status, 'blocked', this.ag(w.agentId), 'own_block', reason.slice(0, 500));
@@ -3897,14 +3919,25 @@ export class Teams {
     if (this.upkeeping || !this.reach) return;
     this.upkeeping = true;
     try {
-      type R = { task_id: string; team_id: string; holder: string; reason: string | null; notified: number | null; title: string; status: string; overdue_at: number | null; seen_at: number | null; delivered_at: number | null };
-      const rows = this.db.prepare(`SELECT u.task_id, u.team_id, u.holder_agent_id AS holder, u.delivery_reason AS reason, u.coord_notified_at AS notified, k.title, k.status, k.overdue_at, u.seen_at, u.delivered_at
+      type R = { task_id: string; team_id: string; holder: string; reason: string | null; notified: number | null; title: string; status: string; overdue_at: number | null; seen_at: number | null; delivered_at: number | null; wait: number | null };
+      const rows = this.db.prepare(`SELECT u.task_id, u.team_id, u.holder_agent_id AS holder, u.delivery_reason AS reason, u.coord_notified_at AS notified, k.title, k.status, k.overdue_at, u.seen_at, u.delivered_at, u.access_wait_at AS wait
         FROM task_turns u JOIN tasks k ON k.id=u.task_id JOIN teams t ON t.id=u.team_id
         WHERE u.closed_at IS NULL AND t.status='running' AND ((u.phase IN ('queued','work') AND k.status IN ('assigned','changes_requested','in_progress')) OR (u.phase='review' AND k.status='in_review'))
-          AND (((u.seen_at IS NULL OR u.phase='queued') AND COALESCE(u.seen_at,u.delivered_at,u.opened_at) + t.pickup_minutes*60000 < ?) OR (k.status='in_progress' AND k.overdue_at IS NOT NULL))`).all(now) as unknown as R[];
+          AND (((u.seen_at IS NULL OR u.phase='queued') AND COALESCE(u.seen_at,u.delivered_at,u.opened_at) + t.pickup_minutes*60000 < ?) OR (k.status='in_progress' AND k.overdue_at IS NOT NULL)
+            OR (u.access_wait_at IS NOT NULL AND u.access_wait_at + t.pickup_minutes*60000 < ?))`).all(now, now) as unknown as R[];
       for (const k of rows) {
         // A member on standby keeps its held tasks and waiting reviews: nothing is moved or reported for it.
         if (this.dynamics.state(k.team_id, k.holder)) continue;
+        // A turn that waits for a session with access past the pickup time: the coordinators hear it once. Nothing is moved, failed or
+        // timed out; the task waits for that session or a reassignment.
+        if (k.wait !== null) {
+          if (k.notified === null) {
+            this.db.prepare('UPDATE task_turns SET coord_notified_at=? WHERE task_id=? AND closed_at IS NULL').run(now, k.task_id);
+            const holder = l2(this.keys.agent(k.holder)?.label ?? k.holder);
+            this.notifyMembers(k.team_id, 'task_undelivered', `Task ${l2(k.title)} (${k.task_id}) waits for a session with shell or folder access: a background run of ${holder} on its PC could not do it and stepped back (its reason is in the task's history). Nothing else moves it. Open a working session for ${holder}, or reassign it with task_assign.`, ['coordinator'], { task: k.task_id, state: k.status });
+          }
+          continue;
+        }
         const why = this.holderUnreachable(k.team_id, k.holder, k.task_id, k.reason), review = k.status === 'in_review';
         const overdue = k.status === 'in_progress' && k.overdue_at !== null;
         if (why && (overdue || (k.delivered_at === null && k.seen_at === null)) && !this.autoMoved(k.task_id)) {

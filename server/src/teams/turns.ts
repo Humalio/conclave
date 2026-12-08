@@ -91,17 +91,19 @@ export type DeliveryReason = typeof DELIVERY_REASONS[number];
 
 /** A task's open turn as agents see it (task_list, session_whoami). queue_position is null unless the turn is queued. */
 export interface TurnView {
-  turn: { phase: TurnPhase; holder: string; since: number; seen_at: number | null; due_at: number | null; delivered_at: number | null; delivery_reason: DeliveryReason | null };
+  turn: { phase: TurnPhase; holder: string; since: number; seen_at: number | null; due_at: number | null; delivered_at: number | null; delivery_reason: DeliveryReason | null; access_wait_at?: number };
   queue_position: number | null;
 }
-interface TurnViewRow { id: string; task_id: string; team_id: string; title: string; phase: TurnPhase; holder_agent_id: string; opened_at: number; seen_at: number | null; due_at: number | null; delivered_at: number | null; delivery_reason: DeliveryReason | null; queue_position: number | null }
+interface TurnViewRow { id: string; task_id: string; team_id: string; title: string; phase: TurnPhase; holder_agent_id: string; opened_at: number; seen_at: number | null; due_at: number | null; delivered_at: number | null; delivery_reason: DeliveryReason | null; access_wait_at: number | null; queue_position: number | null }
 /** Open turns with their queue place: one queue per holder across all its teams (spec §8.4, matching my_turns), oldest hand-off first. */
-const VIEW_SQL = `SELECT u.id, u.task_id, u.team_id, k.title, u.phase, u.holder_agent_id, u.opened_at, u.seen_at, u.due_at, u.delivered_at, u.delivery_reason,
+const VIEW_SQL = `SELECT u.id, u.task_id, u.team_id, k.title, u.phase, u.holder_agent_id, u.opened_at, u.seen_at, u.due_at, u.delivered_at, u.delivery_reason, u.access_wait_at,
     CASE WHEN u.phase='queued' THEN (SELECT COUNT(*) FROM task_turns q WHERE q.closed_at IS NULL AND q.phase='queued'
       AND q.holder_agent_id=u.holder_agent_id AND (q.opened_at<u.opened_at OR (q.opened_at=u.opened_at AND q.rowid<=u.rowid))) END AS queue_position
   FROM task_turns u JOIN tasks k ON k.id=u.task_id`;
 const toView = (r: TurnViewRow): TurnView => ({
-  turn: { phase: r.phase, holder: r.holder_agent_id, since: r.opened_at, seen_at: r.seen_at, due_at: r.due_at, delivered_at: r.delivered_at ?? null, delivery_reason: r.delivery_reason ?? null },
+  turn: { phase: r.phase, holder: r.holder_agent_id, since: r.opened_at, seen_at: r.seen_at, due_at: r.due_at, delivered_at: r.delivered_at ?? null, delivery_reason: r.delivery_reason ?? null,
+    // Only while a run without shell or folders stepped back from it (Teams.blockOwn): the turn waits for a session with access.
+    ...(r.access_wait_at ? { access_wait_at: r.access_wait_at } : {}) },
   queue_position: r.queue_position === null || r.queue_position === undefined ? null : Number(r.queue_position),
 });
 

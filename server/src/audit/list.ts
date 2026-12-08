@@ -186,11 +186,12 @@ export function summary(db: Db, log: Log, query: unknown, scope: { enrich?: Enri
     if (b !== undefined) less.set(b, (less.get(b) ?? 0) + 1);
   }
   return { ...counted, problems: Math.max(0, Number(counted.problems) - allowed.length), allowed_now: allowed.length,
-    bars: counted.bars.map((bar) => ({ ...bar, problems: Math.max(0, bar.problems - (less.get(bar.at) ?? 0)) })),
+    // Each bar's denied part shrinks with it: a call that would pass today is drawn as an ordinary call.
+    bars: counted.bars.map((bar) => ({ ...bar, problems: Math.max(0, bar.problems - (less.get(bar.at) ?? 0)), denied: Math.max(0, bar.denied - (less.get(bar.at) ?? 0)) })),
     ...(denied.length > ALLOWED_NOW_SCAN ? { estimated: true } : {}) };
 }
 
-type Bar = { at: number; total: number; problems: number };
+type Bar = { at: number; total: number; problems: number; denied: number };
 
 /**
  * Bars by hour, or by the viewer's calendar day for windows of 7 days or more: the hourly counts are folded into days
@@ -203,8 +204,8 @@ export function toBars(hours: Bar[], bucket: number, tz: string, fmt: Intl.DateT
   for (const hour of hours) {
     const [h, m] = clock.format(hour.at).split(':').map(Number);
     const at = hour.at - ((h ?? 0) * 60 + (m ?? 0)) * 60_000;
-    const day = days.get(at) ?? { at, total: 0, problems: 0 };
-    day.total += Number(hour.total); day.problems += Number(hour.problems);
+    const day = days.get(at) ?? { at, total: 0, problems: 0, denied: 0 };
+    day.total += Number(hour.total); day.problems += Number(hour.problems); day.denied += Number(hour.denied);
     days.set(at, day);
   }
   return [...days.values()].sort((a, b) => a.at - b.at).map((b) => ({ ...b, label: fmt.format(b.at) }));
@@ -258,7 +259,7 @@ function countSummary(db: Db, log: Log, query: unknown) {
   const fast = where.length === 2;
   if (fast) {
     const time = ' WHERE stream IN ('+scope.map(()=>'?').join(',')+') AND hour BETWEEN ? AND ?';
-    const bars = toBars(db.prepare('SELECT hour at, SUM(total) total, SUM(problems) problems FROM audit_hourly_totals'+time+' GROUP BY at ORDER BY at')
+    const bars = toBars(db.prepare('SELECT hour at, SUM(total) total, SUM(problems) problems, SUM(denied) denied FROM audit_hourly_totals'+time+' GROUP BY at ORDER BY at')
       .all(...args) as Bar[],bucket,opts.tz ?? 'UTC',fmt);
     const amount = opts.problems === '1' ? 'problems' : 'total';
     const leader = (kinds: string[]) => db.prepare('SELECT kind,value,SUM('+amount+') count FROM audit_hourly_leaders'+time+
@@ -268,7 +269,8 @@ function countSummary(db: Db, log: Log, query: unknown) {
     const first = db.prepare('SELECT min(hour) at FROM audit_hourly_totals WHERE stream IN ('+scope.map(()=>'?').join(',')+')').get(...scope) as {at:number|null};
     return {...totals,bars,top:[leader(['action']),leader(['agent','credential'])],countedFrom:first.at,from,to,archiveCutoff:now-(kept.days ?? 365)*DAY,kept,estimated:from%HOUR!==0||to%HOUR!==HOUR-1,...options};
   }
-  const bars = toBars(db.prepare('SELECT hour at, SUM(count) total, SUM(CASE WHEN '+problem+' THEN count ELSE 0 END) problems'+base+' GROUP BY at ORDER BY at')
+  const bars = toBars(db.prepare('SELECT hour at, SUM(count) total, SUM(CASE WHEN '+problem+' THEN count ELSE 0 END) problems'+
+    ", SUM(CASE WHEN result IN ('denied','deny') THEN count ELSE 0 END) denied"+base+' GROUP BY at ORDER BY at')
     .all(...args) as Bar[],bucket,opts.tz ?? 'UTC',fmt);
   const selected = opts.problems === '1' ? base + ' AND ('+problem+')' : base;
   const top = (expression: string, filter: string) => db.prepare('SELECT '+expression+' value, SUM(count) count'+selected+

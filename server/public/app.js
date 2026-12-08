@@ -1450,7 +1450,7 @@ function tfFormHtml(o, memberId, from) {
     </div><p class="hint" id="tfWorkWhy" hidden></p>
       ${o.repo ? `<label class="co-chk"><input type="checkbox" id="tfRepo" checked><span>Clone the team repository into the new folder <span class="meta">${esc(o.repo.branch)}</span></span></label>` : ''}
     </section>
-    <details class="tf-adv" id="tfAdv"><summary id="tfAdvS">Different app or account</summary><div class="tf-adv-in">
+    <section class="tf-sec tf-adv" id="tfAdv" aria-label="Different app or account">${overline('Different app or account')}<div class="tf-adv-in">
       <div class="dlg-row">${selField('tfApp', 'App', TF_APPS, 'claude_code')}${selField('tfAcct', 'App account', tfAccounts(), '')}</div>
       <button type="button" class="tf-link" id="tfSame" hidden></button>
       <details class="tf-account-help"><summary>Using a different account?</summary>
@@ -1458,7 +1458,7 @@ function tfFormHtml(o, memberId, from) {
         <p>For another Claude or Codex login under the same Windows account, open Conclave Connector → Settings → Account profiles. Bind the new profile to the team or agent on that connector, or pick a profile already listed above.</p>
         <div class="tf-tools"><button type="button" class="btn sm" id="tfAddPc">Add a PC</button><button type="button" class="btn sm" id="tfReloadPc">Refresh destinations</button></div>
       </details>
-    </div></details>
+    </div></section>
     <p class="hint err" id="tfMixed" role="status" hidden></p>
     <p class="tf-sum" id="tfSum" aria-live="polite"></p>
     <span class="err" id="tfErr" role="alert"></span>
@@ -1485,7 +1485,7 @@ async function tfSheet(t, _anchor, member, fromPc) {
   const choices = () => boxes.filter(box => !box.disabled && box.closest('.tf-m').dataset.tfSource === from);
   const ticked = () => choices().filter(box => box.checked).map(box => box.dataset.tfM);
   const modeOf = (id) => local.get(id)?.checked ? 'soul_data' : 'soul';
-  const appField = $('#tfApp', sh), accountField = $('#tfAcct', sh), adv = $('#tfAdv', sh);
+  const appField = $('#tfApp', sh), accountField = $('#tfAcct', sh);
   const bringRadio = $('input[name="tfWork"][value="bring"]', sh), leaveRadio = $('input[name="tfWork"][value="leave"]', sh);
   const bring = () => bringRadio.checked;
   // The destination: a PC card picked, or the members' own PC with another app or account (Keep it on …, under the fold).
@@ -1551,9 +1551,7 @@ async function tfSheet(t, _anchor, member, fromPc) {
     to.innerHTML = destination ? `<b>${esc(destination.name)}</b><span>${destination.online === false ? 'Offline' : 'Online'} · ${esc(tfAppLabel(appField.value))}${accountField.value ? ` · ${esc(accountField.value)}` : ''}</span>` : '<b>Not chosen yet</b><span>Pick a PC below</span>';
     $('#tfLeaveT', sh).textContent = from ? `Leave it on ${srcName()}` : 'Leave it where it runs now';
     $('#tfBringT', sh).textContent = `Copies ${member ? `${current.label}’s` : 'each ticked member’s'} unmerged branches, work in progress and memory to ${destination?.name || 'the new PC'}. Nothing is pushed.`;
-    $('#tfAdvS', sh).textContent = `Different app or account (${tfAppLabel(appField.value)} · ${accountField.value || 'default account'})`;
     if (matching.length && !destination?.profiles?.length) help.open = true;
-    if (matching.length || k.codex) adv.open = true;
     showError(k.mixed || k.repo || k.codex || (k.coord ? 'Leave a coordinator here, or move every member on this connector together.'
       : destination?.enrolled === false ? 'Re-enrol this destination connector before moving.'
       : matching.length ? `${plural(matching.length, 'selected member')} already ${matching.length === 1 ? 'uses' : 'use'} this connector and app account. Choose a different destination or account.` : ''));
@@ -1570,7 +1568,7 @@ async function tfSheet(t, _anchor, member, fromPc) {
       agent_id: id, mode: modeOf(id), provider: appField.value, profile: accountField.value || null
     })), ...(o.repo && $('#tfRepo', sh)?.checked ? { repo: { url: o.repo.url, branch: o.repo.branch } } : {}) };
     submitting = true;
-    const parts = $$('.tf-sec, .tf-adv', sh);
+    const parts = $$('.tf-sec', sh);
     for (const p of parts) p.inert = true;
     button.disabled = true;
     button.textContent = 'Starting move…';
@@ -7475,8 +7473,8 @@ VIEWS.pc = async (arg) => {
     ${(cn.run_problems || []).some((x) => x.problem === 'claude_signed_out') ? kv('Claude Code sign-in', `${pill('Not signed in', 'bad')}<span class="kv-sub"> · woken turns wait · ${esc(RUN_PROBLEM.claude_signed_out[2])}</span>`) : ''}
     ${kv('Auto-update', cnSw(cn.auto_update))}${kv('Remote cleanup', cnSw(cn.remote_cleanup))}
     ${cn.last_update ? kv('Last update', `${!cn.last_update.ok ? pill('Refused', 'bad') : cn.last_update.confirmed ? pill('Updated', 'ok') : pill('Check-in unconfirmed', 'info')} <span class="mono">${esc(cn.last_update.version)}</span><span class="kv-sub">${{ hub: ' · from this hub', github: ' · from GitHub', 'hub+github': ' · from this hub and GitHub' }[cn.last_update.source] || ''} · ${ago(cn.last_update.at)} ago</span>${!cn.last_update.ok && cn.last_update.line ? `<span class="kv-sub"> · ${esc(cn.last_update.line)}</span>` : ''}`) : ''}
-    ${kv('Old setup', cn.legacy_leftovers === true ? `<details class="cn-old-setup"><summary>${pill('Left on this PC', 'warn')} <span>Details</span></summary>
-      <div class="meta">${leftoverText(cn.legacy_leftover_kinds) ? `<p>${esc(leftoverText(cn.legacy_leftover_kinds))}</p>` : ''}<p>For cleanup steps, run <code>conclave check</code> on this PC.</p></div></details>` : cn.legacy_leftovers === false ? 'Cleared' : CN_UNK)}
+    ${kv('Old setup', cn.legacy_leftovers === true ? `<div class="cn-old-setup">${pill('Left on this PC', 'warn')}
+      <div class="meta">${leftoverText(cn.legacy_leftover_kinds) ? `<p>${esc(leftoverText(cn.legacy_leftover_kinds))}</p>` : ''}<p>For cleanup steps, run <code>conclave check</code> on this PC.</p></div></div>` : cn.legacy_leftovers === false ? 'Cleared' : CN_UNK)}
     ${kv('Isolation', cn.isolation ? `${esc(CN_ISO[cn.isolation] || cn.isolation)}<span class="kv-sub"> · ${esc(CN_KEYSTORE[cn.key_store] || 'key store unknown')}</span>` : CN_UNK)}${verRow}</div>`;
   const retLine = cnRetired(tl?.retired, adm);
   const tlCard = tl?.steps.some((step) => step.state !== 'done') || retLine
@@ -8594,7 +8592,8 @@ function renderPinBar() {
     pinSig = sig; nav.hidden = !L.length && !P.length;
     nav.innerHTML = P.map((p) => { const n = pinProjectCount(p), wait = n ? `${n} waiting on you in ${p.name}` : '';
       return `<button type="button" class="btn sm pinb" data-pin-project-open="${esc(p.id)}" title="${esc(wait || p.name)}" aria-label="${esc('Choose a team in ' + p.name + (wait ? '. ' + wait : ''))}" aria-haspopup="dialog"${p.teams.some((t) => pinHere(t.id)) ? ' aria-current="page"' : ''}><span>${esc(p.name)}</span>${n ? `<i class="pinb-n" aria-hidden="true">${n}</i>` : ''}${ic('cdown')}</button>`; }).join('') + L.map((t) => { const n = pinCount(t), here = pinHere(t.id);
-      return `<button type="button" class="btn sm pinb" data-team="${esc(t.id)}" title="${esc(t.name)}${t.status === 'paused' ? ' (paused)' : ''}${n ? `: ${n} waiting on you` : ''}"${here ? ' aria-current="page"' : ''}><span>${esc(t.name)}</span>${t.status === 'paused' ? `<i class="pinb-st">${ic('pause')}Paused</i>` : ''}${n ? `<i class="pinb-n" aria-label="${n} waiting on you">${n}</i>` : ''}</button>`; }).join('') + '<button type="button" class="btn sm pinb pinb-more" data-pin-more hidden aria-haspopup="dialog"></button>';
+      const paused = t.status === 'paused';
+      return `<button type="button" class="btn sm pinb${paused ? ' pinb-paused' : ''}" data-team="${esc(t.id)}" title="${esc(t.name)}${paused ? ' (paused)' : ''}${n ? `: ${n} waiting on you` : ''}" aria-label="${esc(t.name)}${paused ? ' (paused)' : ''}${n ? `, ${n} waiting on you` : ''}"${here ? ' aria-current="page"' : ''}><span>${esc(t.name)}</span>${paused ? `<i class="pinb-ic" aria-hidden="true">${ic('pause')}</i>` : ''}${n ? `<i class="pinb-n" aria-hidden="true">${n}</i>` : ''}</button>`; }).join('') + '<button type="button" class="btn sm pinb pinb-more" data-pin-more hidden aria-haspopup="dialog"></button>';
   }
   fitPinBar(active, opener);
 }
@@ -8921,7 +8920,7 @@ const leftoverText = (k) => (Array.isArray(k) && k.length ? k.map((x) => CN_LEFT
 const CN_KEYSTORE = { dpapi: 'keys encrypted with Windows DPAPI', keychain: 'keys encrypted, secret in the macOS login keychain', secret_service: 'keys encrypted, secret in the Linux secret service', file: 'keys encrypted, secret in a private file', service: 'keys held by the key service' };
 const DELIV = { pc_offline: 'Not delivered: waiting for the PC', chat_in_use: 'Not delivered: chat in use', wake_held: 'Not delivered: waking is off for this agent on its PC', agent_unknown: 'Not delivered: this PC has no folder for the agent', connector_too_old: 'Not delivered: connector too old' };
 const atTime = (t) => { const d = new Date(t), hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; return d.toDateString() === new Date().toDateString() ? hm : dt(t); };
-const delivText = (u) => (!u ? '' : u.delivered_at ? `Delivered ${atTime(u.delivered_at)}` : u.seen_at ? '' : u.waiting_behind ? `Waiting behind task ${u.waiting_behind.title}`
+const delivText = (u) => (!u ? '' : u.access_wait_at ? 'Waiting for a session with access' : u.delivered_at ? `Delivered ${atTime(u.delivered_at)}` : u.seen_at ? '' : u.waiting_behind ? `Waiting behind task ${u.waiting_behind.title}`
   : u.pc_offline_since ? `Not delivered: PC offline since ${atTime(u.pc_offline_since)}` : DELIV[u.delivery_reason] || 'Not delivered yet');
 /* A Needs you delivery row names an offline PC without its time (the hub does not know the viewer's clock): add it here. */
 const nyOffline = (r, t) => (r.offline_since && t ? t.replace('PC offline', `PC offline since ${atTime(r.offline_since)}`) : t);
@@ -11122,6 +11121,8 @@ async function bpItemScreen(pid, key, viewer = 'admin', o = {}) {
   const named = (x) => (ADM ? (/^agent-/.test(x) ? agLabel(x) : x === 'operator' ? 'You' : x) : who(x));
   // Issue marks are addressed to the operator and the team (Check · n): never on a member's page, whatever arrives.
   if (!ADM && d.plain) d.plain.issues = [];
+  // The team's open question behind the unclear mark (fields.unclear_ask, the team_ask the mark points to): shown in the amber box.
+  const unclearAsk = f.unclear && f.unclear_ask ? await api('/decisions/' + encodeURIComponent(f.unclear_ask)).then((r) => r.decision, () => null) : null;
   const [sum, teamV, par] = await Promise.all([ADM && ['hypothesis', 'finding', 'fr', 'nfr'].includes(it.kind) ? api(P + '/summary').catch(() => null) : null,
     !it.team_id ? null : ADM ? api('/teams/' + encodeURIComponent(it.team_id)).then((r) => r.team).catch(() => null) : o.team?.(it.team_id) || null,
     it.parent && !['claim', 'paper', 'decision', 'report'].includes(it.kind) ? api(`${P}/items/${encodeURIComponent(it.parent)}`).then((r) => r.item).catch(() => null) : null]);
@@ -11135,7 +11136,16 @@ async function bpItemScreen(pid, key, viewer = 'admin', o = {}) {
   const card = (title, body, right = '') => `<section class="sec bp-sec"><h4>${esc(title)}${right}</h4>${body}</section>`;
   const gwt = (a) => { const F = ['given', 'when', 'then'].filter((k) => a.fields?.[k]); return `<div class="bp-ac"><div class="bp-ac-h">${bpK(a.key.split('/').pop())}${bpStM('ac', a.status, d.project?.status_meanings)}</div>${F.length ? `<dl class="bp-gwt">${F.map((k) => `<dt>${cap(k)}</dt><dd>${prose(a.fields[k])}</dd>`).join('')}</dl>` : '<p class="meta warn-t bp-empty">No given, when or then written</p>'}${a.fields?.evidence ? `<p class="meta">Evidence · <span class="id">${esc(a.fields.evidence)}</span></p>` : ''}</div>`; };
   let main = '', side = '', tail = '', acts = '', dact = '', after = [], menu = []; // menu: the overflow ("...") of the screen's own actions
-  const head = `<div class="bp-ih"><h3 class="bp-ih-t">${mdText(it.title)}</h3><span class="bp-ih-p">${d.support ? bpSt(d.support) : bpStM(it.kind, it.status, d.project?.status_meanings)}${f.priority ? pill(PRI[f.priority] || f.priority, 'idle') : ''}${f.unclear ? (ADM && ['fr', 'nfr'].includes(it.kind) && !it.deleted_at ? `<button type="button" class="pill warn pill-btn" data-clarify="${esc(bpItemArg(pid, it.key))}" aria-label="${esc(`Unclear: clarify ${it.key}`)}">Unclear · Clarify</button>` : pill('Unclear', 'warn')) : ''}${ADM ? bpCheck(d.plain) : ''}${it.deleted_at ? pill('Removed', 'bad') : ''}${it.archived ? pill('Archived', 'idle') : ''}</span></div>`;
+  // The head (dashboard-ux.md, Clarify): a quiet meta line (status, priority, checks), the title, then an amber box when the item is
+  // unclear, with the one primary Clarify button. A member sees the box without the button.
+  const clarifyBtn = ADM && ['fr', 'nfr'].includes(it.kind) && !it.deleted_at;
+  const askOpen = clOpenAsk(unclearAsk);
+  const unclearQ = askOpen ? `<p class="bp-unclear-q"><b>${esc(unclearAsk.team_label || 'The team')} asks:</b> ${esc(unclearAsk.question)}</p>` : '';
+  const unclearBox = f.unclear ? `<div class="bp-unclear" role="note"><div class="bp-unclear-txt"><b>Needs clarifying</b>${unclearQ}</div>${clarifyBtn ?`<button type="button" class="btn pri" data-clarify="${esc(bpItemArg(pid, it.key))}" aria-label="${esc(`Clarify: ${it.key}`)}">Clarify</button>` : ''}</div>` : '';
+  // The meta line is one small grey line of text, no pills: the key, the parent (a link), the status and the priority.
+  const parentLink = it.parent ? `<button type="button" class="bp-inl bp-par" data-bp="${esc(bpItemArg(pid, it.parent))}" title="Open ${esc(it.parent)}">${esc(par?.title ? `${it.parent} · ${par.title}` : it.parent)}</button>` : '';
+  const metaText = [esc(it.key), parentLink, esc(bpLabel(d.support || it.status)), f.priority ? esc(PRI[f.priority] || f.priority) : ''].filter(Boolean).join(' · ');
+  const head = `<div class="bp-ih"><p class="meta bp-ih-m">${metaText}</p><h3 class="bp-ih-t">${mdText(it.title)}</h3>${ADM ? bpCheck(d.plain) : ''}${it.deleted_at ? pill('Removed', 'bad') : ''}${it.archived ? pill('Archived', 'idle') : ''}${unclearBox}</div>`;
   const srcs = bpSources(d.sources), xr = bpXrefs(d.external);
   // From (§2.7): the vault note its source names, by title and date, opening the note in the vault viewer.
   const fromL = d.from ? `<p class="meta bp-from">From: <a class="bp-vf" href="${esc(vlHref(d.from.path))}" data-vf="${esc(d.from.path)}" title="${esc(d.from.path)}">${esc(d.from.title)}</a>${d.from.date ? ` · ${esc(bpNoteDate(d.from.date))}` : ''}</p>` : '';
@@ -12327,25 +12337,25 @@ async function preparationBoard(arg) {
   const goButton = (card) => '<button type="button" class="btn sm pri" data-prep-go="'+esc(card.id)+'" aria-label="Start implementation: '+mdText(card.title)+'">Start</button>';
   const age = (card) => ago(card.preparation?.since ?? card.created_at) + ' ago';
   const projectOf = (card) => (S.teams || []).find((team)=>team.id===card.team_id)?.project_name || '';
-  const moreBtn = (card) => '<button type="button" class="btn sm ic" data-prep-more="'+esc(card.id)+'" aria-label="More actions for '+mdText(card.title)+'" aria-haspopup="menu">'+ic('more')+'</button>';
+  const moreBtn = (card) => '<button type="button" class="btn sm ic ghost prep-more-btn" data-prep-more="'+esc(card.id)+'" aria-label="More actions for '+mdText(card.title)+'" aria-haspopup="menu">'+ic('more')+'</button>';
   const batchBtn = (id) => '<button type="button" class="btn sm" data-prep-batch="'+esc(id)+'">Start top tasks…</button>';
-    /* One compact row (docs/design-guidelines.md, Preparation): the title on one line, a meta line only where it says something new (the
-     project tag, the stage, the estimate, Stalled, the origin), the age, then the row's actions: Go on a Ready card, a status chip on a
-     request in progress, and ⋯ for the rest. Relayed rows hold Back to backlog in ⋯. */
+    /* One quiet row (docs/design-guidelines.md, Preparation): the title, then one grey meta line (the project, the estimate, Stalled, the
+     origin, the age), then the row's actions: Start on a Ready card (its only strong control), a status chip on a request in progress, and
+     a plain ⋯ for the rest. Relayed rows hold Back to backlog in ⋯. */
   const prepRow = (card, o = {}) => {
     const p = card.preparation || {}, ref = esc(card.team_id+'|'+card.id);
     const ready = !parked && !o.relayed && p.stage === 'ready';
     const older = (p.stage === 'design' || p.stage === 'review') && Date.now()-p.since > 7*864e5;
-    const meta = [o.project && projectOf(card) ? '<span class="tag">'+esc(projectOf(card))+'</span>' : '',
+    const meta = [o.project && projectOf(card) ? '<span>'+esc(projectOf(card))+'</span>' : '',
       p.size ? '<span>Estimate '+esc(p.size)+'</span>' : '', older ? '<span class="warn-t">Stalled</span>' : '',
-      card.found_from ? '<span>'+(card.found_from==='hub'?'Raised by the hub':'Found by the team')+'</span>' : '', o.extra || ''].filter(Boolean);
+      card.found_from ? '<span>'+(card.found_from==='hub'?'Raised by the hub':'Found by the team')+'</span>' : '', o.extra || '',
+      o.relayed ? '' : '<span>'+esc(age(card))+'</span>'].filter(Boolean);
     const canMarkReady = canEdit && !parked && card.operator_draft && p.stage === 'request';
     const act = parked ? '<button type="button" class="btn sm" data-bl="restore|'+ref+'">Return to active</button>' : ready ? goButton(card) : canMarkReady ? '<button type="button" class="btn sm" data-prep-ready="'+esc(card.id)+'">Mark ready</button>' : (o.chip || '');
     return '<div class="prep-card" data-prep-card="'+esc(card.id)+'"'+(ready?' draggable="true"':'')+(o.relayed?' data-prep-relayed="1"':'')+'>'+
       '<div class="prep-main"><button type="button" class="prep-title" data-task="'+ref+'">'+mdText(card.title)+'</button>'+
-      (meta.length ? '<p class="prep-meta">'+meta.join('')+'</p>' : '')+
+      '<p class="prep-meta">'+meta.join('<span aria-hidden="true">·</span>')+'</p>'+
       (p.review_ref?'<p class="meta">Review: '+esc(p.review_ref)+'</p>':'')+(p.drop_reason?'<p class="meta">Coordinator suggests dropping this: '+esc(mdPlain(p.drop_reason))+'</p>':'')+'</div>'+
-      '<span class="age">'+esc(age(card))+'</span>'+
       '<div class="prep-acts">'+act+moreBtn(card)+'</div></div>';
   };
   // A request in progress: Waiting when the hub holds its task, else Working.
@@ -12366,46 +12376,54 @@ async function preparationBoard(arg) {
     for (const card of list) { const name = projectOf(card) || 'No project'; if (!by.has(name)) by.set(name, []); by.get(name).push(card); }
     const moved = (card) => Math.max(card.preparation?.since || 0, card.created_at || 0);
     const groups = [...by].map(([name, L]) => ({ name, L: [...L].sort((a, b) => moved(b) - moved(a)), last: Math.max(...L.map(moved)) })).sort((a, b) => b.last - a.last);
+    const rows = (g, open) => '<div class="prep-grp-b"'+(open?'':' hidden')+'>'+g.L.map((card, j)=>'<div'+(j>=5?' class="prep-more" hidden':'')+'>'+prepRow(card,{})+'</div>').join('')+
+      (g.L.length > 5 ? '<button type="button" class="prep-showmore" data-prep-showmore>Show '+(g.L.length-5)+' more</button>' : '')+'</div>';
+    // One project: its rows alone, as the header would only repeat the section's count.
+    if (groups.length === 1) return rows(groups[0], true);
     return groups.map((g, i) => {
       const open = i === 0;
       return '<div class="prep-grp'+(open?' open':'')+'"><button type="button" class="prep-grp-h" aria-expanded="'+open+'" data-prep-grp-toggle>'+
         '<span class="prep-tw" aria-hidden="true">'+(open?'▾':'▸')+'</span><span class="prep-grp-n">'+esc(g.name)+'</span><span class="prep-n">'+g.L.length+'</span></button>'+
-        '<div class="prep-grp-b"'+(open?'':' hidden')+'>'+g.L.map((card, j)=>'<div'+(j>=5?' class="prep-more" hidden':'')+'>'+prepRow(card,{})+'</div>').join('')+
-        (g.L.length > 5 ? '<button type="button" class="prep-showmore" data-prep-showmore>Show '+(g.L.length-5)+' more</button>' : '')+'</div></div>';
+        rows(g, open)+'</div>';
     }).join('');
   };
-  // A section (docs/design-guidelines.md, Preparation): a card with a coloured dot, its title, a count and one muted line on why it is there.
-  const sectionH = (id, tone, title, count, why, body, extra = '') => '<section class="pcard prep-sec" id="prep-'+id+'"><div class="prep-sec-head">'+
-    '<span class="prep-dot '+tone+'" aria-hidden="true"></span><h2 class="prep-sec-t">'+esc(title)+'</h2><span class="prep-n">'+count+'</span><span class="prep-why">'+esc(why)+'</span>'+extra+'</div>'+body+'</section>';
+  // A section (docs/design-guidelines.md, Preparation): a card with a coloured dot, its title and a count; `extra` sits at the end of the head.
+  const sectionH = (id, tone, title, count, body, extra = '') => '<section class="pcard prep-sec" id="prep-'+id+'"><div class="prep-sec-head">'+
+    '<span class="prep-dot '+tone+'" aria-hidden="true"></span><h2 class="prep-sec-t">'+esc(title)+'</h2><span class="prep-n">'+count+'</span>'+(extra ? '<span class="prep-sec-x">'+extra+'</span>' : '')+'</div>'+body+'</section>';
   let migratedHidden = false; try { migratedHidden = localStorage.getItem('prep-migrated-hidden') === '1'; } catch {}
   const q = filters.get('q') || '';
   const modes = '<div class="seg" aria-label="Task stage"><button type="button" data-prep-view="preparation" class="'+(!delivery?'on':'')+'" aria-pressed="'+!delivery+'">Planning</button><button type="button" data-prep-view="delivery" class="'+(delivery?'on':'')+'" aria-pressed="'+delivery+'">In implementation</button></div>';
   const projects = deliveryPage?.projects ?? data.projects;
   const selectedProject = filters.get('p');
   const missingProject = selectedProject && !projects.some((p) => p.id === selectedProject);
-  const projectOptions = projects.map((p)=>'<option value="'+esc(p.id)+'"'+(selectedProject===p.id?' selected':'')+'>'+esc(p.name)+'</option>').join('')
-    + (missingProject ? '<option value="'+esc(selectedProject)+'" selected>Selected project</option>' : '');
-  const teamLabel = (S.teams || []).find((team) => team.id === filters.get('team'))?.name;
   const tag = filters.get('t');
   const tags = deliveryPage?.tags ?? data.tags ?? [];
-  const tagOptions = tags.map((entry) => '<option value="'+esc(entry.tag)+'"'+(entry.tag === tag ? ' selected' : '')+'>'+esc(entry.name || '#'+entry.tag)+'</option>').join('');
-  const missingTag = tag && !tags.some((entry) => entry.tag === tag)
-    ? '<option value="'+esc(tag)+'" selected>'+esc('#'+tag)+'</option>' : '';
-  const scopeLabel = [teamLabel || (filters.has('team') ? 'Selected team' : ''), tag && (tags.find((g) => g.tag === tag)?.name || '#'+tag)].filter(Boolean).join(' · ');
-  const hasFilters = !!(q || selectedProject || scopeLabel);
-  const pick = '<div class="prep-toolbar">'+modes+'<form data-prep-search><input type="search" class="inp" aria-label="Search tasks" placeholder="Search tasks" data-prep-query name="q" value="'+esc(q)+'"><button class="btn sm" type="submit">Search</button></form>'+
-    '<select class="sel" aria-label="Project" data-prep-project><option value="">All projects</option>'+projectOptions+'</select>'+
-    (tagOptions || missingTag ? '<select class="sel" aria-label="Tag" data-prep-tag><option value="">All tags</option>'+tagOptions+missingTag+'</select>' : '')+
-    (delivery ? '' : '<button type="button" class="btn sm" data-prep-parked>'+ (parked ? 'Active' : 'Parked · '+data.postponed_total)+'</button>')+
-    (scopeLabel ? '<span class="meta prep-scope">'+esc(scopeLabel)+'</span>' : '')+
-    (hasFilters ? '<button type="button" class="btn sm" data-prep-clear>Clear filters</button>' : '')+'</div>';
+  // The team (the page's scope, named by the breadcrumb) is not a filter here: Clear filters keeps it.
+  const filterCount = [selectedProject, tag, parked].filter(Boolean).length;
+  const hasFilters = !!(q || filterCount);
+  const pick = '<div class="prep-toolbar">'+modes+'<form data-prep-search><input type="search" class="inp" aria-label="Search tasks" placeholder="Search tasks" data-prep-query name="q" value="'+esc(q)+'" enterkeyhint="search"></form>'+
+    '<button type="button" class="btn sm" data-prep-filter aria-haspopup="menu">Filter'+(filterCount ? '<span class="prep-n">'+filterCount+'</span>' : '')+'</button>'+
+    (hasFilters ? '<button type="button" class="btn sm ghost" data-prep-clear>Clear filters</button>' : '')+'</div>';
+  // The Filter menu: Project, Tag (when tasks have tags) and Parked (Planning only); the chosen value carries a check.
+  const filterMenu = () => [
+    {heading:'Project', keepHeading:true},
+    {label:'All projects', icon:selectedProject ? 'proj' : 'check', fn:() => navigate({p:null, team:null})},
+    ...projects.map((p) => ({label:p.name, icon:selectedProject === p.id ? 'check' : 'proj', fn:() => navigate({p:p.id, team:null})})),
+    ...(missingProject ? [{label:'Selected project', icon:'check', fn:() => {}}] : []),
+    ...(tags.length || tag ? [{divider:true}, {heading:'Tag'},
+      {label:'All tags', icon:tag ? 'tag' : 'check', fn:() => navigate({t:null})},
+      ...tags.map((entry) => ({label:entry.name || '#'+entry.tag, icon:entry.tag === tag ? 'check' : 'tag', fn:() => navigate({t:entry.tag})})),
+      ...(tag && !tags.some((entry) => entry.tag === tag) ? [{label:'#'+tag, icon:'check', fn:() => {}}] : [])] : []),
+    ...(delivery ? [] : [{divider:true}, {label:'Parked', icon:parked ? 'check' : 'pause', val:String(parked ? data.total : data.postponed_total), fn:() => navigate({l:parked ? null : 'postponed'})}]),
+  ];
   let records = pick;
   if (delivery) {
     records += '<section class="pcard">'+overline('Tasks',deliveryPage.total,'<button type="button" class="btn sm" data-prep-found>'+ (foundOnly?'All work':'Found by the team · '+deliveryPage.found_total)+'</button>')+
       deliveryPage.tasks.map((task)=>row({title:raw(mdText(task.title)),meta:[task.found_from==='hub'?'Raised by the hub':task.found_from?'Found by the team':'', task.found_ref,cap(String(task.status).replaceAll('_',' '))].filter(Boolean).join(' · '),
         chev:true,attrs:{'data-task':task.team_id+'|'+task.id}})).join('')+pagination('delivery',deliveryPage)+'</section>';
   } else {
-    if (!parked && data.migrated?.n && (data.migrated.found || !migratedHidden)) records += '<p class="meta prep-note">'+ic('info')+'<span>'+data.migrated.n+' earlier tasks are ready to start.</span>'+
+    // The earlier-tasks note shows only while it says more than Ready to start already lists.
+    if (!parked && data.migrated?.n > (pages.ready?.total || 0) && (data.migrated.found || !migratedHidden)) records += '<p class="meta prep-note">'+ic('info')+'<span>'+data.migrated.n+' earlier tasks are ready to start.</span>'+
       (data.migrated.found ? '<label class="chk"><input type="checkbox" data-prep-migrate>Open all '+data.migrated.found+' found tasks now</label> <button type="button" data-prep-migrate-go class="btn sm" disabled>Apply</button>' : '')+
       (data.migrated.found ? '' : '<button type="button" class="lnk" data-prep-migrated-hide>Hide</button>')+'</p>';
     const stages = PREPARATION_STAGES.filter(([kind])=>listed(kind)).map(([kind])=>kind);
@@ -12415,35 +12433,31 @@ async function preparationBoard(arg) {
     else {
       if (stages.includes('ready')) {
         const grouped = teams.size > 1;
-        const body = grouped ? [...teams].map(([id,list])=>'<div class="prep-team"><div class="prep-stage-head">'+overline(list[0].team_name)+batchBtn(id)+'</div>'+list.map((card)=>prepRow(card,{project:true})).join('')+'</div>').join('')
+        const body = grouped ? [...teams].map(([id,list])=>'<div class="prep-team"><div class="prep-stage-head">'+overline(list[0].team_name)+(list.length > 1 ? batchBtn(id) : '')+'</div>'+list.map((card)=>prepRow(card,{project:true})).join('')+'</div>').join('')
           : pages.ready.tasks.map((card)=>prepRow(card,{project:true})).join('');
-        records += sectionH('ready', 'prep-dot-acc', 'Ready to start', pages.ready.total, 'Choose which tasks move into implementation.',
-          body + pagination('ready', pages.ready), !grouped && teams.size === 1 ? batchBtn(teams.keys().next().value) : '');
+        records += sectionH('ready', 'prep-dot-acc', 'Ready to start', pages.ready.total,
+          body + pagination('ready', pages.ready), !grouped && teams.size === 1 && pages.ready.total > 1 ? batchBtn(teams.keys().next().value) : '');
       }
-      if (hasRelayed) records += sectionH('requests', 'prep-dot-info', 'Your requests in progress', data.relayed.length, 'You asked for these. A team is on them.',
+      if (hasRelayed) records += sectionH('requests', 'prep-dot-info', 'Your requests in progress', data.relayed.length,
         data.relayed.map((card)=>prepRow(card,{project:true, relayed:true, chip:chipOf(card), extra:(card.team_name && card.team_name !== projectOf(card) ? '<span>'+esc(card.team_name)+'</span>' : '')+relayedBy(card)})).join(''));
       // Design and Review each get their own section between Requests and Waiting, in the same style.
-      for (const [kind, title, why] of [['design','In design','The coordinator is designing these. Nothing needed from you yet.'],['review','In review','A reviewer is checking these. Nothing needed from you yet.']]) {
+      for (const [kind, title] of [['design','In design'],['review','In review']]) {
         if (!stages.includes(kind)) continue;
-        records += sectionH(kind, 'prep-dot-warn', title, pages[kind].total, why,
+        records += sectionH(kind, 'prep-dot-warn', title, pages[kind].total,
           pages[kind].tasks.map((card)=>prepRow(card,{project:true})).join('') + pagination(kind, pages[kind]));
       }
-      if (stages.includes('request')) records += sectionH('waiting', 'prep-dot-idle', 'Drafts and requests', pages.request.total, 'Edit a draft or mark it ready when the brief is settled.',
+      if (stages.includes('request')) records += sectionH('waiting', 'prep-dot-idle', 'Drafts and requests', pages.request.total,
         groupsH(pages.request.tasks) + pagination('request', pages.request));
     }
   }
   return {t:'Drafts &amp; Backlog',b:records,after() {
     const cards = new Map([...(parked ? data.tasks : Object.values(pages).flatMap((page)=>page.tasks)), ...(data.relayed || [])].map((card)=>[card.id,card]));
     const clear = $('[data-prep-clear]');
-    if (clear) clear.onclick = () => navigate({p:null, team:null, t:null, q:null});
+    if (clear) clear.onclick = () => navigate({p:null, t:null, q:null, l:null});
+    $('[data-prep-filter]').onclick = (e) => openMenu(filterMenu(), e.currentTarget);
     $$('[data-prep-ready]').forEach((b) => b.onclick = () => setDraftReady(cards.get(b.dataset.prepReady), true));
     const go = (items) => run(async () => { await bindGo(items,false); navigate({}); });
     $$('[data-prep-view]').forEach((b)=>b.onclick=()=>navigate({view:b.dataset.prepView==='delivery'?'delivery':null,l:null,found:null}));
-    const park = $('[data-prep-parked]');
-    if (park) park.onclick=()=>navigate({l:parked?null:'postponed'});
-    $('[data-prep-project]').onchange=(e)=>navigate({p:e.currentTarget.value,team:null});
-    const selectTag = $('[data-prep-tag]');
-    if (selectTag) selectTag.onchange = (e) => navigate({t:e.currentTarget.value});
     const query = $('[data-prep-query]');
     if (query) keepSearch(query, (q) => prepRoute(filters, {q}));
     $('[data-prep-search]').onsubmit=(e)=>{e.preventDefault();navigate({q:new FormData(e.currentTarget).get('q')?.trim()});};
@@ -14888,7 +14902,7 @@ VIEWS.rules = async (teamId) => {
 const DONE_CAP = 8, DONE_ALL = new Set(), DONE_HIDDEN = new Set();
 /* Task report: what was asked, what came back, review and issues, the timeline, and vault files the assignee
    changed while the task was open. Opened from a board card; Back returns to the team. */
-const TE_LABEL = { review_auto_move: 'Review moved by the hub', reviewer_away: 'Reviewer away', person_review: 'Reviewed by a person', task_create: 'Created', task_assign: 'Assigned', task_claim: 'Claimed', task_start: 'Started', task_progress: 'Progress', task_submit: 'Submitted for review', task_withdraw: 'Submission withdrawn', task_review: 'Reviewed', task_complete: 'Closed', task_block: 'Blocked', own_block: 'Blocked by the assignee', task_unblock: 'Unblocked', admin_unblock: 'Unblocked by admin', admin_block: 'Blocked by the operator', admin_cancel: 'Cancelled by the operator', task_cancel: 'Cancelled', lease_expired: 'Time ran out', admin_approve: 'Approved by admin', no_review: 'No review', task_update: 'Edited', admin_accept: 'Accepted by the operator', admin_discard: 'Discarded by the operator', admin_demote: 'Back to the backlog', admin_postpone: 'Postponed by the operator', admin_restore: 'Returned to active by the operator', admin_tags: 'Tags changed by the operator' };
+const TE_LABEL = { access_step_back: 'Stepped back: needs a session with access', review_auto_move: 'Review moved by the hub', reviewer_away: 'Reviewer away', person_review: 'Reviewed by a person', task_create: 'Created', task_assign: 'Assigned', task_claim: 'Claimed', task_start: 'Started', task_progress: 'Progress', task_submit: 'Submitted for review', task_withdraw: 'Submission withdrawn', task_review: 'Reviewed', task_complete: 'Closed', task_block: 'Blocked', own_block: 'Blocked by the assignee', task_unblock: 'Unblocked', admin_unblock: 'Unblocked by admin', admin_block: 'Blocked by the operator', admin_cancel: 'Cancelled by the operator', task_cancel: 'Cancelled', lease_expired: 'Time ran out', admin_approve: 'Approved by admin', no_review: 'No review', task_update: 'Edited', admin_accept: 'Accepted by the operator', admin_discard: 'Discarded by the operator', admin_demote: 'Back to the backlog', admin_postpone: 'Postponed by the operator', admin_restore: 'Returned to active by the operator', admin_tags: 'Tags changed by the operator' };
 /* The note atop a discarded task, from the event that ended it: a withdrawn proposal reads as in the timeline. */
 const tkGoneNote = (events) => {
   const ev = [...events].reverse().find((e) => e.tool === 'admin_discard' || (e.tool === 'task_cancel' && e.to_status === 'discarded'));
@@ -16724,8 +16738,34 @@ const nyCardBox = (id, head, title, sum, ctx, meta, acts, more = [], reply = '',
   + (sum ? `<p class="ny-sum">${sum}</p>` : '') + ctx + (meta ? `<p class="meta ny-meta">${esc(meta)}</p>` : '')
   + `<div class="ny-acts">${acts.filter(Boolean).join('')}${more.length ? `<button type="button" class="btn ic ny-more" data-ny-more aria-haspopup="true" aria-label="${esc('More actions' + (title ? ': ' + mdPlain(title) : ''))}">${ic('more')}<span class="only-m">More actions</span></button><div class="ny-more-acts" hidden>${more.join('')}</div>` : ''}</div>${reply}</article>`;
 /* A row's current step (one sentence) is its summary; who acts after it joins the extras line. */
+/* Tasks ready to start (docs/design-guidelines.md, Needs you card: Ready to start): the header says what it is, the title asks
+   the question, and the tasks sit inside in the Planning page's row look, each with the Planning page's Start. One task shows
+   its full title and meta line; several show the first three, then See all N in Planning (where Open went). ⋯ keeps Pin and Later. */
+function nyReadyCard(r, open = nyOpenAttr, pfx = 'ny') {
+  const d = r.detail, team = r.scope?.team_id || r.open?.team_id || '', n = d.total || d.tasks.length;
+  const start = (k, sm) => `<button type="button" class="btn${sm ? ' sm' : ''} pri" data-ny-start="${esc(`${team}|${k.id}|${k.version}`)}" aria-label="${esc('Start implementation: ' + mdPlain(k.title))}">Start</button>`;
+  const meta = (k) => [k.project, k.found_from ? (k.found_from === 'hub' ? 'Raised by the hub' : 'Found by the team') : ''].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('<span aria-hidden="true">·</span>');
+  const rowOf = (k, one) => `<div class="prep-card ny-ready-row"><div class="prep-main"><button type="button" class="prep-title${one ? ' ny-ready-full' : ''}" data-task="${esc(`${team}|${k.id}`)}">${mdText(k.title)}</button>`
+    + (meta(k) ? `<p class="prep-meta">${meta(k)}</p>` : '') + `</div>${one ? '' : `<div class="prep-acts">${start(k, true)}</div>`}</div>`;
+  const one = n === 1 && d.tasks.length === 1, o = open(r.open), team_name = nyTeamOf(r);
+  const all = o ? `<button type="button" class="btn ghost" ${o}>${esc(`See all ${n} in Planning`)}</button>` : '';
+  // Pin and Later name the card as it reads (the hub's title is for compact rows).
+  const named = { ...r, title: `Ready to start${team_name ? ' in ' + team_name : ''}` };
+  return nyCardBox(r.id, nyHeadLine('note', ['Ready to start', team_name], r.at, r.back_from_later),
+    one ? 'Start this task?' : `${n} tasks waiting to start`, '',
+    `<div class="ny-ready">${d.tasks.map((k) => rowOf(k, one)).join('')}</div>`, '',
+    one ? [start(d.tasks[0], false)] : [all], [nyPinBtn(named, pfx, false), nyLaterBtn(named, pfx, false)], '', ' ny-ready-card');
+}
+/* The card's Start: what Start sends on the Planning page (one card to preparation/go) and the same toast; then Needs you redraws. */
+const nyStart = (ref) => run(async () => {
+  const [team, id, version] = String(ref).split('|');
+  const result = await post('/teams/' + encodeURIComponent(team) + '/preparation/go', { cards: [{ id, version: Number(version) }] });
+  toast(result.cards?.find((item) => item.note)?.note || 'Task opened');
+  await nyAfter();
+});
 function nyCard(r, open = nyOpenAttr, pfx = 'ny') {
   if (r.kind === 'assistant_card') return asstNyCard(r, pfx);
+  if (r.kind === 'backlog' && r.detail?.kind === 'ready' && r.detail.tasks?.length) return nyReadyCard(r, open, pfx);
   if (r.kind === 'question' && r.detail?.kind === 'question') return nyQCard(r, open, pfx);
   const b = nyBody(r, open, pfx), sum = r.step ? esc(r.step) : b.sum;
   // A row that holds something back until it is approved (r.holds) says what right under its title, in the warning style.
@@ -17319,6 +17359,10 @@ const LOG_WINDOWS = [['1h','1 h'],['24h','24 h'],['7d','7 d'],['30d','30 d'],['c
 const LOG_HOURS = { '1h':1, '24h':24, '7d':168, '30d':720 };
 const LOG_PATH = { calls:'/invocations', files:'/vault/activity', audit:'/audit' };
 const LOG_PROBLEMS = { calls:'Failures', files:'Deletes and outside changes', audit:'Security' };
+/* The chart's stacked parts per tab, bottom up: ordinary records, problems that were not denied, denied ones (summary bars:
+   total, problems, denied, where denied is a share of problems). Each is [label, colour, the filter its key entry applies or null]. */
+const AU_STACK = { audit:[['Events','info',null],['Security','warn',{ mode:'problems' }]], calls:[['OK','info',{ result:'ok',mode:'all' }],['Failed','warn',{ result:'failed',mode:'all' }],['Denied','bad',{ result:'denied',mode:'all' }]], files:[['Reads and edits','info',null],['Deletes and outside changes','warn',{ mode:'problems' }],['Denied','bad',null]] };
+const auParts = (bar) => [Math.max(0,bar.total-(bar.problems||0)),Math.max(0,(bar.problems||0)-(bar.denied||0)),Math.min(bar.denied||0,bar.problems||0)];
 /* The trailer that ends an export part (docs/operations.md, "Audit browsing"): whether it stopped at its cap, and the
    cursor of the next part ('' when there is none). JSON ends ',"capped":…,"next":…}', CSV a last '# capped: …; next: …' line. */
 function auditExportTrailer(tail, csv) {
@@ -17480,16 +17524,22 @@ async function auditList(tab, args, legacy, legacyResult) {
   const bars = sums.bars.filter((bar) => bar.total > 0);
   const barMax = Math.max(1,...bars.map((bar) => bar.total));
   const tops = sums.top.filter((group) => group.length);
-  const counts = sums.total.toLocaleString()+' records · '+sums.problems.toLocaleString()+' '+LOG_PROBLEMS[tab].toLowerCase()+
-    (tab !== 'audit' ? ' · '+sums.denied.toLocaleString()+' denied in record' : '');
-  const breakdown = (bars.length > 1 ? '<div class="audit-log-bars" aria-label="Records over time">'+bars.map((bar,i) =>
-      '<button type="button" data-audit-bar="'+i+'" style="--audit-height:'+Math.max(6,Math.round(bar.total/barMax*100))+'%" title="'+esc(bar.label+' · '+bar.total)+'" aria-label="'+esc(bar.label+' · '+bar.total)+'"></button>').join('')+'</div>' : '')+
+  // One line: the records, then a colour key with each part's count; a part with a filter applies it.
+  const stack = AU_STACK[tab], sumParts = stack.map((_,k) => sums.bars.reduce((n,bar) => n+auParts(bar)[k],0));
+  const split = (parts) => stack.map(([label],k) => parts[k] ? ' · '+label+' '+parts[k].toLocaleString() : '').join('');
+  const key = '<div class="audit-log-key meta"><span>'+esc(sums.total.toLocaleString()+' records')+'</span>'+stack.map(([label,tone,filter],k) => {
+    const inner = '<i class="au-sw au-'+tone+'" aria-hidden="true"></i>'+esc(label)+' <b>'+sumParts[k].toLocaleString()+'</b>';
+    return !sumParts[k] ? '' : filter ? '<button type="button" class="btn sm ghost" data-audit-key="'+k+'" aria-label="'+esc('Show '+label.toLowerCase())+'">'+inner+'</button>' : '<span>'+inner+'</span>';
+  }).join('')+'</div>';
+  const breakdown = (bars.length > 1 ? '<div class="audit-log-bars" aria-label="Records over time">'+bars.map((bar,i) => {
+      const parts = auParts(bar), tip = esc(bar.label+' · '+bar.total.toLocaleString()+split(parts));
+      return '<button type="button" data-audit-bar="'+i+'" style="--audit-height:'+Math.max(6,Math.round(bar.total/barMax*100))+'%" title="'+tip+'" aria-label="'+tip+'">'+
+        stack.map(([,tone],k) => parts[k] ? '<i class="au-'+tone+'" style="flex-grow:'+parts[k]+'"></i>' : '').join('')+'</button>';
+    }).join('')+'</div>' : '')+
     (tops.length ? '<div class="audit-log-tops">'+tops.map((group) => '<section><h3>'+esc(cap([...new Set(group.map((x) => AU_WHAT[x.filter] || x.filter))].join(' or ')))+'</h3><div>'+group.map((x) =>
       '<button type="button" class="btn sm" data-audit-filter="'+esc(x.filter)+'" data-audit-value="'+esc(x.value)+'">'+esc(auditListLabel(tab,x.filter,x.value))+' · '+x.count.toLocaleString()+'</button>').join('')+'</div></section>').join('')+'</div>' : '');
   const cards = sums.unavailable ? '<p class="meta">'+esc(sums.unavailable)+'</p>' :
-    sums.countedFrom === null || !sums.total ? '' : breakdown
-      ? '<details class="audit-log-breakdown"><summary>Activity breakdown <span class="meta">'+esc(counts)+'</span></summary>'+breakdown+'</details>'
-      : '<p class="meta">'+esc(counts)+'</p>';
+    sums.countedFrom === null || !sums.total ? '' : key+breakdown;
   const exportUrl = '/api'+path+'/export?'+new URLSearchParams({ ...Object.fromEntries(filters),paged:'1',fold:'0' });
   const active = LOG_WINDOWS.map(([v,label]) => '<button type="button" data-audit-window="'+v+'" class="'+(windowKey===v?'on':'')+'">'+label+'</button>').join('');
   const chips = filterKeys.filter((key) => key !== 'q' && filters.has(key)).map((key) => auChip(key,auditListLabel(tab,key,filters.get(key)),AU_WHAT[key]));
@@ -17596,6 +17646,7 @@ async function auditList(tab, args, legacy, legacyResult) {
       // A console user among the top file writers: file records name admins apart from agents.
       relaunch(tab === 'files' && key === 'agent' && /^adm_/.test(value) ? { who:'admin' } : { [key]:value });
     });
+    $$('[data-audit-key]').forEach((b) => b.onclick = () => relaunch(AU_STACK[tab][Number(b.dataset.auditKey)][2]));
     $$('[data-audit-bar]').forEach((b) => b.onclick = () => {
       // A day bar is the viewer's own day (the hub folds hours into days in their time zone), so it ends where the next starts.
       const index = Number(b.dataset.auditBar), item = bars[index], end = bars[index+1]?.at ?? item.at+(to-from >= 7*864e5 ? 864e5 : 3600e3);
@@ -17702,24 +17753,32 @@ async function usageTasks() {
   F.team = TM_F.team;
   const people = [...new Set(C.map((c) => c.assignee).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const chips = () => [F.team && auChip('team', usageTeamName(F.team), 'team'), F.who && auChip('who', F.who, 'assignee'), F.over && auChip('over', 'Overdue only', 'overdue')].filter(Boolean);
-  const rowH = (c) => `<div class="ut-row" role="row"><span class="ut-c ut-n" role="cell"><span class="ut-t"><a href="#" data-task="${esc(c.team_id)}|${esc(c.task_id)}">${esc(c.title)}</a>${c.status === 'cancelled' ? ' <span class="tag">cancelled</span>' : ''}<span class="meta only-m">${esc(c.assignee || '—')} · ${dHM(c.elapsed_ms)} · ${plural(c.calls, 'call')}${c.overdue ? ' · overdue × ' + c.overdue : ''}</span></span></span>
-    <span class="ut-c ut-v only-d" role="cell">${esc(c.assignee || '—')}</span><span class="ut-c ut-v only-d" role="cell">${dHM(c.elapsed_ms)}</span><span class="ut-c ut-v only-d" role="cell">${c.review_rounds}</span><span class="ut-c ut-v only-d" role="cell">${c.calls}</span>
-    <span class="ut-c ut-v only-d" role="cell">${c.review_wait_ms === null ? '<span class="faint">—</span>' : dHM(c.review_wait_ms)}</span><span class="ut-c ut-v only-d" role="cell">${c.overdue ? pill('× ' + c.overdue, 'warn') : '<span class="faint">—</span>'}</span><span class="ut-c ut-v only-d" role="cell">${c.est_tokens == null ? '—' : '≈ ' + esc(kTok(c.est_tokens))}</span></div>`;
+  const maxOf = (L, f) => Math.max(0, ...L.map((c) => c[f] ?? 0));
+  const median = (L, f) => { const s = L.map((c) => c[f]).filter((x) => x != null).sort((a, b) => a - b); if (!s.length) return null; const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+  // One thin bar per number, scaled to the largest value in the list; the figure sits beside it. Phones show the label before the bar.
+  const bar = (v, top, kind, text, label) => `<span class="ut-bar-w"><span class="ut-bar-l only-m">${label}</span><span class="ut-bar ${kind}" aria-hidden="true"><i style="width:${v == null || !top ? 0 : Math.round((v / top) * 100)}%"></i></span><span class="ut-bar-v">${v == null ? '<span class="faint">—</span>' : text}</span></span>`;
+  const sumTile = (v, l) => `<div class="ut-tile ut-sum-t"><span class="ut-tile-n">${v}</span><span class="ut-tile-l">${l}</span></div>`;
+  const rowH = (c, top) => `<div class="ut-row ut-task" role="row" tabindex="0" data-task="${esc(c.team_id)}|${esc(c.task_id)}"><span class="ut-c ut-n" role="cell"><span class="ut-t"><span class="ut-tt">${esc(c.title)}${c.status === 'cancelled' ? ' <span class="tag">cancelled</span>' : ''}</span><span class="meta">${[esc(c.assignee || 'Unassigned'), c.review_wait_ms === null ? '' : esc('review wait ' + dHM(c.review_wait_ms)), c.overdue ? `<span class="ut-od only-m">overdue × ${c.overdue}</span>` : ''].filter(Boolean).join(' · ')}</span></span></span>
+    <span class="ut-c" role="cell">${bar(c.elapsed_ms, top.elapsed_ms, 'time', esc(dHM(c.elapsed_ms)), 'Time')}</span><span class="ut-c" role="cell">${bar(c.calls, top.calls, 'calls', String(c.calls), 'Calls')}</span>
+    <span class="ut-c ut-v only-d" role="cell">${c.overdue ? pill('× ' + c.overdue, 'warn') : '<span class="faint">—</span>'}</span><span class="ut-c" role="cell">${bar(c.est_tokens, top.est_tokens, 'tokens', '≈ ' + esc(kTok(c.est_tokens)), 'Hub tokens')}</span></div>`;
   const draw = () => {
     if (F.team !== TM_F.team) { TM_F.team = F.team; F.shown = 50; openD('usage', 'tasks', true); return; }
     const q = F.q, L = usageSort(C.filter((c) => (!F.who || c.assignee === F.who) && (!F.over || c.overdue > 0) && (!q || (c.title + ' ' + (c.assignee || '')).toLowerCase().includes(q))), F.sort, F.dir);
     const part = L.slice(0, F.shown);
-    $('#usB').innerHTML = L.length ? `<div class="ut-tbl ut-tasks" role="table" aria-label="Tasks measured"><div class="ut-row ut-head only-d" role="row"><span class="ut-c ut-n" role="columnheader">Task</span><span class="ut-c ut-v" role="columnheader">Assignee</span>
-      <span class="ut-c ut-v" role="columnheader">${usageTh(F, 'elapsed_ms', 'Time')}</span><span class="ut-c ut-v" role="columnheader">Rounds</span><span class="ut-c ut-v" role="columnheader">${usageTh(F, 'calls', 'Calls')}</span><span class="ut-c ut-v" role="columnheader">Review wait</span><span class="ut-c ut-v" role="columnheader">Overdue</span>
-      <span class="ut-c ut-v" role="columnheader">${usageTh(F, 'est_tokens', 'Est. hub tokens')}</span></div>${part.map(rowH).join('')}</div>${L.length > part.length ? `<div class="ut-more"><button type="button" class="btn" id="usShow">Show more · ${L.length - part.length} left</button></div>` : ''}`
+    const top = { elapsed_ms: maxOf(L, 'elapsed_ms'), calls: maxOf(L, 'calls'), est_tokens: maxOf(L, 'est_tokens') };
+    const med = median(L, 'elapsed_ms'), tok = L.reduce((n, c) => n + (c.est_tokens ?? 0), 0), hasTok = L.some((c) => c.est_tokens != null);
+    $('#usSum').innerHTML = L.length ? [sumTile(L.length, 'Tasks'), sumTile(med === null ? '—' : esc(dHM(med)), 'Median time'), sumTile(hasTok ? '≈ ' + esc(kTok(tok)) : '—', 'Total hub tokens')].join('') : '';
+    $('#usB').innerHTML = L.length ? `<div class="ut-tbl ut-tasks" role="table" aria-label="Tasks measured"><div class="ut-row ut-head only-d" role="row"><span class="ut-c ut-n" role="columnheader">Task</span><span class="ut-c" role="columnheader">${usageTh(F, 'elapsed_ms', 'Time')}</span><span class="ut-c" role="columnheader">${usageTh(F, 'calls', 'Calls')}</span><span class="ut-c ut-v" role="columnheader">Overdue</span><span class="ut-c" role="columnheader">${usageTh(F, 'est_tokens', 'Est. hub tokens')}</span></div>${part.map((c) => rowH(c, top)).join('')}</div>${L.length > part.length ? `<div class="ut-more"><button type="button" class="btn" id="usShow">Show more · ${L.length - part.length} left</button></div>` : ''}`
       : none('note', C.length ? 'No task matches' : 'No task closed in this window');
     $('#usN').textContent = `${usageWindow()} · Showing ${part.length} of ${plural(L.length, 'task')}`;
     $$('#usB [data-us]').forEach((b) => (b.onclick = () => { F.dir = F.sort === b.dataset.us ? -F.dir : -1; F.sort = b.dataset.us; F.shown = 50; draw(); }));
+    // Keyboard: a row opens its task on Enter or Space, as a click does.
+    $$('#usB .ut-task').forEach((r) => (r.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); r.click(); } }));
     const more = $('#usShow'); if (more) more.onclick = () => { F.shown += 50; draw(); };
   };
   return {
     t: `${ic('pulse')}Usage · Tasks`,
-    b: auTools('usQ', 'Search tasks', F, chips(), usageDays(), 'usMore') + `<p class="meta ut-n-line" id="usN"></p><div class="pcard ut-card" id="usB"></div><p class="tm-sub">Estimated hub tokens use hub reply sizes where recorded. Task rows can overlap when the same agents work on several tasks.</p>`,
+    b: auTools('usQ', 'Search tasks', F, chips(), usageDays(), 'usMore') + `<div class="ut-sum" id="usSum"></div><p class="meta ut-n-line" id="usN"></p><div class="pcard ut-card" id="usB"></div><p class="tm-sub">Estimated hub tokens use hub reply sizes where recorded. Task rows can overlap when the same agents work on several tasks.</p>`,
     after() {
       usageBindDays('tasks');
       const redraw = auBind('usQ', 'usMore', F, chips, () => { F.shown = 50; draw(); }, () => { F.team = TM_F.team = ''; F.who = ''; F.over = ''; });
@@ -17778,13 +17837,13 @@ async function auditTelemetry() {
       `<div class="pcard"><div class="ohd">${overline('Is it worth it?')}${info('The hub counts its own calls and the size of its answers, not the agents\' whole context. It pays off when its cycles need fewer calls than the baseline.')}</div>
         ${split ? `<p class="tm-sub">${esc(dt(sw.at))} · switched to ${sw.mode === 'on_demand' ? 'on demand' : 'polling'}</p>` : ''}${cmp}
         ${b ? `${overline('Starting point · ' + b.label)}${kv('Calls per task', String(b.calls_per_cycle))}${kv('Tokens per task', esc(kTok(b.tokens_per_cycle)))}${b.note ? `<p class="tm-sub">${esc(b.note)}</p>` : ''}` : ''}
-        <details class="task-brief"${b ? '' : ' open'}><summary>${ic('chev')}${b ? 'Change the starting point' : 'Set a starting point'}</summary>
+        ${overline(b ? 'Change the starting point' : 'Set a starting point')}
           <div class="tm-base"><label class="fld"><span class="vlabel">Name</span><input class="inp" id="tbL" value="${esc(b?.label || 'Before the hub')}"></label>
           <label class="fld"><span class="vlabel">Calls per cycle</span><input class="inp" id="tbC" type="number" min="0" step="0.5" value="${b?.calls_per_cycle ?? ''}"></label>
           <label class="fld"><span class="vlabel">Tokens per cycle</span><input class="inp" id="tbT" type="number" min="0" step="1000" value="${b?.tokens_per_cycle ?? ''}"></label>
           <label class="fld"><span class="vlabel">Note</span><input class="inp" id="tbN" maxlength="500" value="${esc(b?.note || '')}" placeholder="Where the numbers come from"></label>
-          <button type="button" class="btn pri" id="tbGo">${ic('check')}Save starting point</button></div></details></div>` +
-      `<div class="pcard"><div class="ut-go">${C.length || nAgents ? `<button type="button" class="btn sm" data-usage="tasks">Tasks measured · ${C.length} →</button><button type="button" class="btn sm" data-usage="agents">Agents · ${nAgents} →</button>` : none('note', 'No task closed and no agent active in this window')}</div></div>`,
+          <button type="button" class="btn pri" id="tbGo">${ic('check')}Save starting point</button></div></div>` +
+      `<div class="pcard"><div class="ut-go">${C.length || nAgents ? `<button type="button" class="ut-tile" data-usage="tasks" aria-label="${esc(`Tasks measured: ${C.length}`)}"><span class="ut-tile-n">${C.length}</span><span class="ut-tile-l">Tasks measured</span>${ic('chev')}</button><button type="button" class="ut-tile" data-usage="agents" aria-label="${esc(`Agents: ${nAgents}`)}"><span class="ut-tile-n">${nAgents}</span><span class="ut-tile-l">Agents</span>${ic('chev')}</button>` : none('note', 'No task closed and no agent active in this window')}</div></div>`,
     after() {
       usageLinks();
       $$('#tmDays button').forEach((x) => (x.onclick = () => { TM_F.days = +x.dataset.days; openD('usage', '', true); }));
@@ -19246,6 +19305,20 @@ const chPurpose = (c) => { const p = String(c.purpose || ''); return /^download 
 const chReason = (c) => { const r = String(c.failure_reason || ''), m = /^closed_by_(peer|sender)$/.exec(r);
   if (m) { const by = m[1] === 'sender' ? c.from_label || 'the sender' : c.to_label || c.from_label || 'the receiver'; return `Closed by ${by}${c.close_reason ? `: "${c.close_reason}"` : ''}`; }
   return CH_WHY[r] || cap(r.replace(/_/g, ' ')); };
+/* The Transfers tab's file-type filter: a transfer is of a kind when one of its files is (exts, sent by the hub). The
+   choices are the kinds present, each with its count of transfers; All is the default and the choice is kept while the
+   console is open. */
+const SH_TYPES = [['img', 'Images', 'png jpg jpeg gif webp svg'], ['pdf', 'PDF', 'pdf'], ['text', 'Text', 'txt md markdown log'],
+  ['code', 'Code', 'js mjs cjs ts tsx jsx py sh ps1 bat html css go rs java c h cpp cs rb php sql'], ['data', 'Data', 'json jsonl csv tsv xml yaml yml'],
+  ['arc', 'Archives', 'zip tar gz tgz 7z rar bz2 xz']].map(([k, l, x]) => [k, l, x.split(' ')]);
+let SH_TYPE = '';
+const shKinds = (s) => SH_TYPES.filter(([, , x]) => (s.exts || []).some((e) => x.includes(e))).map(([k]) => k);
+function shTypeH(K) {
+  const opts = SH_TYPES.map(([k, l]) => [k, l, K.filter((x) => x.includes(k)).length]).filter(([, , n]) => n);
+  if (!opts.some(([k]) => k === SH_TYPE)) SH_TYPE = '';
+  return opts.length ? `<select class="sel" id="shType" aria-label="File type"><option value="">All types</option>${opts.map(([k, l, n]) => `<option value="${k}"${k === SH_TYPE ? ' selected' : ''}>${l} ${n}</option>`).join('')}</select>` : '';
+}
+const shTypeApply = () => $$('#dB [data-shx]').forEach((r) => { r.hidden = !!SH_TYPE && !r.dataset.shx.split(' ').includes(SH_TYPE); });
 VIEWS.shares =async (tab = 'shares') => {
   const seg = (extra = '') => vtools(subTabs('data-sht', [['shares', 'Transfers'], ['chans', 'Channels']], tab) + extra);
   if (tab === 'chans') {
@@ -19260,9 +19333,10 @@ VIEWS.shares =async (tab = 'shares') => {
       after() { $$('[data-cc]').forEach((b) => arm(b, () => run(async () => { await post(`/channels/${b.dataset.cc}/close`); toast('Closed'); reopen(); }))); },
     };
   }
-  const L = (await api('/shares')).shares;
+  const L = (await api('/shares')).shares, K = L.map(shKinds);
   /* Each row answers who shared what with whom: author → recipients, then version and age. */
-  return { t: `${ic('link')}File transfers <span class="n">${L.length}</span>`, b: seg() + `<div class="pcard">${L.map((s) => row({ lead: `<span class="av lg">${ic('link')}</span>`, title: s.name, meta: `${shFlow(s, s.author_label || 'Unknown')} · v${s.versions.length} · ${ago(s.updated_at)} ago`, trail: stPill(s.status), chev: true, attrs: { 'data-share': s.id } })).join('') || none('link', 'No shares')}</div>` };
+  return { t: `${ic('link')}File transfers <span class="n">${L.length}</span>`, b: seg(shTypeH(K)) + `<div class="pcard">${L.map((s, i) => row({ lead: `<span class="av lg">${ic('link')}</span>`, title: s.name, meta: `${shFlow(s, s.author_label || 'Unknown')} · v${s.versions.length} · ${ago(s.updated_at)} ago`, trail: stPill(s.status), chev: true, attrs: { 'data-share': s.id, 'data-shx': K[i].join(' ') } })).join('') || none('link', 'No shares')}</div>`,
+    after() { shTypeApply(); const t = $('#shType'); if (t) t.onchange = () => { SH_TYPE = t.value; shTypeApply(); }; } };
 };
 /* Recipients are agent:, team: or room: targets; show names, never the raw ids. */
 const shWho = (rs) => (rs || []).map((r) => { const t = String(r), i = t.indexOf(':'), k = t.slice(0, i), id = t.slice(i + 1);
@@ -19747,6 +19821,7 @@ document.addEventListener('click', (e) => {
   const nyg = t.closest('[data-ny-grp-btn]'); if (nyg) { nyGrpToggle(nyg); return; }
   const nyr = t.closest('[data-ny-reply]'); if (nyr) { nyReply(nyr); return; }
   const nyx = t.closest('[data-ny-reply-x]'); if (nyx) { nyReply(nyx, false); return; }
+  const nys = t.closest('[data-ny-start]'); if (nys) { nyStart(nys.dataset.nyStart); return; }
   const nym = t.closest('[data-ny-more]'); if (nym) { nyMore(nym); return; }
   const nyb = t.closest('[data-ny]'); if (nyb) { nyAct(nyb, nyb.dataset.ny, nyAfter); return; }
   const nyd = t.closest('[data-ny-dis]'); if (nyd) { nyDismiss(nyd, nyd.dataset.nyDis, nyAfter); return; }

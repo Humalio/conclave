@@ -8,6 +8,9 @@ import type { Shares } from '../shares/shares.js';
 import type { AttachEntry } from '../shares/taskAttachments.js';
 import type { Maintenance } from '../safety/retention.js';
 
+/** A file's extension, lower case, without the dot: "" when it has none or it is not a short word (a.tar.gz gives "gz"). */
+export const fileExt = (path: string): string => { const n = String(path).split('/').pop() || '', i = n.lastIndexOf('.'); const x = i > 0 ? n.slice(i + 1).toLowerCase() : ''; return /^[a-z0-9]{1,10}$/.test(x) ? x : ''; };
+
 export interface SharesApiDeps { db: Db; keys: Keys; audit: Audit; shares: Shares; maintenance: Maintenance }
 
 export function registerSharesApi(api: FastifyInstance, d: SharesApiDeps, actor: (req: FastifyRequest) => Actor): void {
@@ -25,12 +28,14 @@ export function registerSharesApi(api: FastifyInstance, d: SharesApiDeps, actor:
   // ───── shares (metadata and feedback; never file bytes) ─────
   // A task's share is made by the hub with the task's creator as its author, so its author_label names who uploaded the
   // newest published version instead, and `task` names the task, its assignee and its reviewer.
+  // exts: the file extensions in any of its versions, lower case, for the console's file-type filter (names stay out of the list).
   const shareView = (s: NonNullable<ReturnType<Shares['share']>>) => {
-    const V = shares.versions(s.id, true);
+    const V = shares.versions(s.id, true), M = V.map((v) => shares.manifestOf(v));
     const uploader = s.task_id ? adder(V.filter((v) => v.status === 'published').at(-1)?.added_by) : null;
     return {
       ...s, author_label: uploader ?? label(s.author_agent_id), recipients: shares.targets(s.id), task: s.task_id ? taskOf(s.task_id) : null,
-      versions: V.map((v) => ({ version: v.version, status: v.status, note: v.note, total_bytes: v.total_bytes, files: shares.manifestOf(v).length, upload_kind: v.upload_kind, created_at: v.created_at })),
+      versions: V.map((v, i) => ({ version: v.version, status: v.status, note: v.note, total_bytes: v.total_bytes, files: M[i]!.length, upload_kind: v.upload_kind, created_at: v.created_at })),
+      exts: [...new Set(M.flat().map((e) => fileExt(e.path)).filter(Boolean))].sort(),
     };
   };
   const mustShare = (id: string) => { const s = shares.share(id); if (!s) throw new KeyError('not_found', 'share not found'); return s; };

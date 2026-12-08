@@ -21,15 +21,52 @@ const render = (stages: Record<string, ReturnType<typeof card>[]>, arg = '', top
 )(arg);
 const sectionIds = (b: string) => [...b.matchAll(/<section class="pcard prep-sec" id="prep-(\w+)"/g)].map((m) => m[1]);
 
-it('keeps the console filter controls and makes the whole card title the task link', async () => {
+it('keeps the stage switch and search, puts the filters in one Filter menu, and makes the whole card title the task link', async () => {
   const title = 'Review the handoff for a long-running task with several dependencies';
   const { b } = await render({ ready: [card('task-1', 'ready', title)] }, 'p=project-1');
-  expect(b).toContain('<input type="search" class="inp" aria-label="Search tasks"');
-  expect(b).toContain('<select class="sel" aria-label="Project" data-prep-project>');
-  expect(b).toContain('<option value="project-1" selected>Project</option>');
+  const toolbar = b.slice(b.indexOf('<div class="prep-toolbar">'), b.indexOf('</div>', b.indexOf('</form>')) + 6);
+  expect(toolbar).toContain('data-prep-view="preparation"');
+  expect(toolbar).toContain('<input type="search" class="inp" aria-label="Search tasks"');
+  // Search runs on Enter (the form's submit), so there is no Search button; Project, Tag and Parked are not on the toolbar.
+  expect(toolbar).not.toMatch(/>Search<\/button>|<select|data-prep-parked|prep-scope/);
+  expect(toolbar).toContain('data-prep-filter aria-haspopup="menu">Filter<span class="prep-n">1</span></button>');
+  expect(toolbar).toContain('data-prep-clear>Clear filters</button>');
   expect(b).toContain(`<button type="button" class="prep-title" data-task="team-1|task-1">${title}</button>`);
-  expect(b).toContain('<span class="tag">Atlas</span>');
+  expect(b).toContain('<p class="prep-meta"><span>Atlas</span><span aria-hidden="true">·</span><span>1m ago</span></p>');
+  expect(b).not.toContain('class="tag"');
   expect(b).not.toContain('>Open</button>');
+});
+
+it('shows Clear filters only while a filter is set, and keeps the team when clearing', async () => {
+  const team = (await render({ ready: [card('task-1', 'ready')] }, 'team=team-1')).b;
+  expect(team).not.toContain('data-prep-clear');
+  expect(team).toContain('aria-haspopup="menu">Filter</button>');
+  for (const arg of ['team=team-1&q=pump', 'team=team-1&t=ux', 'team=team-1&l=postponed']) expect((await render({}, arg)).b).toContain('data-prep-clear');
+  expect(definition('async function preparationBoard(')).toContain("clear.onclick = () => navigate({p:null, t:null, q:null, l:null})");
+});
+
+it('lists the projects, the tags and Parked in the Filter menu, with a check on the current choice', async () => {
+  const filter = { dataset: {}, onclick: (_e: unknown) => {} };
+  let menu: { label?: string; heading?: string; icon?: string; val?: string; fn?: () => void }[] = [];
+  (globalThis as { openMenu?: unknown }).openMenu = (items: typeof menu) => { menu = items; };
+  const opened: string[] = [];
+  const top = { ...page, projects: [{ id: 'project-1', name: 'Project' }, { id: 'project-2', name: 'Other' }], tags: [{ tag: 'ux', name: 'UX' }], postponed_total: 4 };
+  const view = await board((url: string) => url.includes('stage=') ? { tasks: [], total: 0 } : top,
+    esc, mdPlain, () => '', () => '1m', (t: string) => t, () => '', { teams: [] },
+    (sel: string) => sel === '[data-prep-filter]' ? filter : sel === '[data-prep-query]' ? null : {}, () => [],
+    (fn: () => unknown) => fn(), async () => ({}), () => {}, (_route: string, arg: string) => opened.push(arg),
+  )('team=team-1&t=ux');
+  view.after();
+  filter.onclick({ currentTarget: filter });
+  try {
+    expect(menu.filter((m) => m.heading).map((m) => m.heading)).toEqual(['Project', 'Tag']);
+    expect(menu.filter((m) => m.label).map((m) => [m.label, m.icon])).toEqual([
+      ['All projects', 'check'], ['Project', 'proj'], ['Other', 'proj'], ['All tags', 'tag'], ['UX', 'check'], ['Parked', 'pause']]);
+    expect(menu.find((m) => m.label === 'Parked')?.val).toBe('4');
+    // One choice per drawn board: each choice opens the board again with the new filters.
+    menu.find((m) => m.label === 'Parked')!.fn!();
+    expect(opened.at(-1)).toBe('team=team-1&t=ux&l=postponed');
+  } finally { delete (globalThis as { openMenu?: unknown }).openMenu; }
 });
 
 it('shows Markdown titles as readable text in task links and their accessible actions', async () => {
@@ -39,14 +76,19 @@ it('shows Markdown titles as readable text in task links and their accessible ac
   expect(b).not.toContain('**Review**');
 });
 
-it('has no stage count tiles, and lists three sections in order, each with its count and one line on why', async () => {
+it('has no stage count tiles, and lists the sections in order, each head with only its dot, title and count', async () => {
   const { b } = await render({ request: [card('r1', 'request')], ready: [card('k1', 'ready')] });
   expect(b).not.toMatch(/prep-strip|prep-tile|data-prep-tile/);
   expect(source).not.toMatch(/prep-strip|prep-tile/);
   expect(sectionIds(b)).toEqual(['ready', 'waiting']);
-  expect(b).toContain('<h2 class="prep-sec-t">Ready to start</h2><span class="prep-n">1</span><span class="prep-why">Choose which tasks move into implementation.</span>');
-  expect(b).toContain('<h2 class="prep-sec-t">Drafts and requests</h2><span class="prep-n">1</span>');
-  expect(b).toContain('data-prep-batch="team-1">Start top tasks…</button>');
+  expect(b).toContain('<h2 class="prep-sec-t">Ready to start</h2><span class="prep-n">1</span></div>');
+  expect(b).toContain('<h2 class="prep-sec-t">Drafts and requests</h2><span class="prep-n">1</span></div>');
+  expect(b).not.toContain('prep-why');
+  expect(source).not.toMatch(/Choose which tasks move|You asked for these|Nothing needed from you yet|Edit a draft or mark it ready/);
+  // Start top tasks… only once two or more tasks are ready.
+  expect(b).not.toContain('data-prep-batch');
+  const two = (await render({ ready: [card('k1', 'ready'), card('k2', 'ready')] })).b;
+  expect(two).toContain('<span class="prep-n">2</span><span class="prep-sec-x"><button type="button" class="btn sm" data-prep-batch="team-1">Start top tasks…</button></span></div>');
   expect(b).not.toContain('No tasks.');
 });
 
@@ -56,7 +98,8 @@ it('gives a Ready card one visible button, with Order, Park and Discard in its �
   const acts = one.slice(one.indexOf('class="prep-acts"'), one.indexOf('</div></div>'));
   expect([...acts.matchAll(/<button /g)]).toHaveLength(2);
   expect(acts).toContain('data-prep-go="k1"');
-  expect(acts).toContain('data-prep-more="k1" aria-label="More actions for Task k1"');
+  expect(acts).toContain('class="btn sm pri" data-prep-go="k1"');
+  expect(acts).toContain('class="btn sm ic ghost prep-more-btn" data-prep-more="k1" aria-label="More actions for Task k1"');
   expect(acts).not.toMatch(/data-bl=|data-prep-order/);
   const menu = definition('async function preparationBoard(').split('\n').filter((l) => /label:'(Order…|Park|Discard)'/.test(l)).join('\n');
   for (const label of ['Order…', 'Park', 'Discard']) expect(menu).toContain(`label:'${label}'`);
@@ -90,6 +133,13 @@ it('groups Drafts and requests by project, opens the first group, and folds the 
   expect(b).toContain('data-prep-showmore>Show 2 more</button>');
 });
 
+it('leaves out the project header in Drafts and requests when every draft is in one project', async () => {
+  const { b } = await render({ request: [card('r1', 'request'), card('r2', 'request')] });
+  expect(b).not.toContain('prep-grp-h');
+  expect(b).toContain('data-prep-card="r1"');
+  expect(b).toContain('data-prep-card="r2"');
+});
+
 it('joins Ready and Parked rows without commas between them', async () => {
   const ready = (await render({ ready: [card('a1', 'ready'), card('a2', 'ready')] })).b;
   expect(ready).not.toMatch(/<\/div>,/);
@@ -116,8 +166,6 @@ it('lists delivery projects when an old URL carries the Parked filter', async ()
   expect(requested.every((url) => !url.includes('list=postponed'))).toBe(true);
   expect(b).toContain('<section class="pcard">Tasks');
   expect(b).not.toContain('prep-head');
-  expect(b).toContain('<option value="delivery">Delivery project</option>');
-  expect(b).not.toContain('value="project-1"');
   expect(b).toContain('>Delivery-only</span>');
 });
 
@@ -161,6 +209,13 @@ it('offers Hide on the earlier-tasks note only while it has no found tasks to op
   const found = (await render({}, '', { ...page, migrated: { n: 12, found: 3 } })).b;
   expect(found).toContain('Open all 3 found tasks now');
   expect(found).not.toContain('data-prep-migrated-hide');
+});
+
+it('leaves out the earlier-tasks note when its count is not above what Ready to start lists', async () => {
+  const ready = [card('k1', 'ready'), card('k2', 'ready')];
+  expect((await render({ ready }, '', { ...page, migrated: { n: 2, found: 0 } })).b).not.toContain('earlier tasks');
+  expect((await render({ ready }, '', { ...page, migrated: { n: 1, found: 1 } })).b).not.toContain('earlier tasks');
+  expect((await render({ ready }, '', { ...page, migrated: { n: 3, found: 0 } })).b).toContain('3 earlier tasks are ready to start.');
 });
 
 it('opens only earlier Ready findings in the board scope and stops when the count changed', async () => {

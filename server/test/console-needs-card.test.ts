@@ -147,7 +147,7 @@ describe('Home: the Needs you card', () => {
   });
 
   it('Drafts & Backlog keeps its own Parked filter, separate from Needs you', () => {
-    expect(js).toContain("if (park) park.onclick=()=>navigate({l:parked?null:'postponed'});");
+    expect(js).toContain("label:'Parked', icon:parked ? 'check' : 'pause', val:String(parked ? data.total : data.postponed_total), fn:() => navigate({l:parked ? null : 'postponed'})");
     expect(js).not.toContain("$$('#nycSeg button')");
   });
 });

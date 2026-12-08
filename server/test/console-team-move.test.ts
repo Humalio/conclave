@@ -147,20 +147,20 @@ describe('console: Transfer members sheet', () => {
     expect(said(tfSummary(o, [], one, B))).toBe('Choose who moves.');
     expect(blk).not.toMatch(/about a minute/);
   });
-  it('is one column: from → to, PC cards without the current PC, who moves, two radio cards for unmerged work, app and account folded', () => {
+  it('is one column: from → to, PC cards without the current PC, who moves, two radio cards for unmerged work, app and account shown as their own section', () => {
     expect(blk).toContain('Run this agent on another PC. Its tasks, messages and team history go with it; its conversation stays behind.');
     for (const k of ["overline('From → to')", "overline('Pick a PC')", "overline('Who moves')", "overline('Work not merged yet')"]) expect(blk).toContain(k);
     // The PC the members run on is never a card; PCs that need enrolling wait behind Show them, greyed and not pickable.
     expect(blk).toContain('const ready = o.pcs.filter(p => p.enrolled !== false && p.id !== from), off = o.pcs.filter(p => p.enrolled === false && p.id !== from);');
     expect(blk).toContain("not set up yet · <button type=\"button\" class=\"tf-link\" id=\"tfMoreB\"");
     expect(blk).toContain('<div class="tf-opt off" aria-disabled="true">');
-    // Still possible: the same PC with another app or account, from the fold.
+    // Still possible: the same PC with another app or account, in its own section.
     expect(blk).toContain('and change only the app or account');
     expect(blk).toContain('<input type="radio" name="tfWork" value="leave" checked>');
     expect(blk).toContain('Safe default. It stays there as it is, and nothing is copied.');
     expect(blk).toContain('unmerged branches, work in progress and memory to ${destination?.name || \'the new PC\'}. Nothing is pushed.');
-    expect(blk).toContain('<details class="tf-adv" id="tfAdv"><summary id="tfAdvS">Different app or account</summary>');
-    expect(blk).toContain("`Different app or account (${tfAppLabel(appField.value)} · ${accountField.value || 'default account'})`");
+    expect(blk).toContain('<section class="tf-sec tf-adv" id="tfAdv" aria-label="Different app or account">${overline(\'Different app or account\')}<div class="tf-adv-in">');
+    expect(blk).not.toContain('tfAdvS');
     expect(blk).toContain('<p class="tf-sum" id="tfSum" aria-live="polite"></p>');
   });
   it('styles the dialog: three PC cards a row, one on a phone, the destination and the summary accented by their border', () => {

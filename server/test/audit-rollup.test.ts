@@ -15,6 +15,24 @@ describe('hourly audit counts', () => {
       expect(summary(db,'files',{folder:'vault',op:'write'}).total).toBe(3);
       expect(summary(db,'files',{folder:'/vault/nested'})).toMatchObject({unavailable:expect.any(String),bars:[]});
       expect(summary(db,'files',{q:'details'})).toMatchObject({unavailable:expect.any(String),bars:[]});
+      // Each bar carries its denied share, so the chart can stack ordinary records, other problems and denied ones.
+      expect(summary(db,'files',{}).bars).toEqual([expect.objectContaining({at:hour,total:5,problems:2,denied:2})]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('counts denied calls in each bar, from the hourly totals and from the filtered counts', () => {
+    const db = openDb(':memory:');
+    const hour = Math.floor(Date.now() / 3_600_000) * 3_600_000, earlier = hour - 3_600_000;
+    try {
+      db.prepare("INSERT INTO audit_hourly_totals VALUES ('calls',?,7,3,1),('calls',?,4,0,0)").run(hour, earlier);
+      expect(summary(db,'calls',{}).bars.map(({at,total,problems,denied}) => ({at,total,problems,denied})))
+        .toEqual([{at:earlier,total:4,problems:0,denied:0},{at:hour,total:7,problems:3,denied:1}]);
+      db.prepare("INSERT INTO audit_hourly VALUES ('calls',?,'agent','agent-a','','','vault_read','ok','','',4),('calls',?,'agent','agent-a','','','vault_read','error','','',2),('calls',?,'agent','agent-a','','','vault_read','denied','','',1)").run(hour, hour, hour);
+      expect(summary(db,'calls',{agent:'agent-a'}).bars).toEqual([expect.objectContaining({at:hour,total:7,problems:3,denied:1})]);
+      // A 7-day window folds the hours into days and keeps the denied share.
+      expect(summary(db,'calls',{from:hour-6*86_400_000}).bars.reduce((n,bar) => n+bar.denied,0)).toBe(1);
     } finally {
       db.close();
     }
