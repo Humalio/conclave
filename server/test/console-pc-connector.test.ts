@@ -53,10 +53,15 @@ describe('PC status', () => {
   it('reads Disconnected or Access suspended, not Offline since, while the hub holds the PC', () => {
     expect(js).toContain("c?.status === 'disconnected' ? pill('Disconnected', 'bad') : c?.status === 'suspended' ? pill('Access suspended', 'warn')");
   });
-  it('shows Unknown for anything the connector has not reported', () => {
-    expect(js).toContain("const CN_UNK = '<span class=\"kv-sub\">Unknown</span>';");
-    expect(js).toContain('const cnV = (v) => (v ? `<span class="mono">${esc(v)}</span>` : CN_UNK);');
-    expect(js).toContain("const cnSw = (v) => (v === null || v === undefined ? CN_UNK : v ? 'On' : 'Off');");
+  it('leaves out anything the connector has not reported, instead of Unknown', () => {
+    expect(js).not.toContain('CN_UNK');
+    expect(js).toContain("const kvIf = (label, valueHtml) => (valueHtml ? kv(label, valueHtml) : '');");
+    expect(js).toContain('const cnV = (v) => (v ? `<span class="mono">${esc(v)}</span>` : \'\');');
+    expect(js).toContain("const cnSw = (v) => (v === null || v === undefined ? '' : v ? 'On' : 'Off');");
+    const v = view('pc');
+    for (const k of ['Connector', 'Node', 'git', 'Clients', 'Auto-update', 'Remote cleanup', 'Old setup', 'Isolation']) expect(v).toContain(`kvIf('${k}',`);
+    expect(v).toContain('Each value shows once the connector reports it.');
+    expect(v).not.toContain('reads Unknown');
   });
 });
 
@@ -191,22 +196,22 @@ describe('Connector versions', () => {
 });
 
 describe('Usage and messages', () => {
-  it('the usage card says "at API list prices" and reads Unknown without a price', () => {
+  it('the usage card says "at API list prices", leaves out a cost or count it does not have, and is drawn only once usage is reported', () => {
     const v = view('pc');
     expect(v).toContain("kd('Usage · 30 days')");
-    expect(v).toContain("kv('Cost', cnCost(usageTotal.cost_usd))");
-    expect(v).toContain("kv('Measured usage records', usageTotal.turns === null ? CN_UNK");
-    expect(v).toContain('cnTokenRows(usageTotal)');
+    expect(v).toContain("const useCard = use?.opted_in === true && use.reported === true ?");
+    expect(v).toContain('cnUseRows(usageTotal)');
+    expect(v).not.toContain('Unknown: the connector has not reported usage.');
+    expect(js).toContain("const cnUseRows = (t) => `${cnTokenRows(t)}${kvIf('Measured usage records', t.turns === null ? '' : cnNum(t.turns))}${kvIf('Cost', cnCost(t.cost_usd))}`;");
     const breakdown = js.split('\n').find((l) => l.startsWith('const cnTokenRows ='));
     for (const label of ['Total tokens', 'Uncached input', 'Output tokens', 'Cache read', 'Cache write']) expect(breakdown).toContain("kv('" + label + "',");
     expect(v).toContain('with no measurement excluded.');
-    expect(js).toContain("const cnCost = (c) => (c === null ? CN_UNK : `$${c.toFixed(2)}<span class=\"kv-sub\"> at API list prices</span>`);");
+    expect(js).toContain("const cnCost = (c) => (c === null ? '' : `$${c.toFixed(2)}<span class=\"kv-sub\"> at API list prices</span>`);");
   });
   it('the agent and team pages show usage to an admin only, Unknown until a PC reports, one line per PC or per agent', () => {
     const u = fn('cnUseH');
     expect(u).toContain('if (!u.reported) return `<p class="hint">Unknown:');
-    expect(u).toContain("kv('Measured usage records', u.total.turns === null ? CN_UNK");
-    expect(u).toContain("kv('Cost', cnCost(u.total.cost_usd))");
+    expect(u).toContain('${cnUseRows(u.total)}');
     expect(u).toContain("overline(team ? 'By agent' : 'By PC', L.length)");
     expect(view('ses')).toContain("S.me?.role === 'admin' ? api('/agents/' + u + '/usage')");
     expect(view('ses')).toContain("card('pulse', 'Usage · 30 days', cnUseH(use, 'pc')");
@@ -218,20 +223,24 @@ describe('Usage and messages', () => {
     expect(fn('tmUseSheet')).toContain("openSheet({ title: 'Usage · 30 days', html: `<div class=\"kvc\" id=\"tmUse\">${cnUseH(u, 'agent', members)}</div><p class=\"hint\">${TM_USE_INFO}</p>` });");
     expect(js).toContain(`const TM_USE_INFO = "Tokens, turns and cost at API list prices of the team's current members`);
   });
-  it('a team lists the members with figures, counts the others in one line and says an unknown cost once', () => {
+  it('a team lists the members with figures, counts the others in one line and leaves out an unknown cost', () => {
     type U = { reported: boolean; total: Record<string, number | null>; by: Record<string, unknown>[] };
-    const use = new Function('kv', 'cnNum', 'cnCost', 'CN_UNK', 'overline', 'row', 'ic', 'plural', 'S', `${js.split('\n').filter((l) => /^const cnToken(?:Total|Rows) =/.test(l)).join('\n')}\n${fn('cnUseH')}return cnUseH;`)(
-      (k: string, v: string) => `[${k}: ${v}]`, (n: number) => String(n || 0), (c: number | null) => (c === null ? 'Unknown' : `$${c}`), 'Unknown',
+    const use = new Function('kv', 'cnNum', 'cnCost', 'overline', 'row', 'ic', 'plural', 'S', `${js.split('\n').filter((l) => /^const (?:cnToken(?:Total|Rows)|cnUseRows|kvIf) =/.test(l)).join('\n')}\n${fn('cnUseH')}return cnUseH;`)(
+      (k: string, v: string) => `[${k}: ${v}]`, (n: number) => String(n || 0), (c: number | null) => (c === null ? '' : `$${c}`),
       (t: string, n: number) => `{${t} ${n}}`, (r: { one: boolean; title: string; meta: string; trail: string }) => `<${r.one ? 'one ' : ''}${r.title}|${r.meta}|${r.trail}>`, () => '',
       (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`, { agents: [{ id: 'a', label: 'Ada' }, { id: 'b', label: 'Ben' }] },
     ) as (u: U, per: string, members?: string[]) => string;
     const line = (id: string, n: number, cost: number | null, turns: number | null = 2) => ({ agent_id: id, input_tokens: n, output_tokens: n, cache_read_tokens: 0, cache_write_tokens: 0, turns, cost_usd: cost });
     const u: U = { reported: true, total: { input_tokens: 15, output_tokens: 15, turns: null, cost_usd: null }, by: [line('a', 10, null), line('b', 5, 1.5, null), line('c', 0, null)] };
     const h = use(u, 'agent', ['a', 'b', 'c', 'd']);
-    expect(h).toContain('[Cost: Unknown]');
+    expect(h).not.toContain('[Cost:');
+    expect(h).not.toContain('[Measured usage records:');
     expect(h).toContain('{By agent 2}<Ada|20 tokens · 2 usage records|><Ben|10 tokens|<span>$1.50</span>>');
     expect(h).toContain('<p class="hint">2 agents haven\'t reported usage</p>');
-    expect(h.match(/Unknown/g)).toHaveLength(2); // Turns and Cost of the total only
+    expect(h).not.toContain('Unknown'); // no turns or cost in the total: both rows are left out
+    expect(use({ ...u, total: { ...u.total, turns: 4, cost_usd: 2.5 } }, 'agent', ['a'])).toContain('[Measured usage records: 4][Cost: $2.5]');
+    // A PC's line with no price says nothing about cost.
+    expect(use({ ...u, by: [{ pc_name: 'acme-pc', ...line('a', 3, null) }] }, 'pc')).toContain('<acme-pc|6 tokens · 2 usage records|>');
     expect(use(u, 'agent', ['a', 'b', 'c'])).toContain('<p class="hint">1 agent hasn\'t reported usage</p>');
     expect(use(u, 'agent', ['a', 'b'])).not.toContain('reported usage');
     // The team and agent views render the same cache breakdown as the PC card.

@@ -166,6 +166,8 @@ function row({ lead = '', dot = false, title = '', meta = '', metaId = false, me
 }
 /* Key-value row (44 px): label left, value right. The value is trusted markup (a pill, esc()'d text). */
 const kv = (label, valueHtml, { id = false } = {}) => `<div class="kv"><span class="kv-k">${txt(label)}</span><span class="kv-v${id ? ' id' : ''}">${valueHtml}</span></div>`;
+/* A row only when it has a value: an empty field is hidden, not labelled Unknown or None. */
+const kvIf = (label, valueHtml) => (valueHtml ? kv(label, valueHtml) : '');
 /* A danger-zone row: icon, title and what it does on the left, its button on the right. */
 const dz = (icon, title, meta, btn) => row({ lead: ic(icon), title, meta, trail: btn });
 /* Card header row (§5 Card): the title (--t-title) left, meta or one action (trusted markup) right. */
@@ -6943,7 +6945,7 @@ VIEWS.ses = async (arg) => {
       const go = (tab) => ({ 'data-ses-tab': id + '|' + tab }), run0 = liveWakeRuns[0];
       const nowMeta = [liveWakeRuns.length > 1 ? `${liveWakeRuns.length} PCs running` : run0?.task ? 'on ' + (run0.task_title || run0.task) : run0 ? 'working' : '', lc ? `last call ${lc.tool}${lc.result !== 'ok' ? ' (' + lc.result + ')' : ''} ${ago(lc.at)} ago` : 'no calls yet'].filter(Boolean).join(' · ');
       const cxMeta = !cx ? 'Not shared' : cx.shared ? cxWords(cx) : (CX_WHY[cx.why] || 'Unknown');
-      const useMeta = !use ? 'Not shared' : use.reported ? `${cnNum(use.total.input_tokens)} in · ${cnNum(use.total.output_tokens)} out · ${cnCost(use.total.cost_usd)}` : 'Not reported yet';
+      const useMeta = !use ? 'Not shared' : use.reported ? [`${cnNum(use.total.input_tokens)} in`, `${cnNum(use.total.output_tokens)} out`, cnCost(use.total.cost_usd)].filter(Boolean).join(' · ') : 'Not reported yet';
       const wcA = wcH(WC?.agents[id]), useMeta2 = wcA ? `${useMeta} · ${wcA}` : useMeta;
       const n = AGC.inPending + AGC.unread, attMeta = n ? [AGC.inPending ? plural(AGC.inPending, 'notice') + ' not confirmed' : '', AGC.unread ? plural(AGC.unread, 'directive') + ' unread' : ''].filter(Boolean).join(' · ') : 'Nothing waiting';
       // Tasks first: each open task with its status and age (three at most, the rest in Work), or No open tasks.
@@ -7199,7 +7201,6 @@ VIEWS.pcs = async () => { const VR = S.me?.role === 'admin' ? await api('/connec
 /* ---------- The connector on the PC page (docs/connector.md, docs/dashboard-ux.md "PC page"): what the connector reported
    (Unknown until it does), the setup timeline with one next action and who takes it, the agents' states, the PC actions the
    hub stores for the connector to fetch, Disconnect's states, version approval and the admin's usage view. ---------- */
-const CN_UNK = '<span class="kv-sub">Unknown</span>';
 const CN_WHO = { you: 'You', pc_user: "The PC's user", agent: 'The agent' };
 const CN_AG = { waiting_for_approval: ['Waiting for approval', 'warn'], ready_to_open: ['Ready to open', 'info'], connected: ['Connected', 'ok'], key_refused: ['Key refused', 'bad'] };
 /* What the PC reports about its own agent (docs/connector.md): only its own facts, never the hub's states. */
@@ -7258,8 +7259,8 @@ const CN_VER = { pending: ['Waiting for approval', 'warn'], approved: ['Approved
 /* What Disconnect removes and keeps; the hub answers the same lists once it runs. */
 const CN_REMOVES = ["This hub's worker and transfers, stopped first", "This hub's keys on the PC", "This hub's folder registrations", "The connector's files for this hub"];
 const CN_KEEPS = ['Repositories and worktrees', 'Chat history', "The PC user's own settings", 'Other hubs on the PC'];
-const cnV = (v) => (v ? `<span class="mono">${esc(v)}</span>` : CN_UNK);
-const cnSw = (v) => (v === null || v === undefined ? CN_UNK : v ? 'On' : 'Off');
+const cnV = (v) => (v ? `<span class="mono">${esc(v)}</span>` : '');
+const cnSw = (v) => (v === null || v === undefined ? '' : v ? 'On' : 'Off');
 /* Online (its service checked in within 90 s), Offline since a time, or Never connected. For the PC only, never an agent. */
 const cnStatusH = (c) => (c?.status === 'disconnected' ? pill('Disconnected', 'bad') : c?.status === 'suspended' ? pill('Access suspended', 'warn')
   : !c || c.status === 'never' ? pill('Never connected', 'idle')
@@ -7331,7 +7332,8 @@ function pcDisconnectSheet(p, cn, done) {
 const cnNum = (n) => Number(n || 0).toLocaleString('en-US');
 const cnTokenTotal = (u) => (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_read_tokens ?? 0) + (u.cache_write_tokens ?? 0);
 const cnTokenRows = (u) => kv('Total tokens', cnNum(cnTokenTotal(u))) + kv('Uncached input', cnNum(u.input_tokens)) + kv('Output tokens', cnNum(u.output_tokens)) + kv('Cache read', cnNum(u.cache_read_tokens)) + kv('Cache write', cnNum(u.cache_write_tokens));
-const cnCost = (c) => (c === null ? CN_UNK : `$${c.toFixed(2)}<span class="kv-sub"> at API list prices</span>`);
+const cnCost = (c) => (c === null ? '' : `$${c.toFixed(2)}<span class="kv-sub"> at API list prices</span>`);
+const cnUseRows = (t) => `${cnTokenRows(t)}${kvIf('Measured usage records', t.turns === null ? '' : cnNum(t.turns))}${kvIf('Cost', cnCost(t.cost_usd))}`;
 /* Context size (docs/connector.md, "Context size"): how full an agent's context is, "62k of 200k · 31%". The bar turns warn
    from 60 % and bad from 85 %, and the words always say the number, so the state is never colour alone. A model the
    connector has no window for reads "window unknown" with no bar; with usage reports off the PC shares nothing. Admins only. */
@@ -7359,16 +7361,16 @@ function cxCardH(c) {
 }
 /* Usage of an agent (one line per PC) or of a team (one line per current member with figures; the others are counted in
    one line), admin only (docs/connector.md, "Usage and cost"): tokens, turns and cost at API list prices; Unknown, never 0,
-   until a PC reports, and a turn count or a cost reads Unknown when a row has none (an older connector, a model with no
-   list price). A team's line with no cost leaves it out; the total says Unknown once. */
+   until a PC reports. A turn count or a cost a row does not have (an older connector, a model with no list price) is left
+   out, in the total and in each line. */
 function cnUseH(u, per, members = []) {
   if (!u.reported) return `<p class="hint">Unknown: no PC reported usage for ${per === 'pc' ? 'this agent' : "this team's members"} in the last 30 days. Each PC's user turns usage reports on, on that PC.</p>`;
   const name = (x) => (per === 'pc' ? x.pc_name : S.agents.find((a) => a.id === x.agent_id)?.label || x.agent_id);
   const team = per !== 'pc';
   const L = team ? u.by.filter((x) => x.input_tokens || x.output_tokens || x.cache_read_tokens || x.cache_write_tokens) : u.by;
   const quiet = team ? members.filter((id) => !L.some((x) => x.agent_id === id)).length : 0;
-  const cost = (x) => (x.cost_usd !== null ? `<span>$${x.cost_usd.toFixed(2)}</span>` : team ? '' : '<span>Unknown</span>');
-  return `${cnTokenRows(u.total)}${kv('Measured usage records', u.total.turns === null ? CN_UNK : cnNum(u.total.turns))}${kv('Cost', cnCost(u.total.cost_usd))}
+  const cost = (x) => (x.cost_usd !== null ? `<span>$${x.cost_usd.toFixed(2)}</span>` : '');
+  return `${cnUseRows(u.total)}
     ${L.length ? overline(team ? 'By agent' : 'By PC', L.length) : ''}${L.map((x) => row({ lead: ic(team ? 'user' : 'pc'), title: name(x),
       meta: `${cnNum(cnTokenTotal(x))} tokens${x.turns === null ? '' : ` · ${plural(x.turns, 'usage record')}`}`, trail: cost(x) })).join('')}${quiet ? `<p class="hint">${plural(quiet, 'agent')} ${quiet === 1 ? "hasn't" : "haven't"} reported usage</p>` : ''}`;
 }
@@ -7400,9 +7402,10 @@ function wkRow(w) {
   return `<div class="wk-entry">${entry}${w.what ? prose(w.what, 'wk-report') : ''}</div>`;
 }
 function wkCard(r, id = 'pcWork') {
+  if (!r.work.length) return '';
   const head = r.open || r.ended ? [r.open ? `${r.open} now` : '', r.ended ? `${r.ended} ended in 24 h` : ''].filter(Boolean).join(' · ') : '';
   return `<div class="pcard kd-card" id="${id}">${kd('Work on this machine', head ? `<span class="meta">${esc(head)}</span>` : '')}
-    ${r.work.length ? r.work.map(wkRow).join('') : '<p class="hint">No work reported here in the last 24 hours.</p>'}
+    ${r.work.map(wkRow).join('')}
     <p class="hint">From task reports, machine holds and GPU leases.</p></div>`;
 }
 
@@ -7455,7 +7458,7 @@ VIEWS.pc = async (arg) => {
   const agCard = !agAll.length && !on ? '' : `<div class="pcard kd-card">${kd(`Agents${agAll.length ? ` · ${agAll.length}` : ''}`, on ? `${info('Each agent of this PC: Waiting for approval, Waiting for its keys, Ready to open, or Connected after its first call from its own client.')}<button type="button" class="btn sm" id="pcKey" title="A session key bound to ${esc(p.name)}">${ic('plus')}New session key</button>` : '<span class="meta">Called from this PC, last 7 days</span>')}
     <div class="more-box" id="pcAg">${agAll.map(agRow).join('')}
     ${agAll.length > AGN ? row({ one: true, title: `Show all ${agAll.length} agents`, group: true, expanded: false, attrs: { 'data-more': 'pcAg' } }) : ''}</div></div>`;
-  // What the connector reported; every value reads Unknown until it does.
+  // What the connector reported; a value it has not reported is left out.
   const verRow = cn.version && cn.version_status === 'pending' && adm ? `<div class="cn-ver">${ic('warn')}<span>Connector <b class="mono">${esc(cn.version)}</b> waits for your approval. Approve each version once.</span><span class="cn-ver-a"><button type="button" class="btn sm" data-ver="refuse" data-v="${esc(cn.version)}">Refuse</button><button type="button" class="btn sm ok" data-ver="approve" data-v="${esc(cn.version)}">${ic('check')}Approve</button></span></div>` : '';
   const launch = A.find((a) => a.kind === 'open_console');
   const launching = launch?.state === 'queued' || launch?.state === 'fetched';
@@ -7464,18 +7467,18 @@ VIEWS.pc = async (arg) => {
   const consoleHint = cn.can_open_console ? consoleNote
     : !cn.online ? 'The connector must be online.' : 'Requires an updated desktop connector with access enabled.';
   const consoleButton = adm ? `<button type="button" class="btn sm" id="pcOpenConsole"${cn.can_open_console && !launching ? '' : ' disabled'}${consoleHint ? ' aria-describedby="pcConsoleNote"' : ''}>${ic('pc')}Open connector console</button>` : '';
-  const cnCard = `<div class="pcard kvc kd-card" id="pcConn">${kd('Connector', consoleButton + info("The connector console opens in the browser on this PC. Each value reads Unknown until it reports it."))}
+  const cnCard = `<div class="pcard kvc kd-card" id="pcConn">${kd('Connector', consoleButton + info("The connector console opens in the browser on this PC. Each value shows once the connector reports it."))}
     ${adm && consoleHint ? `<p class="meta" id="pcConsoleNote" role="status">${esc(consoleHint)}</p>` : ''}
     ${kv('Status', cnStatusH(cn))}
-    ${kv('Connector', cn.version ? `${cnV(cn.version)}${cn.version_status ? ' ' + pill(...CN_VER[cn.version_status]) : ''}${cn.update_available ? `<span class="kv-sub"> · ${esc(cn.update_available)} approved</span>` : ''}` : CN_UNK)}
-    ${kv('Node', cnV(cn.node))}${kv('git', cnV(cn.git))}
-    ${kv('Clients', cn.clients?.length ? cn.clients.map((c) => `${esc(clientLabels(true)[c.client] || c.client)} ${cnV(c.version)}`).join(' · ') : CN_UNK)}
+    ${kvIf('Connector', cn.version ? `${cnV(cn.version)}${cn.version_status ? ' ' + pill(...CN_VER[cn.version_status]) : ''}${cn.update_available ? `<span class="kv-sub"> · ${esc(cn.update_available)} approved</span>` : ''}` : '')}
+    ${kvIf('Node', cnV(cn.node))}${kvIf('git', cnV(cn.git))}
+    ${kvIf('Clients', cn.clients?.length ? cn.clients.map((c) => `${esc(clientLabels(true)[c.client] || c.client)}${c.version ? ' ' + cnV(c.version) : ''}`).join(' · ') : '')}
     ${(cn.run_problems || []).some((x) => x.problem === 'claude_signed_out') ? kv('Claude Code sign-in', `${pill('Not signed in', 'bad')}<span class="kv-sub"> · woken turns wait · ${esc(RUN_PROBLEM.claude_signed_out[2])}</span>`) : ''}
-    ${kv('Auto-update', cnSw(cn.auto_update))}${kv('Remote cleanup', cnSw(cn.remote_cleanup))}
+    ${kvIf('Auto-update', cnSw(cn.auto_update))}${kvIf('Remote cleanup', cnSw(cn.remote_cleanup))}
     ${cn.last_update ? kv('Last update', `${!cn.last_update.ok ? pill('Refused', 'bad') : cn.last_update.confirmed ? pill('Updated', 'ok') : pill('Check-in unconfirmed', 'info')} <span class="mono">${esc(cn.last_update.version)}</span><span class="kv-sub">${{ hub: ' · from this hub', github: ' · from GitHub', 'hub+github': ' · from this hub and GitHub' }[cn.last_update.source] || ''} · ${ago(cn.last_update.at)} ago</span>${!cn.last_update.ok && cn.last_update.line ? `<span class="kv-sub"> · ${esc(cn.last_update.line)}</span>` : ''}`) : ''}
-    ${kv('Old setup', cn.legacy_leftovers === true ? `<div class="cn-old-setup">${pill('Left on this PC', 'warn')}
-      <div class="meta">${leftoverText(cn.legacy_leftover_kinds) ? `<p>${esc(leftoverText(cn.legacy_leftover_kinds))}</p>` : ''}<p>For cleanup steps, run <code>conclave check</code> on this PC.</p></div></div>` : cn.legacy_leftovers === false ? 'Cleared' : CN_UNK)}
-    ${kv('Isolation', cn.isolation ? `${esc(CN_ISO[cn.isolation] || cn.isolation)}<span class="kv-sub"> · ${esc(CN_KEYSTORE[cn.key_store] || 'key store unknown')}</span>` : CN_UNK)}${verRow}</div>`;
+    ${kvIf('Old setup', cn.legacy_leftovers === true ? `<div class="cn-old-setup">${pill('Left on this PC', 'warn')}
+      <div class="meta">${leftoverText(cn.legacy_leftover_kinds) ? `<p>${esc(leftoverText(cn.legacy_leftover_kinds))}</p>` : ''}<p>For cleanup steps, run <code>conclave check</code> on this PC.</p></div></div>` : cn.legacy_leftovers === false ? 'Cleared' : '')}
+    ${kvIf('Isolation', cn.isolation ? `${esc(CN_ISO[cn.isolation] || cn.isolation)}<span class="kv-sub"> · ${esc(CN_KEYSTORE[cn.key_store] || 'key store unknown')}</span>` : '')}${verRow}</div>`;
   const retLine = cnRetired(tl?.retired, adm);
   const tlCard = tl?.steps.some((step) => step.state !== 'done') || retLine
     ? `<div class="pcard kd-card cn-setup">${kd('Setup')}${cnTimeline(tl.steps, tA, adm)}${retLine}</div>` : '';
@@ -7508,11 +7511,9 @@ VIEWS.pc = async (arg) => {
   const workCard = work ? wkCard(work) : '';
   // Usage, admin only, priced at API list prices. Opt-in alone is not a measurement.
   const usageTotal = use?.total;
-  const useCard = use ? `<div class="pcard kvc kd-card" id="pcUse">${kd('Usage · 30 days')}
-    ${use.opted_in !== true || use.reported !== true ? `<p class="hint">${use.opted_in === false ? "Unknown: the PC's user has turned usage reports off." : 'Unknown: the connector has not reported usage.'}</p>`
-      : `${cnTokenRows(usageTotal)}
-        ${kv('Measured usage records', usageTotal.turns === null ? CN_UNK : cnNum(usageTotal.turns))}${kv('Cost', cnCost(usageTotal.cost_usd))}`}
-    ${use.opted_in === true && use.unmeasured_entries ? `<p class="hint">${esc(plural(use.unmeasured_entries, 'entry', 'entries'))} with no measurement excluded.</p>` : ''}</div>` : '';
+  const useCard = use?.opted_in === true && use.reported === true ? `<div class="pcard kvc kd-card" id="pcUse">${kd('Usage · 30 days')}
+    ${cnUseRows(usageTotal)}
+    ${use.unmeasured_entries ? `<p class="hint">${esc(plural(use.unmeasured_entries, 'entry', 'entries'))} with no measurement excluded.</p>` : ''}</div>` : '';
   const appCard = `<div class="pcard kd-card">${kd(`App keys${apps.length ? ` · ${apps.length}` : ''}`, `<button type="button" class="btn sm" id="pcApp" title="Create an app key for ${esc(p.name)}">${ic('plus')}Add app key</button>`)}
     ${apps.map((a) => row({ lead: ic('app'), title: a.app_name || a.label, meta: raw(`<span class="tid">${esc(midTrunc(a.masked_key, 22))}</span> · ${esc(stOf(a)[1].toLowerCase())}${a.live_logins ? ` · ${a.live_logins} live` : ''} · ${a.last_used_at ? 'used ' + ago(a.last_used_at) + ' ago' : 'never used'}`), trail: '<span class="kd-go only-d">Open key</span>', chev: true, attrs: { 'data-key': a.id, 'aria-label': `Open app key ${a.app_name || a.label}` } })).join('')}</div>`;
   const tmCard = !tm.length ? '' : `<div class="pcard kd-card">${kd(`Teams · ${tm.length}`)}

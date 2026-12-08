@@ -96,9 +96,9 @@ describe('the console', () => {
     expect(js).toContain("unfinished_move: 'an unfinished move to the connector (rollback copies)'");
     expect(js).toContain("br.version && cn.status === 'never' ? 'bridge ' + br.version : null");
   });
-  it('says on the PC page what clears the leftovers, and reads Unknown until reported', () => {
-    expect(js).toContain("kv('Old setup', cn.legacy_leftovers === true");
+  it('says on the PC page what clears the leftovers, and leaves the row out until reported', () => {
+    expect(js).toContain("kvIf('Old setup', cn.legacy_leftovers === true");
     expect(js).toContain('For cleanup steps, run <code>conclave check</code> on this PC.');
-    expect(js).toContain("cn.legacy_leftovers === false ? 'Cleared' : CN_UNK");
+    expect(js).toContain("cn.legacy_leftovers === false ? 'Cleared' : '')");
   });
 });

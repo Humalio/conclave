@@ -88,6 +88,7 @@ These are checkable. The [review checklist](#9-review-checklist) measures them.
 9. **No sideways scroll** of the page at 360 px. Wide content (code, markdown tables) scrolls inside its own bordered box.
 10. **Truncation is a decision.** Text that is not a single-line field wraps inside its card: a long word, URL, id or path breaks where it does not fit (`.sec` sets `overflow-wrap: break-word`, and its tags may wrap), so nothing leaves its card or widens the page. A single-line field truncates with an ellipsis and exposes the full value (`title` or the detail view). Never truncate mid-identifier when the end is what distinguishes it; truncate in the middle instead (`ah_ses_didl…3s`).
 11. **No fold-out for one or two lines or fields: show the content.** Fold only long content (logs, long lists, raw data). A heading that opened a short fold-out stays as a plain section label (`overline`).
+12. **Empty fields and empty sections are hidden, not labelled empty.** A key-value row with no value is left out, not shown as Unknown, None or —, and a card whose only content would be an empty-state line is not drawn. A real value such as 0 or Off still shows; a card with an action (such as Add or New) stays; and a screen's main list, or one a person searched or filtered, keeps its empty state (see Empty state below).
 
 ## 4. Breakpoints and mobile
 
