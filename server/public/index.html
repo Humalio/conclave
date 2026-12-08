@@ -109,11 +109,10 @@
     <h1 id="pageTitle">Work</h1>
     <nav class="pinbar" id="pinBar" aria-label="Pinned projects and teams" hidden></nav>
     <span class="grow"></span>
-    <button class="ibtn show-m" id="appAct" data-go="tbuild" aria-label="New team" hidden><svg class="i"><use href="#i-plus"/></svg></button>
+    <button class="ibtn show-m" id="appAct" data-new-key aria-label="New key" hidden><svg class="i"><use href="#i-plus"/></svg></button>
     <span class="clock"><span class="dot pulse" id="liveDot"></span><span id="clock">--:--:--</span></span>
     <button class="btn bad lk hide-m" id="lk" data-go="lock" aria-label="Lockdown"><svg class="i"><use href="#i-lock"/></svg>Lockdown</button>
-    <button class="btn join hide-m" id="joinBtn" aria-label="Add" title="Add: a new PC or a team"><svg class="i"><use href="#i-plus"/></svg>Add</button>
-    <button class="btn warn enrol hide-m" id="enrol2fa" data-go="account" hidden title="Your admin login has no second factor. Set up 2FA in Account."><svg class="i"><use href="#i-warn"/></svg>No 2FA</button>
+    <button class="btn pri join sm" id="joinBtn" data-add aria-haspopup="dialog"><svg class="i"><use href="#i-plus"/></svg>New</button>
     <button class="ibtn show-m" data-go="asks" data-asks-entry aria-label="Requests" hidden><svg class="i"><use href="#i-bot"/></svg></button>
     <button class="ibtn show-m" id="moreBtn" aria-label="More" aria-haspopup="dialog"><svg class="i"><use href="#i-more"/></svg><i class="amb" id="moreDot" hidden></i></button>
   </header>
@@ -124,7 +123,7 @@
     <h2 id="agentsTitle"><svg class="i"><use href="#i-home"/></svg>Work</h2>
     <nav class="seg ws-tabs only-d" aria-label="Work views">
       <button data-go="home"><svg class="i"><use href="#i-home"/></svg>Home</button>
-      <button data-go="prep"><svg class="i"><use href="#i-note"/></svg>Preparation</button>
+      <button data-go="prep"><svg class="i"><use href="#i-note"/></svg>Drafts &amp; Backlog</button>
       <button data-go="topology"><svg class="i"><use href="#i-graph"/></svg>Map</button>
       <button data-go="sessions"><svg class="i"><use href="#i-user"/></svg>Agents</button>
       <button data-go="feedback"><svg class="i"><use href="#i-wish"/></svg>Feedback<i class="bdg" data-feedback-badge hidden></i></button>
@@ -133,15 +132,13 @@
     </nav>
     <nav class="tabs only-m" role="tablist" aria-label="Work views">
       <button type="button" role="tab" data-go="home">Home</button>
-      <button type="button" role="tab" data-go="prep">Preparation</button>
+      <button type="button" role="tab" data-go="prep">Drafts &amp; Backlog</button>
       <button type="button" role="tab" data-go="topology">Map</button>
       <button type="button" role="tab" data-go="sessions">Agents</button>
       <button type="button" role="tab" data-go="feedback">Feedback<i class="bdg" data-feedback-badge hidden></i></button>
       <button type="button" role="tab" data-go="directives">Directives<i class="bdg" data-dir-badge hidden></i></button>
       <button type="button" role="tab" data-go="usage">Usage</button>
     </nav>
-    <button type="button" class="btn sm ws-grant" id="homeNew" hidden><svg class="i"><use href="#i-chat"/></svg>Ask</button>
-    <button type="button" class="btn pri sm ws-grant" id="soloJobNew" hidden><svg class="i"><use href="#i-plus"/></svg>New job</button>
   </section>
   <section class="workspace-bar section-bar" id="securityBar" aria-labelledby="securityTitle" hidden>
     <h2 id="securityTitle"><svg class="i"><use href="#i-gear"/></svg>Settings</h2>
@@ -228,7 +225,7 @@
       <div class="empty" id="actEmpty" hidden>No vault, tool or denial events in the last hour.</div>
     </article>
     <article class="card w-tl tl" id="homeTeams" aria-labelledby="tmH">
-      <div class="hd"><h2 id="tmH">Teams</h2><span class="meta" id="tmN"></span><div class="grow"></div><button type="button" class="btn sm" data-go="projects" aria-label="Projects"><svg class="i"><use href="#i-proj"/></svg><span class="hd-lbl">Projects</span></button><button type="button" class="btn sm" data-go="tbuild" aria-label="New team"><svg class="i"><use href="#i-plus"/></svg><span class="hd-lbl">Team</span></button><button type="button" class="btn sm ic" id="homeTlMore" aria-label="More team actions" aria-haspopup="dialog"><svg class="i"><use href="#i-more"/></svg></button></div>
+      <div class="hd"><h2 id="tmH">Teams</h2><span class="meta" id="tmN"></span><div class="grow"></div><button type="button" class="btn sm" data-go="projects" aria-label="Projects"><svg class="i"><use href="#i-proj"/></svg><span class="hd-lbl">Projects</span></button><button type="button" class="btn sm ic" id="homeTlMore" aria-label="More team actions" aria-haspopup="dialog"><svg class="i"><use href="#i-more"/></svg></button></div>
       <div id="homeOb"></div>
       <div id="homeTl"></div>
     </article>

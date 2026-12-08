@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { esc, mdInline, mdPlain, mdRender } from '../public/md.js';
 
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const line = (head: string) => { const i = js.indexOf(head); expect(i, head).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n', i)); };
@@ -36,6 +37,16 @@ describe('console: refine review ticks', () => {
 });
 
 describe('console: refine surfaces', () => {
+  it('renders the proposal reason as a document and the checkbox reason as inline text without links', () => {
+    const render = new Function('esc', 'mdText', 'rowLine', 'prose', 'bpPropTeam', 'viaTxt', 'plural', 'ago', 'bpSt', 'BP_DIFF_MAX', 'bpK', 'bpOpVerdict',
+      `${fn('function bpProposal(')}\n${line('const bpRfBy = ')}\n${line('const bpRfKind = ')}\n${fn('function bpRfRow(')}\nreturn { bpProposal, bpRfRow };`)(
+      esc, (text: string) => esc(mdPlain(text)), (text: string) => mdInline(text, { links: false }), mdRender, () => '', () => '', () => '', () => '', () => '', 20, String, () => '');
+    const proposal = render.bpProposal({ reason: 'Reason\n\n- **Check** output', ops: [], status: 'done' }, new Map());
+    expect(proposal).toContain('<li><strong>Check</strong> output');
+    const reason = render.bpRfRow({ op: 'upsert', key: 'FR-1', reason: '**Keep** [the link](https://example.test)' }, 0, null, false, [], null);
+    expect(reason).toContain('<strong>Keep</strong> the link');
+    expect(reason).not.toContain('<a ');
+  });
   it('has the accent button just before ⋯ in the header on desktop, in the ⋯ menu on a phone, and the sheet fields', () => {
     expect(line('+ `<button type="button" class="btn sm bp-fbtn" id="bpFilt"')).not.toContain('bpRefine');
     expect(js).toContain(`a: (tab === '2' && (sum.parts || []).length ? '<button type="button" class="btn sm pri only-d" id="bpRefine" aria-haspopup="dialog">Refine with coordinator</button>' : '')

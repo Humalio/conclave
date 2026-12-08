@@ -33,7 +33,7 @@ const proposal = { id: 'proposal:bpp_1', kind: 'proposal', title: 'Record the ap
 
 describe('a proposal row in the collaborator console', () => {
   const buttons = (r: unknown) => scoped({ esc, nyActAttrs: () => '' },
-    `${fn('const muRow = ')}\n${fn('function muNyOpen(')}\n${fn('function nyBtns(')}\nreturn (r) => nyBtns(muRow(r), muNyOpen, 'mu-ny');`) as (x: unknown) => string;
+    `${fn('const muRow = ')}\n${fn('function muNyOpen(')}\n${fn('const nyRelayDecision = ')}\n${fn('function nyBtns(')}\nreturn (r) => nyBtns(muRow(r), muNyOpen, 'mu-ny');`) as (x: unknown) => string;
   it('offers Review, Accept and Reject', () => {
     const html = buttons(proposal)(proposal);
     expect([...html.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map((m) => m[1])).toEqual(['Review', 'Accept', 'Reject']);

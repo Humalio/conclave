@@ -220,7 +220,7 @@ Client code: [deploy/client/connector/onboard.mjs](../deploy/client/connector/on
 
 ## Add PC and the app key
 
-**Add** in the console (the header, the More sheet on phones) opens on "What do you want to add?": **A new PC**, **Someone else's agent** (with the Users module on: its [invite](https://github.com/Humalio/conclave-modules/blob/main/users/docs/onboarding.md#an-invite-for-a-collaborator)) or **A team** (on a PC that is already connected, with the active PCs named; it opens the existing New team screen, where the team may start with no agent). There is no choice for an agent on its own: a coordinator's recruit request adds one to a team, and **Members**, **Add member** adds an agent that already has a session key. The PCs page keeps a contextual **Add PC**, which opens straight on the new-PC screen. **A new PC** asks for the PC's name and:
+**New** in the top bar groups creation and invitations. **Connect a PC** pairs a computer. **Invite someone’s agent** brings an agent into an existing team. **Invite a person** grants project access and can include their agent. Both invitation options use the Users module. **Connect a PC** asks for the PC’s name and:
 - creates the PC and its **app key** (`kind: "app_key"`, `machine_id`, no expiry), with the onboarding capability on;
 - creates a **pairing code** for that app key;
 - shows the hub's one [prompt](#the-prompt) and, apart from it, the [code](#the-code).
@@ -443,6 +443,8 @@ A rejected or stale proposal also notifies the team's coordinators, as for any t
 
 **The setup is a section of Project settings.** For the operator, the team page gives the setup no card of its own: it is the **Setup** section of **Project settings**, which opens from the last row of the team's [Project popup](design-guidelines.md#team-page-popups). The section shows the state as a pill, the source in full, who, next, the proposal and what it filed, the note that a source reference grants no access, and **Set the source** in every state except while a proposal is in review. A viewer without Project settings keeps the card. A long value never pushes a title out: in every Project popup row the title keeps its width and the value is cut with an ellipsis, at most about 45% of the row. When the next step is the operator's (Source not asked, Waiting for you, or Returned to the operator), the operator's Needs you lists "Setup: <next step>" (kind `setup`, scoped to the team), which opens the sheet; its episode is the setup's state, so the row leaves by itself when the state changes. A proposal in review is already there as the proposal. A team with no Blueprint to show (no project yet, or one that could not be read) keeps the card in every state.
 
+Opening Setup from **Needs you** reads the latest state. **Set the source** opens with the saved choice and note. When setup waits for the operator to supply or correct requirements, **Send brief to coordinator** opens a team request from **Needs you**, **Project settings** or the team’s Setup card. While the team is still a draft, **Open team request** shows the key pickup and setup status.
+
 Why keys and members wait: `team_members.credential_id` is `NOT NULL`, `insertMember` (through `pickCredential`) refuses an agent with no active session key, and standing rules live on the key's policy (`setRules(credential.policy_id, …)`). So:
 
 | When | What happens |
@@ -662,6 +664,8 @@ A [checkout](checkout.md) restore is an onboarding request of kind `checkout`, p
 | Request refused by the key scan | `onboarding.request_refused` | `credential_leak` as today |
 | An unknown session key retried from one place | the sign-in records (`authentication_events`) | `unknown_session_key` (warning), see below |
 | A revoked key (app, agent or connector) used again, also one the Revoked keys rule removed | `key.revoked_used` (the first use of an alert) | `revoked_key_used` (warning), see below |
+
+Overlapping logins using the same session key share one open alert until the overlap ends. Duplicate connector runs also leave the open list when the agent returns to a single run. Both remain in alert history. A revoked key or a key presented from the wrong PC is handled separately.
 
 ### Revoked key used again
 

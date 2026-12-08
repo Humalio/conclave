@@ -129,7 +129,8 @@ describe('the way in', () => {
     expect(nav({ role: 'user', modules: [{ id: 'assistant', on: true, nav: [] }] })).toBe(true);
   });
   it('a detail screen keeps the icon; the Assistant is a choice in Requests (no "Assistant chat" item), and one click handler opens the panel from anywhere', () => {
-    expect(js).toContain('${S.me?.role === \'admin\' ? `<button type="button" class="ibtn show-m" data-go="asks" aria-label="Requests">${ic(\'bot\')}</button>` : \'\'}');
+    const bar = js.slice(js.indexOf('function setDetailBar('), js.indexOf('/* Breadcrumb'));
+    expect(bar).toContain('data-go="asks" aria-label="Requests"');
     expect(js).not.toContain('>Assistant chat</button>');
     expect(js).not.toContain('openAssistant: ');
     const asksJs = read('asks.js');

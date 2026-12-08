@@ -185,7 +185,8 @@ describe('Paused, said plainly', () => {
     const b = block('function renderPinBar()', '\n}\n');
     expect(b).toContain("${t.status === 'paused' ? `<i class=\"pinb-st\">${ic('pause')}Paused</i>` : ''}");
     expect(b).not.toContain('<i class="dot warn" aria-hidden="true"></i>');
-    expect(block('function pinProjectMenu(', '\n}\n')).toContain("label: t.name + (t.status === 'paused' ? ' (paused)' : '')");
+    expect(block('const pinTeamItem = ', '\n')).toContain("label: t.name + (t.status === 'paused' ? ' (paused)' : '')");
+    expect(block('function pinProjectMenu(', '\n}\n')).toContain('.map(pinTeamItem)');
     expect(css).toMatch(/\.pinbar \.pinb-st\{[^}]*background:var\(--warn-soft\)/);
   });
   it('the team header keeps its Paused pill', () => {

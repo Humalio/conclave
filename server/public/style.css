@@ -124,11 +124,15 @@ svg.i{width:var(--icon);height:var(--icon);fill:none;stroke:currentColor;stroke-
 .ibtn .amb{position:absolute;top:var(--s2);right:var(--s2);width:var(--s2);height:var(--s2);border-radius:var(--r-full);background:var(--warn);box-shadow:0 0 0 2px var(--bg)}
 /* app bar (56) and detail app bar */
 .appbar{position:sticky;top:0;z-index:15;display:flex;align-items:center;gap:var(--s1);height:var(--h-bar);margin:0 calc(var(--gutter) * -1);padding:0 var(--s2) 0 var(--gutter);background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
-#appbar h1{flex:0 0 auto}
+#appbar h1{flex:0 1 auto}
 .appbar h1{flex:1;min-width:0;margin:0;font:var(--t-head);letter-spacing:var(--track-head);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .appbar .clock{display:flex;align-items:center;gap:var(--s2);margin-right:var(--s1);font:var(--t-id);color:var(--muted);font-variant-numeric:tabular-nums}
 .appbar.detail{padding-left:var(--s2)}
 .appbar .btn{margin-left:var(--s1)}
+.add-entry,#joinBtn{flex:none}
+.jn-opt:disabled{opacity:.65;cursor:default}
+#workspaceView[data-view="ideas"] :is(#idNew,#idFab){display:none}
+@media (max-width:767.98px){.appbar .add-entry,.appbar #joinBtn{min-height:44px}}
 .appbar .btn.lk svg,.appbar .btn.enrol svg{width:var(--icon);height:var(--icon)}
 .hide-m{display:inline-flex}
 .show-m{display:none}
@@ -197,11 +201,18 @@ svg.i{width:var(--icon);height:var(--icon);fill:none;stroke:currentColor;stroke-
 .lrow-sub .cx-t{overflow:hidden;text-overflow:ellipsis}
 .lrow-trail{display:flex;align-items:center;gap:var(--s2);flex:none;font:var(--t-meta);color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .lrow-trail .chev{color:var(--faint)}
-/* Work on this machine (PC page): the time block right of a row, the end on top and the start under it; a phone keeps the end only. */
+/* Work on this machine (PC page): the agent and task link above the full work report. */
+.wk-entry+.wk-entry{border-top:1px solid var(--line)}
 .wk-when{display:flex;flex-direction:column;align-items:flex-end;text-align:right}.wk-when b{font:var(--t-label);color:var(--text)}
-.lrow-title .wk-what{font:var(--t-body)}
-.wk-who-m{display:none}
-@media (max-width:767px){.wk-when span{display:none}.wk-row .wk-who{display:none}.wk-row .wk-who-m{display:inline}.wk-row .wk-st{display:none}}
+.lrow.wk-row{height:auto;min-height:56px;padding-block:var(--s2)}
+.wk-row :is(.lrow-title,.lrow-meta){white-space:normal;overflow-wrap:anywhere}
+.wk-report{min-width:0;padding:0 0 var(--s2)}
+.wk-report>:first-child{margin-top:0}
+.wk-report>:last-child{margin-bottom:0}
+@media (max-width:767.98px){
+  .lrow.wk-row{flex-wrap:wrap;row-gap:var(--s2)}
+  .wk-row .lrow-trail{flex:1 1 100%;justify-content:flex-end;flex-wrap:wrap;white-space:normal}
+}
 a.lrow,button.lrow,.lrow.act{cursor:pointer}
 a.lrow:hover .chev,button.lrow:hover .chev,.lrow.act:hover .chev{color:var(--text)}
 .lrow.group .chev{transition:transform .15s}
@@ -212,9 +223,11 @@ a.lrow:hover .chev,button.lrow:hover .chev,.lrow.act:hover .chev{color:var(--tex
 .kv-k{font:var(--t-meta);color:var(--muted);white-space:nowrap}
 .kv-v{min-width:0;font:var(--t-title);font-variant-numeric:tabular-nums;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kv-v.id{font:var(--t-id)}
-/* The setup details sheet reads the source and the next step in full: its values wrap, never cut (a returned setup's next step is a sentence). */
-.ob-setup-d .kv{height:auto;min-height:var(--h-touch);padding:var(--s2) 0;align-items:baseline}
-.ob-setup-d .kv-v,.prj-setup .kv-v{white-space:normal;overflow-wrap:anywhere}
+/* Keep the setup source and the next step readable on every surface. */
+:is(.ob-setup-d,.ob-setup-card,.prj-setup) .kv{height:auto;min-height:var(--h-touch);padding:var(--s2) 0;align-items:baseline}
+:is(.ob-setup-d,.ob-setup-card,.prj-setup) .kv-v{white-space:normal;overflow-wrap:anywhere}
+.ob-setup-acts{display:flex;flex-wrap:wrap;gap:var(--s2);padding-block:var(--s2)}
+@media (max-width:767.98px){.ob-setup-acts .btn{min-height:var(--h-touch)}}
 /* stat grid: every row shares one set of column tracks */
 .stats{display:grid;grid-template-columns:repeat(var(--cols,3),minmax(0,1fr));gap:var(--s3) var(--s2)}
 .stats>.overline{grid-column:1 / -1;margin:var(--s2) 0 0}
@@ -345,9 +358,6 @@ button.info.end .info-tip{left:auto;right:0}
 .ws-row .ws-tabs{flex:0 1 auto}
 .ws-grant{flex:none;margin-left:auto}
 /* Home's New task is in the Work bar, which other Work screens share: it shows only while the overview does. */
-#agentsBar:has(~#overview[hidden])>#homeNew{display:none}
-#agentsBar:has(~#overview[hidden])>#soloJobNew{display:none}
-#homeNew:not([hidden])+#soloJobNew{margin-left:0}
 /* A screen's main tab menu sits on its own, under the top bar and above the view card, never inside a card. The sections' bars
    share .section-bar: the tabs on the left, the view's buttons (.ws-act) at the right end, wrapping under the tabs when the row is full. */
 .section-bar{gap:var(--s2) var(--s3)}
@@ -947,7 +957,7 @@ textarea.inp{font:inherit;height:auto;padding:var(--s3);resize:vertical}
 .nt-h{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap;min-width:0}
 .nt-k{display:inline-flex;align-items:center;gap:var(--s2);flex:1;min-width:0;font:var(--t-title);color:var(--text)}
 .nt-k svg{width:13px;height:13px;color:var(--faint)}
-.nt-b{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted)}
+.nt-b{overflow-wrap:anywhere;color:var(--muted)}
 .nt-s{display:inline-flex;align-items:center;gap:var(--s1);font:var(--t-meta);color:var(--warn-t);white-space:nowrap}
 .nt-s.ok{color:var(--ok-t)}
 .nt-s.idle{color:var(--muted)}
@@ -1308,7 +1318,7 @@ details.cf summary::-webkit-details-marker{display:none}
 /* vault: markdown preview */
 .vault-file-bar{display:flex;align-items:center;justify-content:space-between;gap:var(--s3);flex-wrap:wrap}
 .vault-file-bar #vaEdit{margin-left:auto}
-.md{padding:var(--s1) var(--s1) var(--s2);font:var(--t-body);max-width:820px;overflow-wrap:anywhere}
+.md{padding:var(--s1) var(--s1) var(--s2);font:var(--t-body);min-width:0;max-width:min(100%,820px);overflow-wrap:anywhere}
 /* A vault note is the whole pane: its card fills the width beside the tree, like the source view and toolbar above it. */
 .vault-detail>.md.pcard{max-width:none}
 .md>:first-child{margin-top:0}
@@ -1363,7 +1373,7 @@ details.cf summary::-webkit-details-marker{display:none}
 .md .md-embed{display:inline-flex;align-items:center;gap:var(--s1);padding:var(--s1) var(--s2);border-radius:var(--r-md);background:var(--panel-2);border:1px solid var(--line);font:var(--t-body);color:var(--muted)}
 .md .md-embed svg{width:13px;height:13px}
 .md .md-embed.miss{color:var(--muted);border-style:dashed;cursor:help}
-.md .tscroll{margin:.8em 0;padding:0;border:1px solid var(--line);border-radius:var(--r-md)}
+.md .tscroll{margin:.8em 0;max-width:100%;padding:0;border:1px solid var(--line);border-radius:var(--r-md)}
 .md .md-table{border-collapse:collapse;width:100%;font:var(--t-body);overflow-wrap:normal;word-break:normal}
 .md .md-table .nw{white-space:nowrap}
 /* Column alignment from the separator row (|--:| right, |:-:| centre); right-aligned columns hold numbers, so tabular (guidelines §3.4). */
@@ -1374,8 +1384,8 @@ details.cf summary::-webkit-details-marker{display:none}
 .md .md-table :is(th,td):first-child{border-left:0}
 .md .md-table thead th{border-top:0}
 .md .md-table th{background:var(--panel-2);font:var(--t-title)}
-.md .md-props{display:grid;grid-template-columns:max-content 1fr;gap:var(--s2) var(--s4);margin:0 0 var(--s5);padding:var(--s3) var(--s4);border-radius:var(--r-lg);background:var(--panel-2);border:1px solid var(--line);font:var(--t-body)}
-.md .md-props dt{color:var(--muted);font:var(--t-label)}
+.md .md-props{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);gap:var(--s2) var(--s4);margin:0 0 var(--s5);padding:var(--s3) var(--s4);border-radius:var(--r-lg);background:var(--panel-2);border:1px solid var(--line);font:var(--t-body)}
+.md .md-props dt{max-inline-size:min(28ch,35vw);color:var(--muted);font:var(--t-label)}
 .md .md-props dd{margin:0;display:flex;gap:var(--s2);flex-wrap:wrap}
 .md .md-props .tag{font:var(--t-meta)}
 /* security → reset */
@@ -1967,6 +1977,9 @@ button.av{cursor:pointer}
 }
 @media (max-width:767px){.kg-graph .kg-node,.kg-graph .kg-edge{min-height:var(--h-touch)}}
 .kd-card.kvc{padding-top:var(--s3)}
+.pc-description{min-width:0;padding-top:var(--s2);border-top:1px solid var(--line)}
+.pc-description>h4{margin:0;font:var(--t-meta);color:var(--muted)}
+.pc-description .md{padding:0}
 .kd-more>summary{display:flex;align-items:center;gap:var(--s2);height:var(--h-touch);border-top:1px solid var(--line);font:var(--t-title);color:var(--accent);cursor:pointer;list-style:none}
 .kd-more>summary::-webkit-details-marker{display:none}
 .kd-more>summary::before{content:"";border:solid currentColor;border-width:0 2px 2px 0;width:6px;height:6px;transform:rotate(-45deg);transition:transform .15s}
@@ -2599,7 +2612,8 @@ b,strong{font-weight:600}
 .fb-sec{min-width:0}
 .fb-side{display:flex;flex-direction:column;gap:var(--s3);min-width:0}
 .fb-gview{display:flex;align-items:flex-start;gap:var(--s3)}
-.fb-gview p{flex:1;min-width:0}
+.fb-gview>.fb-guidance,.fb-gview>.faint{flex:1 1 16rem;min-width:0}
+@media (max-width:767.98px){.fb-gview{flex-wrap:wrap}}
 .fb-gview .btn{flex:none}
 .fb-gedit{display:flex;flex-direction:column;gap:var(--s2)}
 .fb-gedit .row{display:flex;gap:var(--s2);justify-content:flex-end}
@@ -2644,12 +2658,13 @@ b,strong{font-weight:600}
 .dc-task{padding:0;border:0;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer}
 .dc-task.bad-t{color:var(--bad-t)}
 .dc-task:hover{text-decoration:underline}
-.dc-wait{display:flex;gap:var(--s2);align-items:center;margin:var(--s2) 0 0;font:var(--t-meta);color:var(--info)}
+.dc-wait{display:flex;gap:var(--s2);align-items:start;margin:var(--s2) 0 0;font:var(--t-meta);color:var(--info);overflow-wrap:anywhere}
 .dc-reach{margin:var(--s1) 0 0}
 .dc-reach.warn{color:var(--warn-t)}
 .dc-answer{margin:0 0 var(--s1);font:var(--t-title);overflow-wrap:anywhere}
 .dc-relay{margin-top:var(--s2);white-space:normal;overflow-wrap:anywhere}
 .dc-relay-acts{display:flex;gap:var(--s2);flex-wrap:wrap;margin-top:var(--s3)}
+@media (max-width:767.98px){.dc-relay-acts .btn,.ny-read-decision{min-height:var(--h-touch)}}
 .dc-refs{display:flex;flex-wrap:wrap;gap:var(--s2);padding:var(--s2) 0 var(--s1)}
 .dc-ref{max-width:100%;padding:2px var(--s2);border-radius:var(--r-sm);background:var(--panel-2);font:var(--t-meta);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dc-opts{display:flex;flex-direction:column;gap:var(--s2);margin-bottom:var(--s3)}
@@ -2658,7 +2673,7 @@ b,strong{font-weight:600}
 .lrow.dc-opt[aria-checked=true],.lrow.dc-pick.rec{border-color:var(--accent);background:var(--accent-soft)}
 .lrow.dc-opt[aria-checked=true] .dc-key,.lrow.dc-pick.rec .dc-key{background:var(--accent);color:var(--accent-ink)}
 .dc-key{font:var(--t-label)}
-.dc-opt-t{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);font:var(--t-title)}
+.dc-opt-t{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);font:var(--t-title);overflow-wrap:anywhere}
 .dc-opt-e{display:block;margin-top:2px;font:var(--t-meta);color:var(--muted);white-space:normal;overflow-wrap:anywhere}
 /* The question screen's options: plain cards, each ending in its own Choose button (centred); on phones the button drops under the text. */
 .lrow.dc-pick{cursor:default}
@@ -2802,6 +2817,11 @@ b,strong{font-weight:600}
 .jn-opt b{display:block;font:var(--t-label);color:var(--text)}
 .jn-opt>span>span{display:block;font:var(--t-meta);color:var(--muted)}
 .jn-opt>.i:last-child{flex:none;color:var(--faint)}
+.solo-settings>summary{list-style:none}
+.solo-settings>summary::-webkit-details-marker{display:none}
+.solo-settings[open]>summary>.i:last-child{transform:rotate(90deg)}
+.solo-settings [data-solo-summary]{overflow-wrap:anywhere}
+.solo-settings-fields{display:grid;gap:var(--s3);padding-block-start:var(--s3)}
 .jn-steps{list-style:none;margin:0;padding:0;display:grid;gap:var(--s3)}
 .jn-step{display:flex;gap:var(--s3);align-items:flex-start}
 .jn-step b{display:block;font:var(--t-label);color:var(--text)}
@@ -3273,15 +3293,20 @@ a.btn{text-decoration:none}
 }
 /* Needs you and For awareness rows (both consoles): the title may take two lines; on phones the actions go under it. */
 .lrow.ny-row .lrow-title{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.lrow.ny-row:has(.ny-read-decision) .lrow-title{display:block;-webkit-line-clamp:unset;overflow:visible;overflow-wrap:anywhere}
 .lrow.ny-row{height:auto;min-height:56px;padding-block:var(--s2)}
 /* A Needs you row's actions stay inside the card: when they do not fit beside the title (about 16rem of it) they wrap onto a
    line of their own below it, right-aligned, and wrap again between buttons if that line is still too narrow. */
 .lrow.ny-row{flex-wrap:wrap;row-gap:var(--s2)}
 .lrow.ny-row .lrow-main{flex:1 1 16rem}
 .lrow.ny-row .lrow-trail{flex:0 1 auto;max-width:100%;margin-left:auto;justify-content:flex-end;flex-wrap:wrap}
+.ny-pause-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--s2)}
 @media (max-width:767.98px){
   .lrow.ny-row .lrow-main{flex:1 1 calc(100% - var(--h-touch))}
   .lrow.ny-row .lrow-trail{flex:1 1 100%}
+  .lrow.ny-row:has(.ny-pause-menu) .lrow-main{flex:1 1 0;min-width:0}
+  .lrow.ny-row:has(.ny-pause-menu) .lrow-trail{flex:0 0 auto}
+  .ny-pause-menu{min-height:var(--h-touch)}
 }
 /* Later on a row (SPEC-ATTENTION-05) is a button like Dismiss, always shown; on a touch screen a long press or a swipe left
    also opens it. A team page with only rows set aside keeps the Later link alone (.tm-later). */
@@ -4221,8 +4246,7 @@ span.vp-tw{cursor:default}
 /* A design to decide (designOpen): the question's own screen, with its answers in a bar under the scrolling body. */
 .sheet.ds{display:flex;flex-direction:column;max-height:min(90vh,100dvh)}
 .ds-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:var(--s3);padding-bottom:var(--s3)}
-.ds-q{font:var(--t-head);margin:0}
-.ds-rec{margin:0;color:var(--accent)}.ds-rec svg{vertical-align:-2px;margin-right:var(--s1)}
+.ds-q{font:var(--t-head);margin:0;overflow-wrap:anywhere}
 .ds-meta,.ds-rv{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2)}
 .ds-body>*{flex:none}
 .ds-sec{display:flex;flex-direction:column;gap:var(--s2)}
@@ -4230,20 +4254,22 @@ span.vp-tw{cursor:default}
 /* Who wrote the design sits in its overline as ordinary meta text, not in the overline's capitals. */
 .ds-sec h3 .meta{font:var(--t-meta);text-transform:none;letter-spacing:normal;color:var(--muted);white-space:normal}
 .ds-rvs{margin:0}
-.ds-ch{margin:0;padding-left:var(--s4)}
+.ds-ch{margin:0;padding-left:var(--s4);overflow-wrap:anywhere}
 .ds-done{margin:0;font-weight:600}
 .ds-mocks{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:var(--s2)}
 .ds-mock{margin:0}
 .ds-mock img{width:100%;height:auto;border:1px solid var(--line-2);border-radius:var(--r-chip);display:block;background:var(--panel-3)}
-.ds-mock figcaption{font:var(--t-meta);color:var(--muted);margin-top:var(--s1)}
+.ds-mock figcaption{font:var(--t-meta);color:var(--muted);margin-top:var(--s1);overflow-wrap:anywhere}
 .ds-doc{border:1px solid var(--line-2);border-radius:var(--r-chip);padding:var(--s3)}
 /* A key in the design (REF-5, FR-PLC-01) reads as one word: no break at its hyphen, no space around it. */
 .ds-doc :not(pre)>code{white-space:nowrap;padding:0;background:none}
 /* The bar is the sheet's own surface (.sheet: --panel-3), so it does not read as a darker strip. */
 .ds-bar{position:sticky;bottom:0;display:flex;flex-wrap:wrap;gap:var(--s2);padding:var(--s3) 0 0;border-top:1px solid var(--line-2);background:var(--panel-3)}
+.ds-bar:empty{display:none}
 .ds-note{padding-top:var(--s2);display:flex;flex-direction:column;gap:var(--s2)}
 .ds-keep{flex:1 0 100%;margin:0}
 @media (max-width:767px){.sheet.ds{height:100dvh;max-height:100dvh;border-radius:0}.ds-bar .btn{flex:1 0 100%}.ds-bar [data-ds=change],.ds-bar [data-ds=reject],.ds-bar [data-ds=overturn]{flex:1 0 40%}}
+@media (max-width:767px){.ds-doc :not(pre)>code{white-space:normal;overflow-wrap:anywhere}}
 
 /* Usage detail screens (Agents, Tasks): a sortable table on a desktop, a name and one meta line per row on a phone. */
 .ut-card{padding:0;overflow-x:auto}
@@ -4303,7 +4329,7 @@ span.vp-tw{cursor:default}
 @media (max-width:767.98px){#usGAdd{max-width:9rem}}
 
 /* Pinned teams in the page app bar (desktop): one compact button per pinned team, in pin order; those that do not fit go to a +N menu. */
-.pinbar{display:flex;align-items:center;gap:var(--s1);flex:0 1 auto;min-width:0;margin-left:var(--s3);overflow:hidden}
+.pinbar{display:flex;align-items:center;gap:var(--s1);flex:0 1 auto;min-width:var(--h-touch);margin-left:var(--s3);overflow:hidden}
 .pinbar[hidden]{display:none}
 .pinbar .pinb{display:inline-flex;align-items:center;gap:var(--s1);flex:none;max-width:160px;margin-left:0}
 .pinbar .pinb>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -4498,7 +4524,7 @@ span.vp-tw{cursor:default}
 .as-agent-results [data-agent-empty]{margin:0;padding:var(--s2) var(--s3)}
 .as-grow>*{display:block}
 .as-req,.as-msg,.as-chg,.as-card,.as-sent,.as-send,.as-f{display:flex;flex-direction:column;gap:var(--s2)}
-.as-me{align-self:flex-end;max-width:90%;padding:var(--s2) var(--s3);border-radius:var(--r-md);background:var(--accent-soft)}
+.as-me{align-self:flex-end;max-width:90%;overflow-wrap:anywhere;padding:var(--s2) var(--s3);border-radius:var(--r-md);background:var(--accent-soft)}
 .sheet .as-me p{color:var(--text);white-space:pre-wrap}
 .as-chg,.as-card{padding:var(--s3);border:1px solid var(--line-2);border-radius:var(--r-md)}
 .as-card.open{border-color:var(--warn)}
@@ -4514,7 +4540,7 @@ span.vp-tw{cursor:default}
 .as-raw{color:var(--text)}
 code.as-k{font:var(--t-id)}
 .as-url{overflow-wrap:anywhere}
-.sheet .as-note{color:var(--bad-t)}
+.sheet .as-note{color:var(--bad-t);overflow-wrap:anywhere}
 .as-warn{align-items:flex-start}
 .as-warn>.i{flex:none;color:var(--warn)}
 .as-acts{flex-wrap:wrap}
@@ -4604,13 +4630,18 @@ code.as-k{font:var(--t-id)}
 .prep-meta .tag{border-radius:var(--r-chip)}
 .prep-note{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2);margin:0 0 var(--s3)}
 .prep-note svg{width:var(--icon);height:var(--icon);flex:none}
-.prep-sub{margin:0 0 var(--s2)}
 .prep-toolbar,.prep-toolbar form,.prep-acts{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap}
 .prep-acts{flex:none}
 .prep-toolbar{margin-block-end:var(--s2)}
 .prep-toolbar form{flex-wrap:nowrap;min-width:0}
 .prep-toolbar .inp{width:13rem;min-width:0}
-.prep-toolbar .sel{min-width:0}
+.prep-toolbar .sel{min-width:0;max-width:100%}
+.prep-scope{overflow-wrap:anywhere}
+@media (max-width:599.98px){
+  .prep-toolbar form{flex:1 0 100%}
+  .prep-toolbar .inp{flex:1;width:auto}
+  .prep-card .age{display:none}
+}
 .prep-team+.prep-team{margin-block-start:var(--s3)}
 
 .tm-pop .tm-pop-action{padding-inline:var(--s2)}
@@ -4793,10 +4824,17 @@ code.as-k{font:var(--t-id)}
 .ql-br .ql-stop{grid-template-columns:auto minmax(0,1fr);align-items:start;column-gap:0;flex:1 1 auto;padding-inline-end:0}
 .ql-br .ql-lbl{position:relative;z-index:1;background:var(--panel-2);padding-inline:var(--s1);margin-inline-start:-4px;padding-block-start:3px}
 /* Under the line: the inline answer and why it waits. */
-.ql-ans{display:grid;gap:var(--s2);padding:var(--s2) var(--s3);border:1px solid var(--warn);background:var(--warn-soft);border-radius:var(--r-sm)}
+.ql-ans{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s2);padding:var(--s2) var(--s3);border:1px solid var(--warn);background:var(--warn-soft);border-radius:var(--r-sm)}
 .ql-q{display:flex;align-items:start;gap:var(--s2);margin:0;font:var(--t-label);color:var(--text)}
-.ql-rnote{margin:0;white-space:normal;min-width:0}
+.ql-q>span,.ql-rnote{min-width:0;overflow-wrap:anywhere}
+.ql-q>svg{flex:none}
+.ql-rnote{margin:0;white-space:pre-wrap}
+.ql-evidence,.ql-brief{padding-inline:0}
+.ql-opt-detail{display:grid;justify-items:start;gap:var(--s1);flex:1 1 100%;min-inline-size:0}
+.ql-opts [data-ql-opt]{min-inline-size:0;max-inline-size:100%;height:auto;min-height:var(--h-ctl);white-space:normal;overflow-wrap:anywhere;text-align:start}
+.ql-opt-effect{font:var(--t-body);overflow-wrap:anywhere}
 .ql-opts{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center}
+.ql-opts [data-ql-opt] > span{min-inline-size:0}
 .ql-opts .ql-rec{border-color:var(--accent)}
 .ql-rtag{margin-left:var(--s2);font:var(--t-meta);font-weight:600;color:var(--accent-t)}
 .ql-free{flex:1 1 14rem;min-inline-size:0}

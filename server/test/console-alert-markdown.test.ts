@@ -11,6 +11,8 @@ import { mdPlain, esc } from '../public/md.js';
 
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const line = (head: string) => { const i = js.indexOf(head); expect(i, head).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n', i)); };
+const block = (head: string) => { const i = js.indexOf(head); expect(i, head).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n};', i) + 3); };
+
 
 const NOTE = '**Pilot of the Blueprint rewrite** is live, see [the plan](https://example.com/p) and run `blueprint check` <now>';
 const PLAIN = 'Pilot of the Blueprint rewrite is live, see the plan and run blueprint check <now>';
@@ -25,6 +27,19 @@ ${line('const nySum = ')}\n${line('const nyMeta = ')}\nthis.out = { mdText, nyMe
 const F = ctx.out as Record<string, (...a: any[]) => string>;
 
 describe('console: alert messages show Markdown as plain text', () => {
+  it('links a task alert to its owning team even after a rename, with no guess across duplicate names', () => {
+    const source = `${block('const alertTeam = ')}\n${line('const alertTaskAttr = ')}\nthis.subject = { alertTeam, alertTaskAttr };`;
+    const state = { esc, S: { teams: [{ id: 'team_one', name: 'Same' }, { id: 'team_two', name: 'Same' }, { id: 'team_three', name: 'Renamed' }] } };
+    vm.runInNewContext(source, state);
+    const { alertTeam, alertTaskAttr } = (state as typeof state & { subject: { alertTeam: (a: unknown, d: unknown) => unknown; alertTaskAttr: (a: unknown, team: unknown) => string } }).subject;
+    const alert = { subject: 'task_sample', task_team_id: 'team_three' };
+    const exact = alertTeam(alert, { team: 'Same' });
+    expect(exact).toMatchObject({ id: 'team_three' });
+    expect(alertTaskAttr(alert, exact)).toBe('data-task="team_three|task_sample"');
+    expect(alertTeam({ subject: 'task_old' }, { team: 'Same' })).toBeNull();
+    expect(alertTeam({ ...alert, task_team_id: 'team_missing' }, { team: 'Renamed' })).toBeNull();
+  });
+
   it('mdText drops the marks and the link target and keeps the text escaped', () => {
     const t = F.mdText(NOTE);
     expect(t).toBe(esc(PLAIN));
@@ -48,7 +63,8 @@ describe('console: alert messages show Markdown as plain text', () => {
     expect(F.nyMeta({ kind: 'x', reason: 'accept or discard', summary: null, at: 1 })).toBe('Change note · 2m ago');
   });
   it('the Needs you, For awareness and Later rows strip the marks from their titles', () => {
-    for (const head of ['const nyRow = ', 'const awRow = ']) expect(line(head)).toContain("title: mdPlain(r.title || '')");
+    expect(line('const nyRow = ')).toContain('title: mdPlain(nyDecisionTitle(r))');
+    expect(line('const awRow = ')).toContain("title: mdPlain(r.title || '')");
     expect(js).toContain("title: mdPlain(r.title || ''), meta: [nyKind(r.kind)[0], `Later, ${nyLaterWhen(r.later)}`, r.reason && mdPlain(nyOffline(r, r.reason))]");
   });
   it('the Needs you card prints its title and summary, and the For awareness card its reason, as plain text', () => {

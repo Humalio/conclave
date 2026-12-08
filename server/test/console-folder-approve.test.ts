@@ -46,6 +46,7 @@ const buttons = (h: string) => [...h.matchAll(/<button type="button" class="btn 
 
 const card = (r: unknown) => new Function('esc', 'ic', 'plural', 'nyHead', 'mdText', 'nyPinBtn', 'nyLaterBtn', 'nyUntil', 'nySum', 'nyActBtn', 'mdPlain', 'r', [
   rows(), at('const FD_DOES = ', 'const fdDecide ='), at('const nyOpenBtn = ', '/* An action the hub marks'), at('function nyOpenAttr(', "/* The row's buttons"),
+  at('const nyRelayDecision = ', 'function nyBtns('),
   at('function nyBody(', '/* A question (docs/dashboard-ux.md'), at('const nyCardBox = ', "/* A row's current step"), at('function nyCard(', 'function awCard('), 'return nyCard(r);',
 ].join('\n'))(esc, ic, plural, () => '<p class="ny-hd"></p>', (t: string) => esc(t), () => '<b>pin</b>', () => '<b>later</b>', () => '', (x: { reason: string }) => x.reason, () => '', (t: string) => t, r) as string;
 const row = { id: 'folders:pc_1', kind: 'folders', holds: true, source: { version: 'v1' }, title: 'Approve the 2 folders proposed on gw-demo', reason: 'x', why: 'No file can be saved into them until then · 2 agents on this PC',
@@ -124,8 +125,9 @@ describe('the agent page', () => {
   });
   it('never moves another action\'s focus onto a folder\'s Approve', () => {
     const log: string[] = [];
-    const row = (folder: boolean) => ({ tabIndex: 0, focus() { log.push(`row ${this.tabIndex}`); }, querySelector: (s: string) => (s === '[data-fd]' ? (folder ? {} : null) : { focus: () => log.push('button') }) });
-    for (const folder of [true, false]) new Function('$$', 'CSS', `${at('function nyFocus(', 'const nyWhere =')}\nnyFocus('screen', 0);`)(() => [row(folder)], { escape: (x: string) => x });
+    const row = (folder: boolean) => ({ tabIndex: 0, focus() { log.push(`row ${this.tabIndex}`); }, querySelector: (s: string) => (s === '[data-fd]' && folder ? {} : null) });
+    for (const folder of [true, false]) new Function('$$', 'CSS', `${at('function nyFocus(', 'const nyWhere =')}\nnyFocus('screen', 0);`)(
+      (_selector: string, root?: object) => root ? [{ focus: () => log.push('button'), getClientRects: () => [{}] }] : [row(folder)], { escape: (x: string) => x });
     expect(log).toEqual(['row -1', 'button']);
   });
   it('says why when the hub refuses, and gives the buttons back', async () => {

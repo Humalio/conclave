@@ -8,16 +8,17 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import { mdRender } from '../public/md.js';
 
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const slice = (from: string, to: string) => { const a = js.indexOf(from), b = js.indexOf(to, a); if (a < 0 || b < 0) throw new Error('missing ' + from); return js.slice(a, b); };
 const line = (start: string) => slice(start, '\n');
 
 const data: Record<string, any> = {};
-const ctx: Record<string, any> = { data };
+const ctx: Record<string, any> = { data, mdRender };
 vm.createContext(ctx);
 vm.runInContext(
-  [line('const esc = '), line('const plural = '), line('const MON = '), line('const dt = '), line('const midTrunc = '), line('const overline = '), slice('function listOverline(', '/* Search field with chips'),
+  ["const mdCtx = () => ({});", line('function mdDoc('), line('function prose('), line('const esc = '), line('const plural = '), line('const MON = '), line('const dt = '), line('const midTrunc = '), line('const overline = '), slice('function listOverline(', '/* Search field with chips'),
     "const ic = (n) => `<svg class=\"i\"><use href=\"#i-${n}\"/></svg>`; const cap = (s) => s[0].toUpperCase() + s.slice(1); const raw = (h) => ({ h });",
     "const row = (o) => `<div class=\"lrow\">${o.title.h ?? o.title}${o.trail || ''}</div>`; const none = (i, t) => `<p>${t}</p>`; const moreBtn = () => '<button data-dbar-more></button>';",
     "const ago = () => '1 h'; const S = { teams: [], convs: [] }; const agLabel = (id) => ({ agent_r: 'Code Reviewer 2' }[id] || id);",
@@ -78,10 +79,12 @@ describe('a task submission', () => {
     expect(menu.map((m: { label: string }) => m.label)).toEqual(['Revoke share', 'Delete share…']);
     for (const m of menu) expect(m.confirm).toBeTruthy();
   });
-  it('keeps the Feedback card', async () => {
-    const r = await page(submission, [version(1, two, 126976)], [{ author_label: 'Code Reviewer 1', kind: 'comment', version: 1, status: 'open', created_at: at, body: 'Looks right.' }]);
+  it('renders share feedback as Markdown and keeps the file path literal', async () => {
+    const r = await page(submission, [version(1, two, 126976)], [{ author_label: 'Code Reviewer 1', kind: 'comment', version: 1, status: 'open', created_at: at, path: 'report_2026.md', body: 'Looks **right**.\n\n- Check `at`' }]);
     expect(r.b).toContain('<span>Feedback</span>');
-    expect(r.b).toContain('Looks right.');
+    expect(r.b).toContain('Looks <strong>right</strong>.');
+    expect(r.b).toContain('<li>Check <code>at</code>');
+    expect(r.b).toContain('>report_2026.md</span>');
   });
   it('names only the sender when the task has no reviewer, and the assignee for a brief', async () => {
     expect(sub((await page({ ...submission, task: { ...task, reviewer_label: null } }, [version(1, two, 126976)])).b)).toContain('Submission for the task · Developer 1 · 26 Nov');

@@ -201,8 +201,8 @@ describe('Agent page Inbox (SPEC-AGENT-01)', () => {
     expect(nr).toContain("NK[n.kind] || [cap(n.kind.replace(/_/g, ' ')), 'note']");
     // Time: elapsed in the list, the full date in the title, machine-readable datetime.
     expect(nr).toMatch(/<time class="nt-t" datetime="\$\{new Date\(n\.created_at\)\.toISOString\(\)\}" title="\$\{esc\(dt\(n\.created_at\)\)\}">/);
-    // The text is escaped.
-    expect(nr).toContain('<div class="nt-b">${esc(n.body)}</div>');
+    // The notice uses the shared safe Markdown renderer.
+    expect(nr).toContain("prose(n.body, 'nt-b')");
     // State: No longer needed when settled before delivery, checked first, so confirming a later notice does not turn it
     // into Confirmed; else Confirmed up to the agent's acknowledged seq, else Delivered once shown inline, else Pending.
     expect(o).toContain("const ntState = (n) => (n.current === 0 ? ['No longer needed', 'idle', 'off'] : n.seq <= acked ? ['Confirmed', 'ok', 'check'] : n.delivered_at ? ['Delivered', '', 'eye'] : ['Pending', '', 'clock']);");

@@ -43,6 +43,19 @@ describe('delivery state words', () => {
 });
 
 describe('the task screen', () => {
+  it('distinguishes execution from the workflow on task pages, cards and rows', () => {
+    const reportAt = new Date();
+    reportAt.setHours(9, 5, 0, 0);
+    const unknown = { state: 'unknown', at: null };
+    const detail = (patch: Record<string, unknown> = {}) => delivLine({ id: 'task_1', status: 'in_progress', turn: turn(patch) }, 'team_1');
+    expect(detail({ phase: 'work', seen_at: 1, execution: unknown })).toContain('Execution · Last execution unknown');
+    expect(detail({ phase: 'work', seen_at: 1, execution: { state: 'running', at: reportAt.getTime() } })).toContain('Running on its PC · reported 09:05');
+    expect(detail({ phase: 'queued', seen_at: 1, execution: unknown })).toContain('Read by assignee');
+    expect(detail({ phase: 'queued', delivered_at: reportAt.getTime(), execution: unknown })).toContain('Delivered, unread');
+    expect(detail({ phase: 'queued', execution: unknown })).toContain('Queued for delivery');
+    expect(between('function taskCard(', '\nfunction boardHtml')).toContain('tkExecution(k.turn)');
+    expect(between('function taskRow(', '\nconst memberRow')).toContain('tkExecution(k.turn)');
+  });
   it('shows who holds it and "Not delivered yet", with Reassign for the operator', () => {
     S.me = { role: 'admin' };
     const h = delivLine({ id: 'task_1', status: 'assigned', turn: turn() }, 'team_1');
@@ -73,7 +86,7 @@ describe('the task screen', () => {
 describe('Needs you', () => {
   it('names the two kinds and gives undelivered and overdue rows a Reassign button and Open task', () => {
     const kinds = between('const NY_KIND = ', '\n');
-    expect(kinds).toContain("undelivered: ['Not delivered yet', 'clock']");
+    expect(kinds).toContain("undelivered: ['Task pickup delayed', 'clock']");
     expect(kinds).toContain("overdue: ['Past its check-in time', 'warn']");
     const body = between("if ((r.kind === 'undelivered' || r.kind === 'overdue')", "if (r.kind === 'proposal'");
     expect(body).toContain("r.actions.some((a) => a.id === 'reassign')");

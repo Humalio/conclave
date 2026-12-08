@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mdPlain } from '../public/md.js';
 
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const css = readFileSync(join(process.cwd(), 'public', 'style.css'), 'utf8').replace(/\r\n/g, '\n');
@@ -18,7 +19,7 @@ type Row = { title?: string; meta?: string; trail?: string; attrs?: Record<strin
    "{label|link|figure}". */
 /* The viewer (an admin unless a test says otherwise) and the Project settings row's map, shared with prjPopH. */
 const viewer = { me: { role: 'admin' } as { role: string } | null };
-const prjSetOf = new Map<string, { pid: string; setup: unknown; project: string }>();
+const prjSetOf = new Map<string, { pid: string; setup: unknown; project: string; team: unknown }>();
 const built = (() => {
   const src = `${line('const bpArg = ')}\n${line('const bpFiltStr = ')}\n${line('const teamHasDelivery = ')}\n${line('const teamHasPapers = ')}\n${fn('function prjPopH(')}\nreturn { prjPopH };`;
   const stubs: Record<string, unknown> = {
@@ -26,7 +27,7 @@ const built = (() => {
     bpLine: (label: string, go: string, val: string) => `{${label}|${go}|${val}}`,
     bpOvRow: (c: { project: { id: string; name: string } }, go: (p: string) => Record<string, string>) => `[${c.project.name}|data-prj=${go(c.project.id)['data-prj']}]`,
     none: (_: string, label: string) => label, esc: (s: string) => s, ic: () => '', plural: (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`,
-    planDate: () => '15 Jan', bpTimeLeft: () => 'about 7 weeks', bpSecN: (byKind: Record<string, number> | undefined, n: string) => byKind?.[n] ?? 2, bpGapN: () => 0,
+    mdPlain, planDate: () => '15 Jan', bpTimeLeft: () => 'about 7 weeks', bpSecN: (byKind: Record<string, number> | undefined, n: string) => byKind?.[n] ?? 2, bpGapN: () => 0,
     bpItemArg: (p: string, k: string) => `${p}|${k}`, bpLabel: (s: string) => s, modFeatureOff: () => false, obSetupFolds: (setup: unknown) => !!setup, S: viewer, PRJ_SET_OF: prjSetOf,
   };
   return new Function(...Object.keys(stubs), src)(...Object.values(stubs)) as {
@@ -37,7 +38,7 @@ const popH = built.prjPopH;
 
 const part = (id: string, status = 'running') => ({ team: { id, name: id.toUpperCase(), status }, health: null });
 const summary = (over: Record<string, unknown> = {}) => ({ project: { id: 'prj_1', name: 'Orion', status: 'active' }, scope: 'part', contributing: 2, needs_me: {}, measures: { bars: { milestones: { done: 3, total: 5 } } }, ...over });
-const whole = { next_milestone: { title: 'Public beta', target_at: 1 }, needs_me: { proposals: 2 }, parts: [part('tm_a'), part('tm_b'), part('tm_c', 'stopped')] };
+const whole = { next_milestone: { title: '**Public beta**', target_at: 1 }, needs_me: { proposals: 2 }, parts: [part('tm_a'), part('tm_b'), part('tm_c', 'stopped')] };
 const T = { project_id: 'prj_1' };
 
 // The Delivery and Papers cards are tested in console-project-tiles.test.ts.
@@ -274,12 +275,12 @@ describe('Project settings, the popup\'s last row', () => {
     expect(h.indexOf('{Dropped|')).toBeGreaterThan(-1);
     expect(h.indexOf('{Dropped|')).toBeLessThan(h.indexOf('{Project settings|'));
     expect(h).not.toContain('{Setup|');
-    expect(prjSetOf.get('tm_a')).toEqual({ pid: 'prj_1', setup, project: 'prj_1' });
+    expect(prjSetOf.get('tm_a')).toMatchObject({ pid: 'prj_1', setup, project: 'prj_1', team: { project_id: 'prj_1' } });
   });
 
   it('carries no setup when the team has none, and is not there for anyone but an admin', () => {
     popH(T, 'tm_b', summary(), { whole });
-    expect(prjSetOf.get('tm_b')).toEqual({ pid: 'prj_1', setup: null, project: 'prj_1' });
+    expect(prjSetOf.get('tm_b')).toMatchObject({ pid: 'prj_1', setup: null, project: 'prj_1', team: { project_id: 'prj_1' } });
     viewer.me = { role: 'member' };
     try { expect(popH(T, 'tm_c', summary(), { whole })).not.toContain('Project settings'); } finally { viewer.me = { role: 'admin' }; }
   });
@@ -287,11 +288,11 @@ describe('Project settings, the popup\'s last row', () => {
   it('is wired: the row opens Project settings with the setup, which shows it as a section', () => {
     expect(js).toContain("bpLine('Project settings', id, '', null, 'data-prj-set', { title: 'Open Project settings' })");
     expect(js).toContain("const pst = t.closest('[data-prj-set]'); if (pst) { prjSetOpen(pst); return; }");
-    expect(js).toContain('prjSettings(o.pid, { setup: o.setup, setupProject: o.project })');
-    expect(js).toContain('function admPrjSheet(p, L = [], { setup = null, setupProject = null } = {}) {');
+    expect(js).toContain('prjSettings(o.pid, { setup: o.setup, setupProject: o.project, setupTeam: o.team })');
+    expect(js).toContain('function admPrjSheet(p, L = [], { setup = null, setupProject = null, setupTeam = null } = {}) {');
     expect(js).not.toContain("label: 'Project settings'");
     // The setup's values wrap in Project settings, as in the setup sheet: the source shows in full.
-    expect(css).toContain('.prj-setup .kv-v{white-space:normal;overflow-wrap:anywhere}');
+    expect(css).toContain('.prj-setup) .kv-v{white-space:normal;overflow-wrap:anywhere}');
   });
 });
 

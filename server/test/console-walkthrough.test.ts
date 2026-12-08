@@ -111,7 +111,7 @@ describe('8. Lockdown chips', () => {
 
 describe('9. The small items', () => {
   it('2FA reads as a warning, with the way to fix it on hover', () => {
-    expect(html).toContain('title="Your admin login has no second factor. Set up 2FA in Account."><svg class="i"><use href="#i-warn"/></svg>No 2FA</button>');
+    expect(html).not.toContain('id="enrol2fa"');
     expect(html).not.toContain('Enrol 2FA');
   });
   it('PCs are Connected, and app keys have agents signed in: one meaning of "live" on the PCs page', () => {

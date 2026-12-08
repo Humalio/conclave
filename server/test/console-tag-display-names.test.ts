@@ -10,10 +10,9 @@ const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace
 const view = (head: string) => { const i = js.indexOf(head); expect(i, head).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n};\n', i)); };
 
 describe('console: tag display names outside the toolbar', () => {
-  it('names the tag in the Backlog breadcrumb', () => {
-    const v = view('VIEWS.backlog = async');
-    expect(v).toContain("here: { label: 'Backlog', meta: [pp ? 'Postponed' : '', tname, pname, tagLabel, ");
-    expect(v).not.toContain("tag ? '#' + tag : ''");
+  it('shows the scoped tag by its display name on the planning board', () => {
+    expect(js).toContain("tags.find((g) => g.tag === tag)?.name || '#'+tag");
+    expect(js).toContain("if (filters.get('t')) u.set('tag',filters.get('t'));");
   });
 
   it('names the tag in the Tasks header, breadcrumb and empty state', () => {

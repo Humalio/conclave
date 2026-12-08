@@ -17,8 +17,8 @@ describe('Home Backlog card tag row and the tag list screens', () => {
     expect(css).toMatch(/\.tk-tagf\.tg-card \.btn\{border-radius:var\(--r-chip\)\}/);
     expect(css).toMatch(/--r-chip:3px/);
   });
-  it('picks the tag in the Backlog Filters sheet and edits the list in Project settings', () => {
-    expect(js).toContain("selField('blTag', 'Tag'");
+  it('picks the tag on the planning board and edits the list in Project settings', () => {
+    expect(js).toContain('aria-label="Tag" data-prep-tag');
     expect(js).toContain("id=\"twTags\"");
     expect(js).toContain('/preview');
     expect(js).toContain("'PUT', body");

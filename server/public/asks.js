@@ -3,7 +3,7 @@
    /api/requests is the access requests in Settings). Answering a linked question is the decision screen's own answer
    (POST /api/decisions/:id/answer). The helpers above createAsksView are pure, so the tests run them without a console. */
 // Agents' text on a stop's one-line label is plain text through the console's one helper (docs/design-guidelines.md, List row).
-import { mdPlain } from './md.js';
+import { mdInline, mdPlain } from './md.js';
 
 /* The filter chips, in order: key, label. Working groups the in-flight states (sent, seen, working). */
 export const RQ_FILTERS = [['', 'All'], ['needs', 'Needs you'], ['working', 'Working'], ['waiting', 'Waiting'], ['today', 'Done today']];
@@ -20,9 +20,9 @@ export const rqCut = (s, n) => {
 };
 
 /* Why a request waits, in words; the hub's reason codes, else the code itself. */
-export const rqReason = (r) => ({ team_paused: 'team paused', team_inactive: 'team stopped', claude_signed_out: 'Claude signed out', wake_held: 'waking paused', agent_unknown: 'agent missing on the PC', wake_failed: 'wake failed',
+export const rqReason = (r) => ({ team_paused: 'team paused', team_inactive: 'team inactive', team_ended: 'team ended', claude_signed_out: 'Claude signed out', wake_held: 'waking paused', agent_unknown: 'agent missing on the PC', wake_failed: 'wake failed',
   recipient_unavailable: 'recipient unavailable', no_paired_pc: 'no paired PC', pc_offline: 'PC offline', pc_unavailable: 'PC unavailable',
-  connector_too_old: 'connector needs an update', request_not_queued: 'wake not queued', no_reply: 'no reply yet', usage_disabled: 'usage reporting off',
+  connector_too_old: 'connector needs an update', request_not_queued: 'wake not queued', request_pc_changed: 'recipient PC changed', no_reply: 'no reply yet', usage_disabled: 'usage reporting off',
   input_budget: 'team input budget', launch_budget: 'team launch budget' }[r]
   || (r ? String(r).replace(/_/g, ' ') : 'not delivered'));
 /* Where a sent request's wake went on the agent's PC (the hub's via): one plain line, or none before the PC answered. "Sent", never
@@ -32,7 +32,7 @@ export const rqVia = (q) => (q.state !== 'sent' ? null : { open_session: 'Sent t
 export function rqTag(q) {
   if (q.state === 'needs_you') return [(q.needs_you || []).some((n) => n.status === 'relayed') ? 'Your decision' : 'Your answer', 'warn'];
   if (q.state === 'waiting') return [`Waiting: ${rqReason(q.reason)}`, 'bad'];
-  if (q.state === 'done') return ['Answered', 'ok'];
+  if (q.state === 'done') return q.done_by === 'closed' ? ['Closed', 'idle'] : ['Answered', 'ok'];
   return [{ working: 'Working', seen: 'Seen', sent: 'Sent' }[q.state] || 'Sent', q.state === 'working' ? 'acc' : 'idle'];
 }
 const dayStart = (now) => { const d = new Date(now); d.setHours(0, 0, 0, 0); return d.getTime(); };
@@ -67,10 +67,12 @@ export function rqStop(it, q) {
   const at = it.created_at || 0;
   if (it.type === 'task') {
     const done = TASK_DONE.includes(it.status);
+    if (!done && q.team_ended) return { kind: 'task', id: it.id, label: it.title || 'Task', sub: 'Team ended', state: 'warn', at };
     return { kind: 'task', id: it.id, label: it.title || 'Task', sub: [it.assignee_label, done ? (it.status === 'cancelled' || it.status === 'discarded' ? it.status : 'done') : it.phase || it.status].filter(Boolean).join(' · '), state: done ? 'done' : 'now', at };
   }
   if (it.type === 'question' || it.type === 'decision') {
     const open = waits || Q_OPEN.includes(it.status);
+    if (open && q.team_ended) return { kind: 'question', id: it.id, label: it.title || 'Question', sub: 'Team ended', state: 'warn', at };
     return { kind: 'question', id: it.id, label: it.title || 'Question', sub: open ? 'question for you' : 'answered', state: open ? 'needs' : 'done', at };
   }
   if (it.type === 'report') return { kind: 'report', id: it.id, label: it.title || 'Report', sub: 'report', state: 'done', at };
@@ -93,7 +95,7 @@ export function rqLine(q) {
     fork = { branches: tasks.slice(0, shown), more: tasks.length - shown };
   }
   const wait = mode === 'waiting' ? { kind: 'wait', id: q.id, label: `Waiting: ${rqReason(q.reason)}`, sub: '', state: q.reason === 'team_paused' ? 'pause' : 'warn', at: 0 } : null;
-  const outcome = { kind: 'end', id: q.id, label: mode === 'done' ? 'Answered' : 'Outcome', sub: '', state: mode === 'done' ? 'end' : 'ahead', at: q.closed_at || 0 };
+  const outcome = { kind: 'end', id: q.id, label: mode === 'done' ? rqTag(q)[0] : 'Outcome', sub: '', state: mode === 'done' ? 'end' : 'ahead', at: q.closed_at || 0 };
   return { mode, stops: [head, ...before], fork, after: wait ? [...after, wait] : after, outcome };
 }
 /* How the segment into a stop is drawn: solid up to what has happened or is under way, dashed to what is ahead, dotted while waiting. */
@@ -254,26 +256,32 @@ export function createAsksView(ui) {
     return `<ol class="ql-line ql-m-${m.mode}" aria-label="${esc('What happened for this request')}">${seq.map((s, i) => (s.fork ? forkH(s.fork, q, m.mode) : stopH(s, q, out(i)))).join('')}</ol>`;
   };
   /* The inline answer, under the line where the request waits on the operator: the question, its options (the recommended one first), and a text box when free text is allowed. */
-  const optsH = (n) => [...(n.options || [])].sort((a, b) => (b.key === n.recommended) - (a.key === n.recommended)).map((o) => `<button type="button" class="btn sm${o.key === n.recommended ? ' ql-rec' : ''}" data-ql-opt="${esc(o.key)}">${esc(o.label)}${o.key === n.recommended ? '<span class="ql-rtag">Recommended</span>' : ''}</button>`).join('');
+  const optsH = (n) => [...(n.options || [])].sort((a, b) => (b.key === n.recommended) - (a.key === n.recommended)).map((o) => {
+    const recommended = o.key === n.recommended;
+    const button = `<button type="button" class="btn sm${recommended ? ' ql-rec' : ''}" data-ql-opt="${esc(o.key)}"><span>${mdInline(o.label, { links: false })}</span>${recommended ? '<span class="ql-rtag">Recommended</span>' : ''}</button>`;
+    return o.effect ? `<div class="ql-opt-detail">${button}<span class="ql-opt-effect">${mdInline(o.effect)}</span></div>` : button;
+  }).join('');
   const freeH = (n, what) => (n.allows_text !== false || !(n.options || []).length ? `<input class="inp ql-free" maxlength="4000" placeholder="${(n.options || []).length ? 'Or answer in your words' : 'Your answer'}" aria-label="${esc('Answer: ' + (n.question || ''))}"><button type="submit" class="btn sm" disabled>${ic('up')}${what}</button>` : '');
   /* What the coordinator answered, so Confirm is never blind: the option's label and/or its words, and where you said it (needs_you relayed). */
   const relayH = (n) => {
     const r = n.relayed || {}, who = r.by_label || 'The coordinator';
     const opt = r.option ? r.option_label || (n.options || []).find((o) => o.key === r.option)?.label || r.option : '';
     if (!opt && !r.text) return `<p class="meta ql-rnote">${esc(who)} answered this for you. Confirm that answer, or overturn it with yours.</p>`;
-    return `<p class="ql-rnote">${esc(who)} answered: ${opt ? `<b>${esc(opt)}</b>` : ''}${opt && r.text ? ' · ' : ''}${r.text ? `<q>${esc(r.text)}</q>` : ''}</p>`
+    return `<p class="ql-rnote">${esc(who)} answered: ${opt ? `<b>${esc(opt)}</b>` : ''}${opt && r.text ? ' · ' : ''}${r.text ? `<q>${mdInline(r.text)}</q>` : ''}</p>`
       + `<p class="meta ql-rnote">${r.source ? `${esc(`From ${r.source}.`)} ` : ''}Confirm it as your decision, or overturn it with yours.</p>`;
   };
+  const questionH = (n) => `<p class="ql-q">${ic('dec')}<span>${mdInline(n.question || 'Question for you')}</span></p>`
+    + (n.context ? `<div class="md prose ql-evidence">${mdDoc(n.context)}</div>` : '');
   /* A question the coordinator relayed is already answered on the hub: the operator confirms that answer or overturns it with theirs
      (the decision screen's Confirm and Overturn), never answers it again. */
   const answerH = (q) => (q.needs_you || []).filter((n) => !n.status || Q_OPEN.includes(n.status)).map((n) => (n.status === 'relayed'
     ? `<form class="ql-ans ql-relay" data-ql-dec="${esc(n.decision_id)}" data-ql-relay="1" autocomplete="off">
-      <p class="ql-q">${ic('dec')}<span>${esc(n.question || 'Question for you')}</span></p>
+      ${questionH(n)}
       ${relayH(n)}
       <div class="ql-opts"><button type="button" class="btn sm" data-ql-confirm>${ic('check')}Confirm</button><button type="button" class="btn sm" data-ql-overturn aria-expanded="false">${ic('rot')}Overturn…</button></div>
       <div class="ql-opts ql-ov" hidden>${optsH(n)}${freeH(n, 'Overturn')}</div></form>`
     : `<form class="ql-ans" data-ql-dec="${esc(n.decision_id)}"${n.options_version != null ? ` data-rev="${esc(n.options_version)}"` : ''} autocomplete="off">
-      <p class="ql-q">${ic('dec')}<span>${esc(n.question || 'Question for you')}</span></p>
+      ${questionH(n)}
       <div class="ql-opts">${optsH(n)}
       ${freeH(n, 'Answer')}</div></form>`)).join('');
   /* Resume a paused team or retry the pending request for the team that owns it. */
@@ -284,16 +292,21 @@ export function createAsksView(ui) {
       task_cancelled: 'The task was cancelled. A replacement result is still needed.',
       task_blocked: 'A linked task is blocked. Open it for the reason.',
       task_overdue: 'A linked task is overdue. Open it for the latest progress.' }[q.reason];
-    if (workReason) return `<div class="ql-why">${ic('warn')}<span>${esc(workReason)}</span></div>`;
+    if (workReason) {
+      const openTask = q.waiting_task_id ? `<button type="button" class="btn sm" data-ql-open="task|${esc(q.team_id)}|${esc(q.waiting_task_id)}">Open task</button>` : '';
+      return `<div class="ql-why">${ic('warn')}<span>${esc(workReason)}</span>${openTask}</div>`;
+    }
     const help = {
       team_paused: 'Resume the team to send the request.',
       team_inactive: 'The team needs to be running before it can answer.',
+      team_ended: 'This team has ended. You can ask another team.',
       recipient_unavailable: q.recovery ? 'Send the same request to the current coordinator.' : 'Restore this agent or give the team an active coordinator.',
       no_paired_pc: 'Pair this agent on a PC, then retry. It can also read the request when its chat is open.',
       pc_offline: 'Start the connector on the assigned PC. Retry when it checks in.',
       pc_unavailable: 'Check the PC status and permissions, then retry.',
       connector_too_old: 'Update the connector on the assigned PC, then retry.',
       request_not_queued: 'Retry to create a wake for this request.',
+      request_pc_changed: 'The old PC already received this request. Retry to send it to the currently paired PC.',
       no_reply: 'Retry this request to ask the same agent again.',
       usage_disabled: 'Enable usage reporting on the assigned PC, or update the team budget.',
       input_budget: 'This team has reached its input budget. The wake waits for budget to become available.',
@@ -301,20 +314,21 @@ export function createAsksView(ui) {
     }[q.reason] || 'Retry after resolving the cause.';
     const fix = !isAdmin() ? ''
       : q.reason === 'team_paused' ? `<button type="button" class="btn sm ok" data-pz-resume="${esc(q.team_id)}">${ic('play')}Resume team</button>`
+        : q.reason === 'team_ended' ? `<button type="button" class="btn sm" data-ql-copy="${esc(q.id)}">${ic('copy')}Copy request</button>`
         : q.recovery ? `<button type="button" class="btn sm" data-ql-retry="${esc(q.id)}">${ic('rot')}${q.recovery.action === 'reassign' ? 'Reassign request' : 'Retry request'}</button>`
           : '';
     return `<div class="ql-why" data-pz-line="${esc(q.team_id)}">${ic(q.reason === 'team_paused' ? 'pause' : 'warn')}<span>${esc(help)}</span>${fix}</div>`;
   };
   const viaH = (q) => { const t = rqVia(q); return t ? `<p class="ql-via">${esc(t)}</p>` : ''; };
   const kindWord = { task: 'Task', question: 'Question', decision: 'Question', report: 'Report', reply: 'Reply' };
-  const moreH = (q) => `<div class="ql-more"${st.open.has(q.id) ? '' : ' hidden'}>${(q.items || []).length ? (q.items || []).map((it) => {
+  const moreH = (q) => `<div class="ql-more"${st.open.has(q.id) ? '' : ' hidden'}><article class="md prose ql-brief" aria-label="Original request">${mdDoc(q.text)}</article>${(q.items || []).length ? (q.items || []).map((it) => {
     const s = rqStop(it, q), open = s.kind === 'task' || s.kind === 'question' || s.kind === 'report';
     // A reply's full text, as Markdown, the way task summaries render (the title above is its plain one-line cut).
     const body = it.type === 'reply' && it.text ? `<article class="md ql-md">${mdDoc(it.text)}</article>` : '';
     return row({ one: !s.sub, title: rqCut(mdPlain(s.label), 80), meta: [kindWord[it.type] || 'Item', s.sub, it.created_at ? ago(it.created_at) + ' ago' : ''].filter(Boolean).join(' · '), chev: open,
       attrs: open ? { 'data-ql-open': s.kind === 'task' ? `task|${q.team_id}|${s.id}` : s.kind === 'question' ? `dec|${s.id}` : `tstatus|${q.team_id}` } : {} }) + body;
   }).join('') : `<p class="meta ql-none">Nothing linked yet.</p>`}
-    ${isAdmin() ? `<div class="ql-acts">${q.state === 'done' ? `<button type="button" class="btn sm" data-ql-reopen="${esc(q.id)}">${ic('rot')}Reopen</button>` : `<button type="button" class="btn sm" data-ql-close="${esc(q.id)}">${ic('check')}Close</button>`}</div>` : ''}</div>`;
+    ${isAdmin() ? `<div class="ql-acts">${q.state !== 'done' ? `<button type="button" class="btn sm" data-ql-close="${esc(q.id)}">${ic('check')}Close</button>` : q.team_ended ? `<button type="button" class="btn sm" data-ql-copy="${esc(q.id)}">${ic('copy')}Copy request</button>` : `<button type="button" class="btn sm" data-ql-reopen="${esc(q.id)}">${ic('rot')}Reopen</button>`}</div>` : ''}</div>`;
   // Dismiss (×) takes a request out of the list; it is never deleted (POST /asks/:id/dismiss), and Show dismissed brings it back.
   const xH = (q) => (isAdmin() ? `<button type="button" class="ibtn ql-x" data-ql-dismiss="${esc(q.id)}" aria-label="Dismiss this request" title="Dismiss">${ic('x')}</button>` : '');
   // Who has it: "To Acme · Coordinator" when the list shows every team, "To Coordinator" in one team's popup; the full label in its title.
@@ -326,13 +340,13 @@ export function createAsksView(ui) {
   const rowH = (q, showTeam) => {
     const [tag, tone] = rqTag(q), exp = st.open.has(q.id);
     return `<article class="ql-row ql-s-${esc(q.state)}" data-ql="${esc(q.id)}">
-      <div class="ql-hd" role="button" tabindex="0" aria-expanded="${exp}" data-ql-toggle="${esc(q.id)}"><p class="ql-text">${esc(q.text)}</p>
+      <div class="ql-hd" role="button" tabindex="0" aria-expanded="${exp}" data-ql-toggle="${esc(q.id)}"><p class="ql-text">${esc(mdPlain(q.text))}</p>
         <span class="ql-meta">${sentH(q, showTeam)}<span class="pill ${tone}">${esc(tag)}</span><span class="meta" title="${esc(new Date(rqMoved(q)).toLocaleString())}">${esc(ago(rqMoved(q)))}</span>${xH(q)}</span></div>
       ${lineH(q)}${answerH(q)}${waitH(q)}${viaH(q)}${moreH(q)}</article>`;
   };
   /* A dismissed request: its words, team and when it was dismissed, with Restore. Nothing else, so the section stays quiet. */
   const disAgo = (t) => (t && Date.now() - t < 60000 ? 'Dismissed just now' : `Dismissed ${esc(ago(t))} ago`);
-  const disRowH = (q, showTeam) => `<article class="ql-row ql-dis-row" data-ql-d="${esc(q.id)}"><div class="ql-hd ql-hd-d"><p class="ql-text">${esc(q.text)}</p>
+  const disRowH = (q, showTeam) => `<article class="ql-row ql-dis-row" data-ql-d="${esc(q.id)}"><div class="ql-hd ql-hd-d"><p class="ql-text">${esc(mdPlain(q.text))}</p>
       <span class="ql-meta">${showTeam ? `<span class="meta ql-team">${esc(q.team_name || '')}</span>` : ''}<span class="meta">${disAgo(q.dismissed_at || rqMoved(q))}</span>${isAdmin() ? `<button type="button" class="btn sm" data-ql-restore="${esc(q.id)}">${ic('rot')}Restore</button>` : ''}</span></div></article>`;
   /* The quiet link at the end of the list, and the dismissed requests under it while it is open. */
   const disH = (team) => (!st.hub || (!st.dn && !st.showD) ? '' : `<div class="ql-dis"><button type="button" class="btn ghost sm" data-ql-dis aria-expanded="${st.showD}">${st.showD ? 'Hide dismissed' : `Show dismissed (${st.dn})`}</button>${st.showD ? (st.D.length ? `<div class="ql-list ql-dis-list">${rqSort(st.D).map((q) => disRowH(q, !team)).join('')}</div>` : '<p class="meta ql-none">No dismissed requests.</p>') : ''}</div>`);
@@ -348,7 +362,7 @@ export function createAsksView(ui) {
   const asstRowH = (q) => {
     const [tag, tone] = rqAsstTag(q), exp = st.open.has('asst') || !!st.to?.asst, c = rqCtxOf(q.text);
     return `<article class="ql-row ql-asst ql-s-${esc(q.state)}" data-ql="asst">
-      <div class="ql-hd" role="button" tabindex="0" aria-expanded="${exp}" data-ql-toggle="asst"><p class="ql-text">${esc(c.body)}</p>
+      <div class="ql-hd" role="button" tabindex="0" aria-expanded="${exp}" data-ql-toggle="asst"><p class="ql-text">${esc(mdPlain(c.body))}</p>
         <span class="ql-meta"><span class="meta ql-sent">${esc(`Assistant · ${rqModeWords(c)}`)}</span><span class="pill ${tone}">${esc(tag)}</span><span class="meta" title="${esc(new Date(rqMoved(q)).toLocaleString())}">${esc(ago(rqMoved(q)))}</span></span></div>
       <div class="ql-more ql-conv"${exp ? '' : ' hidden'}>${convH() || '<p class="meta ql-none">No messages in this conversation yet.</p>'}</div></article>`;
   };
@@ -385,7 +399,7 @@ export function createAsksView(ui) {
     const L = okTeams(), saved = (() => { try { return JSON.parse(store?.get?.('ql-to') || 'null'); } catch { return null; } })();
     // The last choice, the Assistant included while it still holds a role; a team's own Requests always start at that team.
     if (!team && saved?.asst && asstAvail()) return { asst: true };
-    const t = (team && L.find((x) => x.id === team)) || (saved && L.find((x) => x.id === saved.team)) || L[0] || null;
+    const t = team ? L.find((x) => x.id === team) : (saved && L.find((x) => x.id === saved.team)) || L[0];
     if (!t) return null;
     const agent = !team && saved?.team === t.id && (t.agent_ids || []).includes(saved.agent) ? saved.agent : lead(t);
     return { team: t.id, agent };
@@ -422,13 +436,13 @@ export function createAsksView(ui) {
     : `<button type="button" class="ql-to" id="rqTo" aria-haspopup="dialog" aria-label="${esc('To ' + toFull(to) + '. Change')}" title="${esc(toFull(to))}"${team ? ' data-team-fixed' : ''}>${ic('team')}<small class="ql-to-k">To</small><span>${esc(toWords(to))}</span>${ic('down')}</button>
       ${whoH(to)}
       <button type="submit" class="btn pri" id="rqGo" title="${esc(goTitle(to))}" disabled>${ic('up')}Ask</button>`);
-  const canSend = (to) => (to?.asst ? !asstWhy() : !!to?.agent);
+  const canSend = (to) => (to?.asst ? !asstWhy() : !!to?.agent && okTeams().some((t) => t.id === to.team && (t.agent_ids || []).includes(to.agent)));
   /* One compose box: the text on top, and along its foot the To picker, who answers, and Ask. */
   const askH = (to, team) => `<form class="pcard ql-ask" id="rqAsk" autocomplete="off">
       <div class="ql-comp"><textarea class="inp ql-text-in" id="rqText" rows="1" maxlength="4000" placeholder="Ask in plain words, e.g. “Can we run the demo on the plant PC?”" aria-label="What to ask"></textarea>
       <div class="ql-comp-ft" id="rqFt">${footH(to, team)}</div></div>
       <div id="rqPz">${to?.asst ? '' : pzH(to)}</div>
-      <div class="ql-why" id="rqSsh" hidden><span>Scoped SSH uses New job and needs approval on the assigned PC.</span><button type="button" class="btn sm" data-ql-ssh>Open SSH job</button></div></form>`;
+      <div class="ql-why" id="rqSsh" hidden><span>Scoped SSH uses an on-demand task and needs approval on the assigned PC.</span><button type="button" class="btn sm" data-ql-ssh>Open SSH job</button></div></form>`;
   /* The "Ask whom" picker: search first (focused), the last five picks on top, each team one row that opens its agents. */
   const RECENT_MAX = 5;
   const recentPicks = () => { try { return JSON.parse(store?.get?.('ql-recent') || '[]'); } catch { return []; } };
@@ -550,14 +564,14 @@ export function createAsksView(ui) {
     if (from === 'asst' && asstAvail() && !team) st.to = { asst: true };
     // Chat with coordinator: that team's coordinator, even if one of its agents was the last choice.
     else if (from === 'coord' && team) st.to = pickTo(team);
-    else if (!st.to || (st.to.asst && (team || !asstAvail())) || (team && st.to.team !== team)) st.to = pickTo(team);
+    else if (!st.to || (st.to.asst && (team || !asstAvail())) || (team && st.to.team !== team) || (!st.to.asst && !canSend(st.to))) st.to = pickTo(team);
     const c = countsNow(team);
     const typ = scoped ? 'treqs' : 'asks', argOf = (k) => (scoped ? `${team}${k ? '|' + k : ''}` : k);
     return {
       t: `${ic('chat')}Requests <span class="n">${c[''] ?? 0}</span>`,
       here: { label: 'Requests', meta: t ? t.name : '', team: team || undefined },
       dbar: { title: 'Requests' },
-      b: `<div class="ql">${isAdmin() ? askH(st.to, team) : ''}<div class="ql-filt">${chipsH(f, c)}${isAdmin() ? whoFH(team) : ''}</div><div class="ql-list" id="rqList">${listH(st.L, f, team)}</div><div id="rqDis">${disH(team)}</div></div>`,
+      b: `<div class="ql">${isAdmin() && (!team || okTeams().some((x) => x.id === team)) ? askH(st.to, team) : ''}<div class="ql-filt">${chipsH(f, c)}${isAdmin() ? whoFH(team) : ''}</div><div class="ql-list" id="rqList">${listH(st.L, f, team)}</div><div id="rqDis">${disH(team)}</div></div>`,
       after() { bind(typ, arg, f, team, argOf); },
     };
   }
@@ -568,7 +582,7 @@ export function createAsksView(ui) {
     const chips = $('.ql-chips'); if (chips) chips.outerHTML = chipsH(f, countsNow(team));
   };
   /* Busy: an answer or a request is being typed, or a sheet is open; the poll then waits for the next round. */
-  const busy = () => !!document.activeElement?.matches?.('#rqWhoF') || [...$$('.ql-free, #rqText')].some((x) => x.value.trim() && (document.activeElement === x || x.closest('.ql-ans'))) || !!document.querySelector('.sheet[open], .sheet.on');
+  const busy = () => !!document.activeElement?.closest?.('#rqWhoF, .ql-ans') || [...$$('.ql-free, #rqText')].some((x) => x.value.trim() && (document.activeElement === x || x.closest('.ql-ans'))) || !!document.querySelector('.ql-ans[aria-busy], .ql-ov:not([hidden]), .sheet[open], .sheet.on');
   const keyNow = () => JSON.stringify(st.L) + JSON.stringify(st.counts) + st.dn + JSON.stringify(st.D) + JSON.stringify(st.A.role) + JSON.stringify(st.A.conv) + JSON.stringify(st.A.reqs) + st.A.earlier.length;
   function poll(typ, arg, f, team) {
     clearInterval(st.timer);
@@ -579,7 +593,7 @@ export function createAsksView(ui) {
       if (document.hidden || busy()) return;
       try { await load(team); } catch { return; }
       const k = keyNow();
-      if (k !== st.key) { st.key = k; redraw(f, team); }
+      if (k !== st.key && !busy()) { st.key = k; redraw(f, team); }
     }, POLL_MS);
   }
   function bind(typ, arg, f, team, argOf) {
@@ -704,9 +718,15 @@ export function createAsksView(ui) {
       const cf = e.target.closest('[data-ql-confirm]');
       if (cf) { settle(cf.closest('.ql-ans'), 'confirm', {}, f, team); return; }
       const ov = e.target.closest('[data-ql-overturn]');
-      if (ov) { const box = $('.ql-ov', ov.closest('.ql-ans')); box.hidden = !box.hidden; ov.setAttribute('aria-expanded', String(!box.hidden)); if (!box.hidden) $('.ql-free', box)?.focus(); return; }
+      if (ov) { const box = $('.ql-ov', ov.closest('.ql-ans')); box.hidden = !box.hidden; ov.setAttribute('aria-expanded', String(!box.hidden)); if (!box.hidden) ($('[data-ql-opt]', box) || $('.ql-free', box))?.focus(); return; }
       const opt = e.target.closest('[data-ql-opt]');
       if (opt) { answer(opt.closest('.ql-ans'), { option: opt.dataset.qlOpt }, f, team); return; }
+      const cp = e.target.closest('[data-ql-copy]');
+      if (cp) {
+        const request = st.L.find((q) => q.id === cp.dataset.qlCopy);
+        if (request) ui.copy(request.text);
+        return;
+      }
       const cl = e.target.closest('[data-ql-close],[data-ql-reopen]');
       if (cl) {
         const id = cl.dataset.qlClose || cl.dataset.qlReopen, what = cl.dataset.qlClose ? 'close' : 'reopen';
@@ -784,7 +804,7 @@ export function createAsksView(ui) {
     run(async () => {
       if (b) b.disabled = true;
       try { await post(`/asks/${encodeURIComponent(id)}/restore`, { ...(reopen ? { reopen: true } : {}), ...(dismissedAt ? { dismissed_at: dismissedAt } : {}) }); } catch (x) { if (b) b.disabled = false; throw x; }
-      toast(reopen ? 'Request back and reopened' : 'Request back in the list');
+      toast('Request back in the list');
       await load(team); st.key = ''; redraw(f, team);
     });
   }
@@ -806,9 +826,33 @@ export function createAsksView(ui) {
     if (!fm) return;
     const id = fm.dataset.qlDec;
     run(async () => {
-      $$('button,input', fm).forEach((x) => { x.disabled = true; });
+      if (fm.hasAttribute('aria-busy')) return;
+      const controls = $$('button:not(:disabled), input:not(:disabled)', fm);
+      fm.setAttribute('aria-busy', 'true');
+      controls.forEach((control) => { control.disabled = true; });
       try { await post(`/decisions/${encodeURIComponent(id)}/${what}`, body); }
-      catch (x) { $$('button,input', fm).forEach((y) => { y.disabled = false; }); throw x; }
+      catch (error) {
+        fm.removeAttribute('aria-busy');
+        controls.forEach((control) => { control.disabled = false; });
+        if (error.code === 'conflict' || error.code === 'invalid_state') {
+          toast('This question changed. Read the updated decision before you answer.', true);
+          const draft = $('.ql-free', fm)?.value || '';
+          await load(team); st.key = ''; redraw(f, team);
+          const fresh = $(`.ql-ans[data-ql-dec="${CSS.escape(id)}"]`);
+          const input = fresh && $('.ql-free', fresh);
+          if (input && draft) {
+            const correction = $('.ql-ov', fresh);
+            if (correction) {
+              correction.hidden = false;
+              $('[data-ql-overturn]', fresh)?.setAttribute('aria-expanded', 'true');
+            }
+            input.value = draft;
+            input.nextElementSibling.disabled = !draft.trim();
+          }
+          return;
+        }
+        throw error;
+      }
       toast({ answer: 'Answer sent', confirm: 'Answer confirmed', overturn: 'Answer overturned' }[what]);
       await load(team); st.key = ''; redraw(f, team);
     });

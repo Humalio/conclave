@@ -67,6 +67,29 @@ describe('a phone sheet with a text field and the keyboard', () => {
     expect(kb![1]).toContain('bottom:auto');
     expect(kb![1]).toContain('max-height:var(--vv-h,100dvh)');
   });
+  it('allows one submission at a time and permits retry after a failed action', async () => {
+    const button: { disabled: boolean; onclick?: () => Promise<void> } = { disabled: false };
+    const error = { textContent: '' };
+    const sh = { addEventListener: () => {} };
+    const get = (selector: string) => selector === '#fbGo' ? button : error;
+    const source = `${cut('function fbSheet(', '\n}\n')}\n}\nreturn fbSheet;`;
+    const form = new Function('$', '$$', 'run', 'openSheet', 'closeSheet', 'SHEET', 'esc', source)(
+      get, () => [], (callback: () => Promise<void>) => callback(), () => sh, () => {}, { sh }, (value: string) => value);
+    let resolve!: (value: string) => void;
+    let attempts = 0;
+    form({ fields: '', label: 'Save', onGo: () => ++attempts === 1 ? new Promise<string>((done) => { resolve = done; }) : Promise.reject(Error('offline')) });
+    const first = button.onclick!();
+    await button.onclick!();
+    expect(attempts).toBe(1);
+    expect(button.disabled).toBe(true);
+    resolve('Check the input.');
+    await first;
+    expect(error.textContent).toBe('Check the input.');
+    expect(button.disabled).toBe(false);
+    await expect(button.onclick!()).rejects.toThrow('offline');
+    expect(button.disabled).toBe(false);
+    expect(attempts).toBe(2);
+  });
   it('the shared form helper uses the keyboard-aware sheet', () => {
     expect(cut('function fbSheet(', '\n}\n')).toContain('openSheet(');
   });

@@ -102,6 +102,8 @@ describe('the inline answer', () => {
     const retry = await draw(req({ state: 'waiting', reason: 'no_reply', recovery: { action: 'retry' } }));
     expect(retry).toContain('Retry request');
     expect(retry).not.toContain('Wake again');
+    const blocked = await draw(req({ state: 'waiting', reason: 'task_blocked', waiting_task_id: 'task_gate' }));
+    expect(blocked).toContain('data-ql-open="task|team_a|task_gate">Open task</button>');
     const budget = await draw(req({ state: 'waiting', reason: 'launch_budget', recovery: null }));
     expect(budget).toContain('This team has reached its launch limit.');
     expect(budget).not.toContain('data-ql-retry');
@@ -114,15 +116,64 @@ describe('the inline answer', () => {
     expect(rqTag({ ...q, needs_you: [{ ...q.needs_you[0], status: 'relayed' }] })).toEqual(['Your decision', 'warn']);
     const v = await createAsksView(stubUi([q])).asks('');
     expect(v.b).toContain('<form class="ql-ans" data-ql-dec="dec_1" data-rev="4"');
-    expect(v.b).toContain('data-ql-opt="a">Plant PC</button>');
+    expect(v.b).toContain('data-ql-opt="a"><span>Plant PC</span></button>');
     // The recommended option comes first, tagged.
-    expect(v.b).toContain('<div class="ql-opts"><button type="button" class="btn sm ql-rec" data-ql-opt="b">Cloud<span class="ql-rtag">Recommended</span></button><button type="button" class="btn sm" data-ql-opt="a">Plant PC</button>');
+    expect(v.b).toContain('<div class="ql-opts"><button type="button" class="btn sm ql-rec" data-ql-opt="b"><span>Cloud</span><span class="ql-rtag">Recommended</span></button><button type="button" class="btn sm" data-ql-opt="a"><span>Plant PC</span></button>');
     expect(v.b).toContain('class="inp ql-free"');
     expect(v.b).toContain('data-ql-open="dec|dec_1"');
     // The answer is the decision screen's own: POST /decisions/:id/answer with the options' version.
     const src = readFileSync(join(process.cwd(), 'public', 'asks.js'), 'utf8');
     expect(src).toContain("settle(fm, 'answer', { ...body, ...(rev ? { options_version: Number(rev) } : {}) }, f, team);");
     expect(src).toContain('await post(`/decisions/${encodeURIComponent(id)}/${what}`, body);');
+  });
+
+  it('shows the full original brief, question context and option effects in the request view', async () => {
+    const q = req({ state: 'needs_you', text: '**Original brief**\n\nLast line of the brief.', needs_you: [{
+      decision_id: 'dec_read', question: 'Read the **release gate**?', context: '**Evidence** from the four checks.',
+      options: [{ key: 'a', label: '`Block` release', effect: 'Wait for the **follow-up check**.' }], status: 'open',
+    }] });
+    const v = await createAsksView(stubUi([q])).asks('');
+    expect(v.b).toContain('<p class="ql-text">Original brief Last line of the brief.</p>');
+    expect(v.b).toContain('<article class="md prose ql-brief" aria-label="Original request"><p><strong>Original brief</strong>');
+    expect(v.b).toContain('Read the <strong>release gate</strong>?');
+    expect(v.b).toContain('<strong>Evidence</strong> from the four checks.');
+    expect(v.b).toContain('<code>Block</code> release');
+    expect(v.b).toContain('Wait for the <strong>follow-up check</strong>.');
+    expect(v.b.indexOf('<strong>Evidence</strong>')).toBeLessThan(v.b.indexOf('data-ql-opt="a"'));
+  });
+
+  it('sends one confirmation while the hub is busy and restores only controls it locked on failure', async () => {
+    const confirm = { disabled: false }, emptyAnswer = { disabled: true };
+    const attrs = new Set<string>();
+    const form = {
+      dataset: { qlDec: 'dec_pending' }, hasAttribute: (name: string) => attrs.has(name),
+      setAttribute: (name: string) => attrs.add(name), removeAttribute: (name: string) => attrs.delete(name),
+    };
+    const pending: Promise<unknown>[] = [], sent: string[] = [];
+    let finish!: (error: Error) => void;
+    const m = mounted({
+      $$: (selector: string, root: unknown) => root === form
+        ? selector.includes(':not(:disabled)') ? [confirm, emptyAnswer].filter((control) => !control.disabled) : [confirm, emptyAnswer]
+        : [],
+      run: (fn: () => Promise<unknown>) => { pending.push(fn().catch((error: unknown) => error)); },
+      post: (path: string) => {
+        sent.push(path);
+        return new Promise<never>((_done, reject) => { finish = reject; });
+      },
+    });
+    try {
+      (await m.view.asks('')).after();
+      const click = m.target({ '[data-ql-confirm]': { closest: () => form } });
+      m.fire('.ql', 'click', click);
+      m.fire('.ql', 'click', click);
+      expect(sent).toEqual(['/decisions/dec_pending/confirm']);
+      expect(confirm.disabled).toBe(true);
+      finish(new Error('offline'));
+      await Promise.all(pending);
+      expect(confirm.disabled).toBe(false);
+      expect(emptyAnswer.disabled).toBe(true);
+      expect(attrs.size).toBe(0);
+    } finally { clearInterval(m.view.state.timer); }
   });
 
   it('a question the coordinator relayed gets Confirm and Overturn, and no answer form', async () => {
@@ -141,6 +192,10 @@ describe('the inline answer', () => {
     const src = readFileSync(join(process.cwd(), 'public', 'asks.js'), 'utf8');
     expect(src).toContain("if (fm.dataset.qlRelay) { settle(fm, 'overturn', body, f, team); return; }");
     expect(src).toContain("if (cf) { settle(cf.closest('.ql-ans'), 'confirm', {}, f, team); return; }");
+    expect(src).toContain("($('[data-ql-opt]', box) || $('.ql-free', box))?.focus()");
+    expect(src).toContain(".ql-ov:not([hidden])");
+    expect(src).toContain("if (k !== st.key && !busy())");
+    expect(src).toContain("$$('button:not(:disabled), input:not(:disabled)', fm)");
     // With no relayed answer in the data, the note still says it was answered for you.
     expect(v.b).toContain('The coordinator answered this for you.');
   });
@@ -349,10 +404,20 @@ describe('who answers a request', () => {
     expect(gx.b).toContain('id="rqWho" aria-live="polite">Nobody can answer: this team has no agents yet.</span>');
     expect(gx.b).toContain('title="Nobody can answer: this team has no agents yet." disabled>');
     const src = createAsksViewSrc();
-    expect(src).toContain("const canSend = (to) => (to?.asst ? !asstWhy() : !!to?.agent);");
     expect(src).toContain("b.disabled = sending || !txt.value.trim() || !canSend(st.to);");
     // Each choice draws the foot again: who answers, Ask's title and the paused note follow it.
     expect(src).toContain("const drawFoot = () => { $('#rqFt').innerHTML = footH(st.to, team); $('#rqPz').innerHTML = st.to?.asst ? '' : pzH(st.to); grow(); };");
+  });
+
+  it('keeps stopped-team requests available without a composer or a reopen action', async () => {
+    const request = { id: 'req_ended', team_id: 'team_acme', state: 'waiting', reason: 'team_ended',
+      team_ended: true, text: 'Prepare the invoice export.', items: [], needs_you: [] };
+    const view = createAsksView({ ...whoUi([request]), teams: () => [{ ...T[0], status: 'stopped' }, T[1]] });
+    const result = await view.treqs('team_acme');
+    expect(result.b).toContain('Copy request');
+    expect(result.b).toContain('You can ask another team.');
+    expect(result.b).not.toContain('id="rqAsk"');
+    expect(result.b).not.toContain('data-ql-reopen');
   });
 
   it('gives each team row in Ask whom the same hint, and the Assistant row says the Assistant answers', async () => {

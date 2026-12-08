@@ -21,23 +21,26 @@ const nyItem = (id: string, title: string, mins: number) => ({ id, kind: 'access
   title, reason: 'Inside your ceiling', open: { kind: 'request', id: 'req_' + id }, actions: [{ id: 'approve', label: 'Approve', tone: 'ok' }, { id: 'deny', label: 'Deny' }], at: now - mins * 60_000 });
 
 const ROW = [part('function mdText(', '\n'), ...['ic', 'esc', 'ago', 'plural', 'trunc', 'raw', 'txt', 'safeHref', 'cap', 'none', 'pill'].map(line), part('const overline = ', '\n'), part('const NY_KIND = ', '};\n'),
-  line('nyKind'), fn('function nyOpenAttr('), line('nyActAttrs'), line('nyLaterBtn'), line('nyPinBtn'), fn('function nyBtns('), fn('function awBtns('), line('nyUntil'), line('nyOffline'), line('nySum'), line('nyMeta'), line('nyLead'), line('nyRow'), line('awRow'), fn('function row('),
+  line('nyKind'), fn('function nyOpenAttr('), line('nyActAttrs'), line('nyLaterBtn'), line('nyPinBtn'), line('nyRelayDecision'), line('nyDecisionTitle'), fn('function nyBtns('), fn('function awBtns('), line('nyUntil'), line('nyOffline'), line('nySum'), line('nyMeta'), line('nyLead'), line('nyRow'), line('awRow'), fn('function row('),
   line('NY_EFFECT_MAX'), part('const nyWho = ', '; };\n'), line('nyTeamOf'), line('nyHeadLine'), line('nyHead'), fn('function nyOpsLine('), line('nyReplyBtn'), line('nyReplyBox'), line('nyOpenBtn'), line('nyActBtn'), fn('function nyBody('), fn('function nyQCard('),
   part('const nyCardBox = ', '</article>`;\n'), fn('function nyCard('), fn('function awCard('), fn('function nyBacklogCard(')];
 const ctx0 = (S: unknown) => ({ S, Date, mdPlain, mdDoc: (t: string) => `<p>${t}</p>`, NAV_NAMES: new Map([['prj_c', 'Conclave']]), BP_KIND: { fr: 'Requirement', decision: 'Decision', release_note: 'Release note' }, dt: () => '14 Nov, 10:00',
   K: () => undefined, AG: () => undefined, keyName: () => '', bpArg: (...parts: string[]) => parts.join('|'), bpItemArg: () => '', stOf: () => ['', '', ''] });
 
 /* Home: three Needs you rows (the oldest goes on the card), one For awareness row and one security alert. */
-const home = () => {
+const home = (duplicateOverlap = false) => {
   const S = {
     ny: { total: 3, items: [nyItem('ny_a', 'Developer 1 asks to write notes', 30), nyItem('ny_b', 'Developer 2 asks to read plans', 20), nyItem('ny_c', 'Developer 3 asks to read specs', 10)],
       awareness: { total: 1, items: [{ id: 'aw_a', record: 'agent-x', episode: 'e1', kind: 'stalled', title: 'Writer has not given news', reason: '', scope: { project_id: null, team_id: null }, open: { kind: 'agent', id: 'agent-x' }, at: now - 5 * 60_000 }] } },
     teams: [], pcs: [], obPc: new Map(), fbc: null,
   };
   const alerts = [{ id: 'alr_a', type: 'secret_in_payload', severity: 'warning', status: 'open', subject: 'crd_x', created_at: now - 60_000, details: '{"message":"A key was sent in a message"}' }];
+  if (duplicateOverlap) for (const [id, subject, age] of [['old', 'crd_1', 140_000], ['new', 'crd_1', 120_000], ['other', 'crd_2', 100_000]] as const) {
+    alerts.push({ ...alerts[0]!, id, subject, type: 'concurrent_use', created_at: now - age });
+  }
   const ctx = { ...ctx0(S), openAlerts: () => alerts, atype: () => ['Secret in payload', 'warn'], alertTeam: () => null, coAlertTeam: () => null, coHeld: () => false };
   vm.createContext(ctx);
-  return vm.runInContext([...ROW, line('SEV'), line('det'), line('bt'), fn('function urgent() {'), 'urgent();'].join('\n'), ctx) as { id: string; g: string }[];
+  return vm.runInContext([...ROW, line('SEV'), line('det'), line('bt'), line('alertTaskAttr'), fn('function urgent() {'), 'urgent();'].join('\n'), ctx) as { id: string; g: string }[];
 };
 
 /* The Needs you screen's rows: a team question with options, a blocked task, a proposal and two backlog tasks. */
@@ -68,6 +71,11 @@ describe('Home: the banner holds one item and the rest is in the Needs you card'
     expect(r).toContain("box.hidden = !a && !S.nyErr;");
     expect(r).not.toContain("'Nothing needs you'");
     expect(js).not.toMatch(/\bnyAll\b|data-ny-all/);
+  });
+  it('only shows the newest overlap per subject on Home', () => {
+    const ids = home(true).map((x) => x.id);
+    expect(ids).toEqual(expect.arrayContaining(['new', 'other']));
+    expect(ids).not.toContain('old');
   });
 
   it('Later cuts every choice to the week, so "next Monday" on a Monday morning is not refused', () => {
@@ -177,10 +185,26 @@ describe('The Needs you screen: each card leads with its title and is decided fr
 
   it('the backlog is one row with Open backlog, and For awareness keeps Dismiss', () => {
     expect(bl).toContain('<span>Backlog · 30m ago</span></p><h3 class="ny-msg">2 new briefs wait for you</h3><p class="ny-sum">Oldest: &quot;Write the guide&quot; (Conclave Developers).</p>');
-    expect(bl).toContain('data-go="backlog"');
+    expect(bl).toContain('data-go="prep"');
     expect(bl).not.toMatch(/accept|discard/);
     expect(aw).toContain('<h3 class="ny-msg">Writer is quiet</h3><p class="ny-sum">No news for 2 hours</p>');
     expect(aw).toContain('data-ny-dis="agent-x|e1"');
+  });
+
+  it('uses one mobile menu for a pause and keeps the awareness context when opening Later', () => {
+    const render = new Function('ic', 'esc', `${fn('function awBtns(')}
+      return awBtns({ kind: 'team_paused', title: 'Fixture team is paused', record: 'team:fixture', episode: '1', open: {} }, () => 'data-team="fixture"');`);
+    const actions = render(() => '', (s: string) => s) as string;
+    expect(actions).toMatch(/only-m ny-pause-menu[^>]*>Actions<\/button><div class="ny-pause-actions only-d">/);
+    expect(actions).toContain('data-ny-dis="team:fixture|1"');
+    expect(actions).toContain('data-ny-later="team:fixture|1" data-later-aw="1"');
+    const later = { dataset: { nyLater: 'team:fixture|1', laterAw: '1' } };
+    const button = { nextElementSibling: { children: [later] } };
+    const invoke = new Function('nyLater', 'button', 'openMenu', 'nyAfter', `${fn('function nyMore(')}\nnyMore(button);`);
+    let source;
+    invoke((_anchor: unknown, _record: unknown, _after: unknown, src: unknown) => { source = src; }, button,
+      (items: { fn: () => void }[]) => items[0]!.fn(), () => {});
+    expect(source).toBe(later);
   });
 
   it('any row shows its step and who acts next, and a row back from Later says so', () => {
@@ -247,7 +271,7 @@ describe('Needs you reads every page and says when it could not', () => {
     const ctx = ctx0({ teams: [{ id: 'team_a', name: 'Conclave Developers' }] });
     vm.createContext(ctx);
     const r = vm.runInContext(ROW.join('\n') + `\n[nyBacklogCard([${JSON.stringify(backlog('task_9', 'Write the notes', 5))}], 'team=team_a&from=needs'), nyBacklogCard([${JSON.stringify(backlog('task_9', 'Write the notes', 5))}])]`, ctx) as string[];
-    expect(r[0]).toContain('data-go="backlog" data-arg="team=team_a&amp;from=needs">Open Preparation');
-    expect(r[1]).toContain('data-go="backlog">Open Preparation');
+    expect(r[0]).toContain('data-go="prep" data-arg="team=team_a&amp;from=needs">Drafts &amp; Backlog');
+    expect(r[1]).toContain('data-go="prep">Drafts &amp; Backlog');
   });
 });

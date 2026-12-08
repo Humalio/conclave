@@ -20,7 +20,7 @@ vm.runInContext(
     "const overline = (t) => `<div class=\"overline\"><span>${esc(t)}</span></div>`; const prose = (t, c = '') => `<div class=\"md prose ${c}\">${esc(t)}</div>`;",
     "const mdText = (s) => esc(s); const nyUntil = () => ''; const nySum = () => ''; const nyOpsLine = () => '';",
     slice('const CL_CLEARED = ', 'async function clarifySheet('), slice('const bpClarified = ', '</div>`; };') + '</div>`; };',
-    slice('const nyLaterBtn = ', '\n'), slice('const nyPinBtn = ', '\n'), slice('/* Reply… opens the note box', '/* A card (docs/design-guidelines.md'), slice('function nyBtns(', '/* A row set aside with Later'),
+    slice('const nyLaterBtn = ', '\n'), slice('const nyPinBtn = ', '\n'), slice('/* Reply… opens the note box', '/* A card (docs/design-guidelines.md'), slice('const nyRelayDecision = ', '/* A row set aside with Later'),
     'this.lib = { clSheetH, clOpenAsk, bpClarified, nyBody, nyBtns, CL_CLEARED };'].join('\n'),
   ctx,
 );

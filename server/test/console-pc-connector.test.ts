@@ -9,12 +9,40 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mdPlain, mdRender } from '../public/md.js';
 
 const read = (...p: string[]) => readFileSync(join(process.cwd(), '..', ...p), 'utf8').replace(/\r\n/g, '\n');
 const js = read('server', 'public', 'app.js');
 const css = read('server', 'public', 'style.css');
 const fn = (name: string) => { const i = js.indexOf(`function ${name}(`); return js.slice(i, js.indexOf('\n}\n', i) + 3); };
 const view = (name: string) => { const i = js.indexOf(`VIEWS.${name} = `); return js.slice(i, js.indexOf('\nVIEWS.', i + 10)); };
+
+
+describe('Markdown on a PC', () => {
+  it('keeps the work report readable and Markdown links outside the task button', () => {
+    const report = '**Completed** the first pass.\n\n- Check the second batch\n- [Open log](https://example.test/log)';
+    const fixture = { state: 'running', source: 'hold', team: { id: 'team_1', name: 'Research' },
+      task: { id: 'task_1', title: '**Review** the batch' }, what: report };
+    const render = new Function('row', 'ic', 'pill', 'prose', 'mdPlain', 'esc',
+      `const WK_STATE = { running: ['Running', 'ok'] }, WK_SRC = { hold: 'Machine hold' };
+       const wkWhen = () => ['', 'started now'];
+       ${fn('wkRow')}
+       return wkRow;`)(
+      ({ title, meta, attrs }: { title: string; meta: string; attrs: Record<string, string> }) =>
+        `<button data-task="${attrs['data-task']}">${title} / ${meta}</button>`,
+      () => '', () => '', (value: string, cls: string) => `<div class="${cls}">${mdRender(value)}</div>`, mdPlain, String);
+    const html = render(fixture);
+    expect(html).toContain('<button data-task="team_1|task_1">Research / Task: Review the batch · Machine hold</button><div class="wk-report">');
+    expect(html).toContain('<strong>Completed</strong>');
+    expect(html).toMatch(/<li>Check the second batch\s*<\/li>/);
+    expect(html).toContain('href="https://example.test/log"');
+  });
+
+  it('shows the machine description as prose and uses a plain preview in the machine list', () => {
+    expect(view('pc')).toContain('${prose(p.description)}');
+    expect(fn('pcRow')).toContain("mdText(p.description || 'No description')");
+  });
+});
 
 describe('PC status', () => {
   it('is Online, Offline since a time, or Never connected', () => {
@@ -166,14 +194,18 @@ describe('Usage and messages', () => {
   it('the usage card says "at API list prices" and reads Unknown without a price', () => {
     const v = view('pc');
     expect(v).toContain("kd('Usage · 30 days')");
-    expect(v).toContain("kv('Cost', cnCost(use.total.cost_usd))");
-    expect(v).toContain("kv('Turns', use.total.turns === null ? CN_UNK");
+    expect(v).toContain("kv('Cost', cnCost(usageTotal.cost_usd))");
+    expect(v).toContain("kv('Measured usage records', usageTotal.turns === null ? CN_UNK");
+    expect(v).toContain('cnTokenRows(usageTotal)');
+    const breakdown = js.split('\n').find((l) => l.startsWith('const cnTokenRows ='));
+    for (const label of ['Total tokens', 'Uncached input', 'Output tokens', 'Cache read', 'Cache write']) expect(breakdown).toContain("kv('" + label + "',");
+    expect(v).toContain('with no measurement excluded.');
     expect(js).toContain("const cnCost = (c) => (c === null ? CN_UNK : `$${c.toFixed(2)}<span class=\"kv-sub\"> at API list prices</span>`);");
   });
   it('the agent and team pages show usage to an admin only, Unknown until a PC reports, one line per PC or per agent', () => {
     const u = fn('cnUseH');
     expect(u).toContain('if (!u.reported) return `<p class="hint">Unknown:');
-    expect(u).toContain("kv('Turns', u.total.turns === null ? CN_UNK");
+    expect(u).toContain("kv('Measured usage records', u.total.turns === null ? CN_UNK");
     expect(u).toContain("kv('Cost', cnCost(u.total.cost_usd))");
     expect(u).toContain("overline(team ? 'By agent' : 'By PC', L.length)");
     expect(view('ses')).toContain("S.me?.role === 'admin' ? api('/agents/' + u + '/usage')");
@@ -188,7 +220,7 @@ describe('Usage and messages', () => {
   });
   it('a team lists the members with figures, counts the others in one line and says an unknown cost once', () => {
     type U = { reported: boolean; total: Record<string, number | null>; by: Record<string, unknown>[] };
-    const use = new Function('kv', 'cnNum', 'cnCost', 'CN_UNK', 'overline', 'row', 'ic', 'plural', 'S', `${fn('cnUseH')}return cnUseH;`)(
+    const use = new Function('kv', 'cnNum', 'cnCost', 'CN_UNK', 'overline', 'row', 'ic', 'plural', 'S', `${js.split('\n').filter((l) => /^const cnToken(?:Total|Rows) =/.test(l)).join('\n')}\n${fn('cnUseH')}return cnUseH;`)(
       (k: string, v: string) => `[${k}: ${v}]`, (n: number) => String(n || 0), (c: number | null) => (c === null ? 'Unknown' : `$${c}`), 'Unknown',
       (t: string, n: number) => `{${t} ${n}}`, (r: { one: boolean; title: string; meta: string; trail: string }) => `<${r.one ? 'one ' : ''}${r.title}|${r.meta}|${r.trail}>`, () => '',
       (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`, { agents: [{ id: 'a', label: 'Ada' }, { id: 'b', label: 'Ben' }] },
@@ -197,15 +229,14 @@ describe('Usage and messages', () => {
     const u: U = { reported: true, total: { input_tokens: 15, output_tokens: 15, turns: null, cost_usd: null }, by: [line('a', 10, null), line('b', 5, 1.5, null), line('c', 0, null)] };
     const h = use(u, 'agent', ['a', 'b', 'c', 'd']);
     expect(h).toContain('[Cost: Unknown]');
-    expect(h).toContain('{By agent 2}<Ada|10 in · 10 out · 2 turns|><Ben|5 in · 5 out|<span>$1.50</span>>');
+    expect(h).toContain('{By agent 2}<Ada|20 tokens · 2 usage records|><Ben|10 tokens|<span>$1.50</span>>');
     expect(h).toContain('<p class="hint">2 agents haven\'t reported usage</p>');
     expect(h.match(/Unknown/g)).toHaveLength(2); // Turns and Cost of the total only
     expect(use(u, 'agent', ['a', 'b', 'c'])).toContain('<p class="hint">1 agent hasn\'t reported usage</p>');
     expect(use(u, 'agent', ['a', 'b'])).not.toContain('reported usage');
-    // The team's dialog counts cached tokens too (read and written), as the week line that opens it does; a PC's card does not.
+    // The team and agent views render the same cache breakdown as the PC card.
     const cached = { ...u, total: { ...u.total, cache_read_tokens: 40, cache_write_tokens: 2 } };
-    expect(use(cached, 'agent', ['a'])).toContain('[Output tokens: 15][Cached tokens: 42]');
-    expect(use(cached, 'pc')).not.toContain('Cached tokens');
+    for (const scope of ['agent', 'pc']) expect(use(cached, scope, ['a'])).toContain('[Total tokens: 72][Uncached input: 15][Output tokens: 15][Cache read: 40][Cache write: 2]');
     // Only cached tokens are figures too; nobody with figures leaves no empty list.
     expect(use({ ...u, by: [{ ...line('a', 0, null), cache_read_tokens: 9 }] }, 'agent', ['a'])).toContain('{By agent 1}<Ada|');
     expect(use({ ...u, by: [line('c', 0, null)] }, 'agent', ['c'])).not.toContain('By agent');

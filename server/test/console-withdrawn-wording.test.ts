@@ -15,7 +15,7 @@ describe('console: the blocked and withdrawn alerts end their sentence once', ()
   const alerts = (reason?: string) => {
     const src = `${line('const alWhy = ')}\nreturn { ${line('    task_blocked: [')}\n${line('    task_withdrawn: [')} };`;
     const d = { task: 'Tidy the list', team: 'Orchard', agent: 'Dev', reason };
-    const m = new Function('mdPlain', 'd', 'team', 'esc', src)(mdPlain, d, null, String) as Record<string, [string, string]>;
+    const m = new Function('mdPlain', 'd', 'teamName', 'openTask', src)(mdPlain, d, d.team, []) as Record<string, [string, string]>;
     return { blocked: m.task_blocked![1], withdrawn: m.task_withdrawn![1] };
   };
   const blocked = '"Tidy the list" in Orchard is blocked';

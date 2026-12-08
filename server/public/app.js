@@ -438,7 +438,7 @@ function setDetailBar(d, trail) {
   document.body.classList.toggle('has-dbar', !!d);
   const meta = navMeta(trail);
   // The overflow is always there on phones: it also carries the hub actions the page app bar holds elsewhere.
-  $('#dbar').innerHTML = d ? `<button type="button" class="ibtn${trail && trail.back && trail.back.origin ? ' dbk-named' : ''}" data-dbar-back aria-label="${esc(backAria(trail && trail.back))}">${backIn(trail && trail.back)}</button><div class="ttl"><h1 title="${esc(d.title)}">${d.dot ? `<i class="dot ${esc(d.dot)}"></i>` : ''}${esc(d.title)}</h1><span class="meta" title="${esc(meta)}">${esc(meta)}</span></div>${S.me?.role === 'admin' ? `<button type="button" class="ibtn show-m" data-go="asks" aria-label="Requests">${ic('bot')}</button>` : ''}${d.act || ''}<button type="button" class="ibtn" data-dbar-more aria-label="More actions" aria-haspopup="dialog">${ic('more')}</button>` : '';
+  $('#dbar').innerHTML = d ? `<button type="button" class="ibtn${trail && trail.back && trail.back.origin ? ' dbk-named' : ''}" data-dbar-back aria-label="${esc(backAria(trail && trail.back))}">${backIn(trail && trail.back)}</button><div class="ttl"><h1 title="${esc(d.title)}">${d.dot ? `<i class="dot ${esc(d.dot)}"></i>` : ''}${esc(d.title)}</h1><span class="meta" title="${esc(meta)}">${esc(meta)}</span></div>${S.me?.role === 'admin' ? `<button type="button" class="ibtn show-m" data-go="asks" aria-label="Requests">${ic('bot')}</button><button type="button" class="btn pri sm add-entry" data-add aria-haspopup="dialog">${ic('plus')}New</button>` : ''}${d.act || ''}<button type="button" class="ibtn" data-dbar-more aria-label="More actions" aria-haspopup="dialog">${ic('more')}</button>` : '';
 }
 /* Breadcrumb (docs/design-guidelines.md, Breadcrumb): the one renderer of a .crumbs row, used by the screen trail (header and
    context bar), the vault's phone path, the member vault path and the topology focus trail. One line, 44 px targets, root first.
@@ -458,27 +458,27 @@ function crumbsH(segs, opts = {}) {
     ? `<span class="cr${fold && i < last ? ' cr-mid' : ''}${s.cur ? ' cr-cur' : ''}">${sep}${one(s)}</span>` : one(s) + more)).join('')}${opts.tail && segs.length ? sep : ''}</nav>`;
 }
 /* Hub actions (Lockdown, two-factor, theme, sign out). On phones a detail screen hides the page app bar, so its overflow lists them too. */
+const ideaCreateAction = ({id, action}) => id === 'ideas' && action.label === 'New idea';
 const hubMenu = () => { const dark = document.documentElement.dataset.theme === 'dark'; return [
   { heading: 'Hub' },
   { label: 'Lockdown', icon: 'lock', fn: () => go('lock') },
-  ...moduleActions.filter(({ id }) => modOn(id)).map(({ action }) => action),
-  { label: 'Add', icon: 'plus', fn: () => joinSheet(null) },
+  ...moduleActions.filter((entry) => modOn(entry.id) && !ideaCreateAction(entry)).map(({ action }) => action),
   { label: 'Account', val: S.me?.totp_enrolled ? '' : 'Set up 2FA ›', icon: 'user', fn: () => go('account') },
   { label: 'Theme', val: dark ? 'Dark' : 'Light', icon: dark ? 'moon' : 'sun', fn: () => go('theme') },
   { label: 'Sign out', icon: 'out', bad: true, fn: () => run(signOut) },
 ]; };
 /* Destructive items ask once more inside the sheet (confirm is the second label), then run fn. */
 function openOverflow(btn) {
-  if (matchMedia('(max-width: 767.98px)').matches) return openMenu([...DBAR_MENU, ...hubMenu()], btn);
+  if (matchMedia('(max-width: 767.98px)').matches) return openMenu([...DBAR_MENU, ...pinMenuSections(btn), ...hubMenu()], btn);
   const path = $('#viewHeader').classList.contains('fold') && btn.closest('#viewHeader') && NAV_CUR ? NAV_CUR.crumbs : [];
   openMenu([...DBAR_MENU.filter((m) => m && !m.phone), ...(path.length ? [{ heading: 'Path' }, ...path.map((c) => ({ label: c.label, icon: 'back', fn: () => navGo(c.type, c.arg) }))] : [])], btn);
 }
 /* The Security bar's one New button (docs/dashboard-ux.md, Security): what to create, then every access option (Agent access). */
 const SEC_NEW = () => [{ label: 'Session key', val: 'for an agent', icon: 'key', fn: () => go('new') }, { label: 'Permission template', icon: 'file', fn: () => go('tplnew') }, { divider: true }, { label: 'All access options', icon: 'shield', fn: () => go('grant') }];
-function openMenu(items, btn) {
+function openMenu(items, btn, title = '') {
   items = items.filter(Boolean); if (!items.some((m) => !m.heading && !m.divider)) return;
-  if (items[0].heading) items = items.slice(1); // no group heading when the screen has no actions of its own
-  const sh = openSheet({ anchor: btn, html: `<div class="sheet-list">${items.map((m, i) => m.divider ? '<hr class="sheet-sep">' : m.heading ? `<div class="overline sheet-group">${esc(m.heading)}</div>` : `<button type="button" class="sheet-item${m.bad ? ' bad' : ''}${m.wrap ? ' wrap' : ''}" data-ovf="${i}"${m.n ? ` aria-label="${esc(m.label)}, ${esc(m.nLabel || plural(m.n, 'item'))}" title="${esc(m.nLabel || '')}"` : ''}>${ic(m.icon || 'more')}<span>${esc(m.label)}</span>${m.val ? `<span class="sheet-val">${esc(m.val)}</span>` : ''}${m.n ? `<span class="n warn-n" aria-hidden="true">${m.n}</span>` : ''}</button>`).join('')}</div>` });
+  if (items[0].heading && !items[0].keepHeading) items = items.slice(1); // skip the generic heading before standalone actions
+  const sh = openSheet({ ...(title ? { title } : {}), anchor: btn, html: `<div class="sheet-list">${items.map((m, i) => m.divider ? '<hr class="sheet-sep">' : m.heading ? `<div class="overline sheet-group">${esc(m.heading)}</div>` : `<button type="button" class="sheet-item${m.bad ? ' bad' : ''}${m.wrap ? ' wrap' : ''}" data-ovf="${i}"${m.n ? ` aria-label="${esc(m.label)}, ${esc(m.nLabel || plural(m.n, 'item'))}" title="${esc(m.nLabel || '')}"` : ''}>${ic(m.icon || 'more')}<span>${esc(m.label)}</span>${m.val ? `<span class="sheet-val">${esc(m.val)}</span>` : ''}${m.n ? `<span class="n warn-n" aria-hidden="true">${m.n}</span>` : ''}</button>`).join('')}</div>` });
   sh.addEventListener('click', (e) => {
     const b = e.target.closest('[data-ovf]'); if (!b) return;
     const m = items[+b.dataset.ovf];
@@ -537,7 +537,14 @@ function buckets(filter, src = S.inv) {
 /* refresh loads open alerts only (all of them, not the open share of the latest 200); the Alerts tab loads every state. */
 const openAlerts = () => S.alerts;
 /* Alerts name their team; match it by id (alert subject or details.team_id), and by name only when no team id is given. */
-const alertTeam = (a, d) => S.teams.find((x) => x.id === a.subject || (d.team_id && x.id === d.team_id)) || (!d.team_id && S.teams.find((x) => x.name === d.team)) || null;
+const alertTeam = (a, d) => {
+  const id = a.task_team_id || d.team_id;
+  if (id) return S.teams.find((t) => t.id === id) || null;
+  const exact = S.teams.find((t) => t.id === a.subject);
+  const named = exact || !d.team ? [] : S.teams.filter((t) => t.name === d.team);
+  return exact || (named.length === 1 ? named[0] : null);
+};
+const alertTaskAttr = (a, team) => a.task_team_id && team?.id === a.task_team_id ? `data-task="${esc(team.id)}|${esc(a.subject)}"` : '';
 const SEV = { critical: 'crit', warning: 'warn', info: 'info' };
 const AT = { key_in_payload: ['Leak', 'shield'], auth_bruteforce: ['Brute', 'lock'], login_burst: ['Logins', 'lock'], admin_login_attack: ['Sign-in attack', 'lock'], concurrent_use: ['Shared', 'key'], bound_key_elsewhere: ['Bound', 'key'], unknown_session_key: ['Unknown key', 'key'], revoked_key_used: ['Revoked key used', 'key'], quota_trip: ['Quota', 'ban'], task_blocked: ['Blocked', 'warn'], task_withdrawn: ['Withdrawn', 'ban'], checkpoint: ['Approve', 'check'], stalled_member: ['Stalled', 'clock'], bp_proposal: ['Blueprint proposal', 'graph'], bp_coordinator_decided: ['Agreed by coordinator', 'check'], bp_escalation: ['Escalation', 'warn'], checkout_overdue: ['Checkout overdue', 'pc'], handout_purge_soon: ['Handout', 'clock'],
   onboarding_request: ['Team request', 'pc'], onboarding_pickup_retry: ['Keys', 'key'], onboarding_pickup_after_collect: ['Keys', 'key'], enrolment_code_reused: ['Enrolment', 'lock'], enrol_fail: ['Enrolment', 'lock'], onboarding_auth_fail: ['Logins', 'lock'],
@@ -1003,7 +1010,7 @@ if (HOME_RO) {
 /* While a workspace view covers the overview, draw only what stays on screen; closeD() redraws the overview. */
 function renderAll() {
   const ov = !$('#overview').hidden;
-  if (ov) { renderKpis(); renderHomeNew(); for (const c of HOME_CARDS) c.render?.(); }
+  if (ov) { renderKpis(); for (const c of HOME_CARDS) c.render?.(); }
   renderAlerts(ov); renderAgentGraph(); renderKeys(); renderLock(); tipIcons(); renderPinBar();
 }
 /* The background refresh does not redraw a view the user is working in: a focused field, or edits since it was drawn
@@ -2267,7 +2274,7 @@ async function openD(type, arg, replace, reset = false, origin) {
   navHere(type, arg, r.here || (r.dbar && r.dbar.title ? { label: r.dbar.title } : null));
   const focused = focusSel();
   $('#dT').innerHTML = r.t; $('#dA').innerHTML = r.a || ''; $('#dB').innerHTML = r.b; viewEdited = false;
-  PAGE_MENU = (r.pmenu || []).filter(Boolean);
+  PAGE_MENU = (r.pmenu || []).filter((item) => item && !(type === 'ideas' && item.label === 'New idea'));
   // One trail for the screen: the header's crumb row, the context bar's start and the phone app bar all draw it.
   const trail = navTrail(type, arg);
   $('#ctxBar').innerHTML = r.bar ? ctxTrailH(trail) + r.bar : '';
@@ -2863,10 +2870,9 @@ function muReview(id, typed = '') {
     <div class="mu-item-h"><b>${esc(r.title)}</b>${muTkPill('in_review')}</div>
     <p class="meta">${esc([muTeamN(r.scope.team_id), d.assignee ? 'submitted by ' + d.assignee : '', d.review_rounds ? plural(d.review_rounds, 'review round') : ''].filter(Boolean).join(' · '))}</p>
     ${d.summary ? overline('Submission') + prose(d.summary) : ''}
-    ${d.description ? overline('Description') + prose(d.description) : ''}
     <div id="muRf"></div>
     ${fbArea('muRn', 'What should change (needed to request changes)', 2000, 3)}<span class="err" id="muRe" role="alert"></span>
-    <div class="sheet-acts"><button type="button" class="btn lg" id="muRx">Request changes</button><button type="button" class="btn pri lg" id="muRok">Approve</button></div></div>` });
+    <div class="sheet-acts"><button type="button" class="btn lg" id="muRx" disabled>Request changes</button><button type="button" class="btn pri lg" id="muRok" disabled>Approve</button></div></div>` });
   const act = (action) => run(async () => {
     const note = fbVal(sh, 'muRn');
     if (action === 'request_changes' && !note) { $('#muRe', sh).textContent = 'Say what should change.'; return; }
@@ -2874,14 +2880,22 @@ function muReview(id, typed = '') {
     catch (e) { $('#muRe', sh).textContent = e.message; return; }
     closeSheet(); toast(action === 'approve' ? `Approved: ${r.title}` : `Sent back: ${r.title}`); muDraw(false);
   });
-  $('#muRx', sh).onclick = () => act('request_changes');
-  arm($('#muRok', sh), () => act('approve'), 'Approve?');
+  const changes = $('#muRx', sh), approve = $('#muRok', sh);
+  changes.onclick = () => act('request_changes');
+  arm(approve, () => act('approve'), 'Approve?');
   $('#muRn', sh).value = typed;
   const box = $('#muRf', sh), at = location.hash;
   TA_G = [];
   api(`/teams/${encodeURIComponent(r.scope.team_id)}/tasks/${encodeURIComponent(id)}/review-files`)
-    .then((x) => { if (box.isConnected) box.innerHTML = muReviewFilesH(id, x.attachments); })
-    .catch((e) => { if (box.isConnected) box.innerHTML = `<p class="err" role="alert">The task's files could not be listed: ${esc(e.message)}</p>`; });
+    .then((x) => {
+      if (!box.isConnected) return;
+      const brief = x.operator_brief ? overline('Original brief') + `<p class="fb-text">${esc(x.operator_brief)}</p>` : '';
+      const notes = d.description && d.description !== x.operator_brief?.trim()
+        ? overline(x.operator_brief ? 'Implementation notes' : 'Description') + prose(d.description) : '';
+      box.innerHTML = brief + notes + muReviewFilesH(id, x.attachments);
+      changes.disabled = approve.disabled = false;
+    })
+    .catch((e) => { if (box.isConnected) box.innerHTML = `<p class="err" role="alert">The review could not be loaded. Close and reopen it to try again. ${esc(e.message)}</p>`; });
   // The viewer takes the sheet's place (one sheet at a time): closing it brings the review back with the note as typed.
   box.addEventListener('click', (e) => {
     const v = e.target.closest('[data-ta-view]');
@@ -3091,7 +3105,7 @@ const MU_PAGES = {
     const context = d.context ? `<section class="sec">${prose(d.context, 'dc-ctx')}</section>` : '';
     const form = open ? decForm(d) + `<section class="sec"><div class="mu-acts"><button type="button" class="btn" id="muDm">${ic('chat')}Ask for more</button><button type="button" class="btn" id="muDx">${ic('ban')}Decline</button></div>
         <p class="hint">Your answer is recorded with your name.</p></section>` : '';
-    const settled = open ? '' : `<div class="card kd-card">${kd((DEC_ST[d.status] || [cap(d.status)])[0])}${d.status === 'answered' ? `<p class="dc-answer">${esc(decAnswer(d))}</p>` : ''}<p class="meta">${esc(d.answered_at ? `${d.answered_by_name || 'Someone'} · ${dt(d.answered_at)}` : '')}</p></div>`;
+    const settled = open ? '' : `<div class="card kd-card">${kd((DEC_ST[d.status] || [cap(d.status)])[0])}${d.status === 'answered' ? decAnswerBody(d) : ''}<p class="meta">${esc(d.answered_at ? `${d.answered_by_name || 'Someone'} · ${dt(d.answered_at)}` : '')}</p></div>`;
     return muPage('Question', `<div class="kd-grid mu-grid"><div class="kd-col">${settled}
       <div class="card kd-card mu-dec">${decHead(d, metaLine, asker)}${context}${form}</div></div><div class="kd-col"></div></div>`, () => {
       if (!open) return;
@@ -3829,8 +3843,8 @@ function prjEndActions(proj, holds, reopen) {
       await refresh(); openD('projects', undefined, true); } }) }];
   if (proj.status === 'closed') return [];
   return [{ label: 'Close project…', meta: `Can't be deleted: it holds ${holds.text}.`, fn: () => fbSheet({ title: `Close ${proj.name}?`, label: 'Close project', tone: 'bad',
-    fields: `<p class="hint"><b>${esc(proj.name)}</b> can't be deleted: it holds ${esc(holds.text)}. Closing it tells its teams to stop and keeps all of it; you can open it again in Project settings.</p>`,
-    onGo: async () => { await api(P, 'PATCH', { status: 'closed' }); toast('Project closed'); reopen(); } }) }];
+    fields: `<p class="hint"><b>${esc(proj.name)}</b> can't be deleted: it holds ${esc(holds.text)}. Closing it stops its teams and keeps their history. You can reopen the project in Project settings.</p>`,
+    onGo: async () => { await api(P, 'PATCH', { status: 'closed' }); toast('Project closed'); await refresh(); reopen(); } }) }];
 }
 /* Fills the danger zone of Project settings once GET …/holds answers; a closed project in use says what holds it. */
 async function prjEndZone(box, proj) {
@@ -3842,7 +3856,7 @@ async function prjEndZone(box, proj) {
   box.hidden = false;
   $$('[data-prjend]', box).forEach((b) => (b.onclick = () => acts[+b.dataset.prjend].fn()));
 }
-function admPrjSheet(p, L = [], { setup = null, setupProject = null } = {}) {
+function admPrjSheet(p, L = [], { setup = null, setupProject = null, setupTeam = null } = {}) {
   let closing = false, kindOk = false;
   // No team runs: there is no team page for the Blueprint to open on, so the sheet shows it.
   const alone = !prjFirstTeam(p.id);
@@ -3864,7 +3878,7 @@ function admPrjSheet(p, L = [], { setup = null, setupProject = null } = {}) {
     + (p.ecosystem ? '' : bpMeanFields(p.status_meanings))
     + `<p class="hint">Pausing or closing tells the members of its teams.</p>` + kwChecks('admPw', p.keywords) + '<p class="hint">Its teams match these keywords too.</p>'
     + (alone ? admPrjBp(p) : `<div class="row"><button type="button" class="btn ghost sm" data-bpv="${esc(bpArg(p.id))}">${ic('graph')}Open its Blueprint</button></div>`)
-    + (setup ? obSetupSection(setup, setupProject) : '')
+    + (setup ? obSetupSection(setup, setupProject, setupTeam) : '')
     + (projectPeople() && !p.ecosystem ? '<div id="admPeople"></div>' : '') + '<div class="kd-card kd-danger prj-end" id="admPend" hidden></div>',
   onGo: async (sh) => {
     const name = fbVal(sh, 'admPn'), b = {}, kw = kwPicked(sh, 'admPw');
@@ -3892,7 +3906,7 @@ function admPrjSheet(p, L = [], { setup = null, setupProject = null } = {}) {
       $('#admPkfx', sh).innerHTML = `<div class="vnote"><div><b>What changes</b><ul>${fx.changes.map((t) => `<li>${esc(t)}</li>`).join('')}</ul><b>What stays</b><ul>${fx.keeps_text.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div></div>`;
       kindOk = true; $('#fbGo', sh).textContent = 'Change kind'; return 'Read what changes, then press Change kind to save.';
     }
-    if (b.status === 'closed' && !closing) { closing = true; $('#fbGo', sh).textContent = 'Close project'; $('#fbGo', sh).className = 'btn bad lg'; return 'Its teams are told to stop. Press Close project to go on.'; }
+    if (b.status === 'closed' && !closing) { closing = true; $('#fbGo', sh).textContent = 'Close project'; $('#fbGo', sh).className = 'btn bad lg'; return 'Closing stops its teams and keeps their history. Press Close project to go on.'; }
     await api(bpP(p.id), 'PATCH', b); toast(b.status === 'closed' ? 'Project closed' : 'Project saved'); await refresh(); reopen(); return null;
   } });
   if (alone) {
@@ -3925,8 +3939,8 @@ function admPrjSheet(p, L = [], { setup = null, setupProject = null } = {}) {
     });
   }
 }
-function admPrjNew(done = reopen) {
-  const sh = fbSheet({ title: 'New project', label: 'Create project', fields: `<label class="fld"><span class="vlabel">Name</span><input class="inp" id="admNn" maxlength="200" autocomplete="off"></label>`
+function admPrjNew(done = reopen, anchor) {
+  const sh = fbSheet({ title: 'New project', anchor, label: 'Create project', fields: `<label class="fld"><span class="vlabel">Name</span><input class="inp" id="admNn" maxlength="200" autocomplete="off"></label>`
     + `<label class="fld"><span class="vlabel">Key</span><input class="inp mono" id="admNk" maxlength="8" autocomplete="off" spellcheck="false" placeholder="CNV"></label><p class="hint">2 to 8 capital letters. It cannot be changed later.</p>`
     + selField('admNkd', 'Kind', ADM_KIND, 'implementation') + kwChecks('admNw', S.kws?.default || []) + '<p class="hint">No team yet: assign teams from their settings.</p>',
   onGo: async (s) => {
@@ -4122,12 +4136,10 @@ const ADM_VIEWS = {
     const kws = `<div class="pcard kvc kd-card">${kd('Keywords', `<button type="button" class="btn sm" id="admKw" aria-label="Edit keywords">${ic('edit')}Edit</button>`)}${(kw?.keywords || []).map((k) => kv(k, esc(kwUse(kw.usage[k])))).join('') || '<p class="hint">No keywords. Teams shows All only.</p>'}</div>`;
     return {
       t: `${ic('proj')}Projects <span class="n">${pr.total}</span>`,
-      a: `<button type="button" class="btn sm pri" id="admPrjNew">${ic('plus')}New project</button>`,
       here: { label: 'Projects', meta: `${plural(pr.total, 'project')}${changed ? ` · ${plural(changed, 'limit')} changed` : ''}` },
       dbar: { title: 'Projects', menu: [{ label: 'Blueprint limits', icon: 'sl', fn: () => admLimSheet(lim) }, { label: 'Keywords', icon: 'sl', fn: () => run(() => kwSheet(null)) }] },
-      b: `<div class="kd-grid"><div class="kd-col">${list}</div><div class="kd-col">${kws}${limits}</div></div><div class="actionbar only-m"><button type="button" class="btn pri lg" id="admPrjNewM">${ic('plus')}New project</button></div>`,
+      b: `<div class="kd-grid"><div class="kd-col">${list}</div><div class="kd-col">${kws}${limits}</div></div>`,
       after() {
-        for (const s of ['#admPrjNew', '#admPrjNewM']) { const b = $(s); if (b) b.onclick = () => admPrjNew(); }
         $('#admLim').onclick = () => admLimSheet(lim);
         $('#admKw').onclick = (e) => { const b = e.currentTarget; run(() => kwSheet(b)); };
         $$('[data-admprj]').forEach((b) => (b.onclick = () => admPrjSheet(L.find((p) => p.id === b.dataset.admprj), L)));
@@ -4139,11 +4151,11 @@ const ADM_VIEWS = {
     const [rq, rp] = await Promise.all([api('/recruits' + (st ? '?status=' + encodeURIComponent(st) : '')), t.project_id ? api(bpP(t.project_id) + '/replans').catch(() => null) : null]);
     const R = rq.requests.filter((q) => q.team_id === id), P = rp ? rp.replans.filter((r) => !r.team_id || r.team_id === id) : [];
     const rqRow = (q) => { const s = ADM_RQ_ST[q.status] || [cap(q.status), 'idle'];
-      return row({ lead: `<span class="av lg">${esc(initials(q.label))}</span>`, title: q.label, meta: [cap(q.role), `asked by ${agLabel(q.requested_by)}`, q.note ? `“${q.note}”` : q.purpose].filter(Boolean).join(' · '),
+      return row({ lead: `<span class="av lg">${esc(initials(q.label))}</span>`, title: q.label, meta: [cap(q.role), `asked by ${agLabel(q.requested_by)}`, q.note ? `“${mdPlain(q.note)}”` : mdPlain(q.purpose)].filter(Boolean).join(' · '),
         trail: `${pill(s[0], s[1])}<span class="tr-when" title="${esc(dt(q.decided_at || q.created_at))}">${ago(q.decided_at || q.created_at)}</span>`, chev: true,
-        attrs: q.status === 'approved' && q.agent_id ? { 'data-ses': q.agent_id, title: q.purpose } : { 'data-team': id, title: q.status === 'pending' ? 'Approve or deny it on the team page' : q.purpose } }); };
+        attrs: q.status === 'approved' && q.agent_id ? { 'data-ses': q.agent_id, title: mdPlain(q.purpose) } : { 'data-team': id, title: q.status === 'pending' ? 'Approve or deny it on the team page' : mdPlain(q.purpose) } }); };
     const rpRow = (r) => { const s = ADM_RP_ST[r.status] || [cap(r.status), 'idle'];
-      return row({ lead: ic('rot'), title: `Start over · ${rpScope(r)}`, meta: [r.kinds.map((k) => RP_SHORT[k] || k).join(', '), r.close_note || r.note].filter(Boolean).join(' · '),
+      return row({ lead: ic('rot'), title: `Start over · ${rpScope(r)}`, meta: [r.kinds.map((k) => RP_SHORT[k] || k).join(', '), mdPlain(r.close_note || r.note)].filter(Boolean).join(' · '),
         trail: `${pill(s[0], s[1])}<span class="tr-when" title="${esc(dt(r.closed_at || r.opened_at))}">${ago(r.closed_at || r.opened_at)}</span>`, chev: true,
         attrs: r.status === 'open' ? { 'data-bpv': bpArg(r.project_id, 'prop', id), title: 'Open: it shows on the Blueprint' } : { 'data-admrp': r.id } }); };
     const seg = subTabs('data-admrq', [['', 'All'], ['pending', 'Waiting'], ['approved', 'Approved'], ['denied', 'Denied']], st);
@@ -4376,7 +4388,7 @@ const ROUTES = {
   vault: navRoot('Vault'), knowledge: navRoot('Knowledge'), vreaders: navRoot('Vault readers'), log: { parent: () => null, label: (a) => LOG_TABS[navArg0(a) || 'audit'] || 'Audit' },
   account: navRoot('Account'), shortcuts: navRoot('Shortcuts'),
   // Work, under Home.
-  work: navUnder(homeUp, 'Work in progress'), prep: navUnder(homeUp,'Preparation'), backlog: { parent: (a) => { const f = new URLSearchParams(a || ''); if (f.get('from') !== 'needs') return homeUp(a); return ['needs', [f.get('team') ? 'team=' + f.get('team') : '', f.get('p') ? 'project=' + f.get('p') : ''].filter(Boolean).join('&')]; }, label: () => 'Backlog' },
+  work: navUnder(homeUp, 'Work in progress'), prep: { parent: (a) => { const f = new URLSearchParams(a || ''); if (f.get('from') !== 'needs') return homeUp(a); return ['needs', [f.get('team') ? 'team=' + f.get('team') : '', f.get('p') ? 'project=' + f.get('p') : ''].filter(Boolean).join('&')]; }, label: () => 'Drafts & Backlog' },
   // #needs/team=<id> or project=<id>: rooted at that team or project (docs/dashboard-ux.md, Needs you screen).
   needs: { parent: (a) => { const f = new URLSearchParams(a || ''), p = f.get('project'), t = f.get('team') || (p && bpTeam(p)); return t ? ['team', t] : homeUp(); }, label: () => 'Needs you' }, lock: navUnder(homeUp, 'Lockdown'),
   ob: navUnder(homeUp, 'Onboarding request'), tbuild: navUnder(homeUp, 'New team'), projects: navUnder(homeUp, 'Projects'),
@@ -4707,10 +4719,8 @@ function navOn(t, arg, ctx = false) {
   // A team and the screens inside it are one focused place: no Work tab bar, only Back (in the card header, or the detail app bar).
   Object.entries(SECTION_BARS).forEach(([a, sel]) => { $(sel).hidden = ctx || a !== area || (a === 'agents' && TEAM_SCREENS.has(t)) || !!moduleScreens.get(t)?.noSection || (moduleSections.has(a) && !modOn(a)); });
   $('#ctxBar').hidden = !ctx;
-  const act = $('#appAct'); act.hidden = !((area === 'agents' || area === 'security') && !ctx);
-  // One app-bar "+": a new team in Agents, a new key (session or app, in a sheet) in Security.
-  if (area === 'security') { act.removeAttribute('data-go'); act.setAttribute('data-new-key', ''); act.setAttribute('aria-label', 'New key'); }
-  else { act.removeAttribute('data-new-key'); act.dataset.go = 'tbuild'; act.setAttribute('aria-label', 'New team'); }
+  $('#appAct').hidden = !(area === 'security' && !ctx);
+  $('#joinBtn').hidden = S.me?.role !== 'admin';
   $('#pageTitle').textContent = AREA_TITLE[area] || { account: 'Account', shortcuts: 'Shortcuts' }[t] || 'Work';
   renderPinBar();
   $$('.nav[data-go],.bnav [data-go]').forEach((button) => highlight(button, button.dataset.go === area));
@@ -6871,7 +6881,7 @@ VIEWS.ses = async (arg) => {
       // Sender: what an admin sent names that admin (You for the viewer), Operator when the hub did not record who; the rest is Hub.
       const ntFrom = (n) => (n.kind !== 'directive' && n.kind !== 'message' ? 'Hub' : !n.sent_by ? 'Operator' : n.sent_by.id === d.viewer_id ? 'You' : n.sent_by.name || 'Operator');
       const noteRow = (n, i) => { const [l, icn] = NK[n.kind] || [cap(n.kind.replace(/_/g, ' ')), 'note'], [st, tone, sic] = ntState(n);
-        return `<li class="nt${i >= IN_N ? ' nt-more' : ''}"><div class="nt-h"><span class="tag txt nt-from"><span class="sr">From </span>${esc(ntFrom(n))}</span><b class="nt-k">${ic(icn)}${esc(l)}</b><span class="nt-s ${tone}">${ic(sic)}${st}</span><time class="nt-t" datetime="${new Date(n.created_at).toISOString()}" title="${esc(dt(n.created_at))}">${ago(n.created_at)}</time></div><div class="nt-b">${esc(n.body)}</div></li>`; };
+        return `<li class="nt${i >= IN_N ? ' nt-more' : ''}"><div class="nt-h"><span class="tag txt nt-from"><span class="sr">From </span>${esc(ntFrom(n))}</span><b class="nt-k">${ic(icn)}${esc(l)}</b><span class="nt-s ${tone}">${ic(sic)}${st}</span><time class="nt-t" datetime="${new Date(n.created_at).toISOString()}" title="${esc(dt(n.created_at))}">${ago(n.created_at)}</time></div>${prose(n.body, 'nt-b')}</li>`; };
       const inPending = d.notices.filter((n) => ['Pending', 'Delivered'].includes(ntState(n)[0])).length;
       const adminRole = a.role_source === 'admin';
       const playbooks = d.playbooks || [];
@@ -7089,7 +7099,7 @@ async function inlineConsoleCards(...args) {
   };
 }
 /* PCs: a table of PCs to compare, and a PC page (#pc/<id>) that holds each PC's apps, agents, teams, bridge and actions.
-   Onboarding: Add PC with its ready-to-copy prompt, the Onboarding column and row, Re-enrol PC; see obAddPc and VIEWS.ob below. */
+   Onboarding: the ready-to-copy PC setup prompt, the Onboarding column and row, Re-enrol PC; see obAddPc and VIEWS.ob below. */
 const PCF = { f: '', q: '' }; // filter and search; kept across the background redraw
 const pcApps = (p) => S.keys.filter((k) => k.kind === 'app_key' && k.machine_id === p.id && k.status !== 'revoked');
 const pcLive = (p) => pcApps(p).reduce((n, k) => n + (k.live_logins || 0), 0);
@@ -7122,7 +7132,7 @@ function pcRow(p) {
   const mMeta = [`${plural(ag.length, 'agent')}`, `${plural(tm.length, 'team')}`, live ? `${live} signed in` : ''].filter(Boolean).join(' · ');
   return `<div class="tm-row pc-row" role="row" tabindex="0" data-pc="${esc(p.id)}" title="Open PC ${esc(p.name)}" aria-label="Open PC ${esc(p.name)}">
     <span class="tm-c tm-lead" role="cell" aria-hidden="true"><span class="tm-ico">${ic('pc')}</span></span>
-    <span class="tm-c tm-name" role="cell"><b class="mono">${esc(p.name)}</b><span class="meta"><span class="only-d">${esc(p.description || 'No description')}</span><span class="only-m">${mMeta}</span></span></span>
+    <span class="tm-c tm-name" role="cell"><b class="mono">${esc(p.name)}</b><span class="meta"><span class="only-d">${mdText(p.description || 'No description')}</span><span class="only-m">${mMeta}</span></span></span>
     <span class="tm-c pc-apps meta" role="cell">${plural(apps.length, 'app key')} · ${live ? `<span class="ok-t">${live} signed in</span>` : 'no one signed in'}</span>
     <span class="tm-c pc-ag" role="cell">${ag.length ? tmAvatars(ag.map((a) => a.label)) : '<span class="faint">–</span>'}</span>
     <span class="tm-c pc-tm meta" role="cell">${tm.length || '–'}</span>
@@ -7162,10 +7172,10 @@ VIEWS.pcs = async () => { const VR = S.me?.role === 'admin' ? await api('/connec
     `<button type="button" data-f="${value}" class="${PCF.f === value ? 'on' : ''}" aria-pressed="${PCF.f === value}">${label} <span class="tabn only-d">${count}</span></button>`).join('')}</div>` : '';
   return {
   t: `${ic('pc')}PCs <span class="n">${S.pcs.length}</span>`,
-  a: `<button class="btn sm" id="obSet" title="Onboarding limits, repo hosts and the Chief of Staff">${ic('sl')}Settings</button><button class="btn sm pri" id="obAdd" title="Add a PC and get the prompt that sets it up">${ic('plus')}Add PC</button>`,
+  a: `<button class="btn sm" id="obSet" title="Onboarding limits, repo hosts and the Chief of Staff">${ic('sl')}Settings</button>`,
   pmenu: [{ label: 'Advanced: new app key', icon: 'app', fn: () => go('app') }, { label: 'Settings', icon: 'sl', fn: () => run(() => obSettings(null)) }],
   b: vtools(`${filterBar}
-    <div class="srch pc-q">${ic('search')}<input class="inp" id="pcQ" type="search" placeholder="Search PCs, agents, teams" aria-label="Search PCs" value="${esc(PCF.q)}" autocomplete="off"></div>`) + `<div class="pcard pc-card" id="pcL">${pcList()}</div>${pcVerCard(V, VA)}<div class="actionbar only-m"><button type="button" class="btn pri" id="obAddM">${ic('plus')}Add PC</button></div>`,
+    <div class="srch pc-q">${ic('search')}<input class="inp" id="pcQ" type="search" placeholder="Search PCs, agents, teams" aria-label="Search PCs" value="${esc(PCF.q)}" autocomplete="off"></div>`) + `<div class="pcard pc-card" id="pcL">${pcList()}</div>${pcVerCard(V, VA)}`,
   after() {
     const filter = $('#pcF');
     if (filter) filter.onclick = (e) => {
@@ -7180,9 +7190,7 @@ VIEWS.pcs = async () => { const VR = S.me?.role === 'admin' ? await api('/connec
     const vm = $('#pcVerMore'); if (vm) vm.onclick = () => { const h = $('#pcVerHist'); h.hidden = !h.hidden; vm.setAttribute('aria-expanded', String(!h.hidden)); vm.dataset.l = vm.dataset.l || vm.textContent; vm.textContent = h.hidden ? vm.dataset.l : 'Hide history'; };
     const verCard = () => { const c = $('#pcVer'); if (c) c.hidden = !!PCF.q; }; verCard();
     onSearch($('#pcQ'), (v) => { PCF.q = v; $('#pcL').innerHTML = pcList(); tipIcons($('#pcL')); verCard(); });
-    $$('#obAdd').forEach((b) => (b.onclick = () => obAddPc()));
     $$('#obSet').forEach((b) => (b.onclick = (e) => run(() => obSettings(e.currentTarget))));
-    $('#obAddM').onclick = () => obAddPc();
     const va = $('#pcVerAuto'); if (va) va.onchange = () => run(async () => { await api('/connector/auto-approve', 'PUT', { on: va.checked }); toast(va.checked ? 'New signed releases are approved automatically' : 'New signed releases wait for your approval'); });
     const ver = (v, how) => run(async () => { await post(`/connector/versions/${encodeURIComponent(v)}/${how}`); toast(how === 'approve' ? `${v} approved` : `${v} refused`); openD('pcs', null, true); });
     $$('#pcVer [data-ver]').forEach((b) => { if (b.dataset.ver === 'refuse') arm(b, () => ver(b.dataset.v, 'refuse'), 'Yes, refuse'); else b.onclick = () => ver(b.dataset.v, 'approve'); });
@@ -7210,7 +7218,16 @@ const CN_STEP_IC = { done: 'check', waiting: 'clock', failed: 'x', not_yet: 'mor
 const CN_STEP_STATUS = { done: 'Done', waiting: 'Waiting', failed: 'Failed', not_yet: 'Pending' };
 const CN_ACT = { check: 'Check this PC', open_console: 'Open connector console', restore: 'Restore', update: 'Update', disconnect: 'Disconnect', reach: 'Check machines' };
 const CN_UPDATE_OFF = 'Auto-update is off on this PC. Enable it there or update manually.';
+const CN_RECEIPT_PROBLEM = {
+  invalid_envelope: 'The hub could not read the PC’s reply. Check the connector version before retrying.',
+  invalid_result: 'The PC’s reply did not match this action. Check the connector version before retrying.',
+  contains_key: 'The hub blocked a reply that appeared to include a key. Check the PC’s connector log before retrying.',
+  result_conflict: 'The PC’s reply no longer fits this action. Check the current action before retrying.',
+  order_not_fetched: 'The PC replied before taking this action. Check its connection before retrying.',
+};
+function cnReceiptText(action) { return CN_RECEIPT_PROBLEM[action.receipt_problem] || ''; }
 function cnUpdateText(action) {
+  const receipt = cnReceiptText(action); if (receipt) return receipt;
   if (action.state === 'done') return 'New version checked in';
   if (action.state === 'fetched') return action.result?.phase === 'awaiting_check_in' ? 'Waiting for the new version to check in' : 'Waiting for the connector to install';
   if (action.result?.reason === 'auto_update_off') return CN_UPDATE_OFF;
@@ -7314,6 +7331,8 @@ function pcDisconnectSheet(p, cn, done) {
   arm($('#cnDscGo', sh), () => run(async () => { await post(`/pcs/${p.id}/disconnect`, {}); closeSheet(); toast('Access revoked'); done(); }), 'Yes, disconnect');
 }
 const cnNum = (n) => Number(n || 0).toLocaleString('en-US');
+const cnTokenTotal = (u) => (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_read_tokens ?? 0) + (u.cache_write_tokens ?? 0);
+const cnTokenRows = (u) => kv('Total tokens', cnNum(cnTokenTotal(u))) + kv('Uncached input', cnNum(u.input_tokens)) + kv('Output tokens', cnNum(u.output_tokens)) + kv('Cache read', cnNum(u.cache_read_tokens)) + kv('Cache write', cnNum(u.cache_write_tokens));
 const cnCost = (c) => (c === null ? CN_UNK : `$${c.toFixed(2)}<span class="kv-sub"> at API list prices</span>`);
 /* Context size (docs/connector.md, "Context size"): how full an agent's context is, "62k of 200k · 31%". The bar turns warn
    from 60 % and bad from 85 %, and the words always say the number, so the state is never colour alone. A model the
@@ -7351,9 +7370,9 @@ function cnUseH(u, per, members = []) {
   const L = team ? u.by.filter((x) => x.input_tokens || x.output_tokens || x.cache_read_tokens || x.cache_write_tokens) : u.by;
   const quiet = team ? members.filter((id) => !L.some((x) => x.agent_id === id)).length : 0;
   const cost = (x) => (x.cost_usd !== null ? `<span>$${x.cost_usd.toFixed(2)}</span>` : team ? '' : '<span>Unknown</span>');
-  return `${kv('Input tokens', cnNum(u.total.input_tokens))}${kv('Output tokens', cnNum(u.total.output_tokens))}${team ? kv('Cached tokens', cnNum(u.total.cache_read_tokens + u.total.cache_write_tokens)) : ''}${kv('Turns', u.total.turns === null ? CN_UNK : cnNum(u.total.turns))}${kv('Cost', cnCost(u.total.cost_usd))}
-    ${L.length ? overline(team ? 'By agent' : 'By PC', L.length) : ''}${L.map((x) => row({ one: !team, lead: ic(team ? 'user' : 'pc'), title: name(x),
-      meta: `${cnNum(x.input_tokens)} in · ${cnNum(x.output_tokens)} out${x.turns === null ? '' : ` · ${plural(x.turns, 'turn')}`}`, trail: cost(x) })).join('')}${quiet ? `<p class="hint">${plural(quiet, 'agent')} ${quiet === 1 ? "hasn't" : "haven't"} reported usage</p>` : ''}`;
+  return `${cnTokenRows(u.total)}${kv('Measured usage records', u.total.turns === null ? CN_UNK : cnNum(u.total.turns))}${kv('Cost', cnCost(u.total.cost_usd))}
+    ${L.length ? overline(team ? 'By agent' : 'By PC', L.length) : ''}${L.map((x) => row({ lead: ic(team ? 'user' : 'pc'), title: name(x),
+      meta: `${cnNum(cnTokenTotal(x))} tokens${x.turns === null ? '' : ` · ${plural(x.turns, 'usage record')}`}`, trail: cost(x) })).join('')}${quiet ? `<p class="hint">${plural(quiet, 'agent')} ${quiet === 1 ? "hasn't" : "haven't"} reported usage</p>` : ''}`;
 }
 const TM_USE_INFO = "Tokens, turns and cost at API list prices of the team's current members, from every PC that reported them, whatever team the work was for. Admins only.";
 function tmUseSheet(u, members) {
@@ -7362,7 +7381,7 @@ function tmUseSheet(u, members) {
 
 /* Work on this machine (docs/connector.md): what agents report doing on this PC or server, with machine holds and GPU leases
    from their modules. Admin only, like Usage. Times are 24-hour; one on another day adds the date. The work text is the
-   agent's and is shown escaped. */
+   agent's and is shown as Markdown beside the task link. */
 const WK_STATE = { running: ['Running', 'ok'], no_report: ['No report', 'warn'], ended: ['Ended', 'idle'] };
 const WK_SRC = { hold: 'Machine hold', lease: 'GPU lease' };
 const wkClock = (t) => { const d = new Date(t), n = new Date(); return d.toDateString() === n.toDateString() ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : dt(t); };
@@ -7375,16 +7394,16 @@ function wkWhen(w) {
 }
 function wkRow(w) {
   const who = [w.team?.name, w.agent?.label].filter(Boolean).join(' · ') || 'An agent';
-  const meta = [w.task ? `Task: ${w.task.title}` : '', w.source === 'report' ? (w.state === 'no_report' ? `no report since ${wkClock(w.reported_at)}` : w.reported_at && w.state !== 'ended' ? `reported ${ago(w.reported_at)} ago` : '') : WK_SRC[w.source]].filter(Boolean).join(' · ');
+  const meta = [w.task ? `Task: ${mdPlain(w.task.title)}` : '', w.source === 'report' ? (w.state === 'no_report' ? `no report since ${wkClock(w.reported_at)}` : w.reported_at && w.state !== 'ended' ? `reported ${ago(w.reported_at)} ago` : '') : WK_SRC[w.source]].filter(Boolean).join(' · ');
   const [main, sub] = wkWhen(w), st = WK_STATE[w.state] || WK_STATE.running;
-  return row({ cls: 'wk-row', lead: ic(w.state === 'ended' ? 'check' : w.source === 'lease' ? 'bolt' : 'server'), title: raw(w.what ? `<span class="wk-who">${esc(who)} · </span><span class="wk-what">${esc(w.what)}</span>` : esc(who)),
-    meta: raw(`${w.what ? `<span class="wk-who-m">${esc(who)} · </span>` : ''}${esc(meta)}`),
+  const entry = row({ cls: 'wk-row', lead: ic(w.state === 'ended' ? 'check' : w.source === 'lease' ? 'bolt' : 'server'), title: who, meta,
     trail: `<span class="wk-when">${main ? `<b>${esc(main)}</b>` : ''}<span>${esc(sub)}</span></span><span class="wk-st">${pill(st[0], st[1])}</span>`,
-    ...(w.task && w.team ? { attrs: { 'data-task': `${w.team.id}|${w.task.id}`, 'aria-label': `Open task ${w.task.title}` } } : {}) });
+    ...(w.task && w.team ? { attrs: { 'data-task': `${w.team.id}|${w.task.id}`, 'aria-label': `Open task ${mdPlain(w.task.title)}` } } : {}) });
+  return `<div class="wk-entry">${entry}${w.what ? prose(w.what, 'wk-report') : ''}</div>`;
 }
-function wkCard(r) {
+function wkCard(r, id = 'pcWork') {
   const head = r.open || r.ended ? [r.open ? `${r.open} now` : '', r.ended ? `${r.ended} ended in 24 h` : ''].filter(Boolean).join(' · ') : '';
-  return `<div class="pcard kd-card" id="pcWork">${kd('Work on this machine', head ? `<span class="meta">${esc(head)}</span>` : '')}
+  return `<div class="pcard kd-card" id="${id}">${kd('Work on this machine', head ? `<span class="meta">${esc(head)}</span>` : '')}
     ${r.work.length ? r.work.map(wkRow).join('') : '<p class="hint">No work reported here in the last 24 hours.</p>'}
     <p class="hint">From task reports, machine holds and GPU leases.</p></div>`;
 }
@@ -7424,10 +7443,10 @@ VIEWS.pc = async (arg) => {
   const idCard = `<div class="pcard kvc kd-card">${kd('This PC')}
     ${kv('Name', `<span class="mono" title="${esc(p.name)}">${esc(p.name)}</span>${tmgBtn('pcRename', 'Rename', 'Rename this PC', 'ghost')}`)}
     ${kv('Status', `${pill(on ? 'Active' : dscGone ? 'Disconnected' : 'Access suspended', on ? 'ok' : 'bad')}<span class="kv-sub"> · ${seen}</span>`)}
-    ${kv('Description', p.description ? `<span title="${esc(p.description)}">${esc(p.description)}</span>` : '<span class="kv-sub">None</span>')}
     ${obE || obAll.length ? kv('Onboarding', `${obPcH(p)}${obE?.status === 'unused' ? `<button type="button" class="btn ghost sm" id="pcCodeX" title="The prompt's code stops working; Re-enrol PC makes a new one">Revoke code</button>` : ''}`) : ''}
     ${br.os || (br.version && cn.status === 'never') ? kv('System', esc([br.os, br.version && cn.status === 'never' ? 'bridge ' + br.version : null].filter(Boolean).join(' · '))) : ''}
-    ${kv('Added', dt(p.created_at))}</div>`;
+    ${kv('Added', dt(p.created_at))}
+    ${p.description ? `<section class="pc-description"><h4>Description</h4>${prose(p.description)}</section>` : ''}</div>`;
   // Retired agents are not this PC's agents any more: they are left out here too, and only the Setup card's clean-up line names them.
   const tA = tl?.agents || [], inTl = new Set([...tA.map((a) => a.agent_id), ...(tl?.retired?.agents || []).map((a) => a.agent_id)].filter(Boolean));
   const agAll = [...tA, ...ag.filter((a) => !inTl.has(a.id)).map((a) => ({ agent_id: a.id, label: a.label, team_id: null, state: 'connected', connected_at: a.connected_at, last_active_at: a.last_active_at ?? a.last_at, pc_reported: null }))];
@@ -7480,7 +7499,7 @@ VIEWS.pc = async (arg) => {
     ${openUpd ? row({ lead: ic('up'), title: `Update to ${openUpd.payload?.version || ''}`, meta: cnUpdateText(openUpd), trail: '<button type="button" class="btn sm" id="pcUpdCancel">Cancel order</button>' }) : ''}
     ${on ? row({ lead: ic('pause'), title: 'Suspend access', meta: 'Every login from this PC is refused until you resume it.', trail: '<button type="button" class="btn sm" id="pcSus">Suspend access</button>' })
       : dscGone ? '' : row({ lead: ic('play'), title: 'Resume access', meta: 'Logins from this PC work again.', trail: '<button type="button" class="btn sm" id="pcSus">Resume access</button>' })}
-    ${recentActions.length ? `${overline('Recent')}${recentActions.map((a) => row({ one: a.kind !== 'update', title: a.kind === 'update' ? `Update to ${a.payload?.version || ''}` : CN_ACT[a.kind] || a.kind, meta: a.kind === 'update' ? cnUpdateText(a) : '', trail: `${stH(a)}<span>${ago(a.created_at)} ago</span>` })).join('')}` : ''}</div>`;
+    ${recentActions.length ? `${overline('Recent')}${recentActions.map((a) => row({ one: a.kind !== 'update', title: a.kind === 'update' ? `Update to ${a.payload?.version || ''}` : CN_ACT[a.kind] || a.kind, meta: a.kind === 'update' ? cnUpdateText(a) : cnReceiptText(a), trail: `${stH(a)}<span>${ago(a.created_at)} ago</span>` })).join('')}` : ''}</div>`;
   const dscCard = dsc ? `<div class="pcard kvc kd-card" id="pcDsc">${kd('Disconnect')}
     ${kv('State', pill(...(CN_DSC[dsc.state] || [cap(dsc.state), 'idle'])))}
     ${kv('Started', esc(dt(dsc.created_at)))}
@@ -7490,10 +7509,12 @@ VIEWS.pc = async (arg) => {
     ${dsc.left?.length ? `${overline('Left on the PC')}<ul class="cn-list">${dsc.left.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>` : '';
   const workCard = work ? wkCard(work) : '';
   // Usage, admin only, priced at API list prices. Opt-in alone is not a measurement.
+  const usageTotal = use?.total;
   const useCard = use ? `<div class="pcard kvc kd-card" id="pcUse">${kd('Usage · 30 days')}
     ${use.opted_in !== true || use.reported !== true ? `<p class="hint">${use.opted_in === false ? "Unknown: the PC's user has turned usage reports off." : 'Unknown: the connector has not reported usage.'}</p>`
-      : `${kv('Input tokens', cnNum(use.total.input_tokens))}${kv('Output tokens', cnNum(use.total.output_tokens))}
-        ${kv('Turns', use.total.turns === null ? CN_UNK : cnNum(use.total.turns))}${kv('Cost', cnCost(use.total.cost_usd))}`}</div>` : '';
+      : `${cnTokenRows(usageTotal)}
+        ${kv('Measured usage records', usageTotal.turns === null ? CN_UNK : cnNum(usageTotal.turns))}${kv('Cost', cnCost(usageTotal.cost_usd))}`}
+    ${use.opted_in === true && use.unmeasured_entries ? `<p class="hint">${esc(plural(use.unmeasured_entries, 'entry', 'entries'))} with no measurement excluded.</p>` : ''}</div>` : '';
   const appCard = `<div class="pcard kd-card">${kd(`App keys${apps.length ? ` · ${apps.length}` : ''}`, `<button type="button" class="btn sm" id="pcApp" title="Create an app key for ${esc(p.name)}">${ic('plus')}Add app key</button>`)}
     ${apps.map((a) => row({ lead: ic('app'), title: a.app_name || a.label, meta: raw(`<span class="tid">${esc(midTrunc(a.masked_key, 22))}</span> · ${esc(stOf(a)[1].toLowerCase())}${a.live_logins ? ` · ${a.live_logins} live` : ''} · ${a.last_used_at ? 'used ' + ago(a.last_used_at) + ' ago' : 'never used'}`), trail: '<span class="kd-go only-d">Open key</span>', chev: true, attrs: { 'data-key': a.id, 'aria-label': `Open app key ${a.app_name || a.label}` } })).join('')}</div>`;
   const tmCard = !tm.length ? '' : `<div class="pcard kd-card">${kd(`Teams · ${tm.length}`)}
@@ -7516,7 +7537,7 @@ VIEWS.pc = async (arg) => {
   const tabs = [
     ['overview', 'This PC', tlCard + idCard + overviewCards.html + agCard + tmCard + workCard + useCard],
     ['connector', 'Connector', cnCard + dscCard + acCard + obCard + connectorAccessCard],
-    ...(computeCards.html ? [['compute', 'Compute', computeCards.html]] : []),
+    ...(computeCards.html ? [['compute', 'Compute', (work?.work?.length ? wkCard(work, 'pcComputeWork') : '') + computeCards.html]] : []),
     ['access', 'Access', fdCard + appCard + (on && modOn('vault') ? `<div class="pcard kd-card">${kd('Vault readers',
       '<button type="button" class="btn sm" id="pcReader">Add vault reader</button>')}</div>` : '') + modCards.html + dangerCard],
   ];
@@ -7527,7 +7548,7 @@ VIEWS.pc = async (arg) => {
   const panels = tabs.map(([key, , body]) => `<section class="kd-col" id="pc-panel-${key}" role="tabpanel" aria-labelledby="pc-tab-${key}"${key === tab ? '' : ' hidden'}>${body}</section>`).join('');
   return {
     t: `${ic('pc')}<span class="mono">${esc(p.name)}</span>`,
-    bar: `<h2 id="ctxTitle"><span class="dot lg ${on ? (neverSeen ? 'idle' : 'ok') : 'bad'}" title="${on ? (neverSeen ? 'Never seen' : 'Active') : 'Suspended'}"></span><span class="ctx-name mono">${esc(p.name)}</span></h2><span class="meta ctx-meta">${esc(p.description || '')}</span>`,
+    bar: `<h2 id="ctxTitle"><span class="dot lg ${on ? (neverSeen ? 'idle' : 'ok') : 'bad'}" title="${on ? (neverSeen ? 'Never seen' : 'Active') : 'Suspended'}"></span><span class="ctx-name mono">${esc(p.name)}</span></h2><span class="meta ctx-meta">${mdText(p.description || '')}</span>`,
     here: { label: p.name, meta: `${on ? 'Active' : 'Suspended'} · ${seen}` },
     pcRoute: pcRouteArg(id, tab),
     dbar: { title: p.name, dot: on ? (neverSeen ? 'idle' : 'ok') : 'bad',
@@ -7685,19 +7706,26 @@ async function obNewPrompt(r, sh, id) {
 /* Add PC (header, after Lockdown; the More sheet on phones; the PCs page): one screen that onboards a PC. The PC name, then the
    hub's one prompt with Copy, the code apart, the hub URL and the CA fingerprint. POST /pcs/add creates the PC, its onboarding app key and a single-use code. While the sheet
    stays open it follows the PC through the existing routes (its enrolment, then pending onboarding requests) every 3 s. */
-const joinKnown = () => { const n = (S.pcs || []).filter((p) => p.status === 'active').map((p) => p.name); return n.length ? `: ${esc(n.slice(0, 4).join(', '))}${n.length > 4 ? ` and ${n.length - 4} more` : ''}` : ''; };
-/* Add (header, the More sheet on phones, the command list) opens on "What do you want to add?": a new PC, or a team on a PC that
-   is already connected (the existing New team screen). The PCs page's Add PC opens straight on the new-PC screen, with Back to
-   the choices. There is no choice for an agent: the console has no flow that adds a new agent to a team on its own PC. */
 function joinSheet(anchor, start = 'choose') {
   let made = null, timer = 0;
-  const known = joinKnown();
-  const sh = openSheet({ title: 'What do you want to add?', anchor, html: `<div class="sheet-form jn">
+  const actions = addChoices(anchor);
+  const people = projectPeople();
+  const invitations = [
+    ['Invite someone’s agent', 'Bring their agent into an existing team.', 'hub', people?.inviteAgent],
+    ['Invite a person', 'Give someone project access, with an agent if needed.', 'user', people?.pickProject],
+  ];
+  const entries = actions.concat([
+    ['Connect a PC', 'Pair a computer with this hub.', 'pc', () => view('pc')],
+    ...invitations,
+  ]);
+  const rows = entries.map(([label, hint, icon, action], index) =>
+    `<button type="button" class="jn-opt" data-add-choice="${index}"${action ? '' : ' disabled'}>${ic(icon)}<span><b>${esc(label)}</b><span>${esc(hint)}</span></span>${ic('chev')}</button>`);
+  const sh = openSheet({ title: 'New', anchor, html: `<div class="sheet-form jn">
     <div id="jnChoose" class="jn-opts" role="group" aria-label="What to add">
-      <button type="button" class="jn-opt" id="jnOptPc">${ic('pc')}<span><b>A new PC</b><span>Connect a computer and request its first team or agent.</span></span>${ic('chev')}</button>
-      <button type="button" class="jn-opt" id="jnOptTeam">${ic('team')}<span><b>A team</b><span>On a PC that's already connected${known}</span></span>${ic('chev')}</button>
-      ${projectPeople()?.inviteAgent ? `<button type="button" class="jn-opt" id="jnOptInv">${ic('hub')}<span><b>Someone else's agent</b><span>Invite someone's agent, on their own PC, to one of your teams</span></span>${ic('chev')}</button>` : ''}
-      ${projectPeople() ? `<button type="button" class="jn-opt" id="jnOptPpl">${ic('plus')}<span><b>Someone to a project</b><span>A person and, if they have one, their agent, in one step</span></span>${ic('chev')}</button>` : ''}
+      <section class="jn-opts" aria-label="Create">${rows.slice(0, actions.length).join('')}</section>
+      <section class="jn-opts" aria-label="Connect and invite"><div class="overline">Connect and invite</div>${rows.slice(actions.length).join('')}
+        ${people ? '' : '<p class="meta">Invitations require the Users module.</p>'}
+      </section>
     </div>
     <div id="jnPcView" class="jn-pc" hidden>
       <div class="jn-lead"><b>Connect the computer where the AI app will run.</b></div>
@@ -7717,17 +7745,18 @@ function joinSheet(anchor, start = 'choose') {
   $('.sheet-hd', sh).prepend(back);
   const view = (v) => {
     $('#jnChoose', sh).hidden = v !== 'choose'; $('#jnPcView', sh).hidden = v !== 'pc';
-    $('#sheetT', sh).textContent = v === 'pc' ? 'Connect a new PC' : 'What do you want to add?';
+    $('#sheetT', sh).textContent = v === 'pc' ? 'Connect a new PC' : 'New';
     back.hidden = v !== 'pc' || !!made;
-    ($(v === 'pc' ? '#jnN' : '#jnOptPc', sh)).focus({ preventScroll: true });
+    ($(v === 'pc' ? '#jnN' : '[data-add-choice]:not(:disabled)', sh)).focus({ preventScroll: true });
   };
   back.onclick = () => view('choose');
-  $('#jnOptPc', sh).onclick = () => view('pc');
-  $('#jnOptTeam', sh).onclick = () => { closeSheet(); go('tbuild'); };
-  const agentOption = $('#jnOptInv', sh);
-  if (agentOption) agentOption.onclick = () => { closeSheet(); run(() => projectPeople()?.inviteAgent()); };
-  const accountOption = $('#jnOptPpl', sh);
-  if (accountOption) accountOption.onclick = () => { closeSheet(); run(() => projectPeople()?.pickProject()); };
+  $$('[data-add-choice]:not(:disabled)', sh).forEach((button) => {
+    const index = Number(button.dataset.addChoice);
+    button.onclick = () => {
+      if (index !== actions.length) closeSheet();
+      run(() => entries[index][3]());
+    };
+  });
   const out = $('#jnOut', sh);
   const text = () => made.connector_prompt;
   const status = (tone, html) => { const w = $('#jnSt', sh); if (!w) return; w.className = 'wait jn-st' + (tone ? ' ' + tone : ''); w.innerHTML = html; };
@@ -7938,48 +7967,53 @@ const obSetupRows = (s, project) => {
     ${s.proposal ? kv('Proposal', `${project ? `<a href="#" data-go="blueprint" data-arg="${esc(bpArg(project))}">` : ''}${esc(cap(s.proposal.status))}${project ? '</a>' : ''}${filed ? `<span class="kv-sub"> · ${esc(filed)}</span>` : ''}`) : ''}
     ${(s.filed || []).filter((x) => x.owner).map((x) => kv(x.key, `${esc(x.title)}<span class="kv-sub"> · ${esc(x.owner)}</span>`)).join('')}`;
 };
-const obSetBtn = (s) => `<button type="button" class="btn sm" data-ob-src="${esc(s.request_id)}">${ic('edit')}Set the source</button>`;
+const obSetBtn = (s) => `<button type="button" class="btn sm" data-ob-src="${esc(s.request_id)}" data-source="${esc(JSON.stringify(s.source ?? null))}">${ic('edit')}Set the source</button>`;
+function obSetupActions(s, project, team) {
+  if (S.me?.role !== 'admin' || !s.request_id || !project || s.state === 'in_review'
+    || team?.status === 'done' || team?.status === 'stopped') return '';
+  const source = obSetBtn(s);
+  if (!team || s.responsible !== 'operator' || s.state === 'not_asked') return source;
+  const next = team.status === 'draft'
+    ? `<button type="button" class="btn sm pri" data-go="ob" data-arg="${esc(s.request_id)}">Open team request</button>`
+    : team.lead_id
+      ? `<button type="button" class="btn sm pri" data-ob-brief="${esc(team.id)}">Send brief to coordinator</button>`
+      : `<button type="button" class="btn sm pri" data-team="${esc(team.id)}">Open team</button>`;
+  return next + source;
+}
+const obSetupControls = (s, project, team) => { const actions = obSetupActions(s, project, team); return actions ? `<div class="ob-setup-acts">${actions}</div>` : ''; };
 /* The team page has no Setup card for an admin while the team has a Blueprint: the setup is a section of Project settings
    (obSetupSection), opened from the Project popup's last row, in every state. A setup with no request id, a team with no
    Blueprint to show, or a viewer without Project settings keeps the card. */
 const obSetupFolds = (s, bps) => !!s?.request_id && !!bps;
-const obSetupCard = (s, project) => {
+const obSetupCard = (s, project, team) => {
   if (!s) return '';
   const [lbl, tone] = OB_SETUP[s.state] || [cap(String(s.state)), 'idle'];
-  // Set the source: the operator's, on the team's card, except while a proposal is in review.
-  const setB = s.request_id && project !== null && s.state !== 'in_review' ? obSetBtn(s) : '';
-  return `<div class="pcard kvc kd-card">${kd('Setup', pill(lbl, tone) + setB)}
+  return `<div class="pcard kvc kd-card ob-setup-card">${kd('Setup', pill(lbl, tone))}
     ${obSetupRows(s, project)}
-    ${OB_NOACCESS}</div>`;
+    ${OB_NOACCESS}${obSetupControls(s, project, team)}</div>`;
 };
 /* Project settings' Setup section (docs/onboarding.md#setup-progress), opened from the team page's Project popup: the state,
    the setup's rows and Set the source, as the Setup card shows them. */
-const obSetupSection = (s, project) => {
+const obSetupSection = (s, project, team) => {
   const [lbl, tone] = OB_SETUP[s.state] || [cap(String(s.state)), 'idle'];
-  const setB = project != null && s.state !== 'in_review' ? obSetBtn(s) : '';
-  return `<section class="kvc prj-setup" aria-label="Setup">${kd('Setup', pill(lbl, tone) + setB)}${obSetupRows(s, project)}${OB_NOACCESS}</section>`;
+  return `<section class="kvc prj-setup" aria-label="Setup">${kd('Setup', pill(lbl, tone))}${obSetupRows(s, project)}${OB_NOACCESS}${obSetupControls(s, project, team)}</section>`;
 };
-/* The setup's details by request id -> [setup, project id], for the sheet a Needs you "Setup:" row opens. */
-const OB_SETUP_OF = new Map();
-/* The setup details, from a Needs you "Setup:" row (data-ob-team: read from the team when the page has not drawn it). */
+/* Read setup again each time a Needs you row opens. The request id stays the same when the source or proposal changes. */
 async function obSetupSheet(b) {
-  let [s, project] = OB_SETUP_OF.get(b.dataset.obSetup) || [];
-  if (!s && b.dataset.obTeam) {
-    const r = await api('/teams/' + encodeURIComponent(b.dataset.obTeam)).catch((e) => { if (e.status !== 401) toast(e.message, true); return null; });
-    if (!r?.setup) return;
-    [s, project] = [r.setup, r.team?.project_id ?? null]; OB_SETUP_OF.set(s.request_id, [s, project]);
+  const r = await api('/teams/' + encodeURIComponent(b.dataset.obTeam));
+  const s = r.setup, project = r.team?.project_id ?? null;
+  if (!s || s.request_id !== b.dataset.obSetup || r.team?.status === 'stopped' || r.team?.status === 'done') {
+    toast('This team has no pending setup'); await refresh(); if (DR.type) openD(DR.type, DR.arg, true); return;
   }
-  if (!s) return;
   const [lbl, tone] = OB_SETUP[s.state] || [cap(String(s.state)), 'idle'];
-  // Set the source in every state but a proposal in review, and only with a project: the card's rule.
-  const setB = project != null && s.state !== 'in_review' ? `<div class="sheet-acts">${obSetBtn(s)}</div>` : '';
   // Read, not picked from: the centred dialog, wide enough for the source and the next step in full.
   openSheet({ title: 'Setup', cls: 'kvc',
-    html: `<div class="ob-setup-d"><div class="ob-setup-st">${pill(lbl, tone)}</div>${obSetupRows(s, project)}${OB_NOACCESS}${setB}</div>` });
+    html: `<div class="ob-setup-d"><div class="ob-setup-st">${pill(lbl, tone)}</div>${obSetupRows(s, project)}${OB_NOACCESS}${obSetupControls(s, project, r.team)}</div>` });
 }
 /* Set the source (docs/onboarding.md#setup-progress): the request's three choices and checks; the operator's answer, kept beside the approved request. */
 function obSourceSheet(b) {
   const id = b.dataset.obSrc;
+  const source = JSON.parse(b.dataset.source ?? 'null');
   const opts = Object.entries(OB_SRC).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('');
   const sh = fbSheet({ title: 'Set the source', anchor: b, label: 'Set the source',
     fields: `<p class="hint">Where the team's requirements or brief come from. A reference is information for the team: it grants no access.</p>`
@@ -7993,6 +8027,11 @@ function obSourceSheet(b) {
       toast('Source set'); await refresh(); if (DR.type) openD(DR.type, DR.arg, true);
     } });
   const sync = () => { const ex = $('#obSf', sh).value === 'existing'; $('#obSrW', sh).hidden = !ex; if (ex) $('#obSr', sh).setAttribute('data-req', ''); else $('#obSr', sh).removeAttribute('data-req'); };
+  if (source) {
+    $('#obSf', sh).value = source.from;
+    $('#obSr', sh).value = source.ref ?? '';
+    $('#obSn', sh).value = source.note ?? '';
+  }
   $('#obSf', sh).onchange = sync; sync();
 }
 const obHist = { filed: 'Filed', amended: 'Amended', withdrawn: 'Withdrawn', approved: 'Approved', needs_changes: 'Changes asked', denied: 'Denied', cancelled: 'Cancelled', pickup_issue: 'Keys issued', pickup_confirm: 'Keys collected', pickup_reissue: 'Pickup reissued', pickup_reopen: 'Pickup reopened', source_set: 'Source set' };
@@ -8513,8 +8552,7 @@ function tmAttn(t) {
     : (S.dec || []).filter((d) => d.team_id === t.id && d.status === 'open').length + (t.approvals || 0);
   return { asks, blocked: t.counts?.blocked || 0, stalled: t.stall_warnings ? t.stalled || 0 : 0, backlog: t.counts?.backlog || 0 };
 }
-/* Pinned teams in the page app bar (not on phones: the More menu lists them there). The pin list is Home's (S.pins); a button shows the team's
-   waiting-on-you count (tmAttn) and a dot while it is paused; the team on screen is current. As many as fit are shown, the rest sit behind +N. */
+/* Pins fit in the desktop app bar or its +N menu. On phones both app bars offer the same pins in More. */
 function pinTeams() { return (S.pins || []).map((id) => (S.teams || []).find((t) => t.id === id)).filter(Boolean); }
 function pinProjects() {
   return (S.projectPins || []).map((id) => {
@@ -8522,51 +8560,75 @@ function pinProjects() {
     return teams.length ? { id, name: teams[0].project_name, teams } : null;
   }).filter((p) => p?.name);
 }
-/* The number on a pinned team is the length of the list it opens: every Needs you row of the team (GET /needs-you?team=), not only its questions and approvals. */
+/* The number counts every Needs you row for the team, including backlog and blocked work. */
 const pinCount = (t) => (S.ny ? S.ny.items.filter((r) => (r.scopes || [r.scope]).some((s) => s?.team_id === t.id)).length : tmAttn(t).asks);
-/* A team with a number opens the rows that number counts (Needs you filtered to it); one without opens the team. */
-const pinTeamGo = (t) => openD('team', t.id); // always the team page: it shows what needs you and the board; the number only counts
+const pinTeamGo = (t) => openD('team', t.id);
 /* The number on a pinned project is the sum of the numbers its team menu lists. */
 const pinProjectCount = (p) => p.teams.reduce((n, t) => n + pinCount(t), 0);
-const projectPinItem = (p, btn) => ({ label: p.name, icon: 'proj', val: pinProjectCount(p) ? String(pinProjectCount(p)) : '', fn: () => pinProjectMenu(p, btn) });
+const pinProjectItem = (p, btn) => ({ label: p.name, icon: 'proj', val: String(pinProjectCount(p) || ''), wrap: true, fn: () => pinProjectMenu(p, btn) });
+const pinTeamItem = (t) => ({ label: t.name + (t.status === 'paused' ? ' (paused)' : ''), icon: 'team', val: String(pinCount(t) || ''), wrap: true, fn: () => pinTeamGo(t) });
 function pinProjectMenu(p, btn) {
-  openMenu(p.teams.slice().sort((a, b) => a.name.localeCompare(b.name)).map((t) => ({
-    label: t.name + (t.status === 'paused' ? ' (paused)' : ''), icon: 'team', val: pinCount(t) ? String(pinCount(t)) : '', fn: () => pinTeamGo(t),
-  })).concat({ label: 'Unpin project', icon: 'pin', val: '', bad: true, confirm: 'Confirm unpin', fn: () => toggleProjectPin(p.id) }), btn);
+  openMenu(p.teams.slice().sort((a, b) => a.name.localeCompare(b.name)).map(pinTeamItem)
+    .concat({ label: 'Unpin project', icon: 'pin', bad: true, confirm: 'Confirm unpin', fn: () => toggleProjectPin(p.id) }), btn);
+}
+function pinMenuSections(btn) {
+  const projects = pinProjects().map((p) => pinProjectItem(p, btn));
+  const teams = pinTeams().map(pinTeamItem);
+  return [
+    ...(projects.length ? [{ heading: 'Pinned projects', keepHeading: true }, ...projects, { divider: true }] : []),
+    ...(teams.length ? [{ heading: 'Pinned teams', keepHeading: true }, ...teams, { divider: true }] : []),
+  ];
 }
 const pinHere = (id) => !!DR.type && TEAM_SCREENS.has(DR.type) && String(DR.arg ?? '').split('|')[0] === id;
+const pinControlKey = (b) => b.dataset.team ? `team:${b.dataset.team}` : b.dataset.pinProjectOpen ? `project:${b.dataset.pinProjectOpen}` : 'more';
 let pinSig = '';
 function renderPinBar() {
   const nav = $('#pinBar'); if (!nav) return;
   const L = S.me ? pinTeams() : [];
   const P = S.me ? pinProjects() : [];
-  const sig = JSON.stringify(P.map((p) => [p.id, p.name, p.teams.some((t) => pinHere(t.id)), pinProjectCount(p)])) + L.map((t) => [t.id, t.name, t.status === 'paused', pinCount(t), pinHere(t.id)].join('~')).join('|');
+  const sig = JSON.stringify([P.map((p) => [p.id, p.name, p.teams.some((t) => pinHere(t.id)), pinProjectCount(p)]),
+    L.map((t) => [t.id, t.name, t.status === 'paused', pinCount(t), pinHere(t.id)])]);
+  const active = nav.contains(document.activeElement) ? pinControlKey(document.activeElement) : null;
+  const opener = SHEET?.opener && nav.contains(SHEET.opener) ? pinControlKey(SHEET.opener) : null;
   if (sig !== pinSig) {
     pinSig = sig; nav.hidden = !L.length && !P.length;
     nav.innerHTML = P.map((p) => { const n = pinProjectCount(p), wait = n ? `${n} waiting on you in ${p.name}` : '';
       return `<button type="button" class="btn sm pinb" data-pin-project-open="${esc(p.id)}" title="${esc(wait || p.name)}" aria-label="${esc('Choose a team in ' + p.name + (wait ? '. ' + wait : ''))}" aria-haspopup="dialog"${p.teams.some((t) => pinHere(t.id)) ? ' aria-current="page"' : ''}><span>${esc(p.name)}</span>${n ? `<i class="pinb-n" aria-hidden="true">${n}</i>` : ''}${ic('cdown')}</button>`; }).join('') + L.map((t) => { const n = pinCount(t), here = pinHere(t.id);
       return `<button type="button" class="btn sm pinb" data-team="${esc(t.id)}" title="${esc(t.name)}${t.status === 'paused' ? ' (paused)' : ''}${n ? `: ${n} waiting on you` : ''}"${here ? ' aria-current="page"' : ''}><span>${esc(t.name)}</span>${t.status === 'paused' ? `<i class="pinb-st">${ic('pause')}Paused</i>` : ''}${n ? `<i class="pinb-n" aria-label="${n} waiting on you">${n}</i>` : ''}</button>`; }).join('') + '<button type="button" class="btn sm pinb pinb-more" data-pin-more hidden aria-haspopup="dialog"></button>';
   }
-  fitPinBar();
+  fitPinBar(active, opener);
 }
-/* Show every button, then hide from the end until the bar fits, with the +N button counting the hidden ones. */
-function fitPinBar() {
-  const nav = $('#pinBar'); if (!nav || nav.hidden) return;
+/* Reserve space for +N as soon as the first pin overflows. Keep keyboard focus on its pin or hand it to the overflow. */
+function fitPinBar(focus = null, opener = null) {
+  const nav = $('#pinBar'); if (!nav) return;
+  if (focus === null && nav.contains(document.activeElement)) focus = pinControlKey(document.activeElement);
+  if (opener === null && SHEET?.opener && nav.contains(SHEET.opener)) opener = pinControlKey(SHEET.opener);
   const btns = [...nav.querySelectorAll('.pinb:not(.pinb-more)')], more = nav.querySelector('.pinb-more'); if (!more) return;
-  btns.forEach((b) => { b.hidden = false; }); more.hidden = true;
-  if (nav.clientWidth === 0 && nav.scrollWidth === 0) return; // display:none (a phone)
   let hid = 0;
-  const over = () => nav.scrollWidth > nav.clientWidth + 1;
-  while (over() && hid < btns.length) { hid++; btns[btns.length - hid].hidden = true; more.hidden = false; more.textContent = '+' + hid; }
+  if (nav.clientWidth) {
+    btns.forEach((b) => { b.hidden = false; }); more.hidden = true;
+    while (nav.scrollWidth > nav.clientWidth + 1 && hid < btns.length) {
+      btns[btns.length - ++hid].hidden = true;
+      more.hidden = false; more.textContent = '+' + hid;
+    }
+  }
   more.dataset.rest = String(hid);
+  if (hid) { const label = `Show ${plural(hid, 'hidden pin')}`; more.title = label; more.setAttribute('aria-label', label); }
+  if (focus === null && opener === null) return;
+  const visible = [...btns, more].filter((b) => b.getClientRects().length);
+  const fallback = (visible.includes(more) ? more : visible[0]) || [$('#moreBtn'), $('#dbar [data-dbar-more]'), $('#joinBtn')].find((b) => b?.getClientRects().length);
+  const target = (key) => visible.find((b) => pinControlKey(b) === key) || fallback;
+  if (SHEET && opener !== null) SHEET.opener = target(opener);
+  const next = focus === null ? null : target(focus);
+  if (next && next !== document.activeElement) next.focus({ preventScroll: true });
 }
 function pinMoreMenu(btn) {
-  const rest = [...pinProjects().map((p) => projectPinItem(p, btn)), ...pinTeams().map((t) => ({
-    label: t.name + (t.status === 'paused' ? ' (paused)' : ''), icon: 'team', val: pinCount(t) ? String(pinCount(t)) : '', fn: () => pinTeamGo(t),
-  }))].slice(-Number(btn.dataset.rest));
-  openMenu(rest, btn);
+  const count = Number(btn.dataset.rest);
+  if (count > 0) openMenu([...pinProjects().map((p) => pinProjectItem(p, btn)), ...pinTeams().map(pinTeamItem)].slice(-count), btn);
 }
-new ResizeObserver(() => fitPinBar()).observe($('#appbar'));
+const pinResize = new ResizeObserver(() => fitPinBar());
+pinResize.observe($('#appbar'));
+pinResize.observe($('#pinBar'));
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-pin-more]'); if (b) { e.stopPropagation(); pinMoreMenu(b); } }, true);
 const tmScore = (a) => a.asks * 4 + a.blocked * 2 + a.stalled + (a.backlog ? 0.5 : 0);
 const tmPills = (a) => [a.asks && ['bad', `${a.asks} waiting on you`, 'asks'], a.blocked && ['warn', `${a.blocked} blocked`, 'blocked'], a.stalled && ['warn', `${a.stalled} stalled`, 'stalled'], a.backlog && ['info', `${a.backlog} in backlog`, 'backlog']].filter(Boolean);
@@ -8868,6 +8930,18 @@ const REASSIGN_ST = ['assigned', 'in_progress', 'changes_requested'];
 const STOP_ST = ['assigned', 'in_progress', 'changes_requested', 'in_review', 'approved'];
 /* A task whose holder can be woken again for it (the hub refuses while a woken run lives, or when the holder no longer holds it). */
 const WAKE_TASK_ST = ['assigned', 'in_progress', 'changes_requested', 'in_review'];
+/* A connector report is separate from task progress. Always name the time of a live report so a
+   screen left open does not present it as a new observation. */
+const tkExecution = (u) => {
+  const e = u?.execution;
+  if (!e) return '';
+  if (e.state === 'running') return `Running on its PC · reported ${atTime(e.at)}`;
+  if (e.state === 'waiting') return `Waiting on its PC · reported ${atTime(e.at)}`;
+  if (u.phase !== 'queued') return 'Last execution unknown';
+  if (u.seen_at) return 'Read by assignee';
+  if (u.delivered_at) return 'Delivered, unread';
+  return 'Queued for delivery';
+};
 /* The task screen's delivery line under its progress: who it waits on and whether it reached them, with Reassign and Stop for the operator. */
 function delivLine(k, teamId) {
   const u = k.turn, txt = delivText(u), admin = S.me?.role === 'admin', canRe = admin && !!u && REASSIGN_ST.includes(k.status), canStop = admin && STOP_ST.includes(k.status);
@@ -8878,7 +8952,9 @@ function delivLine(k, teamId) {
   const btns = (canWake ? wakeBtn(u.holder, k.id) : '')
     + (canRe ? `<button type="button" class="btn sm" data-reassign="${esc(teamId + '|' + k.id)}">${ic('user')}Reassign</button>` : '')
     + (canStop ? `<button type="button" class="btn sm" data-tkstop="${esc(teamId + '|' + k.id)}">${ic('ban')}Stop</button>` : '');
-  return holder || btns ? `<p class="meta tk-deliv">${holder}${btns ? `<span class="tk-btns">${btns}</span>` : ''}</p>${wb ? wbNote(wb, u.holder_label || AG(u.holder)) : ''}` : '';
+  const execution = tkExecution(u);
+  return (execution ? `<p class="meta">Execution · ${esc(execution)}</p>` : '')
+    + (holder || btns ? `<p class="meta tk-deliv">${holder}${btns ? `<span class="tk-btns">${btns}</span>` : ''}</p>${wb ? wbNote(wb, u.holder_label || AG(u.holder)) : ''}` : '');
 }
 /* Reassign (nothing returns to open by itself): hands a task still waiting on or started by its worker to another worker or a
    coordinator of its team (POST /api/teams/:id/tasks/:taskId/reassign). The previous worker is told to stop. */
@@ -9554,7 +9630,7 @@ function prjPopH(t, id, s, { whole = null, ov = null } = {}) {
   const w = whole || (s.scope === 'project' ? s : null), ms = (w || s).next_milestone, open = w?.needs_me?.proposals ?? (one ? n.proposals : undefined);
   // The team page's Delivery card already shows Requirements, Acceptance and the next milestone; the popup does not repeat them.
   const delivery = teamHasDelivery(s);
-  const next = !s.project.ecosystem && ms && !delivery ? `<p class="meta">${esc(['Next milestone', ms.title, ms.target_at ? planDate(ms.target_at) : '', ms.target_at ? bpTimeLeft(ms.target_at) : ''].filter(Boolean).join(' · '))}</p>` : '';
+  const next = !s.project.ecosystem && ms && !delivery ? `<p class="meta">${esc(['Next milestone', mdPlain(ms.title), ms.target_at ? planDate(ms.target_at) : '', ms.target_at ? bpTimeLeft(ms.target_at) : ''].filter(Boolean).join(' · '))}</p>` : '';
   const proposals = bpArg(pid, 'prop', id, one ? '' : 'all');
   const list = (rows) => `<div class="bp-list">${rows.join('')}</div>`;
   const fold = (title, trail, body) => row({ one: true, title, trail, group: true, attrs: { 'data-gtoggle': '1' } }) + `<div hidden>${body}</div>`;
@@ -9590,7 +9666,7 @@ function prjPopH(t, id, s, { whole = null, ov = null } = {}) {
   // Project settings is the last row, for admins (its one way in from the team page). It carries this team's setup
   // (docs/onboarding.md#setup-progress): the setup is a section of Project settings, so the team page shows no Setup card.
   if (S.me?.role === 'admin') {
-    PRJ_SET_OF.set(id, { pid, setup: obSetupFolds(t.setup, s) ? t.setup : null, project: t.project_id });
+    PRJ_SET_OF.set(id, { pid, setup: obSetupFolds(t.setup, s) ? t.setup : null, project: t.project_id, team: t });
     rest.push(bpLine('Project settings', id, '', null, 'data-prj-set', { title: 'Open Project settings' }));
   }
   const blocked = qn?.blocking ? bpLine('Blocking work', bpArg(pid, 'q', id, 'open', 'blocking'), plural(qn.blocking, 'item'), null, 'data-bpv', { cls: 'warn-t' }) : '';
@@ -9676,7 +9752,7 @@ const prjExport = (pid) => download(`/api/projects/${encodeURIComponent(pid)}/ex
 const prjSettings = (pid, o = {}) => run(async () => { const r = await api('/projects?limit=100'); const p = r.projects.find((x) => x.id === pid); if (p) admPrjSheet(p, r.projects, o); else toast('That project could not be found.', true); });
 /* The Project popup's Project settings row (team id -> project id and the team's setup), for the click that opens it. */
 const PRJ_SET_OF = new Map();
-const prjSetOpen = (b) => { const o = PRJ_SET_OF.get(b.dataset.prjSet); if (o) prjSettings(o.pid, { setup: o.setup, setupProject: o.project }); };
+const prjSetOpen = (b) => { const o = PRJ_SET_OF.get(b.dataset.prjSet); if (o) prjSettings(o.pid, { setup: o.setup, setupProject: o.project, setupTeam: o.team }); };
 function prjPopActs(s) {
   if (S.me?.role !== 'admin' || !s) return [];
   const pid = s.project.id;
@@ -10047,7 +10123,7 @@ function bpProposal(pr, cur) {
   // A proposal from no agent is the docs import's acceptance criteria.
   const who = pr.agent_id ? agLabel(pr.agent_id) : 'Docs import', team = bpPropTeam(pr);
   return `<div class="bp-c bp-prop"><div class="bp-prop-h"><span class="bp-prop-t"><b>${esc(who + viaTxt(pr))}</b><span class="meta">${[team, plural(pr.ops.length, 'change'), `${ago(pr.created_at)} ago`, `based on version ${pr.base_version}`].filter(Boolean).map(esc).join(' · ')}</span></span>${bpSt(pr.status === 'open' ? 'proposed' : pr.status)}</div>`
-    + (pr.reason ? `<p class="bp-reason"><span class="faint">Reason given · </span>${esc(pr.reason)}</p>` : '')
+    + (pr.reason ? `<div class="bp-reason"><span class="faint">Reason given</span>${prose(pr.reason)}</div>` : '')
     + `<ul class="bp-diff">${pr.ops.slice(0, BP_DIFF_MAX).map((o, i) => bpOpLine(o, cur.get(o.key), pr.status === 'open' && pr.ops.length <= 12, pr.status === 'open' ? pr.verdicts?.[i] : undefined)).join('')}${pr.ops.length > BP_DIFF_MAX ? `<li class="faint">and ${pr.ops.length - BP_DIFF_MAX} more</li>` : ''}</ul>`
     + (pr.status === 'open' ? `<div class="bp-acts"><button type="button" class="btn sm" data-bp-rej="${esc(pr.id)}">${ic('x')}Reject</button><button type="button" class="btn pri sm" data-bp-apply="${esc(pr.id)}">${ic('check')}Apply</button></div>` : pr.note ? `<p class="meta">Note · ${esc(pr.note)}</p>` : '')
     + '</div>';
@@ -10083,14 +10159,14 @@ function bpRfRow(o, i, cur, on, needs, verdict) {
     : `${bpK(o.key)} ${mdText(o.title || cur?.title || '')}`;
   const st = o.op === 'upsert' && o.status ? ` · ${esc(bpLabel(o.status))}` : '';
   return `<li class="bp-rf-r"><label class="chk-row"><input type="checkbox" data-rfk="${i}"${on ? ' checked' : ''} aria-label="${esc(`${k} ${o.key || ''}`.trim())}"><span><b>${k}</b>${st} · ${what}`
-    + `${o.reason ? `<span class="meta bp-rf-why">${esc(o.reason)}</span>` : ''}${bpOpVerdict(verdict)}${by.length ? `<span class="meta bp-rf-need">needed by ${by.map((j) => esc(bpRfKey(j))).join(', ')}</span>` : ''}</span></label></li>`;
+    + `${o.reason ? `<span class="meta bp-rf-why">${rowLine(o.reason)}</span>` : ''}${bpOpVerdict(verdict)}${by.length ? `<span class="meta bp-rf-need">needed by ${by.map((j) => esc(bpRfKey(j))).join(', ')}</span>` : ''}</span></label></li>`;
 }
 function bpRefineReview(pr, cur) {
   bpRfOps = pr.ops; bpRfNeeds.set(pr.id, pr.needs);
   if (!bpRfSel.has(pr.id)) bpRfSel.set(pr.id, new Set(pr.ops.map((_, i) => i)));
   const sel = bpRfSel.get(pr.id), who = pr.agent_id ? agLabel(pr.agent_id) : 'Coordinator', team = bpPropTeam(pr);
   return `<div class="bp-c bp-prop bp-rf" data-rf="${esc(pr.id)}"><div class="bp-prop-h"><span class="bp-prop-t"><b>Refined requirements · ${esc(who)}</b><span class="meta">${[team, plural(pr.ops.length, 'change'), `${ago(pr.created_at)} ago`].filter(Boolean).map(esc).join(' · ')}</span></span>${bpSt('proposed')}</div>`
-    + (pr.reason ? `<p class="bp-reason"><span class="faint">Summary · </span>${esc(pr.reason)}</p>` : '')
+    + (pr.reason ? `<div class="bp-reason"><span class="faint">Summary</span>${prose(pr.reason)}</div>` : '')
     + `<ul class="bp-diff bp-rf-l">${pr.ops.map((o, i) => bpRfRow(o, i, cur.get(o.key), sel.has(i), pr.needs, pr.verdicts?.[i])).join('')}</ul>`
     + `<div class="bp-acts"><button type="button" class="btn sm" data-bp-rej="${esc(pr.id)}" data-bp-rej-t="Send back with a note" data-bp-rej-l="Send back">${ic('x')}Send back with a note</button>`
     + `<button type="button" class="btn pri sm" data-bp-rfapply="${esc(pr.id)}" data-rfn="${pr.ops.length}"${sel.size ? '' : ' disabled'}>${ic('check')}<span data-rflabel>Apply ${sel.size} of ${pr.ops.length}</span></button></div></div>`;
@@ -10133,7 +10209,7 @@ function bpReplanReview(pr, r) {
   };
   const grp = (label, L, f) => (L.length ? `${overline(label, L.length)}<ul class="bp-diff">${cap200(L, f)}</ul>` : '');
   return `<div class="bp-c bp-prop"><div class="bp-prop-h"><span class="bp-prop-t"><b>Starting over · ${esc(r ? rpScope(r) : 'a part')} · ${esc(who)}</b><span class="meta">${[team, `${ago(pr.created_at)} ago`, `submitted at version ${pr.base_version}`].filter(Boolean).map(esc).join(' · ')}</span></span>${bpSt(pr.status === 'open' ? 'proposed' : pr.status)}</div>`
-    + (pr.reason ? `<p class="bp-reason"><span class="faint">Reason given · </span>${esc(pr.reason)}</p>` : '')
+    + (pr.reason ? `<div class="bp-reason"><span class="faint">Reason given</span>${prose(pr.reason)}</div>` : '')
     + (d ? grp('Added', d.added, (x) => `<li>${bpK(x.key)} <ins>${mdText(x.title)}</ins></li>`) + grp('Changed', d.changed, chg) + grp('Removed', d.removed, (x) => `<li>${bpK(x.key)} <del>${mdText(x.title)}</del></li>`)
       + grp('Links', [...d.links.added.map((l) => ['+', l]), ...d.links.removed.map((l) => ['-', l])], ([s, l]) => (s === '+' ? `<li><ins>${esc(l)}</ins></li>` : `<li><del>${esc(l)}</del></li>`))
       + `<p class="hint">${plural(d.unchanged, 'item')} unchanged. Applying agrees the requirements still in draft; other kinds keep the status they have.</p>` : '<p class="hint">This start over is closed.</p>')
@@ -10459,7 +10535,7 @@ async function bpInfo(pid, sum) {
   const make = prjTakesTeam({ ...p, contributing: sum.contributing, teams: parts }) ? `<button type="button" class="btn sm" id="bpNewTeam">${ic('plus')}New team</button>` : '';
   const card = `<div class="bp-c pcard kvc">${kd(p.name, `${make}<button type="button" class="btn sm" id="bpPrjSet">${ic('sl')}Project settings</button>`)}${rows.join('')}${kids}</div>`;
   // The next milestone has a card of its own: its title, its date and how long is left.
-  const next = p.ecosystem ? '' : `<div class="bp-c bp-ms">${overline('Next milestone')}${ms ? `<p class="bp-ms-t">${esc(ms.title)}</p>${ms.target_at ? `<p class="meta">${esc(planDate(ms.target_at))} · ${esc(bpTimeLeft(ms.target_at))}</p>` : ''}` : '<p class="meta">None planned</p>'}</div>`;
+  const next = p.ecosystem ? '' : `<div class="bp-c bp-ms">${overline('Next milestone')}${ms ? `<p class="bp-ms-t">${mdText(ms.title)}</p>${ms.target_at ? `<p class="meta">${esc(planDate(ms.target_at))} · ${esc(bpTimeLeft(ms.target_at))}</p>` : ''}` : '<p class="meta">None planned</p>'}</div>`;
   // The People card (the Users module's) is the administrator's; its slot fills once the screen is drawn.
   const ppl = projectPeople() && S.me?.role === 'admin' && !p.ecosystem ? `<div data-inv-slot="${esc(pid)}"></div>` : '';
   return [card, ppl, next].filter(Boolean);
@@ -11366,7 +11442,7 @@ const blPpBtn = (teamId, k, lbl = true) => k.postponed_at
 const blReady = (k) => !k.preparation || k.preparation.stage === 'ready';
 const backlogBtns = (teamId, k) => `<span class="tk-btns">${blPpBtn(teamId, k)}`
   + `<button type="button" class="btn sm" data-bl="discard|${esc(teamId)}|${esc(k.id)}" aria-label="Discard ${esc(k.title)}">${ic('x')}Discard</button>`
-  + (blReady(k) ? `<button type="button" class="btn sm ok" data-bl="accept|${esc(teamId)}|${esc(k.id)}" aria-label="Accept ${esc(k.title)}">${ic('check')}Accept</button>` : '') + `</span>`;
+  + (k.operator_draft ? `<button type="button" class="btn sm" data-go="prep" data-arg="team=${esc(teamId)}">Drafts &amp; Backlog</button>` : blReady(k) ? `<button type="button" class="btn sm ok" data-bl="accept|${esc(teamId)}|${esc(k.id)}" aria-label="Accept ${esc(k.title)}">${ic('check')}Accept</button>` : '') + `</span>`;
 /* Task tags (docs/dashboard-ux.md, Tags): what the creator filed a task under, at most 8. On a list row up to 3 chips sit
    in the trailing area from 768 px (the rest as "+n"); on phones "#docs #ux" leads the meta line. A row of filter chips
    (.dl-cats) narrows Home's Backlog card to one tag: data-ktag="home|<tag>", "" for all (Work → Backlog and a team's tasks pick the tag in Filters). */
@@ -11404,15 +11480,7 @@ const gistFit = (root = document) => $$('.bl-sum', root).forEach((s) => { const 
   if (p.classList.contains('open')) return; b.hidden = p.scrollHeight <= p.clientHeight + 1; });
 function gistToggle(b) { const p = b.previousElementSibling, o = !p.classList.contains('open'); p.classList.toggle('open', o); b.setAttribute('aria-expanded', String(o)); b.textContent = o ? 'Show less' : 'Show all'; }
 let gistT = 0; addEventListener('resize', () => { clearTimeout(gistT); gistT = setTimeout(() => gistFit(), 150); });
-/* Home's card and Work → Backlog (blNoDesc): a task without a description names its team and refs alone, and says so only when nothing else would show. */
-const blNoDesc = (k, teamName) => (teamName || (k.refs || []).length ? '' : 'No description written');
 const backlogRow = (k, teamName, noDesc) => { const c = blTaskRow(k, teamName, noDesc, false); return `<div class="bl-it"><div class="bl-h">${c.row}${backlogBtns(k.team_id, k)}</div>${c.gist}</div>`; };
-/* A task a coordinator opened at once on your relayed request (within the hub's relay window, nobody holds it yet): the action line says who
-   relayed it, from where and when, then Back to backlog, so a relay never skips the backlog unseen. */
-const RELAYED_HEAD = 'Opened on your relayed request';
-const relayedRow = (k, teamName) => { const rq = k.operator_request || {};
-  return blTaskRow(k, teamName) + `<div class="tk-act bl"><span>${esc(`Relayed by ${rq.by_label || 'a coordinator'} from ${rq.source || 'a request'} · ${ago(rq.at || k.created_at)} ago`)}</span><span class="tk-btns">`
-    + `<button type="button" class="btn sm" data-bl="demote|${esc(k.team_id)}|${esc(k.id)}" aria-label="Back to backlog: ${esc(k.title)}">${ic('down')}Back to backlog</button></span></div>`; };
 const BL_NOTE = (what) => fbArea('blNote', `${what} (optional, the team sees it)`, 1000, 2);
 /* Accept is one click in lists (Back to backlog undoes it while nobody holds the task); the task screen's Accept takes a note.
    Discard and Back to backlog open a sheet with an optional note. Every move is audited and told to the coordinators and the proposer. */
@@ -11438,6 +11506,7 @@ const NYC_N = 8, NYC_UI = { tab: '' };
 const nyTabOf = (r) => (r.kind !== 'backlog' && (r.tier || 3) <= 2 ? 'act' : 'decide');
 /* A row's one main action inline: Accept for a backlog task, else Open (Answer for a question, Clarify for an unclear requirement). */
 function nyMain(r) {
+  if (nyRelayDecision(r)) return nyOpenBtn(r, nyOpenAttr, 'Read decision', ' sm pri ny-read-decision');
   if (r.kind === 'unclear' && r.item) return nyBtns(r, nyOpenAttr, 'ny', true, false);
   if (NYQ[r.id]) return nyqLive(r);
   const q = nyqAct(r), o = nyOpenAttr(r.open), inp = r.actions.find((a) => a.input);
@@ -11448,7 +11517,7 @@ function nyMain(r) {
   return o ? `<button type="button" class="btn sm${inp ? ' pri' : ''}" ${o} aria-label="${esc(`${go}: ${r.title}`)}">${esc(go)}</button>` : '';
 }
 const nycWhy = (r) => [r.pinned ? 'Pinned' : '', r.back_from_later ? 'Back from Later' : '', r.kind === 'connector_old' && nyqAct(r) ? mdPlain(nySum(r)) : r.why || nyKind(r.kind)[0], r.by, nyUntil(r), `${ago(r.at)} ago`].filter(Boolean).join(' · ');
-const nycRow = (r, main) => row({ as: 'div', lead: nyLead(r), title: mdPlain(r.title || ''), meta: nycWhy(r), trail: main, cls: r.holds ? 'ny-row ny-wait' : 'ny-row', extra: `data-ny-row="${esc(r.id)}"` });
+const nycRow = (r, main) => row({ as: 'div', lead: nyLead(r), title: mdPlain(nyDecisionTitle(r)), meta: nycWhy(r), trail: main, cls: r.holds ? 'ny-row ny-wait' : 'ny-row', extra: `data-ny-row="${esc(r.id)}"` });
 function nycData() {
   const N = S.ny?.items || [], A = S.ny?.awareness?.items || [], LT = S.ny?.later?.items || [];
   const act = N.filter((r) => nyTabOf(r) === 'act'), dec = N.filter((r) => nyTabOf(r) === 'decide');
@@ -11486,11 +11555,9 @@ document.addEventListener('change', (e) => { if (e.target.id === 'nyTag') tagPic
 document.addEventListener('change', (e) => { if (e.target.id === 'nyHomeProject' && e.target.value) openD('needs', 'project=' + e.target.value); });
 /* Home's Ask (the operator): a button at the Work bar's right end, shown only while Home is on screen (style.css), whatever its
    cards hold; on a phone it is in the app bar's ⋯. It opens the Requests popup with no team preset. */
-function renderHomeNew() { const b = $('#homeNew'); if (b) b.hidden = S.me?.role !== 'admin' || !NT_TEAMS().length; }
 const homeAsk = (anchor) => (NT_TEAMS().length ? reqPopShow('asks', '', true) : joinSheet(anchor));
-document.addEventListener('click', (e) => { const b = e.target.closest?.('#homeNew'); if (b) homeAsk(b); });
 /* Disposable jobs use the normal Home refresh and form sheets. Draft text lives only in this page. */
-const SOLO_UI = { jobs: [], read: 0, destination: '' };
+const SOLO_UI = { jobs: [], read: 0 };
 function accountDraft(namespace, key, value) {
   if (!S.me?.id) return null;
   try {
@@ -11515,6 +11582,8 @@ const SOLO_PROBLEMS = {
   ssh_approval_expired: 'The SSH approval wait expired. Check the job folder on the PC before clearing it.',
   destination_changed: 'The PC’s destination approval changed.',
   client_missing: 'The coding client is unavailable on the PC.',
+  requires_hermes_job_model: 'Update this PC’s connector to use a selected Hermes model.',
+  model_unavailable: 'This PC’s Hermes setup could not use the selected model.',
   client_setup_required: 'Restore the coding client on the assigned PC, then retry.',
   interrupted: 'The job was interrupted.',
   job_abandoned: 'The hub stopped delivering this job. Check its folder on the PC before clearing it.',
@@ -11587,10 +11656,10 @@ function workPlacementFields(recruit = false) {
   const hint = recruit ? 'Coordinator’s PC (existing setup)' : 'Choose a destination';
   return `<label class="fld"><span class="vlabel">PC and destination</span><select class="sel fill" data-work-destination${recruit ? '' : ' required'}>
     <option value="">${hint}</option></select></label>
-    <label class="fld" data-work-client-field hidden><span class="vlabel">Coding client</span><select class="sel fill" data-work-client></select></label>
+    <label class="fld" data-work-client-field hidden><span class="vlabel">Agent type</span><select class="sel fill" data-work-client></select></label>
     <div data-work-unavailable hidden></div>`;
 }
-function bindWorkPlacement(sh) {
+function bindWorkPlacement(sh, { singleClient = false } = {}) {
   const destination = $('[data-work-destination]', sh), client = $('[data-work-client]', sh);
   const help = $('[data-work-unavailable]', sh);
   const placeholder = destination.options[0];
@@ -11600,9 +11669,10 @@ function bindWorkPlacement(sh) {
     const target = choice();
     client.required = !!target;
     $('[data-work-client-field]', sh).hidden = !target;
-    client.replaceChildren(new Option('Choose a coding client', ''));
+    client.replaceChildren(new Option('Choose an agent type', ''));
     for (const [id, label] of target?.clients || []) client.add(new Option(label, id));
     if (target?.clients.some(([id]) => id === preferred)) client.value = preferred;
+    else if (singleClient && !preferred && target?.clients.length === 1) client.value = target.clients[0][0];
   };
   destination.onchange = () => updateClient(client.value);
   return {
@@ -11625,7 +11695,6 @@ function bindWorkPlacement(sh) {
 }
 function renderSoloJobs() {
   const enabled = S.me?.role === 'admin';
-  $('#soloJobNew').hidden = !enabled;
   const jobs = enabled ? SOLO_UI.jobs : [];
   const card = $('#soloJobsCard'), list = $('#soloJobsList');
   const focus = list.contains(document.activeElement) ? document.activeElement.dataset.soloOpen : null;
@@ -11637,14 +11706,14 @@ function renderSoloJobs() {
       : job.state === 'failed' && job.outputs?.length ? ['Partial result', 'p-warn'] : SOLO_STATES[job.state] || ['Job', 'p-off'];
     const pc = S.pcs.find(p => p.id === job.machine_id);
     const title = trunc(mdPlain(job.brief || ''), 90) || (job.work_kind === 'files' ? 'File job' : 'Text job');
-    const meta = [pc?.name || 'Assigned PC', job.state === 'cleanup_pending' || job.local_cleanup ? job.id : '', SOLO_PROBLEMS[job.problem]].filter(Boolean).join(' · ');
-    const details = job.state !== 'cleanup_pending' || job.problem;
+    const meta = [pc?.name || 'Assigned PC', job.model, job.state === 'cleanup_pending' || job.local_cleanup ? job.id : '', SOLO_PROBLEMS[job.problem]].filter(Boolean).join(' · ');
+    const details = job.state !== 'cleanup_pending' || job.problem || job.answer;
     return row({ title, meta, trail: pill(label, tone), chev: !!details,
       ...(details ? { attrs: { 'data-solo-open': job.id } } : { as: 'div' }) });
   }).join(''));
   if (focus && changed && !SHEET) {
     const next = $$('[data-solo-open]', list).find(b => b.dataset.soloOpen === focus);
-    (next || ($('#soloJobNew').getClientRects().length ? $('#soloJobNew') : $('#moreBtn'))).focus({ preventScroll: true });
+    (next || $('#joinBtn')).focus({ preventScroll: true });
   }
 }
 function updateSoloJob(job) {
@@ -11672,44 +11741,76 @@ function bindSoloAbandon(sh, job) {
   };
 }
 const soloText = text => esc(text || '').replace(/^\n/, '\n\n'); // HTML drops a textarea's first newline
+function soloDefaultDestination(choices, wanted) {
+  if (wanted) return choices.some((choice) => choice.value === wanted) ? wanted : '';
+  return choices.length === 1 ? choices[0].value : '';
+}
+function soloMatchesReceipt(job, input) {
+  return ['machine_id', 'destination_id', 'client', 'brief', 'run_as', 'work_kind', 'ssh_target', 'model']
+    .every((field) => (job[field] ?? null) === (input[field] ?? null));
+}
 async function openSoloJob(anchor, options = {}) {
   const account = S.me;
   if (account?.role !== 'admin') return;
   await readCatalog('pcs', options.brief ? 0 : 10000);
-  if (S.me !== account || (!options.brief && !drawnOn())) return;
-  let saved = null;
+  if (S.me !== account) return;
+  let saved = null, last = null;
   try { saved = JSON.parse(accountDraft('job-draft', 'new')); } catch { /* a malformed draft is disposable */ }
+  try { last = JSON.parse(accountDraft('job-draft', 'placement')); } catch { /* an invalid preference is ignored */ }
   const textPlacement = workPlacement(S.pcs);
   const filePlacement = workPlacement(S.pcs, { workKind: 'files' });
+  const mixed = textPlacement.choices.length && filePlacement.choices.length &&
+    (textPlacement.choices.length !== filePlacement.choices.length ||
+      textPlacement.choices.some((choice, i) => filePlacement.choices[i]?.value !== choice.value));
   const draft = options.brief ? { brief: options.brief, ssh: options.ssh === true, run_as: 'agent', work_kind: 'files', explicit_kind: true,
     ...(saved?.start_key ? { start_key: saved.start_key } : {}) }
-    : saved ?? (!textPlacement.choices.length && filePlacement.choices.length ? { work_kind: 'files' } : null);
+    : saved ?? { work_kind: last?.work_kind ?? (mixed ? '' : filePlacement.choices.length ? 'files' : 'answer') };
   if (options.brief) accountDraft('job-draft', 'new', JSON.stringify(draft));
-  const { choices, unavailable } = workPlacement(S.pcs, { workKind: draft?.ssh || draft?.run_as === 'team' ? 'files' : draft?.work_kind || 'answer', ssh: draft?.ssh === true });
+  const { unavailable } = workPlacement(S.pcs, { workKind: draft?.ssh || draft?.run_as === 'team' ? 'files' : draft?.work_kind || 'answer', ssh: draft?.ssh === true });
   if (!textPlacement.choices.length && !filePlacement.choices.length) {
-    const sh = openSheet({ title: 'New job', anchor, html: `<div class="sheet-form">
+    const sh = openSheet({ title: 'New on-demand task', anchor, html: `<div class="sheet-form">
       <p class="meta">An online PC needs a coding client, remote cleanup, and an approved destination.</p>
       ${workPlacementUnavailable(unavailable)}
       <div class="sheet-acts"><button type="button" class="btn pri" data-solo-pcs>Open PCs</button></div></div>` });
     $('[data-solo-pcs]', sh).onclick = () => { closeSheet(); go('pcs'); };
     return;
   }
-  const wanted = draft?.destination || SOLO_UI.destination;
-  const selected = choices.some(c => c.value === wanted) ? wanted : '';
-  const sh = openSheet({ title: 'New job', anchor, html: `<form class="sheet-form" id="soloJobForm">
-    <label class="fld"><span class="vlabel">Run as</span><input class="inp" id="soloMode" type="text" placeholder="agent or team" value="${esc(draft?.run_as || '')}" required maxlength="12" autocomplete="off" spellcheck="false"><span class="meta">Type agent for one temporary agent or team to assemble a new team. Use Ask for an existing team.</span></label>
+  const preferred = draft?.destination ? draft : last;
+  let wanted = preferred?.destination || '';
+  let wantedClient = preferred?.client || '';
+  const sh = openSheet({ title: 'New on-demand task', anchor, html: `<form class="sheet-form" id="soloJobForm" novalidate>
     <label class="fld"><span class="vlabel">Brief</span><textarea class="inp" id="soloBrief" rows="5" maxlength="4000" required>${soloText(draft?.brief)}</textarea></label>
+    <details class="solo-settings" data-solo-settings>
+      <summary class="jn-opt">${ic('pc')}<span><b>Run settings</b><span data-solo-summary></span></span>${ic('chev')}</summary>
+      <div class="solo-settings-fields">
+    <label class="fld"><span class="vlabel">Run as</span><input class="inp" id="soloMode" type="text" placeholder="agent or team" value="${esc(draft?.run_as || 'agent')}" required maxlength="12" autocomplete="off" spellcheck="false"><span class="meta">Type agent for one temporary agent or team for a temporary team.</span></label>
     <label class="co-chk"><input type="checkbox" id="soloUseSsh"${draft?.ssh || draft?.ssh_target ? ' checked' : ''}><span>Use SSH on a remote server</span></label>
     <label class="fld" data-solo-ssh-field hidden><span class="vlabel">SSH alias</span><input class="inp" id="soloSshTarget" maxlength="63" autocomplete="off" spellcheck="false" placeholder="Approved SSH alias" value="${esc(draft?.ssh_target || '')}"><span class="meta">Commands can change the server during the job. The result is a file and cleanup handles the local job folder.</span></label>
     <label class="fld" data-solo-output-kind><span class="vlabel">Deliverable</span><select class="sel fill" id="soloWorkKind">
-      <option value="answer">Text answer (no tools)</option><option value="files">Files and tools</option>
-    </select></label>
+      <option value="">Choose a deliverable</option><option value="answer">Text answer (no tools)</option><option value="files">Files and tools</option>
+    </select>${mixed ? '<span class="meta">Text and file work have different available PCs.</span>' : ''}</label>
     ${workPlacementFields()}
+    <label class="fld" data-solo-model-field hidden><span class="vlabel">Hermes model</span><select class="sel fill" data-solo-model></select><span class="meta">The job PC uses the model server configured in Hermes. That server can be on another PC.</span></label>
+      </div>
+    </details>
     <p class="meta bad" id="soloJobError" role="alert" hidden></p>
-    <div class="sheet-acts"><button type="button" class="btn" data-sheet-close>Cancel</button><button type="submit" class="btn pri">Start job</button></div>
+    <div class="sheet-acts"><button type="button" class="btn" data-sheet-close>Cancel</button><button type="submit" class="btn pri">Start task</button></div>
     </form>` });
   const form = $('#soloJobForm', sh), mode = $('#soloMode', sh), brief = $('#soloBrief', sh);
-  const placement = bindWorkPlacement(sh);
+  const settings = $('[data-solo-settings]', sh), summary = $('[data-solo-summary]', sh);
+  const destinationPicker = $('[data-work-destination]', sh);
+  const placement = bindWorkPlacement(sh, {singleClient:true});
+  const modelField = $('[data-solo-model-field]', sh), model = $('[data-solo-model]', sh);
+  const clientPicker = $('[data-work-client]', sh);
+  const modelOptions = (preferred) => {
+    const target = placement.choice();
+    const names = clientPicker.value === 'hermes' && target
+      ? S.pcs.find((pc) => pc.id === target.machine_id)?.connector?.hermes_models || []
+      : [];
+    modelField.hidden = clientPicker.value !== 'hermes' || !target;
+    model.replaceChildren(new Option('PC default', ''), ...names.map((name) => new Option(name, name)));
+    if (names.includes(preferred)) model.value = preferred;
+  };
   const outputField = $('[data-solo-output-kind]', sh), kind = $('#soloWorkKind', sh);
   const useSsh = $('#soloUseSsh', sh), sshField = $('[data-solo-ssh-field]', sh), ssh = $('#soloSshTarget', sh);
   const runAs = () => mode.value.trim().toLowerCase();
@@ -11718,33 +11819,71 @@ async function openSoloJob(anchor, options = {}) {
   let explicitKind = draft?.explicit_kind === true;
   let stored = draft;
   let requirements = '';
-  const updateKind = (destination, client) => {
+  let modelDestination = '', modelClient = '';
+  const updateKind = (force = false) => {
     const required = workKind() + '/' + useSsh.checked;
     outputField.hidden = needsFiles();
     sshField.hidden = !useSsh.checked;
     ssh.required = useSsh.checked;
-    if (required === requirements) return;
+    if (!force && required === requirements) return;
     requirements = required;
-    placement.update(workPlacement(S.pcs, { workKind: workKind(), ssh: useSsh.checked }), destination, client);
+    const eligible = workKind() ? workPlacement(S.pcs, { workKind: workKind(), ssh: useSsh.checked }) : {choices:[], unavailable:[]};
+    placement.update(eligible, soloDefaultDestination(eligible.choices, wanted), wantedClient);
+    if (!wanted) wanted = destinationPicker.value;
+    if (!wantedClient) wantedClient = clientPicker.value;
   };
-  if (draft?.work_kind === 'files') kind.value = 'files';
+  kind.value = draft.work_kind ?? 'answer';
+  const describe = () => {
+    const target = placement.choice();
+    const client = target?.clients.find(([id]) => id === clientPicker.value)?.[1];
+    const role = runAs() === 'team' ? 'Temporary team' : 'Single agent';
+    const modelName = clientPicker.value === 'hermes' ? model.value || 'PC default model' : '';
+    const action = workKind() === 'files' ? (useSsh.checked ? 'Files and SSH' : 'Files and tools') : 'Text answer';
+    summary.textContent = target
+      ? [target.label, client || 'Choose agent type', modelName, role, action].filter(Boolean).join(' · ')
+      : !workKind() ? 'Choose a deliverable'
+      : wanted ? 'Selected PC or destination is unavailable for these settings'
+      : 'Choose the PC where the task will run';
+  };
+  const keepRunSettings = () => {
+    updateKind();
+    const destination = placement.choice()?.value || '';
+    if (destination !== modelDestination || clientPicker.value !== modelClient) modelOptions('');
+    modelDestination = destination;
+    modelClient = clientPicker.value;
+    describe();
+    saveDraft();
+  };
   const saveDraft = () => {
     if (S.me !== account) return;
-    stored = { ...stored, brief: brief.value, destination: $('[data-work-destination]', sh).value,
-      client: $('[data-work-client]', sh).value, work_kind: kind.value, explicit_kind: explicitKind,
+    stored = { ...stored, brief: brief.value, destination: wanted,
+      client: wantedClient, model: model.value, work_kind: kind.value, explicit_kind: explicitKind,
       run_as: mode.value, ssh: useSsh.checked, ssh_target: ssh.value };
     accountDraft('job-draft', 'new', JSON.stringify(stored));
   };
-  kind.addEventListener('change', () => { explicitKind = true; updateKind(); });
-  form.addEventListener('change', () => { updateKind(); saveDraft(); });
+  form.addEventListener('change', ({target}) => {
+    if (target === kind) explicitKind = true;
+    if (target === destinationPicker) {
+      if (destinationPicker.value !== wanted) wantedClient = '';
+      wanted = destinationPicker.value;
+      updateKind(true);
+    }
+    if (target === clientPicker) wantedClient = clientPicker.value;
+    keepRunSettings();
+  });
   form.addEventListener('input', ({ target }) => {
     if (target === brief && !explicitKind) {
       const path = /(?:^|[\s"'“‘`(])(?:[A-Za-z]:[\\/]|\/[\w.-]+\/)/m.test(brief.value);
-      kind.value = path ? 'files' : 'answer';
+      if (path && filePlacement.choices.length && !mixed) kind.value = 'files';
     }
-    updateKind(); saveDraft();
+    if (target === brief || target === mode || target === ssh) keepRunSettings();
   });
-  updateKind(selected, draft?.client);
+  updateKind();
+  modelDestination = placement.choice()?.value || '';
+  modelClient = clientPicker.value;
+  modelOptions(modelDestination === wanted && modelClient === preferred?.client ? preferred?.model : '');
+  settings.open = !placement.input() || useSsh.checked || !['agent', 'team'].includes(runAs());
+  describe();
   if (options.brief) saveDraft();
   form.onsubmit = async e => {
     e.preventDefault();
@@ -11753,30 +11892,69 @@ async function openSoloJob(anchor, options = {}) {
     const error = $('#soloJobError', sh);
     const tell = message => { error.textContent = message; error.hidden = false; };
     const run_as = runAs();
-    if (run_as !== 'agent' && run_as !== 'team') { tell('Type agent or team.'); mode.focus(); return; }
-    if (!brief.value.trim()) { tell('Enter a brief for the agent.'); brief.focus(); return; }
-    const target = placement.choice(), chosen = placement.input();
-    if (!chosen) { tell('Choose an approved destination and coding client.'); return; }
-    const sshTarget = useSsh.checked ? ssh.value.trim() : '';
-    if (useSsh.checked && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(sshTarget)) { tell('Enter an SSH alias with letters, digits, dots, underscores or dashes.'); ssh.focus(); return; }
-    const input = { ...chosen, brief: brief.value, work_kind: workKind(), run_as, ...(sshTarget ? { ssh_target: sshTarget } : {}) };
-    if (!stored?.start_key) {
-      const start_key = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
-      stored = { ...stored, start_key };
-    }
-    saveDraft();
-    const key = stored.start_key;
-    const submittedDraft = JSON.stringify(stored);
-    button.disabled = true; error.hidden = true;
+    if (!brief.value.trim()) { tell('Enter a brief for the task.'); brief.focus(); return; }
+    if (run_as !== 'agent' && run_as !== 'team') { settings.open = true; tell('Type agent or team.'); mode.focus(); return; }
+    if (!workKind()) { settings.open = true; tell('Choose a deliverable to see the available PCs.'); kind.focus(); return; }
+    const seen = placement.input();
+    button.disabled = true;
+    error.hidden = true;
     try {
+      await readCatalog('pcs', 0);
+      if (S.me !== account || !sh.isConnected) return;
+      updateKind(true);
+      keepRunSettings();
+      const target = placement.choice(), chosen = placement.input();
+      if (!chosen) {
+        settings.open = true;
+        tell(target ? 'Choose an agent type.' : 'Choose an approved job PC and destination.');
+        (target ? clientPicker : destinationPicker).focus();
+        return;
+      }
+      if (!seen || seen.approval !== chosen.approval || seen.machine_id !== chosen.machine_id || seen.destination_id !== chosen.destination_id || seen.client !== chosen.client) {
+        settings.open = true;
+        tell('The PC setup changed. Check Run settings, then press Start task again.');
+        return;
+      }
+      const sshTarget = useSsh.checked ? ssh.value.trim() : '';
+      if (useSsh.checked && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(sshTarget)) { settings.open = true; tell('Enter an SSH alias with letters, digits, dots, underscores or dashes.'); ssh.focus(); return; }
+      const input = { ...chosen, brief: brief.value, work_kind: workKind(), run_as, ...(chosen.client === 'hermes' && model.value ? { model: model.value } : {}), ...(sshTarget ? { ssh_target: sshTarget } : {}) };
+      if (!stored?.start_key) {
+        const start_key = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+        stored = { ...stored, start_key };
+      }
+      const earlier = stored.submission;
+      if (!earlier) stored = { ...stored, submission: input };
+      saveDraft();
+      const key = stored.start_key;
+      const submittedDraft = JSON.stringify(stored);
       const { job, replayed } = await api('/solo-jobs', 'POST', { ...input, start_key: key, recover_existing: true });
       if (!job?.id) throw new Error('The hub did not confirm the job. Try again to check the original submission.');
       if (S.me !== account) return;
-      if (accountDraft('job-draft', 'new') === submittedDraft) accountDraft('job-draft', 'new', null);
-      SOLO_UI.destination = replayed ? `${job.machine_id}/${job.destination_id}` : target.value;
+      const currentDraft = accountDraft('job-draft', 'new');
+      const confirmed = replayed && job.brief == null && earlier ? earlier : job;
+      const revised = currentDraft !== submittedDraft || (replayed && !soloMatchesReceipt(confirmed, input));
+      if (revised) {
+        const pending = currentDraft ? JSON.parse(currentDraft) : null;
+        if (pending?.start_key === key) {
+          delete pending.start_key;
+          delete pending.submission;
+          accountDraft('job-draft', 'new', JSON.stringify(pending));
+          if (stored?.start_key === key) stored = pending;
+        }
+        updateSoloJob(job);
+        const message = 'The earlier task was confirmed. Your changes are still in the draft. Start again to queue them as a new task.';
+        if (sh.isConnected) tell(message);
+        else toast(message);
+        return;
+      }
+      accountDraft('job-draft', 'new', null);
+      accountDraft('job-draft', 'placement', JSON.stringify({
+        destination: replayed ? job.machine_id+'/'+job.destination_id : target.value,
+        client: replayed ? job.client : chosen.client, model: replayed ? job.model : model.value, work_kind: input.work_kind,
+      }));
       if (SHEET?.sh === sh) closeSheet();
       updateSoloJob(job);
-      toast(replayed ? (job.state === 'removed' ? 'The original job already finished cleanup.' : 'The original job is in Active jobs.') : 'Job started');
+      toast(replayed ? (job.state === 'removed' ? 'The original job already finished cleanup.' : 'The original job is in Active jobs.') : 'Task queued');
     } catch (e) {
       if (sh.isConnected) tell(e.message);
       else if (S.me === account) toast(e.message, true);
@@ -11888,7 +12066,7 @@ async function reviewSoloJob(id, anchor) {
   if (job.state === 'waiting_for_folder') return reviewSoloFolder(job, anchor);
   const ready = job.state === 'ready', retry = job.state === 'cleanup_pending', waitingSsh = job.state === 'waiting_for_ssh';
   const active = job.state === 'queued' || job.state === 'running';
-  const files = job.outputs || [], textResult = ready && job.work_kind !== 'files';
+  const files = job.outputs || [], textResult = (ready || retry) && job.work_kind === 'answer' && typeof job.answer === 'string';
   const review = job.review;
   const team = job.team || [];
   const localCleanup = job.local_cleanup === true;
@@ -11919,8 +12097,8 @@ async function reviewSoloJob(id, anchor) {
       : localCleanup && job.ssh_target ? '<p class="meta">Remote changes may already exist. Check the server before repeating the job.</p>' : ''}
     ${retry && job.keep_outputs?.length ? `<div class="fld"><span class="vlabel">Selected files to keep</span><span>${job.keep_outputs.map(esc).join(', ')}</span></div>` : ''}
     ${localCleanup ? '<p class="meta">Check the folder on the PC and keep any files you need before confirming. Conclave clears the job record after confirmation.</p>' : ''}
-    ${needsClarification && needsTextChoice ? `<label class="fld"><span class="vlabel">Clarification</span>${job.question ? `<span>${esc(job.question)}</span>` : ''}<textarea class="inp" rows="3" maxlength="1000" data-solo-clarification></textarea></label>` : ''}
-    ${textResult ? `<label class="fld"><span class="vlabel">Answer</span><textarea class="inp" rows="6" readonly>${soloText(job.answer)}</textarea></label>` : ''}
+    ${needsClarification && needsTextChoice ? `<div class="fld">${job.question ? prose(job.question) : ''}<label class="fld"><span class="vlabel">Clarification</span><textarea class="inp" rows="3" maxlength="1000" data-solo-clarification></textarea></label></div>` : ''}
+    ${textResult ? `<div class="fld"><h3 class="vlabel">Answer</h3>${prose(job.answer)}</div>` : ''}
     ${waitingSsh ? `<div class="fld"><span class="vlabel">SSH alias on ${esc(pc?.name || 'the assigned PC')}</span><code class="solo-request-path">${esc(job.ssh_target)}</code></div>
       ${job.retry_expires_at ? `<p class="meta">Retry by ${esc(new Date(job.retry_expires_at).toLocaleString())}.</p>` : ''}
       ${job.problem === 'ssh_approval_required' ? `<div class="fld"><span class="vlabel">Review on this PC</span>${command ? codeBox(command) : `<code class="solo-request-path">conclave job-ssh allow ${esc(job.ssh_target)} --hub &lt;hub-id&gt;</code>`}
@@ -11935,10 +12113,10 @@ async function reviewSoloJob(id, anchor) {
       ${files.map(f => `<label class="chk-row"><input type="checkbox" data-solo-keep value="${esc(f.name)}" checked><span class="ellip" title="${esc(f.name)}">${esc(f.name)}</span></label>`).join('')}
       </fieldset><p class="meta">Unchecked files will be deleted.</p>
       <label class="fld"><span class="vlabel">Folder for kept files in the chosen destination</span><input class="inp" value="${esc(job.export_folder)}" readonly></label>`
-      : textResult ? '<p class="meta">Copy the answer before clearing the job.</p>' : ''}
+      : textResult && retry ? '<p class="meta">The answer stays available until cleanup is confirmed.</p>' : ''}
     ${ready && !localCleanup && review?.can_apply ? '<label class="co-chk"><input type="checkbox" data-solo-apply><span>Apply the patch to the approved project</span></label>' : ''}
-    <div class="sheet-acts"><button type="button" class="btn" data-sheet-close>Close</button>${retry && job.retry_cleanup && ['apply_unavailable', 'project_changed'].includes(job.problem) ? '<button type="button" class="btn" data-solo-keep-patch>Keep patch and finish</button>' : ''}${textResult ? '<button type="button" class="btn" data-solo-copy>Copy answer</button>' : ''}
-    ${active ? '<button type="button" class="btn bad" data-solo-abandon>Abandon job</button>' : `<button type="button" class="btn ${waitingSsh || needsTextChoice || job.retry_setup_order ? '' : 'pri'}" data-solo-accept>${action}</button>`}
+    <div class="sheet-acts"><button type="button" class="btn" data-sheet-close>Close</button>${retry && job.retry_cleanup && ['apply_unavailable', 'project_changed'].includes(job.problem) ? '<button type="button" class="btn" data-solo-keep-patch>Keep patch and finish</button>' : ''}${textResult ? '<button type="button" class="btn pri" data-solo-copy>Copy answer</button>' : ''}
+    ${active ? '<button type="button" class="btn bad" data-solo-abandon>Abandon job</button>' : retry && !job.problem ? '' : `<button type="button" class="btn ${textResult || waitingSsh || needsTextChoice || job.retry_setup_order ? '' : 'pri'}" data-solo-accept>${action}</button>`}
     ${retry && localCleanup && job.retry_cleanup ? '<button type="button" class="btn" data-solo-retry-cleanup>Retry cleanup</button>' : ''}
     ${waitingSsh ? '<button type="button" class="btn pri" data-solo-retry-ssh>Retry SSH check</button>' : ''}
     ${job.retry_setup_order ? '<button type="button" class="btn pri" data-solo-retry-setup>Retry after PC setup</button>' : ''}
@@ -11987,7 +12165,8 @@ async function reviewSoloJob(id, anchor) {
   if (copyButton) copyButton.onclick = () => copy(job.answer);
   const accept = async (e, skipApply = false) => {
     const account = S.me, button = e.currentTarget;
-    if (localCleanup && !skipApply && !confirm('Confirm that you checked the PC and cleaned up the job folder yourself. This clears the job from Conclave.')) return;
+    if (localCleanup && !skipApply && !confirm(`Confirm that you checked the PC and cleaned up the job folder yourself. ${textResult ? 'This clears the saved answer.' : 'This clears the job from Conclave.'}`)) return;
+    if (textResult && !localCleanup && !skipApply && !confirm('Clean up this job? Cleanup clears the answer when the PC confirms it. Copy the answer first if you need it later.')) return;
     button.disabled = true;
     try {
       const keep = $$('[data-solo-keep]:checked', sh).map(input => input.value);
@@ -12005,7 +12184,6 @@ async function reviewSoloJob(id, anchor) {
   const keepPatch = $('[data-solo-keep-patch]', sh);
   if (keepPatch) keepPatch.onclick = e => accept(e, true);
 }
-$('#soloJobNew').onclick = e => run(() => openSoloJob(e.currentTarget));
 document.addEventListener('click', e => {
   const button = e.target.closest?.('[data-solo-open]');
   if (button) run(async () => {
@@ -12014,28 +12192,99 @@ document.addEventListener('click', e => {
   });
 });
 document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-first-pc]'); if (b) joinSheet(b, 'pc'); });
-/* Work → Backlog's route arg (docs/dashboard-ux.md, Backlog): l=postponed (the active list is the default), p=<project id>,
+/* Drafts & Backlog route: l=postponed (the active list is the default), p=<project id>,
    team=<team id> (the team page's "Backlog · n"), t=<tag> and q=<search, encoded>, joined by &. The hub applies them together before it pages and counts. */
 const blDec = (v) => { try { return decodeURIComponent(v); } catch { return ''; } };
-const blArgOf = (a) => Object.fromEntries(String(a || '').split('&').map((x) => /^([lptq]|team|from)=(.*)$/.exec(x)).filter(Boolean).map((m) => [m[1], m[1] === 'q' ? blDec(m[2]) : m[2]]));
 const blArg = (f) => [f.l === 'postponed' ? 'l=postponed' : '', f.p ? 'p=' + f.p : '', f.team ? 'team=' + f.team : '', f.t ? 't=' + f.t : '', f.q ? 'q=' + encodeURIComponent(f.q) : '', f.from === 'needs' ? 'from=needs' : ''].filter(Boolean).join('&');
-/* "Backlog · n" in a team or project header (docs/dashboard-ux.md): the active backlog in the scope of the list it opens
-   (SPEC-BLUEPRINT-05), hidden at 0. */
-const blLink = (arg, n, cls = '', sep = '') => `${sep}<a href="#prep/${esc(arg)}" class="bl-link${cls ? ' ' + cls : ''}" data-bl-open="${esc(arg)}">Preparation${n ? ` · ${n} ready` : ''}</a>`;
+/* The team or project header opens the board in that scope. */
+const blLink = (arg, n, cls = '', sep = '') => `${sep}<a href="#prep/${esc(arg)}" class="bl-link${cls ? ' ' + cls : ''}" data-bl-open="${esc(arg)}">Drafts &amp; Backlog${n ? ` · ${n} ready` : ''}</a>`;
 document.addEventListener('click', async (e) => { if (!e.target.closest?.('[data-mu-ny-retry]')) return; await muLoadCommon(); await muDraw(false); });
 document.addEventListener('click', (e) => { if (e.target.closest?.('[data-mu-retry]')) muDraw(false); });
 document.addEventListener('click', (e) => { const n = e.target.closest?.('[data-ny-go]'); if (n && VIEWS.needs) { e.preventDefault(); openD('needs', n.dataset.nyGo); } });
 document.addEventListener('click', (e) => { const a = e.target.closest?.('[data-bl-open]'); if (a) { e.preventDefault(); openD('prep', a.dataset.blOpen); } });
 const blQs = (f, cursor) => { const q = new URLSearchParams(); if (f.l === 'postponed') q.set('list', 'postponed'); if (f.p) q.set('project', f.p); if (f.team) q.set('team', f.team); if (f.t) q.set('tag', f.t); if (f.q) q.set('q', f.q); if (cursor) q.set('cursor', cursor); const s = String(q); return s ? '?' + s : ''; };
+function prepRoute(filters, patch) {
+  const keys = Object.keys(patch);
+  if (!keys.length || keys.some((key) => !key.endsWith('Page'))) {
+    for (const key of [...filters.keys()]) if (key.endsWith('Page')) filters.delete(key);
+  }
+  for (const [name, value] of Object.entries(patch)) {
+    if (value) filters.set(name, value);
+    else filters.delete(name);
+  }
+  return filters.toString();
+}
 const PREPARATION_STAGES = [['ready','Ready'],['request','Request'],['design','Design'],['review','Review']];
+function openTaskDraft(anchor, {card, teamId, projectId, onSaved} = {}) {
+  const available = NT_TEAMS();
+  const scoped = projectId ? available.filter((team) => team.project_id === projectId) : available;
+  const defaultTeam = available.find((team) => team.id === teamId)?.id || (scoped.length === 1 ? scoped[0].id : '');
+  const options = [['', 'Choose a team'], ...available.map((team) => [team.id, team.name+(team.status === 'paused' ? ' (paused)' : '')])];
+  const teamField = card ? '' : selField('prepDraftTeam', 'Team', options, defaultTeam);
+  const fields = teamField+'<label class="fld"><span class="vlabel">Title</span><input class="inp" id="prepDraftTitle" maxlength="200" data-req required></label>'+
+    fbArea('prepDraftBrief', 'Brief', 20000, 5);
+  const sh = fbSheet({
+    title: card ? 'Edit draft' : 'New task', anchor, label: 'Save draft', fields,
+    onGo: async (sheet) => {
+      const team = card ? null : available.find((row) => row.id === fbVal(sheet, 'prepDraftTeam'));
+      const title = fbVal(sheet, 'prepDraftTitle'), description = $('#prepDraftBrief', sheet).value;
+      if (!card && !team) return ['Choose a team for this task.', 'prepDraftTeam'];
+      if (!title) return ['Write a task title.', 'prepDraftTitle'];
+      if (card) await api('/teams/'+encodeURIComponent(card.team_id)+'/preparation/'+encodeURIComponent(card.id), 'PATCH', {version:card.version, title, description});
+      else await post('/teams/'+encodeURIComponent(team.id)+'/tasks', {title, description, draft:true});
+      toast('Draft saved');
+      if (onSaved) onSaved();
+      else openD('prep', new URLSearchParams({team:team.id}).toString());
+    },
+  });
+  if (card) {
+    $('#prepDraftTitle', sh).value = card.title;
+    $('#prepDraftBrief', sh).value = card.description ?? '';
+  }
+}
+function quickProjectTeam(anchor) {
+  fbSheet({ title: 'Quick project & team', anchor, label: 'Create project and team',
+    fields: '<label class="fld"><span class="vlabel">Project and team name</span><input class="inp" id="quickTeamName" maxlength="80" data-req required></label>'+
+      fbArea('quickTeamGoal', 'Goal', 4000, 3),
+    onGo: async (sh) => {
+      const name = fbVal(sh, 'quickTeamName'), goal = fbVal(sh, 'quickTeamGoal');
+      if (!name) return ['Give the project and team a name.', 'quickTeamName'];
+      if (!goal) return ['Give the team a goal.', 'quickTeamGoal'];
+      const {team} = await post('/teams', {name, goal, members:[]});
+      await refresh();
+      openD('team', team.id);
+    },
+  });
+}
+function addChoices(anchor) {
+  if (S.me?.role !== 'admin') return [];
+  const scope = DR.type === 'prep' ? new URLSearchParams(DR.arg) : null;
+  const team = S.teams.find((row) => row.id === (scope?.get('team') || navArg0(DR.arg)));
+  const projectId = scope?.get('p') || team?.project_id || (DR.type === 'blueprint' ? navArg0(DR.arg) : undefined);
+  const idea = moduleActions.find((entry) => ideaCreateAction(entry) && modOn(entry.id));
+  const available = NT_TEAMS().length > 0;
+  return [
+    ['Quick project & team', 'Create both with one name and goal.', 'plus', () => quickProjectTeam(anchor)],
+    ['New project', 'Set up a project without a team.', 'proj', () => admPrjNew(() => go('projects'), anchor)],
+    ['New team', 'Choose agents and a project.', 'team', () => go('tbuild', projectId)],
+    ['New idea', idea ? 'Capture a thought for later.' : 'Enable Ideas in Settings.', 'bulb', idea?.action.fn],
+    ['New task', available ? 'Plan work for an existing team.' : 'Start a team to plan its work.', 'note', available ? () => openTaskDraft(anchor, {teamId:team?.id, projectId}) : null],
+    ['New on-demand task', 'Run once on an approved PC.', 'pc', () => run(() => openSoloJob(anchor))],
+  ];
+}
+document.addEventListener('click', (e) => {
+  const anchor = e.target.closest?.('[data-add]');
+  if (anchor && S.me?.role === 'admin') joinSheet(anchor);
+});
 async function preparationBoard(arg) {
   const filters = new URLSearchParams(arg || '');
   const u = new URLSearchParams({limit:'50'});
   if (filters.get('p')) u.set('project',filters.get('p'));
   if (filters.get('team')) u.set('team',filters.get('team'));
   if (filters.get('q')) u.set('q',filters.get('q'));
+  if (filters.get('t')) u.set('tag',filters.get('t'));
   const delivery = filters.get('view') === 'delivery';
-  const parked = filters.get('l') === 'postponed';
+  const parked = !delivery && filters.get('l') === 'postponed';
   u.set('list',parked?'postponed':'active');
   const stagePage = (kind, params) => {
     const cursor = filters.get(kind+'Page');
@@ -12053,19 +12302,20 @@ async function preparationBoard(arg) {
     )).then(Object.fromEntries),
     delivery ? stagePage('delivery',deliveryParams) : null,
   ]);
+  const canEdit = S.me?.role === 'admin';
   const ready = pages.ready?.tasks || [];
   const teams = new Map();
   for (const card of ready) {
     if (!teams.has(card.team_id)) teams.set(card.team_id,[]);
     teams.get(card.team_id).push(card);
   }
-  const navigate = (patch) => {
-    if (Object.keys(patch).some((key)=>!key.endsWith('Page'))) {
-      for (const key of [...filters.keys()]) if (key.endsWith('Page')) filters.delete(key);
-    }
-    for (const [name,value] of Object.entries(patch)) if (value) filters.set(name,value); else filters.delete(name);
-    openD('prep',filters.toString(),true);
-  };
+  const navigate = (patch) => openD('prep',prepRoute(filters, patch),true);
+  const patchDraft = (card, changes) => api('/teams/'+encodeURIComponent(card.team_id)+'/preparation/'+encodeURIComponent(card.id), 'PATCH', {version: card.version, ...changes});
+  const setDraftReady = (card, ready) => run(async () => {
+    await patchDraft(card, {ready});
+    toast(ready ? 'Ready to start' : 'Returned to drafts');
+    navigate({});
+  });
   const bindGo = async (items,batch,top = false) => {
     if (!items.length) return;
     const result = await post('/teams/'+encodeURIComponent(items[0].team_id)+'/preparation/go',
@@ -12074,11 +12324,11 @@ async function preparationBoard(arg) {
     if (!batch) toast(note || 'Task opened');
     return note;
   };
-  const goButton = (card) => '<button type="button" class="btn sm pri" data-prep-go="'+esc(card.id)+'" aria-label="Go: '+esc(card.title)+'">Go</button>';
+  const goButton = (card) => '<button type="button" class="btn sm pri" data-prep-go="'+esc(card.id)+'" aria-label="Start implementation: '+mdText(card.title)+'">Start</button>';
   const age = (card) => ago(card.preparation?.since ?? card.created_at) + ' ago';
   const projectOf = (card) => (S.teams || []).find((team)=>team.id===card.team_id)?.project_name || '';
-  const moreBtn = (card) => '<button type="button" class="btn sm ic" data-prep-more="'+esc(card.id)+'" aria-label="More actions for '+esc(card.title)+'" aria-haspopup="menu">'+ic('more')+'</button>';
-  const batchBtn = (id) => '<button type="button" class="btn sm" data-prep-batch="'+esc(id)+'">Go on all…</button>';
+  const moreBtn = (card) => '<button type="button" class="btn sm ic" data-prep-more="'+esc(card.id)+'" aria-label="More actions for '+mdText(card.title)+'" aria-haspopup="menu">'+ic('more')+'</button>';
+  const batchBtn = (id) => '<button type="button" class="btn sm" data-prep-batch="'+esc(id)+'">Start top tasks…</button>';
     /* One compact row (docs/design-guidelines.md, Preparation): the title on one line, a meta line only where it says something new (the
      project tag, the stage, the estimate, Stalled, the origin), the age, then the row's actions: Go on a Ready card, a status chip on a
      request in progress, and ⋯ for the rest. Relayed rows hold Back to backlog in ⋯. */
@@ -12089,9 +12339,10 @@ async function preparationBoard(arg) {
     const meta = [o.project && projectOf(card) ? '<span class="tag">'+esc(projectOf(card))+'</span>' : '',
       p.size ? '<span>Estimate '+esc(p.size)+'</span>' : '', older ? '<span class="warn-t">Stalled</span>' : '',
       card.found_from ? '<span>'+(card.found_from==='hub'?'Raised by the hub':'Found by the team')+'</span>' : '', o.extra || ''].filter(Boolean);
-    const act = parked ? '<button type="button" class="btn sm" data-bl="restore|'+ref+'">Return to active</button>' : ready ? goButton(card) : (o.chip || '');
+    const canMarkReady = canEdit && !parked && card.operator_draft && p.stage === 'request';
+    const act = parked ? '<button type="button" class="btn sm" data-bl="restore|'+ref+'">Return to active</button>' : ready ? goButton(card) : canMarkReady ? '<button type="button" class="btn sm" data-prep-ready="'+esc(card.id)+'">Mark ready</button>' : (o.chip || '');
     return '<div class="prep-card" data-prep-card="'+esc(card.id)+'"'+(ready?' draggable="true"':'')+(o.relayed?' data-prep-relayed="1"':'')+'>'+
-      '<div class="prep-main"><button type="button" class="prep-title" data-task="'+ref+'">'+esc(card.title)+'</button>'+
+      '<div class="prep-main"><button type="button" class="prep-title" data-task="'+ref+'">'+mdText(card.title)+'</button>'+
       (meta.length ? '<p class="prep-meta">'+meta.join('')+'</p>' : '')+
       (p.review_ref?'<p class="meta">Review: '+esc(p.review_ref)+'</p>':'')+(p.drop_reason?'<p class="meta">Coordinator suggests dropping this: '+esc(mdPlain(p.drop_reason))+'</p>':'')+'</div>'+
       '<span class="age">'+esc(age(card))+'</span>'+
@@ -12128,31 +12379,45 @@ async function preparationBoard(arg) {
     '<span class="prep-dot '+tone+'" aria-hidden="true"></span><h2 class="prep-sec-t">'+esc(title)+'</h2><span class="prep-n">'+count+'</span><span class="prep-why">'+esc(why)+'</span>'+extra+'</div>'+body+'</section>';
   let migratedHidden = false; try { migratedHidden = localStorage.getItem('prep-migrated-hidden') === '1'; } catch {}
   const q = filters.get('q') || '';
-  const modes = '<div class="seg" aria-label="Team tasks"><button type="button" data-prep-view="preparation" class="'+(!delivery?'on':'')+'">Preparation</button><button type="button" data-prep-view="delivery" class="'+(delivery?'on':'')+'">Delivery</button></div>';
-  const pick = '<div class="prep-toolbar">'+modes+'<form data-prep-search><input type="search" class="inp" aria-label="Search tasks" placeholder="Search tasks" name="q" value="'+esc(q)+'"><button class="btn sm" type="submit">Search</button></form>'+
-    '<select class="sel" aria-label="Project" data-prep-project><option value="">All projects</option>'+data.projects.map((p)=>'<option value="'+esc(p.id)+'"'+(filters.get('p')===p.id?' selected':'')+'>'+esc(p.name)+'</option>').join('')+'</select>'+
-    '<button type="button" class="btn sm" data-prep-parked>'+ (parked ? 'Active' : 'Parked · '+data.postponed_total)+'</button></div>';
-  const total = PREPARATION_STAGES.reduce((n,[kind])=>n+(pages[kind]?.total||0), 0) + (data.relayed?.length || 0);
-  let records = '<p class="meta prep-sub">Work that waits on you before a team starts it · '+total+' '+(total===1?'item':'items')+'</p>'+pick;
+  const modes = '<div class="seg" aria-label="Task stage"><button type="button" data-prep-view="preparation" class="'+(!delivery?'on':'')+'" aria-pressed="'+!delivery+'">Planning</button><button type="button" data-prep-view="delivery" class="'+(delivery?'on':'')+'" aria-pressed="'+delivery+'">In implementation</button></div>';
+  const projects = deliveryPage?.projects ?? data.projects;
+  const selectedProject = filters.get('p');
+  const missingProject = selectedProject && !projects.some((p) => p.id === selectedProject);
+  const projectOptions = projects.map((p)=>'<option value="'+esc(p.id)+'"'+(selectedProject===p.id?' selected':'')+'>'+esc(p.name)+'</option>').join('')
+    + (missingProject ? '<option value="'+esc(selectedProject)+'" selected>Selected project</option>' : '');
+  const teamLabel = (S.teams || []).find((team) => team.id === filters.get('team'))?.name;
+  const tag = filters.get('t');
+  const tags = deliveryPage?.tags ?? data.tags ?? [];
+  const tagOptions = tags.map((entry) => '<option value="'+esc(entry.tag)+'"'+(entry.tag === tag ? ' selected' : '')+'>'+esc(entry.name || '#'+entry.tag)+'</option>').join('');
+  const missingTag = tag && !tags.some((entry) => entry.tag === tag)
+    ? '<option value="'+esc(tag)+'" selected>'+esc('#'+tag)+'</option>' : '';
+  const scopeLabel = [teamLabel || (filters.has('team') ? 'Selected team' : ''), tag && (tags.find((g) => g.tag === tag)?.name || '#'+tag)].filter(Boolean).join(' · ');
+  const hasFilters = !!(q || selectedProject || scopeLabel);
+  const pick = '<div class="prep-toolbar">'+modes+'<form data-prep-search><input type="search" class="inp" aria-label="Search tasks" placeholder="Search tasks" data-prep-query name="q" value="'+esc(q)+'"><button class="btn sm" type="submit">Search</button></form>'+
+    '<select class="sel" aria-label="Project" data-prep-project><option value="">All projects</option>'+projectOptions+'</select>'+
+    (tagOptions || missingTag ? '<select class="sel" aria-label="Tag" data-prep-tag><option value="">All tags</option>'+tagOptions+missingTag+'</select>' : '')+
+    (delivery ? '' : '<button type="button" class="btn sm" data-prep-parked>'+ (parked ? 'Active' : 'Parked · '+data.postponed_total)+'</button>')+
+    (scopeLabel ? '<span class="meta prep-scope">'+esc(scopeLabel)+'</span>' : '')+
+    (hasFilters ? '<button type="button" class="btn sm" data-prep-clear>Clear filters</button>' : '')+'</div>';
+  let records = pick;
   if (delivery) {
-    records += '<section class="pcard">'+overline('Delivery',deliveryPage.total,'<button type="button" class="btn sm" data-prep-found>'+ (foundOnly?'All work':'Found by the team · '+deliveryPage.found_total)+'</button>')+
-      deliveryPage.tasks.map((task)=>row({title:task.title,meta:[task.found_from==='hub'?'Raised by the hub':task.found_from?'Found by the team':'', task.found_ref,cap(String(task.status).replaceAll('_',' '))].filter(Boolean).join(' · '),
+    records += '<section class="pcard">'+overline('Tasks',deliveryPage.total,'<button type="button" class="btn sm" data-prep-found>'+ (foundOnly?'All work':'Found by the team · '+deliveryPage.found_total)+'</button>')+
+      deliveryPage.tasks.map((task)=>row({title:raw(mdText(task.title)),meta:[task.found_from==='hub'?'Raised by the hub':task.found_from?'Found by the team':'', task.found_ref,cap(String(task.status).replaceAll('_',' '))].filter(Boolean).join(' · '),
         chev:true,attrs:{'data-task':task.team_id+'|'+task.id}})).join('')+pagination('delivery',deliveryPage)+'</section>';
   } else {
-    if (!parked && data.migrated?.n && (data.migrated.found || !migratedHidden)) records += '<p class="meta prep-note">'+ic('info')+'<span>'+data.migrated.n+' earlier tasks moved to Ready and wait for your Go.</span>'+
+    if (!parked && data.migrated?.n && (data.migrated.found || !migratedHidden)) records += '<p class="meta prep-note">'+ic('info')+'<span>'+data.migrated.n+' earlier tasks are ready to start.</span>'+
       (data.migrated.found ? '<label class="chk"><input type="checkbox" data-prep-migrate>Open all '+data.migrated.found+' found tasks now</label> <button type="button" data-prep-migrate-go class="btn sm" disabled>Apply</button>' : '')+
       (data.migrated.found ? '' : '<button type="button" class="lnk" data-prep-migrated-hide>Hide</button>')+'</p>';
     const stages = PREPARATION_STAGES.filter(([kind])=>listed(kind)).map(([kind])=>kind);
     const hasRelayed = !!data.relayed?.length;
     if (parked) records += '<section class="pcard">'+overline('Parked',data.total)+data.tasks.map((card)=>prepRow(card,{project:true})).join('')+pagination('parked',data)+'</section>';
-    else if (!stages.length && !hasRelayed) records += none('check','No tasks in Preparation.');
+    else if (!stages.length && !hasRelayed) records += none('note', hasFilters ? 'No matching drafts or backlog tasks' : 'No drafts or backlog tasks', false);
     else {
-      // Three sections: Ready for your Go, Your requests in progress, Waiting for a design (grouped by project).
       if (stages.includes('ready')) {
         const grouped = teams.size > 1;
         const body = grouped ? [...teams].map(([id,list])=>'<div class="prep-team"><div class="prep-stage-head">'+overline(list[0].team_name)+batchBtn(id)+'</div>'+list.map((card)=>prepRow(card,{project:true})).join('')+'</div>').join('')
           : pages.ready.tasks.map((card)=>prepRow(card,{project:true})).join('');
-        records += sectionH('ready', 'prep-dot-acc', 'Ready for your Go', pages.ready.total, 'Designed and reviewed. One click starts it.',
+        records += sectionH('ready', 'prep-dot-acc', 'Ready to start', pages.ready.total, 'Choose which tasks move into implementation.',
           body + pagination('ready', pages.ready), !grouped && teams.size === 1 ? batchBtn(teams.keys().next().value) : '');
       }
       if (hasRelayed) records += sectionH('requests', 'prep-dot-info', 'Your requests in progress', data.relayed.length, 'You asked for these. A team is on them.',
@@ -12163,16 +12428,24 @@ async function preparationBoard(arg) {
         records += sectionH(kind, 'prep-dot-warn', title, pages[kind].total, why,
           pages[kind].tasks.map((card)=>prepRow(card,{project:true})).join('') + pagination(kind, pages[kind]));
       }
-      if (stages.includes('request')) records += sectionH('waiting', 'prep-dot-idle', 'Waiting for a design', pages.request.total, 'The coordinator designs these next. Nothing needed from you yet.',
+      if (stages.includes('request')) records += sectionH('waiting', 'prep-dot-idle', 'Drafts and requests', pages.request.total, 'Edit a draft or mark it ready when the brief is settled.',
         groupsH(pages.request.tasks) + pagination('request', pages.request));
     }
   }
-  return {t:'Preparation',b:records,after() {
+  return {t:'Drafts &amp; Backlog',b:records,after() {
     const cards = new Map([...(parked ? data.tasks : Object.values(pages).flatMap((page)=>page.tasks)), ...(data.relayed || [])].map((card)=>[card.id,card]));
+    const clear = $('[data-prep-clear]');
+    if (clear) clear.onclick = () => navigate({p:null, team:null, t:null, q:null});
+    $$('[data-prep-ready]').forEach((b) => b.onclick = () => setDraftReady(cards.get(b.dataset.prepReady), true));
     const go = (items) => run(async () => { await bindGo(items,false); navigate({}); });
-    $$('[data-prep-view]').forEach((b)=>b.onclick=()=>navigate({view:b.dataset.prepView==='delivery'?'delivery':null,found:null}));
-    $('[data-prep-parked]').onclick=()=>navigate({view:null,l:parked?null:'postponed'});
-    $('[data-prep-project]').onchange=(e)=>navigate({p:e.currentTarget.value});
+    $$('[data-prep-view]').forEach((b)=>b.onclick=()=>navigate({view:b.dataset.prepView==='delivery'?'delivery':null,l:null,found:null}));
+    const park = $('[data-prep-parked]');
+    if (park) park.onclick=()=>navigate({l:parked?null:'postponed'});
+    $('[data-prep-project]').onchange=(e)=>navigate({p:e.currentTarget.value,team:null});
+    const selectTag = $('[data-prep-tag]');
+    if (selectTag) selectTag.onchange = (e) => navigate({t:e.currentTarget.value});
+    const query = $('[data-prep-query]');
+    if (query) keepSearch(query, (q) => prepRoute(filters, {q}));
     $('[data-prep-search]').onsubmit=(e)=>{e.preventDefault();navigate({q:new FormData(e.currentTarget).get('q')?.trim()});};
     $$('[data-prep-page]').forEach((b)=>b.onclick=()=>navigate({[b.dataset.prepPage+'Page']:b.dataset.cursor}));
     const f=$('[data-prep-found]'); if(f) f.onclick=()=>navigate({found:filters.get('found')==='1'?null:'1'});
@@ -12189,7 +12462,13 @@ async function preparationBoard(arg) {
       const ref=card.team_id+'|'+card.id, ready=!parked && card.preparation?.stage==='ready';
       // A relayed request holds Back to backlog and Discard; Park and Order do not apply to it.
       if (b.closest('[data-prep-relayed]')) return openMenu([{label:'Back to backlog',icon:'down',fn:()=>backlogAct(anchor,'demote|'+ref)},{label:'Discard',icon:'trash',bad:true,fn:()=>backlogAct(anchor,'discard|'+ref)}],anchor);
-      openMenu([ready && {label:'Order…',icon:'up',fn:()=>setTimeout(()=>orderMenu(card.id,anchor))},
+      const editable = canEdit && card.operator_draft && !parked;
+      openMenu([editable && {label:'Edit draft',fn:()=>run(async()=>{
+        const {task} = await api('/teams/'+encodeURIComponent(card.team_id)+'/tasks/'+encodeURIComponent(card.id));
+        if (!task?.operator_draft || task.postponed_at) { navigate({}); return; }
+        openTaskDraft(anchor, {card:task, onSaved:()=>navigate({})});
+      })}, editable && ready && {label:'Return to draft',fn:()=>setDraftReady(card, false)},
+        ready && {label:'Order…',icon:'up',fn:()=>setTimeout(()=>orderMenu(card.id,anchor))},
         !parked && {label:'Park',icon:'pause',fn:()=>backlogAct(anchor,'postpone|'+ref)},
         {label:'Discard',icon:'trash',bad:true,fn:()=>backlogAct(anchor,'discard|'+ref)}],anchor);
     });
@@ -12208,93 +12487,50 @@ async function preparationBoard(arg) {
       const {tasks:list} = await api('/tasks/backlog?'+params);
       if (!list.length) { toast('There are no Ready cards for this team.'); navigate({}); return; }
       let chosen=list.slice(0,Math.min(3,list.length));
-      const sh=fbSheet({title:'Start the highest-ranked cards',anchor:b,label:'Go',fields:
-        '<p class="meta">'+esc(list[0].team_name)+' · All Ready cards</p><label class="fld">Cards <input id="prepCount" type="number" min="1" max="'+list.length+'" value="'+chosen.length+'" required></label><ol id="prepTitles">'+chosen.map((card)=>'<li>'+esc(card.title)+'</li>').join('')+'</ol>',
+      const sh=fbSheet({title:'Start implementation',anchor:b,label:'Start tasks',fields:
+        '<p class="meta">'+esc(list[0].team_name)+' · All Ready cards</p><label class="fld">Cards <input id="prepCount" type="number" min="1" max="'+list.length+'" value="'+chosen.length+'" required></label><ol id="prepTitles">'+chosen.map((card)=>'<li>'+mdText(card.title)+'</li>').join('')+'</ol>',
         onGo:async()=>{ if (!$('#prepCount',sh).checkValidity() || !chosen.length) return ['Choose a whole number of cards in range.','prepCount']; await bindGo(chosen,true,true); navigate({}); }});
       $('#prepCount',sh).oninput=(e)=>{ chosen=list.slice(0,Math.min(list.length,Math.max(0,Number(e.currentTarget.value)||0)));
-        $('#prepTitles',sh).innerHTML=chosen.map((card)=>'<li>'+esc(card.title)+'</li>').join(''); };
+        $('#prepTitles',sh).innerHTML=chosen.map((card)=>'<li>'+mdText(card.title)+'</li>').join(''); };
     }));
     const tick = $('[data-prep-migrate]'), apply = $('[data-prep-migrate-go]');
     if (tick && apply) {
-      tick.onchange=()=>{apply.disabled=!tick.checked;};
+      let openingFindings = false;
+      tick.onchange=()=>{apply.disabled=openingFindings || !tick.checked;};
       apply.onclick=()=>run(async()=>{
-        if (!tick.checked) return;
-        const all=new URLSearchParams({limit:'200'});
+        if (!tick.checked || openingFindings) return;
+        const all=new URLSearchParams(u);
+        all.set('limit','200');
+        all.set('stage','ready');
+        all.set('migrated','1');
         const groups=new Map();
-        do {
-          const response=await api('/tasks/backlog?'+all);
-          for (const card of response.tasks) if(card.preparation?.migrated && card.found_from) {
-            if(!groups.has(card.team_id)) groups.set(card.team_id,[]);
-            groups.get(card.team_id).push(card);
-          }
-          if (!response.next_cursor) break;
-          all.set('cursor',response.next_cursor);
-        } while(true);
-        for(const rows of groups.values()) for(let offset=0;offset<rows.length;offset+=200) await bindGo(rows.slice(offset,offset+200),true);
-        toast('Found tasks opened');navigate({});
+        openingFindings=true;
+        apply.disabled=true;
+        try {
+          do {
+            const response=await api('/tasks/backlog?'+all);
+            for (const card of response.tasks) {
+              if (!groups.has(card.team_id)) groups.set(card.team_id,[]);
+              groups.get(card.team_id).push(card);
+            }
+            if (!response.next_cursor) break;
+            all.set('cursor',response.next_cursor);
+          } while(true);
+          const count = [...groups.values()].reduce((n, rows) => n + rows.length, 0);
+          if (count !== data.migrated.found) { toast('The list of Ready findings changed. Review it and try again.'); return; }
+          for (const rows of groups.values()) for (let offset=0;offset<rows.length;offset+=200) await bindGo(rows.slice(offset,offset+200),true);
+          toast('Found tasks opened');
+        } finally {
+          openingFindings=false;
+          apply.disabled=!tick.checked;
+          navigate({});
+        }
       });
     }
   }};
 }
 
 VIEWS.prep = preparationBoard;
-VIEWS.backlog = async (arg) => {
-  const f = blArgOf(arg), pp = f.l === 'postponed', tag = f.t || '', filtered = !!(f.p || f.team || tag || f.q);
-  const r = await api('/tasks/backlog' + blQs(f)), acc = [...r.tasks]; let cursor = r.next_cursor;
-  const tn = (k) => S.teams.find((t) => t.id === k.team_id)?.name || k.team_name;
-  // Grouped by team, oldest first within each; Show more fetches the next page and draws the groups again.
-  const groupsH = (L) => { const by = new Map(); for (const k of L) { if (!by.has(k.team_id)) by.set(k.team_id, []); by.get(k.team_id).push(k); }
-    return [...by].map(([tid, G]) => ({ tid, name: tn(G[0]), G })).sort((a, b) => a.name.localeCompare(b.name))
-      .map((g) => overline(g.name, g.G.length, `<button type="button" class="btn ghost sm ml-auto" data-tasks="${esc(g.tid)}|backlog">Team tasks</button>`) + g.G.map((k) => backlogRow(k, '', blNoDesc(k, ''))).join('')).join(''); };
-  const shownH = (n) => `<b>${n}</b> of ${r.total}`;
-  const R = r.relayed || [];
-  const relayed = R.length ? sec(`${esc(RELAYED_HEAD)} · ${R.length}`, `<p class="meta">Opened at once in the last ${plural(r.relayed_days, 'day')}; nobody holds them yet. Send one back if you did not ask for it.</p><div class="bl-list">${R.map((k) => relayedRow(k, tn(k))).join('')}</div>`) : '';
-  const pname = f.p ? r.project_name || r.projects.find((x) => x.id === f.p)?.name || 'Unknown project' : '';
-  const tname = f.team ? S.teams.find((t) => t.id === f.team)?.name || r.team_name || 'Unknown team' : '';
-  const segB = (v, l, n) => `<button type="button" data-v="${v}" class="${(pp ? 'postponed' : 'active') === v ? 'on' : ''}" aria-pressed="${(pp ? 'postponed' : 'active') === v}">${l} <span class="tabn">${n}</span></button>`;
-  /* One toolbar row (docs/dashboard-ux.md, Backlog): the team, project and tag as chips in the search box, the list, then
-     Filters. The ✕ goes back to the default (this list, no filter, no search); a default is never a chip. */
-  // A tag shows by its display name where the project's tag list names it (Project settings, Tags), else as #tag.
-  const tagLabel = tag ? (r.tags || []).find((g) => g.tag === tag)?.name || '#' + tag : '';
-  const go = (nf) => `data-cs-nav="backlog|${esc(blArg(nf))}"`, clearTo = go({ l: f.l, from: f.from });
-  const chips = [f.team ? { label: tname, name: `Remove team ${tname}`, attrs: go({ ...f, team: '' }) } : null,
-    f.p ? { label: pname, name: `Remove project ${pname}`, attrs: go({ ...f, p: '' }) } : null,
-    tag ? { label: tagLabel, name: `Remove tag ${tagLabel}`, attrs: go({ ...f, t: '' }) } : null].filter(Boolean);
-  const tools = `<div class="ltb">${chipSearch({ attrs: 'id="blQ"', label: 'Search the backlog', value: f.q, chips, clear: clearTo, more: 'data-cs-filt="blF"' })}`
-    + `<div class="seg" id="blSeg" role="group" aria-label="Backlog list">${segB('active', 'Active', r.active_total)}${segB('postponed', 'Postponed', r.postponed_total)}</div>${filterBtn('blF', chips.length)}</div>`;
-  const empty = filtered ? none('note', pp ? 'No postponed task matches these filters' : 'No backlog task matches these filters', false, emptyAct('Clear search and filters', clearTo))
-    : pp ? none('clock', 'Nothing postponed', false) + '<p class="meta bl-hint">Postpone sets a backlog task aside without discarding it; Return to active brings it back.</p>' : none('note', 'No tasks in the backlog');
-  return {
-    t: `${ic('note')}Backlog <span class="n">${r.active_total}</span>`,
-    here: { label: 'Backlog', meta: [pp ? 'Postponed' : '', tname, pname, tagLabel, f.q ? `“${f.q}”` : '', r.total ? `${r.total} ${pp ? 'postponed' : 'waiting'}` : pp ? 'Nothing postponed' : 'Nothing waiting', R.length ? `${R.length} relayed` : ''].filter(Boolean).join(' · ') },
-    dbar: { title: 'Backlog' },
-    // The list's overline: "WAITING · 50 of 112 · Oldest first" (the backlog has one order), above every team group.
-    b: tools
-      + (r.total ? `<section class="sec bl-list">${listOverline([pp ? 'Postponed' : 'Waiting', lovN(acc.length, r.total, 'blShown'), 'Oldest first'])}<div id="blGroups">${groupsH(acc)}</div>`
-        + `<button type="button" class="btn" id="blMore"${cursor ? '' : ' hidden'}>Show more</button></section>` : R.length && !filtered && !pp ? '' : empty) + relayed,
-    after() {
-      gistFit($('#dB')); csrchFit($('#blQ'));
-      keepSearch($('.csrch-in', $('#blQ')), (q) => blArg({ ...f, q }));
-      $('#blQ').onsubmit = async (e) => { e.preventDefault(); await openD('backlog', blArg({ ...f, q: $('#blQ').q.value.trim() }), true); $('#dB .csrch-in')?.focus(); };
-      $$('#blSeg button').forEach((b) => (b.onclick = () => openD('backlog', blArg({ ...f, l: b.dataset.v }), true)));
-      // Filters holds every picker: the team, the project and the tag, each with what the list holds.
-      $('#blF').onclick = (e) => {
-        const P = r.projects.some((x) => x.id === f.p) || !f.p ? r.projects : [...r.projects, { id: f.p, name: pname, n: 0 }];
-        const T = [...S.teams].sort((a, b) => a.name.localeCompare(b.name)), TT = T.some((t) => t.id === f.team) || !f.team ? T : [...T, { id: f.team, name: tname }];
-        const G = r.tags || [], GG = G.some((g) => g.tag === tag) || !tag ? G : [...G, { tag, n: 0 }];
-        const sh = openSheet({ title: 'Filter the backlog', anchor: e.currentTarget, html: `<div class="sheet-form">${selField('blTeam', 'Team', [['', 'All teams'], ...TT.map((t) => [t.id, t.name])], f.team || '')}`
-          + `${selField('blProj', 'Project', [['', 'All projects'], ...P.map((x) => [x.id, `${x.name} · ${x.n}`])], f.p || '')}${selField('blTag', 'Tag', [['', 'All tags'], ...GG.map((g) => [g.tag, `${g.name || '#' + g.tag} · ${g.n}`])], tag)}</div>` });
-        $$('select', sh).forEach((x) => (x.onchange = () => { const nf = { ...f, team: $('#blTeam', sh).value, p: $('#blProj', sh).value, t: $('#blTag', sh).value }; closeSheet(); openD('backlog', blArg(nf), true); }));
-      };
-      const more = $('#blMore');
-      if (more) more.onclick = () => run(async () => {
-        more.disabled = true;
-        try { const n = await api('/tasks/backlog' + blQs(f, cursor)); acc.push(...n.tasks); cursor = n.next_cursor; } finally { more.disabled = false; }
-        $('#blGroups').innerHTML = groupsH(acc); $('#blShown').innerHTML = shownH(acc.length); more.hidden = !cursor; gistFit($('#blGroups'));
-      });
-    },
-  };
-};
 /* Whether a task needs review (review policy): the operator switches it, with a reason kept in the audit trail. */
 const reviewBtn = (teamId, k, to) => `<button type="button" class="btn sm" data-trev="${esc(teamId)}|${esc(k.id)}|${to}">${to === 'none' ? 'No review' : 'Ask for review'}</button>`;
 function reviewSheet(b) {
@@ -12331,6 +12567,12 @@ function decRow(d, nm = (id, l) => l || agLabel(id)) {
 }
 /* A relayed answer (recorded by the coordinator from outside the hub) waits for the operator to confirm or overturn it. */
 const decRelayPending = (d) => d.status === 'answered' && d.relay_state === 'pending';
+function decAnswerBody(d) {
+  const relayed = d.relay_state === 'pending' || d.relay_state === 'confirmed';
+  const label = relayed ? d.relayed_label || d.answer_label : d.answer_label;
+  const text = relayed ? d.relayed_text ?? d.answer_text : d.answer_text;
+  return (label ? `<p class="dc-answer">${rowLine(label)}</p>` : '') + (text && text !== label ? prose(text) : '');
+}
 /* Attach the team's questions to a fetched team: t.dec (all, newest settled last) and t.decTask (open question per blocked task). */
 async function withDecisions(t) {
   try { t.dec = (await api('/decisions?team=' + encodeURIComponent(t.id) + '&limit=200')).decisions; } catch { t.dec = []; }
@@ -12342,7 +12584,7 @@ async function withDecisions(t) {
    heading, option cards and note, and answer the same way; each page adds only what is its own. */
 /* How far the request for more detail got: the same line as an update request, in warning colour when it is stuck. */
 const dcReachLine = (d, asker) => { if (!d.info_delivery) return ''; const l = tsDeliveryLine(d.info_delivery, asker); return `<p class="meta dc-reach${l.warn ? ' warn' : ''}" role="status">${l.text}</p>`; };
-const decHead = (d, metaLine, asker, extra = '') => `<section class="sec dc-head"><h3 class="dc-q">${esc(d.question)}</h3><p class="meta dc-meta">${metaLine}</p>${extra}${d.status === 'needs_info' && d.info_note ? `<p class="dc-wait">${ic('chat')}You asked: ${esc(d.info_note)} · waiting for ${esc(asker)}</p>${dcReachLine(d, asker)}` : ''}</section>`;
+const decHead = (d, metaLine, asker, extra = '') => `<section class="sec dc-head"><h3 class="dc-q">${rowLine(d.question)}</h3><p class="meta dc-meta">${metaLine}</p>${extra}${d.status === 'needs_info' && d.info_note ? `<p class="dc-wait">${ic('chat')}<span>You asked: ${proseLine(d.info_note)} · waiting for ${esc(asker)}</span></p>${dcReachLine(d, asker)}` : ''}</section>`;
 /* Options: the recommended one first, labelled by letter (the agent's keys are ids, not names); each has its own Choose
    button, so one click answers. A note is optional; with no options the note is the answer. */
 const decForm = (d) => {
@@ -12350,7 +12592,7 @@ const decForm = (d) => {
   const optRow = (o, i) => { const rec = o.key === d.recommended, k = 'ABCDEF'[i];
     return `<div class="lrow dc-opt dc-pick${rec ? ' rec' : ''}">
       <span class="lrow-lead"><span class="pl-lead dc-key" aria-hidden="true">${k}</span></span>
-      <span class="lrow-main"><span class="dc-opt-t">${esc(o.label)}${rec ? ' ' + pill('Recommended', 'acc') : ''}</span>${o.effect ? `<span class="dc-opt-e">${proseLine(o.effect)}</span>` : ''}</span>
+      <span class="lrow-main"><span class="dc-opt-t"><span>${proseLine(o.label)}</span>${rec ? ' ' + pill('Recommended', 'acc') : ''}</span>${o.effect ? `<span class="dc-opt-e">${proseLine(o.effect)}</span>` : ''}</span>
       <span class="lrow-trail"><button type="button" class="btn${rec ? ' pri' : ''}" data-dc-choose="${esc(o.key)}" aria-label="${esc(`Choose ${k}: ${o.label}`)}">${ic('check')}Choose ${k}</button></span></div>`; };
   return `<section class="sec">${hasOpts ? `<div class="dc-opts" role="group" aria-label="Options">${opts.map(optRow).join('')}</div>` : ''}
       <button type="button" class="btn ghost sm" id="dcNoteT"${hasOpts ? '' : ' hidden'}>${ic('plus')}Add a note</button>
@@ -12410,12 +12652,12 @@ VIEWS.dec = async (id) => {
   const answeredBy = d.relay_state === 'pending' ? '' : d.answered_at ? `${d.status === 'answered' ? 'Answered' : 'Closed'} by ${d.answered_by_name || 'the operator'}, ${dt(d.answered_at)}${d.status === 'answered' && d.delivered_at ? ` · Reached ${d.agent_label || 'the coordinator'} at ${atTime(d.delivered_at)}` : ''}` : '';
   const relayActs = decRelayPending(d) ? `<div class="dc-relay-acts"><button type="button" class="btn pri" id="dcConfirm">${ic('check')}Confirm the answer</button><button type="button" class="btn" id="dcOverturn">${ic('rot')}Overturn…</button></div>` : '';
   const settled = open ? '' : sec(d.status === 'answered' ? (decRelayPending(d) ? 'Relayed answer' : 'Decision') : (DEC_ST[d.status] || [d.status])[0],
-    `${d.status === 'answered' ? `<p class="dc-answer">${esc(decAnswer(d))}</p>` : d.answer_text ? prose(d.answer_text) : ''}${relayMeta ? `<p class="meta dc-relay">${esc(relayMeta)}</p>` : ''}<p class="meta">${esc([answeredBy, d.log_revision ? 'copied to the vault note' : ''].filter(Boolean).join(' · '))}</p>${relayActs}`);
+    `${d.status === 'answered' ? decAnswerBody(d) : d.answer_text ? prose(d.answer_text) : ''}${relayMeta ? `<p class="meta dc-relay">${mdText(relayMeta)}</p>` : ''}<p class="meta">${esc([answeredBy, d.log_revision ? 'copied to the vault note' : ''].filter(Boolean).join(' · '))}</p>${relayActs}`);
   const next = S.me.demo ? demoReply(demoQuestion(d.team_name, d), d) : null;
   const nextNote = next ? demoNote(next[2][2]) : null;
   const follow = next ? sec(next[0], `<div class="demo-follow"><p>${esc(next[1])}</p><a class="btn" id="demoFollow" href="${esc(routeOf('vault', nextNote))}">${esc(next[2][0])}</a></div>`) : '';
   const overturn = (anchor) => fbSheet({ title: 'Overturn the relayed answer', anchor, label: 'Overturn', tone: 'bad',
-    fields: `<p class="hint">Replaces ${esc(relayer)}'s answer. The task stays unblocked.</p>${d.options.length ? selField('dcOv', 'Your choice', [['', 'No option, only the note'], ...d.options.map((o) => [o.key, o.label])], d.options.find((o) => o.key !== d.answer_option)?.key || '') : ''}${fbArea('dcOvT', d.options.length ? 'Note (optional)' : 'Your answer', 4000)}`,
+    fields: `<p class="hint">Replaces ${esc(relayer)}'s answer. The task stays unblocked.</p>${d.options.length ? selField('dcOv', 'Your choice', [['', 'No option, only the note'], ...d.options.map((o) => [o.key, o.label])], '') : ''}${fbArea('dcOvT', d.options.length ? 'Note (optional)' : 'Your answer', 4000)}`,
     onGo: async (sh) => { const option = d.options.length ? $('#dcOv', sh).value || null : null, text = fbVal(sh, 'dcOvT') || null; if (!option && !text) return 'Choose an option or write an answer.'; await post(dp + '/overturn', { option, text }); await re('Overturned'); } });
   const metaLine = [taskLink, esc(d.team_name || ''), esc(`${ago(d.created_at)} ago`), d.needed_by ? esc(`needed by ${dt(d.needed_by)}`) : ''].filter(Boolean).join(' · ');
   return {
@@ -12426,13 +12668,18 @@ VIEWS.dec = async (id) => {
     dbar: { title: 'Question',
       menu: [open ? { label: 'Ask for more information', icon: 'chat', fn: () => more() } : null, open ? { label: 'Decline to decide', icon: 'ban', bad: true, fn: decline } : null,
         { label: 'Decision log', icon: 'log', fn: () => openD('decisions', d.team_id) }] },
-    b: settled + follow
+    b: (decRelayPending(d) ? '' : settled + follow)
       + decHead(d, metaLine, asker, refs)
       + context
-      + form,
+      + (decRelayPending(d) ? settled : form),
     after() {
       const cf = $('#dcConfirm'), ov = $('#dcOverturn');
-      if (cf) cf.onclick = () => run(async () => { cf.disabled = true; await post(dp + '/confirm', {}); await re('Confirmed'); });
+      if (cf) cf.onclick = () => run(async () => {
+        if (cf.disabled) return;
+        cf.disabled = ov.disabled = true;
+        try { await post(dp + '/confirm', {}); await re('Confirmed'); }
+        finally { cf.disabled = ov.disabled = false; }
+      });
       if (ov) ov.onclick = (e) => overturn(e.currentTarget);
       const nextLink = $('#demoFollow');
       if (nextLink) nextLink.onclick = (e) => {
@@ -13400,9 +13647,10 @@ function refChips(k, t, { open = false, task = '', max = open ? Infinity : 3 } =
 }
 /* Board card: the title (the whole card opens the task), one meta line, one state line, at most one button. */
 function taskCard(k, main, t, id, nm) {
-  const st = cardState(k, t), status = k.status !== main && !k.awaiting_approval ? k.status.replace('_', ' ') : '';
+  const st = cardState(k, t), status = k.status !== main && !k.awaiting_approval ? k.status.replace('_', ' ') : '', execution = tkExecution(k.turn);
   const who = `${k.assignee ? esc(nm(k.assignee)) : 'Unassigned'}${status ? ' · ' + esc(status) : ''}${k.review_rounds ? ` · round ${k.review_rounds}` : ''}`;
   return `<article class="kc${k.awaiting_approval ? ' aw' : ''}"><button type="button" class="kc-t" data-task="${esc(id)}|${esc(k.id)}" title="${esc(k.title)}">${esc(k.title)}</button><div class="kc-m"><span class="who">${who}</span>${taClip(k.attachments)}${refChips(k, t, { task: `${id}|${k.id}` })}</div>`
+    + (execution ? `<div class="kc-m">${esc(execution)}</div>` : '')
     + (st ? `<div class="kc-s ${st.tone}${st.clamp ? ' clamp' : ''}"${st.tip ? ` title="${esc(st.tip)}"` : ''}>${ic(st.ico)}<span>${esc(st.text)}</span></div>` : '')
     + (k.awaiting_approval ? `<button type="button" class="btn sm ok" data-appr="${esc(k.id)}">${ic('check')}Approve</button>` : t.decTask?.[k.id] ? `<button type="button" class="btn sm" data-dec="${esc(t.decTask[k.id].id)}">${ic('chat')}Answer</button>` : '') + '</article>';
 }
@@ -13413,11 +13661,11 @@ function boardHtml(t, id, nm) {
 }
 /* A task as a list row (phone lists, the tasks screen, the attention list). */
 function taskRow(k, main, t, id, nm) {
-  const st = k.status !== main ? tkStatus(k.status) : '', ts = tkText(k, t);
+  const st = k.status !== main ? tkStatus(k.status) : '', ts = tkText(k, t), execution = tkExecution(k.turn);
   // The last change as "3m" on the right, so rows with the same title still tell apart (the full date in the title).
   const when = k.updated_at ? `<span class="tk-when" title="Last change ${esc(dt(k.updated_at))}">${esc(ago(k.updated_at))}</span>` : '';
   return row({ title: k.title, chev: true, cls: k.awaiting_approval ? 'aw' : '', trail: tkTagTrail(k) + taClip(k.attachments) + when, attrs: { 'data-task': `${id}|${k.id}` },
-    meta: raw(`${tkTagMeta(k)}${esc(k.assignee ? nm(k.assignee) : 'Unassigned')}${st ? ' · ' + esc(st) : ''}${k.review_rounds ? ` · round ${k.review_rounds}` : ''}${k.operator_request ? ' · on your relayed request' : ''}${k.recorded ? ' · recorded, not reviewed' : ''}${ts ? ` · <span class="${ts.cls}">${esc(ts.text)}</span>` : ''}`) })
+    meta: raw(`${tkTagMeta(k)}${esc(k.assignee ? nm(k.assignee) : 'Unassigned')}${st ? ' · ' + esc(st) : ''}${k.review_rounds ? ` · round ${k.review_rounds}` : ''}${k.operator_request ? ' · on your relayed request' : ''}${k.recorded ? ' · recorded, not reviewed' : ''}${execution ? ' · ' + esc(execution) : ''}${ts ? ` · <span class="${ts.cls}">${esc(ts.text)}</span>` : ''}`) })
     + (k.awaiting_approval ? `<div class="tk-act"><span>Waiting for your approval</span><button type="button" class="btn sm ok" data-appr="${esc(k.id)}">${ic('check')}Approve</button></div>` : '')
     + (t.decTask?.[k.id] ? `<div class="tk-act"><span>Question for you</span><button type="button" class="btn sm" data-dec="${esc(t.decTask[k.id].id)}">${ic('chat')}Answer</button></div>`
       : (k.blocked_reason ? tkBlock(k.blocked_reason) : '') + (k.status === 'blocked' ? unblockBar(id, k) : ''));
@@ -14169,7 +14417,7 @@ VIEWS.team = async (id) => {
   // One start over at a time for the whole project and for this team's part (the hub refuses the second).
   if (rps && wide && !openRps.some((r) => !r.team_id || r.team_id === id)) over.push({ label: 'Start project over…', icon: 'rot', bad: true,
     fn: () => run(async () => { const w = await api(bpP(pid) + '/summary'); prjStartOverSheet({ pid, parts: w.parts || [], anchor: dots(), done: again }); }) });
-  const recruits = (pendingRec.length ? sec('Recruit requests', `<div class="rq-list">${pendingRec.map((q) => `<div class="rq" data-rq="${esc(q.id)}"><div><b>${esc(q.label)}</b> <span class="tag">${esc(q.role)}</span><small>${esc(q.purpose)} · asked by ${esc(nm(q.requested_by))}, ${ago(q.created_at)} ago</small></div><div class="row"><button class="btn ok sm" data-rq-ok="${esc(q.id)}">${ic('check')}Approve</button><button class="btn sm" data-rq-no="${esc(q.id)}">${ic('x')}Deny</button></div><div class="rq-out"></div></div>`).join('')}</div>`) : '');
+  const recruits = (pendingRec.length ? sec('Recruit requests', `<div class="rq-list">${pendingRec.map((q) => `<div class="rq" data-rq="${esc(q.id)}"><div><b>${esc(q.label)}</b> <span class="tag">${esc(q.role)}</span>${q.purpose ? prose(q.purpose) : ''}<small>Asked by ${esc(nm(q.requested_by))}, ${ago(q.created_at)} ago</small></div><div class="row"><button class="btn ok sm" data-rq-ok="${esc(q.id)}">${ic('check')}Approve</button><button class="btn sm" data-rq-no="${esc(q.id)}">${ic('x')}Deny</button></div><div class="rq-out"></div></div>`).join('')}</div>`) : '');
   return {
     t: `${ic('team')}<span class="ellip">${esc(t.name)}</span>${coHeld(t) ? pill('Paused for checkout', 'warn') : pill(teamStatusText(t), TEAM_TONE[t.status] || 'idle')}<span class="tmeta">${esc(`${plural(nMem, 'member')}${stalled ? ` · ${stalled} stalled` : ''}`)}</span>${blLink('team=' + id, null, 'tmeta tm-bl')}`,
     a: prim(true) + popBtn('project', 'Project', '', blkN) + popBtn('team', 'Teams', 'team') + popBtn('briefings', 'Meetings', 'note') + (over.length ? moreBtn() : ''),
@@ -14177,7 +14425,7 @@ VIEWS.team = async (id) => {
     here: { label: t.name, meta: `${teamStatusText(t)} · ${plural(nMem, 'member')}` },
     dbar: { title: t.name,
       menu: [...teamPhoneActs(), { label: 'Project', icon: 'graph', phone: true, n: blkN, nLabel: blkL, fn: () => openProject($('#dbar [data-dbar-more]')) }, { label: 'Teams', icon: 'team', phone: true, fn: () => openTeam($('#dbar [data-dbar-more]')) }, { label: 'Meetings', icon: 'note', phone: true, fn: () => openMeetings($('#dbar [data-dbar-more]')) }, ...over] },
-    b: `<div class="tm-grid"><div class="tm-a">${coTeamSlot(id)}${tfStaleSlot(id)}${teamRulesNot(t.setup)}${teamAttention(t, id, nm, bps, nyT)}${projectExtras}${recruits}${t.setup && !(S.me?.role === 'admin' && obSetupFolds(t.setup, bps)) ? obSetupCard(t.setup, t.project_id) : ''}${teamPapersCard(bps, id)}${teamDeliveryCard(bps, id)}</div>`
+    b: `<div class="tm-grid"><div class="tm-a">${coTeamSlot(id)}${tfStaleSlot(id)}${teamRulesNot(t.setup)}${teamAttention(t, id, nm, bps, nyT)}${projectExtras}${recruits}${t.setup && !(S.me?.role === 'admin' && obSetupFolds(t.setup, bps)) ? obSetupCard(t.setup, t.project_id, t) : ''}${teamPapersCard(bps, id)}${teamDeliveryCard(bps, id)}</div>`
       + `<div class="tm-tasks only-m">${sec(total ? `Tasks · ${total}` : 'Tasks', (askBtn ? `<div class="tm-task-acts">${askBtn}</div>` : '') + tasksIdx)}</div></div>`
       + `<section class="sec tm-board only-d"><div class="bh"><h4>Board</h4>${total ? progressBar(t) + `<span class="meta">${t.progress.done} of ${total} done</span>` : ''}<span class="bh-acts">${askBtn}${boardMenu().length ? '<button type="button" class="btn sm ic" data-board-more aria-label="More board actions" aria-haspopup="dialog">' + ic('more') + '</button>' : ''}</span></div>${boardHtml(t, id, nm)}</section>`,
     after() {
@@ -14858,7 +15106,7 @@ VIEWS.task = async (arg) => {
   const blBtn = (act) => { const b = document.createElement('button'); b.dataset.bl = `${act}|${teamId}|${k.id}`; return b; };
   const unbBtn = () => { const b = document.createElement('button'); b.dataset.unb = `${teamId}|${k.id}`; return b; };
   const blHead = k.status === 'backlog' ? `<div class="tk-act bl tk-blh"><span>${k.postponed_at ? `Postponed ${esc(ago(k.postponed_at))} ago` : 'In the backlog'} · ${esc(blWho(k))}</span><span class="tk-btns">${blPpBtn(teamId, k, false)}`
-      + `<button type="button" class="btn sm" data-bl="discard|${esc(teamId)}|${esc(k.id)}">${ic('x')}Discard</button>${blReady(k) ? `<button type="button" class="btn sm ok" data-bl="acceptn|${esc(teamId)}|${esc(k.id)}">${ic('check')}Accept</button>` : ''}</span></div>`
+      + `<button type="button" class="btn sm" data-bl="discard|${esc(teamId)}|${esc(k.id)}">${ic('x')}Discard</button>${k.operator_draft ? `<button type="button" class="btn sm" data-go="prep" data-arg="team=${esc(teamId)}">Drafts &amp; Backlog</button>` : blReady(k) ? `<button type="button" class="btn sm ok" data-bl="acceptn|${esc(teamId)}|${esc(k.id)}">${ic('check')}Accept</button>` : ''}</span></div>`
     : gone ? tkGoneNote(events) : '';
   const hideTask = () => run(async () => { await post(`${tp}/tasks/${encodeURIComponent(taskId)}/dismiss`, { dismissed: !k.dismissed_at }); toast(k.dismissed_at ? 'Shown on the board' : 'Hidden from the board'); openD('task', arg, true); });
   const closed = k.status === 'done' || k.status === 'cancelled', refs = (k.refs || []).join(', '), pend = (k.pending_refs || []).length, status = tkStatus(k.status);
@@ -14965,13 +15213,15 @@ VIEWS.task = async (arg) => {
   // The timeline sits in its own column from 1600 px, open there; folded below that (TK_WIDE opens it on widening).
   const wide = TK_WIDE.matches;
   const timeline = events.length ? `<section class="sec tk-tlc">${fold('tk-tl', `Full timeline · ${plural(events.length, 'event')}`, `<div class="tk-tlr">${tlRows}</div>`, wide)}</section>` : '';
-  // In short: the coordinator's summary, else the hub's cut of the brief; the full brief folds under it.
+  // The operator's brief is plain text. The coordinator's editable notes can use Markdown.
   const gist = k.short_summary || k.short_summary_hub || '';
-  const brief = k.description ? fold('tk-bf', 'Original brief', md(k.description)) : '';
+  const brief = k.operator_brief ? fold('tk-bf', 'Original brief', `<p class="fb-text task-md">${esc(k.operator_brief)}</p>`) : '';
+  const notes = k.description && k.description !== k.operator_brief?.trim()
+    ? fold('tk-bf', k.operator_brief ? 'Implementation notes' : 'Description', md(k.description)) : '';
   // Attachments: the operator sees the files and attaches to the brief while the task is open; anyone else sees the count.
   const canAttach = !!k.attachments && S.me?.role === 'admin' && !['done', 'cancelled', 'discarded'].includes(k.status);
   const taBrief = k.attachments ? taBriefH(k, canAttach) : k.attachments_count ? `<section class="sec ta"><p class="ta-count">${taClip(k.attachments_count, true)}<span class="meta">Attachments are visible to the team and the operator only.</span></p></section>` : '';
-  const inShort = gist || brief ? `<section class="sec tk-sum">${gist ? `<h4>In short${k.short_summary ? '' : info('Cut by the hub from the start of the brief. The coordinator can write its own with task_update.')}</h4><p class="tk-gist">${mdText(gist)}</p>` : ''}${brief}</section>` : '';
+  const inShort = gist || brief || notes ? `<section class="sec tk-sum">${gist ? `<h4>In short${k.short_summary ? '' : info('Taken from the task description. The coordinator can write a summary with task_update.')}</h4><p class="tk-gist">${mdText(gist)}</p>` : ''}${brief}${notes}</section>` : '';
   return {
     t: `${ic('note')}<span class="tk-ht"><span class="tk-h">${esc(k.title)}</span><span class="tmeta">${esc(metaLine)}</span></span>`,
     a: `${canDemote ? `<button type="button" class="btn sm" data-bl="demote|${esc(teamId)}|${esc(k.id)}" title="Nobody holds it yet: send it back for you to accept later">${ic('down')}Back to backlog</button>` : ''}${k.status === 'blocked' ? `<button type="button" class="btn sm" data-unb="${esc(teamId)}|${esc(k.id)}">${ic('play')}Unblock</button>` : ''}${closed ? `<button class="btn sm" id="tkHide">${ic(k.dismissed_at ? 'eye' : 'x')}${k.dismissed_at ? 'Show on board' : 'Hide from board'}</button>` : ''}`,
@@ -15768,20 +16018,12 @@ function openMe(btn) {
   btn.setAttribute('aria-expanded', 'true');
   m.querySelector('[role=menuitem]').focus();
 }
-/* Phone overflow: Lockdown, two-factor, theme and sign-out in one labelled sheet (the app bar keeps only the clock and this button). */
+/* Phone overflow: pins, the page's actions and the shared hub actions. */
 function openMore(btn) {
-  const pins = pinTeams().map((t) => ({ label: t.name, icon: 'team', fn: () => openD('team', t.id) }));
-  const projects = pinProjects().map((p) => projectPinItem(p, btn));
-  const head = projects.length ? [{ heading: 'Pinned projects' }, ...projects, { divider: true }] : [];
-  if (PAGE_MENU.length) return openMenu([...head, ...(pins.length ? [{ heading: 'Pinned teams' }, ...pins, { divider: true }] : []), { heading: AREA_TITLE[areaOf(DR.type)] || 'Screen' }, ...PAGE_MENU, ...hubMenu()], btn);
-  const me = S.me, dark = document.documentElement.dataset.theme === 'dark';
-  const item = (mi, icon, label, val = '', cls = '') => `<button type="button" class="sheet-item${cls ? ' ' + cls : ''}" data-mi="${mi}">${ic(icon)}<span>${label}</span>${val ? `<span class="sheet-val">${val}</span>` : ''}</button>`;
-  const pinned = pinTeams(), askHome = me.role === 'admin' && !$('#overview').hidden && NT_TEAMS().length; // Home's Ask: the bar has no buttons on a phone
-  const projectRows = pinProjects().map((p) => `<button type="button" class="sheet-item" data-pin-project-open="${esc(p.id)}">${ic('proj')}<span>${esc(p.name)}</span>${ic('chev')}</button>`).join('');
-  openSheet({ title: me.username, anchor: btn, html: `<div class="sheet-list">${projectRows ? '<div class="overline sheet-group">Pinned projects</div>' + projectRows + '<hr class="sheet-sep">' : ''}${pinned.length ? `<div class="overline sheet-group">Pinned teams</div>${pinned.map((t) => `<button type="button" class="sheet-item" data-pin-go="${esc(t.id)}">${ic('team')}<span>${esc(t.name)}</span>${tmAttn(t).asks ? `<span class="sheet-val">${tmAttn(t).asks}</span>` : ''}</button>`).join('')}<hr class="sheet-sep">` : ''}${me.role === 'admin' && !document.getElementById('overview').hidden ? item('new-job', 'plus', 'New job') : ''}${askHome ? item('ask', 'chat', 'Ask') + '<hr class="sheet-sep">' : ''}${item('lock', 'lock', 'Lockdown', '', '')}${item('join', 'plus', 'Add', '', '')}${item('account', 'user', 'Account', me.totp_enrolled ? '' : 'Set up 2FA ›')}${item('theme', dark ? 'moon' : 'sun', 'Theme', dark ? 'Dark' : 'Light')}${item('out', 'out', 'Sign out', '', 'bad')}</div>` });
+  if (PAGE_MENU.length) return openMenu([...pinMenuSections(btn), { heading: AREA_TITLE[areaOf(DR.type)] || 'Screen' }, ...PAGE_MENU, ...hubMenu()], btn);
+  openMenu([...pinMenuSections(btn), ...hubMenu()], btn, S.me.username);
 }
 $('#moreBtn').addEventListener('click', (e) => openMore(e.currentTarget));
-$('#joinBtn').addEventListener('click', () => joinSheet(null));
 $('#meMenu').addEventListener('keydown', (e) => {
   const items = $$('#meMenu [role=menuitem]'), i = items.indexOf(document.activeElement);
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus(); }
@@ -15790,7 +16032,7 @@ $('#meMenu').addEventListener('keydown', (e) => {
 /* ---------- login / boot ---------- */
 function showLogin() {
   closeSheet();
-  SOLO_UI.jobs = []; SOLO_UI.destination = ''; ++SOLO_UI.read;
+  SOLO_UI.jobs = []; ++SOLO_UI.read;
   // An expired session: forget it so refresh() stops, and focus the user field only when the form first appears,
   // not on every failing request (someone typing a password would end up typing it into the visible user field).
   const shown = !$('#login').hidden;
@@ -16197,7 +16439,7 @@ const coAlertTeam = (a, d) => alertTeam(a, d) || S.teams.find((x) => x.id === d.
    POST /needs-you/act, which checks the version and who may act again; an action that needs its own screen opens it.
    A For awareness row can be dismissed by this viewer for its current episode. Shared by both consoles (pfx names the
    click attribute: data-ny here, data-mu-ny in the member console). */
-const NY_KIND = { solo_ssh_access: ['SSH access for a job', 'key'], solo_folder_access: ['Folder access for a job', 'key'], assistant_card: ['Assistant asks you', 'bot'], folders: ['Folder to approve', 'warn'], connector_version: ['Connector version to approve', 'warn'], task_question_undelivered: ['Question not delivered', 'clock'], connector_old: ['Old connector', 'up'], undelivered: ['Not delivered yet', 'clock'], overdue: ['Past its check-in time', 'warn'], question: ['Question for you', 'dec'], relayed_answer: ['Relayed answer', 'dec'], design: ['Design to decide', 'dec'], access_request: ['Access request', 'key'], checkpoint: ['Waits for your approval', 'check'], task_review: ['Waits for your review', 'eye'],
+const NY_KIND = { solo_ssh_access: ['SSH access for a job', 'key'], solo_folder_access: ['Folder access for a job', 'key'], assistant_card: ['Assistant asks you', 'bot'], folders: ['Folder to approve', 'warn'], connector_version: ['Connector version to approve', 'warn'], task_question_undelivered: ['Question not delivered', 'clock'], connector_old: ['Old connector', 'up'], undelivered: ['Task pickup delayed', 'clock'], overdue: ['Past its check-in time', 'warn'], question: ['Question for you', 'dec'], relayed_answer: ['Relayed answer', 'dec'], design: ['Design to decide', 'dec'], access_request: ['Access request', 'key'], checkpoint: ['Waits for your approval', 'check'], task_review: ['Waits for your review', 'eye'],
   run_failed: ['Run failed', 'warn'], run_refused: ['Run refused', 'warn'], unblock: ['Task blocked', 'ban'], refine_waiting: ['Refining requirements', 'graph'], proposal: ['Blueprint change', 'graph'], backlog: ['New brief', 'note'], onboarding: ['Team request', 'team'], checkout: ['Checkout step', 'pc'],
   directive: ['Directive to review', 'sl'], directive_suggestion: ['Suggestion from an agent', 'sl'], feedback: ['New feedback', 'bug'], vault_conflict: ['Vault conflict', 'note'], merge_review: ['Entity merge', 'graph'], unclear: ['Unclear requirement', 'info'],
   team_pause: ['Team paused', 'pause'], setup: ['Team setup', 'team'], team_paused: ['Team paused', 'pause'],
@@ -16325,9 +16567,12 @@ function nyFold(list, child) {
   }
   return out;
 }
+const nyRelayDecision = (r) => r.kind === 'relayed_answer' || (r.kind === 'design' && r.actions.some((a) => a.id === 'confirm'));
+const nyDecisionTitle = (r) => (r.kind === 'design' && nyRelayDecision(r) ? r.summary || r.title : r.title) || '';
 function nyBtns(r, open = nyOpenAttr, pfx = 'ny', sm = true, later = true) {
   // An old connector: Update now leads (arm to confirm), Open is the small icon beside it, and after the click the row shows the update's progress.
   if (r.kind === 'connector_old') { const q = nyqAct(r); if (NYQ[r.id]) return nyqLive(r); if (q) { const o0 = open(r.open), s0 = sm ? ' sm' : ''; return nyqBtn(r, q, sm) + (o0 ? `<button type="button" class="btn${s0} ic" ${o0} aria-label="${esc(`Open: ${r.title}`)}">${ic('chev')}</button>` : '') + (later ? nyPinBtn(r, pfx, sm) + nyLaterBtn(r, pfx, sm) : ''); } }
+  if (nyRelayDecision(r)) return nyOpenBtn(r, open, 'Read decision', `${sm ? ' sm' : ''} pri ny-read-decision`) + (later ? nyPinBtn(r, pfx, sm) + nyLaterBtn(r, pfx, sm) : '');
   // An Assistant card is read in the panel before it is confirmed.
   if (r.kind === 'assistant_card') return `<button type="button" class="btn${sm ? ' sm' : ''} pri" data-asst="${esc(r.open.id)}" aria-label="${esc(`Review: ${r.title}`)}">Review</button>` + (later ? nyPinBtn(r, pfx, sm) + nyLaterBtn(r, pfx, sm) : '');
   // An unclear requirement's one action is the Clarify sheet (Blueprint Review lists these rows too).
@@ -16346,11 +16591,13 @@ const laterRow = (r, open = nyOpenAttr, pfx = 'ny') => { const o = open(r.open);
     trail: (o ? `<button type="button" class="btn sm" ${o} aria-label="${esc('Open: ' + r.title)}">Open</button>` : '') + `<button type="button" class="btn sm" data-${pfx}-back="${esc(r.id)}"${r.tier ? '' : ' data-later-aw="1"'} aria-label="${esc('Bring back: ' + r.title)}">Bring back</button>` }); };
 function awBtns(r, open = nyOpenAttr, pfx = 'ny', sm = true) {
   const o = open(r.open), s = sm ? ' sm' : '';
-  return (o ? `<button type="button" class="btn${s}" ${o} aria-label="${esc('Open: ' + r.title)}">Open</button>` : '')
+  const actions = (o ? `<button type="button" class="btn${s}" ${o} aria-label="${esc('Open: ' + r.title)}">Open</button>` : '')
     + (r.kind === 'missed_milestone' && r.revision && S.me?.role === 'admin' ? milestoneFixButton(r.open.project_id, r.open.id, r.revision, !!r.open_work) : '')
     + `<button type="button" class="btn${s}" data-${pfx}-dis="${esc(`${r.record}|${r.episode}`)}" aria-label="${esc('Dismiss for you: ' + r.title)}">Dismiss</button>`
     // Later (SPEC-ATTENTION-05): a button like Dismiss (a long press or a swipe also opens it on a phone), until its episode changes or the time comes.
     + `<button type="button" class="btn${s} row-later" data-${pfx}-later="${esc(`${r.record}|${r.episode}`)}" data-later-aw="1" aria-haspopup="true" aria-label="${esc('Later: ' + r.title)}">Later</button>`;
+  if (r.kind !== 'team_paused') return actions;
+  return `<button type="button" class="btn${s} only-m ny-pause-menu" data-ny-more aria-haspopup="menu" aria-label="${esc('Actions for ' + r.title)}">${ic('more')}Actions</button><div class="ny-pause-actions only-d">${actions}</div>`;
 }
 /* A paused team's end time in the viewer's clock, with the day when not today. */
 const nyUntil = (r) => (r.until ? `until ${new Date(r.until).toDateString() === new Date().toDateString() ? clock(r.until) : dt(r.until)}` : '');
@@ -16361,7 +16608,7 @@ const nySum = (r) => nyOffline(r, ('summary' in r && r.kind !== 'assistant_card'
 /* Needs you order: a row's meta line starts with its tier and its one-line why ("Work stopped · 1 agent waits for your answer"); a pinned row says so. */
 const nyMeta = (r) => [r.project_level ? 'Project' : '', r.back_from_later ? 'Back from Later' : '', (r.tier ? [r.pinned ? 'Pinned' : '', ['Safety and reach', 'Work stopped', 'Decision'][r.tier - 1], r.why] : []).filter(Boolean).join(' · '), nyKind(r.kind)[0], r.by, nyUntil(r), mdPlain(nySum(r)), `${ago(r.at)} ago`].filter(Boolean).join(' · ');
 const nyLead = (r) => `<span class="tm-ico">${ic(nyKind(r.kind)[1])}</span>`;
-const nyRow = (r, open = nyOpenAttr, pfx = 'ny') => row({ as: 'div', lead: nyLead(r), title: mdPlain(r.title || ''), meta: nyMeta(r), trail: nyBtns(r, open, pfx), cls: 'ny-row', extra: `data-ny-row="${esc(r.id)}"` });
+const nyRow = (r, open = nyOpenAttr, pfx = 'ny') => row({ as: 'div', lead: nyLead(r), title: mdPlain(nyDecisionTitle(r)), meta: nyMeta(r), trail: nyBtns(r, open, pfx), cls: 'ny-row', extra: `data-ny-row="${esc(r.id)}"` });
 const awRow = (r, open = nyOpenAttr, pfx = 'ny') => row({ as: 'div', lead: nyLead(r), title: mdPlain(r.title || ''), meta: nyMeta(r), trail: awBtns(r, open, pfx), cls: 'ny-row aw', extra: `data-ny-row="${esc(r.id)}"` });
 /* ---------- The Needs you screen (docs/dashboard-ux.md, Needs you screen) ----------
    #needs lists the whole list behind every entrance, each row as a card that leads with its message: a question's options
@@ -16417,10 +16664,15 @@ function nyBody(r, open, pfx) {
     const re = r.actions.some((a) => a.id === 'reassign') ? `<button type="button" class="btn pri" data-reassign="${reAttr(r)}" aria-label="${esc(`Reassign: ${r.title}`)}">${esc(r.group ? 'Reassign all' : 'Reassign')}</button>` : '';
     return { sum: esc(nyOffline(r, r.summary || r.reason || '')), ctx: '', meta: [], acts: [re, nyOpenBtn(r, open, 'Open task', re ? '' : ' pri')].filter(Boolean), more: [] };
   }
-  // A design to decide: the question and the review in a line, one button for its screen; a relayed answer also has Confirm.
+  // A relayed answer opens the same record as the compact rows, where its controls follow the evidence.
+  if (r.kind === 'relayed_answer') {
+    const context = d?.kind === 'question' ? d.context : r.summary;
+    return { sum: '', ctx: context ? `<article class="md ny-qdet-md">${mdDoc(context)}</article>` : '', meta: [], acts: [nyOpenBtn(r, open, 'Read decision', ' pri ny-read-decision')], more: [] };
+  }
+  // A design to decide opens the design, its review, and the decision together.
   if (r.kind === 'design') {
-    const rv = r.design?.review, [one] = r.actions.filter((a) => !a.input);
-    return { sum: mdText(r.summary || ''), ctx: '', meta: [rv ? (rv === 'out of date' ? 'Review out of date' : `Review: ${rv}`) : 'Not reviewed', r.design?.key].filter(Boolean), acts: [nyOpenBtn(r, open, one ? 'Review' : 'Decide', ' pri'), one ? nyActBtn(r, one, pfx) : ''], more: [] };
+    const rv = r.design?.review, relay = nyRelayDecision(r);
+    return { sum: relay ? '' : mdText(r.summary || ''), ctx: '', meta: [rv ? (rv === 'out of date' ? 'Review out of date' : `Review: ${rv}`) : 'Not reviewed', r.design?.key].filter(Boolean), acts: [nyOpenBtn(r, open, relay ? 'Read decision' : 'Decide', ' pri')], more: [] };
   }
   if (r.kind === 'proposal' && d?.kind === 'proposal') {
     const [a1, ...an] = r.actions.filter((a) => !a.input);
@@ -16477,7 +16729,7 @@ function nyCard(r, open = nyOpenAttr, pfx = 'ny') {
   if (r.kind === 'question' && r.detail?.kind === 'question') return nyQCard(r, open, pfx);
   const b = nyBody(r, open, pfx), sum = r.step ? esc(r.step) : b.sum;
   // A row that holds something back until it is approved (r.holds) says what right under its title, in the warning style.
-  return nyCardBox(r.id, nyHead(r), r.title, r.holds ? esc(r.why) : sum, r.holds ? `<p class="ny-ctx">${sum}</p>${b.ctx}` : b.ctx, [...b.meta, r.next ? `next: ${r.next}` : ''].filter(Boolean).join(' · '), b.acts, [...b.more, nyPinBtn(r, pfx, false), nyLaterBtn(r, pfx, false)], b.reply || '', r.holds ? ' ny-wait' : '');
+  return nyCardBox(r.id, nyHead(r), nyDecisionTitle(r), r.holds ? esc(r.why) : sum, r.holds ? `<p class="ny-ctx">${sum}</p>${b.ctx}` : b.ctx, [...b.meta, r.next ? `next: ${r.next}` : ''].filter(Boolean).join(' · '), b.acts, [...b.more, nyPinBtn(r, pfx, false), nyLaterBtn(r, pfx, false)], b.reply || '', r.holds ? ' ny-wait' : '');
 }
 function awCard(r, open = nyOpenAttr, pfx = 'ny') {
   return nyCardBox(r.id, nyHead(r), r.title, mdText([nyUntil(r), nySum(r)].filter(Boolean).join(' · ')), '', '', [awBtns(r, open, pfx, false)]);
@@ -16516,7 +16768,7 @@ function nyBacklogCard(L, arg = '') {
   const old = L[0], tn = S.teams.find((t) => t.id === old.scope.team_id)?.name || '';
   return nyCardBox('backlog', nyHeadLine('note', ['Backlog'], old.at), `${plural(L.length, 'new brief')} ${L.length === 1 ? 'waits' : 'wait'} for you`,
     esc(`Oldest: "${old.title}"${tn ? ` (${tn})` : ''}.`), '', '',
-    [`<button type="button" class="btn pri" data-go="backlog"${arg ? ` data-arg="${esc(arg)}"` : ''}>Open Preparation</button>`]);
+    [`<button type="button" class="btn pri" data-go="prep"${arg ? ` data-arg="${esc(arg)}"` : ''}>Drafts &amp; Backlog</button>`]);
 }
 const nyArgOf = (a) => Object.fromEntries(String(a || '').split('&').filter(Boolean).map((x) => [x.slice(0, x.indexOf('=')), x.slice(x.indexOf('=') + 1)]));
 const nyArg = (f) => ['team', 'project', 's', 'shared'].filter((k) => f[k]).map((k) => `${k}=${encodeURIComponent(f[k])}`).join('&');
@@ -16541,7 +16793,7 @@ VIEWS.needs = async (arg) => {
     : seg === 'later' ? LT.map((r) => laterRow(r)).join('') || none('clock', 'Nothing set aside', true)
     : nyCards(f.shared === '1' ? [...rest].sort((a,b) => attentionOrder(a) - attentionOrder(b)) : rest).join('') + (bl.length ? nyBacklogCard(bl, blTo('')) : '') || none('check', 'Nothing waits for you', true);
   const foot = `<div class="ny-foot"><button type="button" class="btn ghost sm" data-go="log" data-arg="alerts">${ic('warn')}All alerts · ${S.alerts.length}</button>`
-    + (pp ? `<button type="button" class="btn ghost sm" data-go="backlog" data-arg="${esc(blTo('postponed'))}">${ic('note')}Postponed backlog tasks · ${pp.postponed_total ?? pp.total ?? 0}</button>` : '') + '</div>';
+    + (pp ? `<button type="button" class="btn ghost sm" data-go="prep" data-arg="${esc(blTo('postponed'))}">${ic('note')}Postponed backlog tasks · ${pp.postponed_total ?? pp.total ?? 0}</button>` : '') + '</div>';
   return {
     t: `${ic('check')}Needs you <span class="n">${nd.total}</span>`,
     here: { label: 'Needs you' }, one: true, // the title sits in the back-button row; the tabs carry the counts
@@ -16559,7 +16811,7 @@ function nyFocus(box, at) {
   if (!box || at < 0) return;
   const L = $$(`[data-ny-box="${CSS.escape(box)}"] [data-ny-row]`), r = L[Math.min(at, L.length - 1)];
   if (r?.querySelector('[data-fd]')) { r.tabIndex = -1; r.focus({ preventScroll: false }); return; } // never onto a folder's Approve
-  r?.querySelector('button')?.focus({ preventScroll: false });
+  if (r) $$('button', r).find((b) => !b.disabled && b.getClientRects().length)?.focus({ preventScroll: false });
 }
 const nyWhere = (b) => { const box = b.closest('[data-ny-box]')?.dataset.nyBox || ''; return [box, box ? $$(`[data-ny-box="${CSS.escape(box)}"] [data-ny-row]`).findIndex((x) => x.contains(b)) : -1]; };
 /* Notes the source workflow takes: optional when refusing, required to unblock (the team reads what changed). */
@@ -16676,7 +16928,7 @@ function nyReply(b, on) {
 /* A card's ⋯ lists the actions that are not on the card: each runs its own hidden button; Later opens its menu at the ⋯. */
 function nyMore(btn) {
   const hold = btn.nextElementSibling; if (!hold) return;
-  openMenu([...hold.children].map((h) => (h.dataset.nyLater ? { label: 'Later…', icon: 'clock', fn: () => nyLater(btn, h.dataset.nyLater, nyAfter) }
+  openMenu([...hold.children].map((h) => (h.dataset.nyLater ? { label: 'Later…', icon: 'clock', fn: () => nyLater(btn, h.dataset.nyLater, nyAfter, h) }
     : h.dataset.nyPin ? { label: h.textContent.trim(), icon: 'up', fn: () => nyPin(btn, h.dataset.nyPin, nyAfter) }
     : { label: h.textContent.trim(), icon: h.matches('[data-ny]') ? 'check' : h.matches('[data-ny-dis]') ? 'x' : 'chev', fn: () => h.click() })), btn);
 }
@@ -16720,18 +16972,21 @@ function designDraw(g, d, base) {
   const opts = [...(d?.options || [])].sort((a, b) => (b.key === d.recommended) - (a.key === d.recommended));
   const mock = g.mockups.map((m) => `<figure class="ds-mock"><a href="${g.mock}/${m.n}" target="_blank" rel="noopener"><img src="${g.mock}/${m.n}" alt="${esc(m.caption || m.name)}" loading="lazy"></a>${m.caption ? `<figcaption>${esc(m.caption)}</figcaption>` : ''}</figure>`).join('');
   const review = !rv ? `<p class="meta">Nobody has reviewed this design.</p>` : `<div class="ds-rv">${designPill(rv)}<span class="meta">Reviewed by ${esc(rv.by || 'an agent')}${rv.stale ? ', then changed after the review' : ''}${rv.independent ? '' : ' · the same agent that wrote it, so not an independent review'}</span></div>`
-    + (rv.summary ? `<p class="ds-rvs">${esc(rv.summary)}</p>` : '') + (rv.changes.length ? `<p class="meta">What changed after review</p><ul class="ds-ch">${rv.changes.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : '');
+    + (rv.summary ? prose(rv.summary, 'ds-rvs') : '') + (rv.changes.length ? `<p class="meta">What changed after review</p><ul class="ds-ch">${rv.changes.map((c) => `<li>${proseLine(c)}</li>`).join('')}</ul>` : '');
   const rec = opts.find((o) => o.key === d?.recommended);
-  const head = d ? `<p class="ds-q">${esc(d.question)}</p>` + (rec ? `<p class="meta ds-rec">${ic('check')}${esc(d.agent_label || g.asked_by || 'The agent')} recommends <b>${esc(rec.label)}</b>${rec.effect ? ` · ${esc(rec.effect)}` : ''}</p>` : '') : '';
-  const settled = open || !d ? '' : `<p class="ds-done">${esc(d.status === 'answered' ? decAnswer(d) : (DEC_ST[d.status] || [d.status])[0])}</p>`;
-  const bar = relay ? `<button type="button" class="btn pri" data-ds="confirm">Confirm</button><button type="button" class="btn" data-ds="overturn">Overturn…</button>`
-    : open ? opts.map((o, i) => `<button type="button" class="btn${i ? '' : ' pri'}" data-ds="opt" data-ds-key="${esc(o.key)}" title="${esc(o.effect || '')}">${esc(o.label)}</button>`).join('') + `<button type="button" class="btn" data-ds="change">Change…</button><button type="button" class="btn bad" data-ds="reject">Reject…</button>`
+  const head = d ? `<p class="ds-q">${rowLine(d.question)}</p>${d.context ? prose(d.context) : ''}` : '';
+  const settled = open || !d ? '' : d.status === 'answered' ? decAnswerBody(d) : `<p class="ds-done">${esc((DEC_ST[d.status] || [d.status])[0])}</p>`;
+  const answers = relay ? `<div class="dc-relay-acts" id="dsAnswers"><button type="button" class="btn pri" data-ds="confirm">Confirm</button><button type="button" class="btn" data-ds="overturn">Overturn…</button></div>`
+    : open && opts.length ? `<section class="ds-sec" id="dsAnswers"><h3 class="overline">Options</h3><div class="ny-opts">${opts.map((o) =>
+      `<button type="button" class="ny-opt${o === rec ? ' rec' : ''}" data-ds="opt" data-ds-key="${esc(o.key)}"><span class="ny-opt-l"><b>${rowLine(o.label)}</b>${o === rec ? pill('Recommended', 'acc') : ''}</span>${o.effect ? `<span class="ny-opt-fx">${rowLine(o.effect)}</span>` : ''}</button>`).join('')}</div></section>` : '';
+  const bar = relay ? ''
+    : open ? `<button type="button" class="btn" data-ds="change">Change…</button><button type="button" class="btn bad" data-ds="reject">Reject…</button>`
     : (g.may_archive ? `<button type="button" class="btn" data-ds="${g.archived ? 'unarchive' : 'archive'}">${g.archived ? 'Unarchive the design' : 'Archive the design'}</button>` : '') + '<button type="button" class="btn pri" data-sheet-close>Done</button>';
   // "Design to decide" only while a decision waits on the operator; a design opened from the Blueprint, or one already
   // decided, is a "Design". With no review the Review section says so once, so the meta line carries no "Not reviewed" pill.
   const sh = openSheet({ title: `${open || relay ? 'Design to decide' : 'Design'} · ${g.title}`, cls: 'wide ds', html: `<div class="ds-body">${head}<div class="ds-meta">${rv ? designPill(rv) : ''}<span class="meta">${esc(g.key)} · ${esc(g.status)}${g.archived ? ' · archived' : ''}</span></div>${settled}
     <section class="ds-sec"><h3 class="overline">Review</h3>${review}</section>${mock ? `<section class="ds-sec"><h3 class="overline">Mockups</h3><div class="ds-mocks">${mock}</div></section>` : ''}
-    <section class="ds-sec"><h3 class="overline">The design <span class="meta">written by ${esc(g.written_by || 'an agent')} · agent text</span></h3><article class="md prose ds-doc">${mdDoc(g.body || '')}</article></section></div>
+    <section class="ds-sec"><h3 class="overline">The design <span class="meta">written by ${esc(g.written_by || 'an agent')} · agent text</span></h3><article class="md prose ds-doc">${mdDoc(g.body || '')}</article></section>${answers}</div>
     <div class="ds-bar" id="dsBar">${bar}</div><div class="ds-note" id="dsNote" hidden></div>` });
   const done = async (msg) => { toast(msg); closeSheet(); await (MU.on ? muDraw(false) : nyAfter()); };
   // Change… and Reject… ask for words first, in the bar's place; the others act at once.
@@ -16754,6 +17009,7 @@ function designDraw(g, d, base) {
   const keepStep = async () => {
     toast('Decision recorded');
     if (!g.may_archive && MU.on) { await done('Decision recorded'); return; }
+    $('#dsAnswers', sh)?.remove();
     $('#dsBar', sh).innerHTML = `<p class="meta ds-keep">The decision is recorded. Keep the design in the Blueprint, or archive it?</p>${g.project_id && !MU.on ? `<button type="button" class="btn" data-ds="archive">Archive the design</button>` : ''}<button type="button" class="btn pri" id="dsKeep">Keep the design</button>`;
     $('#dsNote', sh).hidden = true; $('#dsKeep', sh).onclick = () => done('Design kept'); $('#dsKeep', sh).focus();
   };
@@ -16761,19 +17017,30 @@ function designDraw(g, d, base) {
 function urgent() {
   const ny = S.ny?.items || [], aw = S.ny?.awareness?.items || [], covered = new Set([...ny, ...(S.ny?.later?.items || [])].map((r) => r.source.id));
   // A workflow alert is not shown again beside its Needs you row, nor while this viewer set that row aside (Later); stalls show under For awareness, where the team switched them on.
-  const L = openAlerts().filter((a) => a.type !== 'stalled_member' && !(['checkpoint', 'task_blocked', 'bp_proposal'].includes(a.type) && covered.has(a.subject))).map((a) => {
+  const overlaps = new Map();
+  for (const a of openAlerts()) {
+    if (!a.subject || !['concurrent_use', 'agent_two_live_bindings'].includes(a.type)) continue;
+    const episode = `${a.type}:${a.subject}`;
+    const previous = overlaps.get(episode);
+    if (!previous || a.created_at > previous.created_at) overlaps.set(episode, a);
+  }
+  const L = openAlerts().filter((a) => {
+    const overlap = overlaps.get(`${a.type}:${a.subject}`);
+    return (!overlap || overlap === a) && a.type !== 'stalled_member' && !(['checkpoint', 'task_blocked', 'bp_proposal'].includes(a.type) && covered.has(a.subject));
+  }).map((a) => {
     const t = atype(a), s = SEV[a.severity], k = K(a.subject), d = det(a), tm = a.type === 'checkout_overdue' || a.type === 'handout_purge_soon' ? coAlertTeam(a, d) : alertTeam(a, d), ag = AG(a.subject);
     const sp = a.type === 'claude_signed_out' || a.type === 'pc_offline_with_work' ? S.pcs.find((p) => p.id === a.subject) : null;
     const open = sp ? bt('Open PC', `data-pc="${esc(sp.id)}"`, 'pri') : (a.type === 'checkout_overdue' || a.type === 'handout_purge_soon') && tm ? bt('Open checkout', `data-co-open="${esc(tm.id)}"`, 'pri') : k ? bt('Open', `data-key="${esc(k.id)}"`, 'pri') : tm ? bt('Open', `data-team="${esc(tm.id)}"`, 'pri') : ag ? bt('Open', `data-ses="${esc(ag.id)}"`, 'pri') : bt('Open', 'data-go="log" data-arg="alerts"', 'pri');
+    const task = alertTaskAttr(a, tm);
     const approve = a.type === 'checkpoint' && tm ? bt('Approve', `data-appr="${esc(tm.id)}|${esc(a.subject)}"`) : a.status === 'open' ? bt('Acknowledge', `data-act="ack|${esc(a.id)}"`) : '';
-    return { id: a.id, s, r: s === 'crit' ? 0 : s === 'warn' ? 2 : 4, ts: a.created_at, ico: t[1], ttl: cap(t[0]), tag: sp ? sp.name : tm ? tm.name : k ? keyName(k) : ag ? ag.label : '', msg: a.type === 'claude_signed_out' ? "Woken turns wait · run Claude Code's auth login on that PC (exact command in the connector's log)" : a.type === 'pc_offline_with_work' ? pcOffText(d) : a.type === 'checkout_overdue' ? 'Not every agent resumed on the target in time · check it, then finish or cancel' : a.type === 'bp_proposal' ? `${d.agent || 'An agent'} proposes ${d.ops || 1} change${d.ops === 1 ? '' : 's'} to the ${d.project || ''} Blueprint` : a.type === 'bp_escalation' ? `${d.team || 'A team'} escalates in its ${d.project || ''} status report` : String(d.message || d.task || d.tool || d.metric || a.type).replace(/_/g, ' '), btns: open + approve + (a.status === 'open' ? bt('Close', `data-act="close|${esc(a.id)}"`) : '') };
+    return { id: a.id, s, r: s === 'crit' ? 0 : s === 'warn' ? 2 : 4, ts: a.created_at, ico: t[1], ttl: cap(t[0]), tag: sp ? sp.name : tm ? tm.name : k ? keyName(k) : ag ? ag.label : '', msg: a.type === 'claude_signed_out' ? "Woken turns wait · run Claude Code's auth login on that PC (exact command in the connector's log)" : a.type === 'pc_offline_with_work' ? pcOffText(d) : a.type === 'checkout_overdue' ? 'Not every agent resumed on the target in time · check it, then finish or cancel' : a.type === 'bp_proposal' ? `${d.agent || 'An agent'} proposes ${d.ops || 1} change${d.ops === 1 ? '' : 's'} to the ${d.project || ''} Blueprint` : a.type === 'bp_escalation' ? `${d.team || 'A team'} escalates in its ${d.project || ''} status report` : String(d.message || d.task || d.tool || d.metric || a.type).replace(/_/g, ' '), btns: (task ? bt('Open task', task, 'pri') : open) + approve + (a.status === 'open' ? bt('Close', `data-act="close|${esc(a.id)}"`) : '') };
   });
   L.forEach((x) => { x.g = 'alert'; });
   const tmN = (id) => (id ? S.teams.find((x) => x.id === id)?.name || '' : '');
   // Needs you in the hub's order (pinned, then tier, reach and age: ts counts down the list), then For awareness newest first (ts orders newest first).
-  for (const r of ny) { const [l, i] = nyKind(r.kind); L.push({ id: r.id, g: 'ny', s: 'warn', r: 1, ts: -ny.indexOf(r), ico: i, ttl: l, tag: tmN(r.scope.team_id), full: r.kind === 'paired',
+  for (const r of ny) { const [l, i] = nyKind(r.kind); L.push({ id: r.id, g: 'ny', s: 'warn', r: 1, ts: -ny.indexOf(r), ico: i, ttl: l, tag: tmN(r.scope.team_id), full: r.kind === 'paired' || nyRelayDecision(r),
     // A PC that paired: its address, connector version and platform first, then the warning, all of it (the banner wraps).
-    msg: (r.kind === 'paired' ? [r.title, r.reason, r.summary] : r.holds ? [r.title, r.why] : [r.title, nyUntil(r), nySum(r)]).filter(Boolean).join(' · '), btns: nyBtns(r, nyOpenAttr, 'ny', false),
+    msg: (r.kind === 'paired' ? [r.title, r.reason, r.summary] : nyRelayDecision(r) ? [nyDecisionTitle(r)] : r.holds ? [r.title, r.why] : [r.title, nyUntil(r), nySum(r)]).filter(Boolean).join(' · '), btns: nyBtns(r, nyOpenAttr, 'ny', false),
     ...(r.kind === 'question' && r.detail?.kind === 'question' ? { card: r } : {}) }); }
   for (const r of aw) { const [l, i] = nyKind(r.kind); L.push({ id: r.id, g: 'aw', s: 'info', r: 4, ts: r.at, ico: i, ttl: l, tag: tmN(r.scope.team_id), msg: [r.title, nyUntil(r), nySum(r)].filter(Boolean).join(' · '), btns: awBtns(r, nyOpenAttr, 'ny', false) }); }
   for (const p of S.pcs) { const e = S.obPc?.get(p.id)?.enrolment; if (e?.status === 'unused') L.push({ id: 'obc' + p.id, g: 'alert', s: 'info', r: 5, ts: e.created_at, ico: 'pc', ttl: 'Code not used yet', tag: p.name, msg: `The prompt for ${p.name} has not been run · ${ago(e.created_at)}`, btns: bt('Open PC', `data-pc="${esc(p.id)}"`, 'pri') }); }
@@ -16788,7 +17055,7 @@ function renderAlerts(full = true) {
   // Two-factor enrolment (an account setting, not an alert: it sits next to Lockdown, or in the phone overflow) and the
   // request badges are outside the overview, so they update even while it is hidden.
   const pending2fa = !!(S.me && !S.me.totp_enrolled);
-  $('#enrol2fa').hidden = !pending2fa; $('#moreDot').hidden = !pending2fa;
+  $('#moreDot').hidden = !pending2fa;
   $$('[data-request-badge]').forEach(badge => { badge.hidden = !S.reqs.length; });
   const newFb = S.fbc?.new || 0;
   $$('[data-feedback-badge]').forEach((badge) => { badge.hidden = !newFb; badge.title = newFb ? plural(newFb, 'new feedback report', 'new feedback reports') : ''; });
@@ -16939,6 +17206,9 @@ const alWhy = (r) => { const s = String(r || '').trim(); return s ? `: ${s}${/[.
 function alertInfo(a) {
   const d = det(a), k = K(a.subject), agentId = d.agent || k?.agent_id || (AG(a.subject) ? a.subject : null);
   const agent = agentId ? agLabel(agentId) : null, team = alertTeam(a, d);
+  const task = alertTaskAttr(a, team);
+  const teamName = team?.name || d.team || 'a team';
+  const openTask = task ? [['Open task', 'check', task]] : team ? [['Open team', 'team', `data-team="${esc(team.id)}"`]] : [];
   const keyActs = () => k ? [['Open key', 'key', `data-key="${esc(k.id)}"`], ...(k.effective_status === 'active' ? [['Suspend key', 'pause', `data-act="asusp|${esc(a.id)}"`, 'bad']] : [])] : [];
   const calls = k ? [['View calls', 'bolt', `data-go="log" data-arg="calls|${esc(k.id)}"`]] : agentId ? [['View calls', 'bolt', `data-go="log" data-arg="calls|agent:${esc(agentId)}"`]] : [];
   const who = agent || subjName(a.subject);
@@ -16952,15 +17222,16 @@ function alertInfo(a) {
     admin_login_attack: ['Sign-in attack', `${d.count} failed sign-ins for ${a.subject || 'an account'} in ${d.window_minutes} min from ${d.addresses} address${d.addresses === 1 ? '' : 'es'}. The account is not locked: each address has only a few tries, and the owner can still sign in.`, [['View audit', 'log', `data-go="log" data-arg="audit|${esc(a.subject || '')}"`]]],
     login_burst: ['Login burst', `${d.count} failed logins in ${d.window_minutes} min from ${a.subject || 'an unknown source'}${d.last_subject ? ' · last ' + d.last_subject : ''}.`, [['View audit', 'log', `data-go="log" data-arg="audit|${esc(a.subject || '')}"`]]],
     bound_key_elsewhere: ['Bound key used elsewhere', `${who}'s session key is bound to ${d.bound_pc?.name || 'a PC'} but was presented from ${d.used_from_pc?.name || 'an app key with no PC'}. The login was refused. If the key leaked, rotate it.`, [...keyActs()]],
-    concurrent_use: ['Key used twice at once', `${who}'s session key logged in while another login was live. Two clients may share one key.`, [...keyActs(), ...(k ? [['End logins', 'out', `data-end-logins="${esc(k.id)}"`]] : [])]],
+    concurrent_use: ['Overlapping logins', `${who}'s session key logged in while another session was active. This can happen when two chats are open on the same PC. If you did not expect both sessions, open the key to check.`, a.status === 'closed' ? [] : [...keyActs(), ...(k ? [['End logins', 'out', `data-end-logins="${esc(k.id)}"`]] : [])]],
+    agent_two_live_bindings: ['Agent running twice', `${who} had two runs active at the same time. Open the agent to check its sessions if you only expected one run.`, agentId ? [['Open agent', 'user', `data-ses="${esc(agentId)}"`]] : []],
     quota_trip: ['Team limit reached', `${d.team || 'A team'} hit its ${String(d.metric || 'limit').replace(/_/g, ' ')} limit (${d.count}/${d.limit}).`, team ? [['Open team', 'team', `data-team="${esc(team.id)}"`]] : []],
-    task_blocked: ['Task blocked', `"${d.task || 'A task'}" in ${d.team || 'a team'} is blocked${alWhy(d.reason)}`, team ? [['Open team', 'team', `data-team="${esc(team.id)}"`]] : []],
-    task_withdrawn: ['Proposed task withdrawn', `${d.agent || 'An agent'} withdrew "${d.task || 'a task'}" from the backlog of ${d.team || 'a team'}${alWhy(d.reason)} It is discarded and stays in the history.`, team ? [['Open team', 'team', `data-team="${esc(team.id)}"`]] : []],
-    checkpoint: ['Approval needed', `"${d.task || 'A task'}" in ${d.team || 'a team'} is done and waits for your approval.`, team ? [['Approve', 'check', `data-appr="${esc(team.id)}|${esc(a.subject)}"`, 'ok'], ['Open team', 'team', `data-team="${esc(team.id)}"`]] : []],
+    task_blocked: ['Task blocked', `"${d.task || 'A task'}" in ${teamName} is blocked${alWhy(d.reason)}`, openTask],
+    task_withdrawn: ['Proposed task withdrawn', `${d.agent || 'An agent'} withdrew "${d.task || 'a task'}" from the backlog of ${d.team || 'a team'}${alWhy(d.reason)} It is discarded and stays in the history.`, openTask],
+    checkpoint: ['Approval needed', `"${d.task || 'A task'}" in ${d.team || 'a team'} is done and waits for your approval.`, team ? [['Approve', 'check', `data-appr="${esc(team.id)}|${esc(a.subject)}"`, 'ok'], ...openTask] : []],
     stalled_member: ['Member stalled', `${who} (${d.role || 'member'}) in ${d.team || 'a team'} has stopped making progress.`, [...(agentId ? [['Open agent', 'user', `data-ses="${esc(agentId)}"`]] : []), ...(team ? [['Open team', 'team', `data-team="${esc(team.id)}"`]] : [])]],
     recruit_request: ['Recruit request', `${d.team || 'A team'}'s coordinator asks to add "${d.agent}" as ${d.role}: ${d.purpose || ''}`, team ? [['Review on the team', 'team', `data-team="${esc(team.id)}"`]] : []],
     agent_recruited: ['Agent recruited', `${d.by || 'A coordinator'} added "${d.agent}" as ${d.role} to ${d.team || 'a team'}.`, [...(AG(a.subject) ? [['Open agent', 'user', `data-ses="${esc(a.subject)}"`]] : []), ...(team ? [['Open team', 'team', `data-team="${esc(team.id)}"`]] : [])]],
-    task_overdue: ['Task overdue', `"${d.task}" in ${d.team || 'a team'} passed its check-in time; ${d.assignee || 'the assignee'} still holds it.`, team ? [['Open team', 'team', `data-team="${esc(team.id)}"`]] : []],
+    task_overdue: ['Task overdue', `"${d.task}" in ${teamName} passed its check-in time; ${d.assignee || 'the assignee'} still holds it.`, openTask],
     vault_conflict: ['Vault conflict', `${d.path || 'A file'} changed outside the hub during a commit.`, [['Resolve', 'warn', `data-go="vault" data-arg="conf"`]]],
     handout_purge_soon: ['Handout cleared soon', `${d.message || 'A handout will be cleared before its vault copy was written.'} Its text is cleared 7 days after the checkout ended, copied or not.`, coAlertTeam(a, d) ? [['Open checkout', 'pc', `data-co-open="${esc(coAlertTeam(a, d).id)}"`]] : []],
     checkout_overdue: ['Checkout overdue', `The move of ${coAlertTeam(a, d)?.name || 'a team'} passed its 48 hours before every agent resumed on the target. Check the target, then finish or cancel the checkout.`, coAlertTeam(a, d) ? [['Open checkout', 'pc', `data-co-open="${esc(coAlertTeam(a, d).id)}"`]] : []],
@@ -16996,22 +17267,22 @@ const AL_F = { status: 'open', sev: '', q: '' };
 const alChips = () => [AL_F.status === '' && auChip('status', 'All states', 'status'), AL_F.sev && auChip('sev', AL_SEV.find(([v]) => v === AL_F.sev)[1], 'severity')].filter(Boolean);
 async function auditAlerts() {
   const all = (await api('/alerts?limit=200')).alerts;
-  const shown = () => all.filter((a) => (!AL_F.status || a.status === AL_F.status) && (!AL_F.sev || a.severity === AL_F.sev));
-  // Alerts use the Home alert card: title, who, message (2 lines), then labelled actions (Open first). Handled ones are neutral.
+  const txtOf = (a) => { const i = alertInfo(a); return (i.title + ' ' + i.text + ' ' + i.who).toLowerCase(); };
+  const shown = () => all.filter((a) => (!AL_F.status || a.status === AL_F.status) && (!AL_F.sev || a.severity === AL_F.sev) && (!AL_F.q || txtOf(a).includes(AL_F.q)));
+  // Audit shows the full message before the labelled actions. Handled alerts are neutral.
   const card = (a) => {
     const i = alertInfo(a), s = SEV[a.severity], open = a.status === 'open';
     const tm = alertTeam(a, det(a)), pcN = S.pcs.find((p) => p.id === a.subject || p.id === det(a).pc || p.name === det(a).pc)?.name;
     const tag = tm ? tm.name : pcN || (i.who === '—' || /^(?:[a-z]{2,5}_|pc-)[a-z0-9]{6,}/.test(i.who) ? '' : i.who);
     const acts = i.acts.map(([l, , attr], n) => bt(l, attr, open && n === 0 ? 'pri' : '')).join('')
       + (open ? bt('Acknowledge', `data-act="ack|${esc(a.id)}"`) : '') + (a.status !== 'closed' ? bt('Close', `data-act="close|${esc(a.id)}"`) : '');
-    return `<article class="alert${s === 'crit' ? ' bad' : s === 'info' ? ' info' : ''}${open ? '' : ' done'}" data-text="${esc((i.title + ' ' + i.text + ' ' + i.who).toLowerCase())}">
+    return `<article class="alert full${s === 'crit' ? ' bad' : s === 'info' ? ' info' : ''}${open ? '' : ' done'}" data-text="${esc((i.title + ' ' + i.text + ' ' + i.who).toLowerCase())}">
       <div class="alert-hd"><span class="alert-ico">${ic(atype(a)[1])}</span><span class="alert-title">${esc(i.title)}</span>${tag ? `<span class="tag">${esc(trunc(tag, 28))}</span>` : ''}${i.repeats > 1 ? `<span class="tag">×${esc(i.repeats)}</span>` : ''}${open ? '' : pill(a.status === 'closed' ? 'Closed' : 'Acknowledged', 'idle')}<span class="meta" title="${esc(new Date(a.created_at).toLocaleString())}">${ago(i.last)} ago</span></div>
       <p class="alert-msg">${mdText(i.text)}</p>${acts ? `<div class="alert-acts">${acts}</div>` : ''}</article>`;
   };
   const cnt = (v) => all.filter((a) => a.status === v).length;
-  const txtOf = (a) => { const i = alertInfo(a); return (i.title + ' ' + i.text + ' ' + i.who).toLowerCase(); };
   const draw = () => {
-    const L = shown().filter((a) => !AL_F.q || txtOf(a).includes(AL_F.q));
+    const L = shown();
     $('#alL').innerHTML = L.length ? L.map(card).join('') : none('bolt', AL_F.status === 'open' ? 'No open alerts' : 'No alerts');
     $('#alBulk').hidden = !L.some((a) => a.status === 'open');
     $$('#alSt button').forEach((x) => x.classList.toggle('on', x.dataset.st === AL_F.status));
@@ -17376,7 +17647,7 @@ function usageAgentRows(d) {
   const ids = [...new Set([...d.usage.map((u) => u.agent_id), ...d.agents.map((a) => a.agent_id)])];
   return ids.map((id) => {
     const u = d.usage.find((x) => x.agent_id === id), a = d.agents.find((x) => x.agent_id === id), c = WC?.agents?.[id];
-    const shared = !!u?.shared, calls = a?.calls ?? 0, tokens = shared ? u.total_tokens : null;
+    const shared = !!u?.shared, calls = a?.calls ?? 0, tokens = shared && u.reported !== false ? u.total_tokens : null;
     return { id, label: u?.label || a?.label || agLabel(id), teams: S.teams.filter((t) => (t.agent_ids || []).includes(id)).map((t) => t.name).join(' · '), shared,
       tokens, eur: c?.shared ? c.eur : null, unpriced: !!c?.unpriced, cache: shared ? u.cache_read_pct : null, fill: shared ? u.fill_pct : null, compacts: shared ? (u.compacts ?? 0) : null,
       tasks: u?.tasks_done ?? 0, calls, coord: calls ? Math.round((a.bookkeeping_calls / calls) * 100) : null, active: (tokens ?? 0) > 0 || calls > 0 };
@@ -17390,8 +17661,8 @@ async function usageAgents() {
   const cell = (r, k) => ({ tokens: usageNum(r.tokens, kTok), eur: r.eur === null ? '<span class="faint">—</span>' : `≈ €${r.eur.toFixed(2)}${r.unpriced ? '+' : ''}`, cache: usageNum(r.cache, pc), fill: usageNum(r.fill, pc),
     compacts: usageNum(r.compacts), tasks: String(r.tasks), calls: String(r.calls), coord: usageNum(r.coord, pc) })[k];
   const rowH = (r) => `<div class="ut-row" role="row"><span class="ut-c ut-n" role="cell"><span class="av lg">${esc(initials(r.label))}</span><span class="ut-t"><a href="#" data-ses="${esc(r.id)}">${esc(r.label)}</a><span class="meta">${esc(r.teams || 'No team')}</span></span></span>
-    ${UA_SORT.slice(1).map(([k]) => `<span class="ut-c ut-v only-d" role="cell">${r.shared || ['tasks', 'calls', 'coord'].includes(k) ? cell(r, k) : k === 'tokens' ? pill('Not shared', 'idle') : '<span class="faint">—</span>'}</span>`).join('')}
-    <span class="ut-c ut-m only-m meta" role="cell">${r.shared ? `${esc(kTok(r.tokens))} tokens${r.eur === null ? '' : ' · ≈ €' + r.eur.toFixed(2)} · ` : 'Not shared · '}${plural(r.tasks, 'task')} done · ${plural(r.calls, 'call')}</span></div>`;
+    ${UA_SORT.slice(1).map(([k]) => `<span class="ut-c ut-v only-d" role="cell">${k === 'tokens' && r.shared && r.tokens === null ? '<span class="faint">No measurement</span>' : r.shared || ['tasks', 'calls', 'coord'].includes(k) ? cell(r, k) : k === 'tokens' ? pill('Not shared', 'idle') : '<span class="faint">—</span>'}</span>`).join('')}
+    <span class="ut-c ut-m only-m meta" role="cell">${r.shared ? `${r.tokens === null ? 'No token measurement' : esc(kTok(r.tokens)) + ' tokens'}${r.eur === null ? '' : ' · ≈ €' + r.eur.toFixed(2)} · ` : 'Not shared · '}${plural(r.tasks, 'task')} done · ${plural(r.calls, 'call')}</span></div>`;
   const draw = () => {
     if (F.team !== TM_F.team) { TM_F.team = F.team; openD('usage', 'agents', true); return; }
     const q = F.q, L = usageSort(all.filter((r) => (F.all || r.active) && (!F.share || (F.share === 'yes') === r.shared) && (!q || (r.label + ' ' + r.teams).toLowerCase().includes(q))), F.sort, F.dir);
@@ -17403,7 +17674,7 @@ async function usageAgents() {
   };
   return {
     t: `${ic('pulse')}Usage · Agents`,
-    b: auTools('usQ', 'Search agents', F, chips(), usageDays(), 'usMore') + `<p class="meta ut-n-line" id="usN"></p><div class="pcard ut-card" id="usB"></div><p class="tm-sub">Cost is an estimate for the last 7 days at list prices; the other figures follow the window above.</p>`,
+    b: auTools('usQ', 'Search agents', F, chips(), usageDays(), 'usMore') + `<p class="meta ut-n-line" id="usN"></p><div class="pcard ut-card" id="usB"></div><p class="tm-sub">Cost uses the latest 7 UTC reporting days at list prices. Tokens use the selected number of UTC reporting days, including today. A team filter selects agents and includes their usage across teams.</p>`,
     after() {
       usageBindDays('agents');
       const redraw = auBind('usQ', 'usMore', F, chips, draw, () => { F.team = TM_F.team = ''; F.share = ''; F.all = ''; });
@@ -17425,7 +17696,7 @@ async function usageAgents() {
 }
 /* Usage > Tasks: every task measured in the window, 50 rows at a time. */
 const UT_F = { q: '', team: '', who: '', over: '', sort: 'elapsed_ms', dir: -1, shown: 50 };
-const UT_SORT = [['elapsed_ms', 'Time'], ['calls', 'Calls'], ['est_tokens', 'Hub tokens']];
+const UT_SORT = [['elapsed_ms', 'Time'], ['calls', 'Calls'], ['est_tokens', 'Est. hub tokens']];
 async function usageTasks() {
   const d = await usageLoad(), F = UT_F, C = d.cycles;
   F.team = TM_F.team;
@@ -17433,14 +17704,14 @@ async function usageTasks() {
   const chips = () => [F.team && auChip('team', usageTeamName(F.team), 'team'), F.who && auChip('who', F.who, 'assignee'), F.over && auChip('over', 'Overdue only', 'overdue')].filter(Boolean);
   const rowH = (c) => `<div class="ut-row" role="row"><span class="ut-c ut-n" role="cell"><span class="ut-t"><a href="#" data-task="${esc(c.team_id)}|${esc(c.task_id)}">${esc(c.title)}</a>${c.status === 'cancelled' ? ' <span class="tag">cancelled</span>' : ''}<span class="meta only-m">${esc(c.assignee || '—')} · ${dHM(c.elapsed_ms)} · ${plural(c.calls, 'call')}${c.overdue ? ' · overdue × ' + c.overdue : ''}</span></span></span>
     <span class="ut-c ut-v only-d" role="cell">${esc(c.assignee || '—')}</span><span class="ut-c ut-v only-d" role="cell">${dHM(c.elapsed_ms)}</span><span class="ut-c ut-v only-d" role="cell">${c.review_rounds}</span><span class="ut-c ut-v only-d" role="cell">${c.calls}</span>
-    <span class="ut-c ut-v only-d" role="cell">${c.review_wait_ms === null ? '<span class="faint">—</span>' : dHM(c.review_wait_ms)}</span><span class="ut-c ut-v only-d" role="cell">${c.overdue ? pill('× ' + c.overdue, 'warn') : '<span class="faint">—</span>'}</span><span class="ut-c ut-v only-d" role="cell">${esc(kTok(c.est_tokens))}</span></div>`;
+    <span class="ut-c ut-v only-d" role="cell">${c.review_wait_ms === null ? '<span class="faint">—</span>' : dHM(c.review_wait_ms)}</span><span class="ut-c ut-v only-d" role="cell">${c.overdue ? pill('× ' + c.overdue, 'warn') : '<span class="faint">—</span>'}</span><span class="ut-c ut-v only-d" role="cell">${c.est_tokens == null ? '—' : '≈ ' + esc(kTok(c.est_tokens))}</span></div>`;
   const draw = () => {
     if (F.team !== TM_F.team) { TM_F.team = F.team; F.shown = 50; openD('usage', 'tasks', true); return; }
     const q = F.q, L = usageSort(C.filter((c) => (!F.who || c.assignee === F.who) && (!F.over || c.overdue > 0) && (!q || (c.title + ' ' + (c.assignee || '')).toLowerCase().includes(q))), F.sort, F.dir);
     const part = L.slice(0, F.shown);
     $('#usB').innerHTML = L.length ? `<div class="ut-tbl ut-tasks" role="table" aria-label="Tasks measured"><div class="ut-row ut-head only-d" role="row"><span class="ut-c ut-n" role="columnheader">Task</span><span class="ut-c ut-v" role="columnheader">Assignee</span>
       <span class="ut-c ut-v" role="columnheader">${usageTh(F, 'elapsed_ms', 'Time')}</span><span class="ut-c ut-v" role="columnheader">Rounds</span><span class="ut-c ut-v" role="columnheader">${usageTh(F, 'calls', 'Calls')}</span><span class="ut-c ut-v" role="columnheader">Review wait</span><span class="ut-c ut-v" role="columnheader">Overdue</span>
-      <span class="ut-c ut-v" role="columnheader">${usageTh(F, 'est_tokens', 'Hub tokens')}</span></div>${part.map(rowH).join('')}</div>${L.length > part.length ? `<div class="ut-more"><button type="button" class="btn" id="usShow">Show more · ${L.length - part.length} left</button></div>` : ''}`
+      <span class="ut-c ut-v" role="columnheader">${usageTh(F, 'est_tokens', 'Est. hub tokens')}</span></div>${part.map(rowH).join('')}</div>${L.length > part.length ? `<div class="ut-more"><button type="button" class="btn" id="usShow">Show more · ${L.length - part.length} left</button></div>` : ''}`
       : none('note', C.length ? 'No task matches' : 'No task closed in this window');
     $('#usN').textContent = `${usageWindow()} · Showing ${part.length} of ${plural(L.length, 'task')}`;
     $$('#usB [data-us]').forEach((b) => (b.onclick = () => { F.dir = F.sort === b.dataset.us ? -F.dir : -1; F.sort = b.dataset.us; F.shown = 50; draw(); }));
@@ -17448,7 +17719,7 @@ async function usageTasks() {
   };
   return {
     t: `${ic('pulse')}Usage · Tasks`,
-    b: auTools('usQ', 'Search tasks', F, chips(), usageDays(), 'usMore') + `<p class="meta ut-n-line" id="usN"></p><div class="pcard ut-card" id="usB"></div><p class="tm-sub">Calls count everything the task's people did between assignment and close, so tasks worked in parallel overlap.</p>`,
+    b: auTools('usQ', 'Search tasks', F, chips(), usageDays(), 'usMore') + `<p class="meta ut-n-line" id="usN"></p><div class="pcard ut-card" id="usB"></div><p class="tm-sub">Estimated hub tokens use hub reply sizes where recorded. Task rows can overlap when the same agents work on several tasks.</p>`,
     after() {
       usageBindDays('tasks');
       const redraw = auBind('usQ', 'usMore', F, chips, () => { F.shown = 50; draw(); }, () => { F.team = TM_F.team = ''; F.who = ''; F.over = ''; });
@@ -17479,7 +17750,7 @@ async function auditTelemetry() {
   const sw = d.switches.at(-1);
   const split = sw ? [done.filter((c) => c.closed_at < sw.at), done.filter((c) => c.closed_at >= sw.at)] : null;
   const cols = split ? [['Before', split[0]], ['After', split[1]]] : [['With the hub', done]];
-  const cmpRows = [['Calls per task', (L) => avg(L, (c) => c.calls).toFixed(1)], ['Hub tokens per task', (L) => kTok(Math.round(avg(L, (c) => c.est_tokens)))], ['Time per task', (L) => dHM(avg(L, (c) => c.elapsed_ms))], ['Cycles', (L) => String(L.length)]];
+  const cmpRows = [['Calls per task', (L) => avg(L, (c) => c.calls).toFixed(1)], ['Est. hub tokens per task', (L) => { const measured = L.filter((c) => c.est_tokens != null); return measured.length ? '≈ ' + kTok(Math.round(avg(measured, (c) => c.est_tokens))) : '—'; }], ['Time per task', (L) => dHM(avg(L, (c) => c.elapsed_ms))], ['Cycles', (L) => String(L.length)]];
   const cmp = `<div class="tm-cmp c${cols.length}"><span></span>${cols.map(([h]) => `<span class="tm-h">${esc(h)}</span>`).join('')}${cmpRows.map(([l, f]) => `<span class="tm-l">${esc(l)}</span>${cols.map(([, L]) => `<span class="tm-v">${L.length ? f(L) : '—'}</span>`).join('')}`).join('')}</div>`;
   const b = d.baseline;
   const spark7 = (arr) => { const m = Math.max(1, ...arr); return `<span class="tm-spk">${arr.map((v) => `<i style="height:${Math.round((v / m) * 100)}%" title="${v}"></i>`).join('')}</span>`; };
@@ -17491,14 +17762,15 @@ async function auditTelemetry() {
   return {
     t: `${ic('pulse')}Usage`,
     b: vtools(`<div class="seg" id="tmDays" role="group" aria-label="Window">${[1, 7, 30].map((n) => `<button type="button" data-days="${n}" class="${TM_F.days === n ? 'on' : ''}">${n === 1 ? '24 h' : n + ' days'}</button>`).join('')}</div>${filterBtn('tmMore', nTeam)}`) +
-      `<div class="pcard"><div class="stats">${overline('Hub')}${stat(d.totals.calls.toLocaleString(), 'Hub calls')}${stat(`${share}<small>%</small>`, 'Coordination')}${stat(kTok(d.totals.est_tokens), 'Hub tokens')}
+      `<div class="pcard"><div class="stats">${overline('Hub')}${stat(d.totals.calls.toLocaleString(), 'Hub calls')}${stat(`${share}<small>%</small>`, 'Coordination')}${stat(d.totals.measured_calls ? '≈ ' + kTok(d.totals.est_tokens) : '—', 'Est. hub tokens')}
         ${overline('Work')}${stat(done.length, 'Tasks closed')}${stat(d.operator.status_reports, 'Coordinator reports', d.operator.status_requests ? `${d.operator.status_requests} asked by you` : '')}${stat(d.operator.directives, 'Directives')}</div>
         ${d.operator.approvals_waiting ? `<div class="tm-wait">${pill(`${plural(d.operator.approvals_waiting, 'approval')} waiting`, 'warn')}</div>` : ''}</div>` +
       `<div class="pcard"><div class="ohd">${overline('Insights', d.insights.length || '')}${info(`Plain rules over the shared numbers: ${d.insight_rules.compactions_per_day} or more compactions in a day; cache reads under ${d.insight_rules.cache_read_min_pct}% of input (from ${kTok(d.insight_rules.cache_read_min_tokens)} tokens); an estimated spend per task above ${d.insight_rules.per_task_times_team} times the team's middle (from ${d.insight_rules.per_task_min_agents} agents). Agents that do not share usage are not judged.`)}</div>
         ${d.insights.length ? d.insights.map((i) => row({ as: 'div', lead: ic('pulse'), title: raw(`<a href="#" data-ses="${esc(i.agent_id)}">${esc(i.label)}</a>`), meta: esc(i.text) })).join('') : `<div class="empty ok">${ic('check')}<span>Nothing to fix in this window</span></div>`}</div>` +
-      `<div class="pcard"><div class="ohd">${overline('Spend and context')}${info('Real numbers from the PCs that share usage reports. An agent whose PC does not share them shows Not shared and is left out of every total. Per task is an estimate: usage is counted per day and agent, not per task.')}</div>
-        ${d.spend.agents_shared ? `<div class="stats">${stat(esc(kTok(d.spend.total_tokens)), 'Tokens')}${stat(esc(kTok(d.spend.input_tokens)) + ' / ' + esc(kTok(d.spend.output_tokens)), 'In / out')}${stat(d.spend.cache_read_pct === null ? '—' : `${d.spend.cache_read_pct}<small>%</small>`, 'Cache read')}
-          ${stat(d.context.fill_pct === null ? '—' : `${d.context.fill_pct}<small>%</small>`, 'Context fill')}${stat(d.context.compacts, 'Times context was cut down')}${stat(d.context.resets, 'Resets')}</div>` : none('pulse', 'No agent here shares usage reports')}
+      `<div class="pcard"><div class="ohd">${overline('Spend and context')}${info('Agent totals include all reporting PCs. Hub token estimates come from recorded reply sizes.')}</div>
+        <p class="tm-sub">Model tokens · ${TM_F.days === 1 ? 'Today (UTC)' : 'Latest ' + TM_F.days + ' UTC days'}${TM_F.team ? ' · Selected team’s agents, across all their work' : ''}</p>
+        ${d.spend.agents_reported ? `<div class="stats">${stat(esc(kTok(d.spend.total_tokens)), 'Total tokens')}${stat(esc(kTok(d.spend.input_tokens)), 'Uncached input')}${stat(esc(kTok(d.spend.output_tokens)), 'Output')}${stat(esc(kTok(d.spend.cache_read_tokens)), 'Cache reads')}${stat(esc(kTok(d.spend.cache_write_tokens)), 'Cache writes')}${stat(d.spend.cache_read_pct === null ? '—' : `${d.spend.cache_read_pct}<small>%</small>`, 'Cache read')}
+          ${stat(d.context.fill_pct === null ? '—' : `${d.context.fill_pct}<small>%</small>`, 'Context fill')}${stat(d.context.compacts, 'Times context was cut down')}${stat(d.context.resets, 'Resets')}</div>` : none('pulse', 'No token measurements in this window')}
         ${d.spend.agents_not_shared ? `<p class="tm-sub">${plural(d.spend.agents_not_shared, 'agent')} not shared</p>` : ''}
         ${spendTop.map((u) => row({ as: 'div', lead: `<span class="av lg">${esc(initials(u.label))}</span>`, title: raw(`<a href="#" data-ses="${esc(u.agent_id)}">${esc(u.label)}</a>`),
           meta: u.shared ? `${esc(kTok(u.total_tokens))} tokens · cache ${u.cache_read_pct === null ? '—' : u.cache_read_pct + '%'} · fill ${u.fill_pct === null ? '—' : u.fill_pct + '%'} · ${plural(u.compacts ?? 0, 'compaction')} · ${plural(u.tasks_done, 'task')} done` : `Not shared · ${plural(u.tasks_done, 'task')} done`,
@@ -18926,7 +19198,7 @@ const reqPopShow = async (typ, arg, focus = false, from = '', draft = '') => {
   if (!el.contains(document.activeElement)) box.focus({ preventScroll: true });
 };
 const asks = createAsksView({
-  $, $$, api, post, toast, run, esc, ic, ago, trunc, mdDoc, row, none, openD, openSheet, closeSheet, pzNoteH, pzToast, sendAssistant,
+  $, $$, api, post, toast, run, esc, ic, ago, trunc, mdDoc, row, none, openD, openSheet, closeSheet, pzNoteH, pzToast, sendAssistant, copy,
   teams: () => S.teams, agentLabel: (id) => AG(id)?.label || '', agentInfo: (id) => AG(id) || {}, isAdmin: () => S.me?.role === 'admin', currentView: () => (RQ_POP ? [RQ_POP.typ, RQ_POP.arg] : [DR.type, DR.arg]),
   store: { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* per browser only */ } } },
   draftOwner: () => S.me?.id ?? null,
@@ -19051,7 +19323,7 @@ VIEWS.share = async (id) => {
     dbar: { title, act: opens ? `<button type="button" class="ibtn" data-sh-all aria-label="Download all">${ic('dl')}</button>` : '',
       menu: [s.status !== 'revoked' ? { label: 'Revoke share', icon: 'ban', confirm: 'Revoke? Recipients lose access', fn: revoke } : null, { label: 'Delete share…', icon: 'trash', bad: true, confirm: 'Delete every version?', fn: del }] },
     b: `<div class="sh"><p class="sh-sub">${shSubH(s, v)}</p>` + shFilesH(s, L, v) +
-      (F.feedback.length ? `<div class="pcard">${overline('Feedback', F.feedback.length)}${F.feedback.map((f) => `<div class="fb"><div class="rq-hd"><span class="rq-who">${esc(f.author_label || 'Unknown')}</span><span class="meta">${esc(f.kind)} · v${f.version} · ${esc(f.status)} · ${ago(f.created_at)} ago</span></div>${f.path ? `<span class="mono rq-res">${esc(f.path)}${f.line ? ':' + esc(f.line) : ''}</span>` : ''}<p class="rq-why">${esc(f.body)}</p></div>`).join('')}</div>` : '') + '</div>',
+      (F.feedback.length ? `<div class="pcard">${overline('Feedback', F.feedback.length)}${F.feedback.map((f) => `<div class="fb"><div class="rq-hd"><span class="rq-who">${esc(f.author_label || 'Unknown')}</span><span class="meta">${esc(f.kind)} · v${f.version} · ${esc(f.status)} · ${ago(f.created_at)} ago</span></div>${f.path ? `<span class="mono rq-res">${esc(f.path)}${f.line ? ':' + esc(f.line) : ''}</span>` : ''}${prose(f.body)}</div>`).join('')}</div>` : '') + '</div>',
     after() {
       $$('[data-sh-all]').forEach((b) => (b.onclick = all));
       const box = $('.sh-files'); if (box) box.addEventListener('click', taClick);
@@ -19081,7 +19353,7 @@ const fbTaskMeta = (lt) => (!lt ? '' : lt.count === 1 ? `→ task ${tkStatus(lt.
 const fbTaskPill = (r) => (r.closed_by_task ? pill('Closed by task', 'ok') : r.task_done ? pill('Task done', 'ok') : '');
 function fbRow(r, bucket) {
   const sum = bucket === 'open' ? fbCost(r.cost_sum) : '';
-  return row({ lead: fbGlyph(r.kind), title: r.title,
+  return row({ lead: fbGlyph(r.kind), title: mdPlain(r.title),
     meta: [r.tool || r.area, r.assignee ? `→ ${r.assignee.label} · ${fbReadText(r.assignee.read_at, true)}` : '', fbTaskMeta(r.linked_tasks), r.error_code, plural(r.backers, 'agent', 'agents'), sum && 'est. ' + sum, ago(r.last_seen_at)].filter(Boolean).join(' · '),
     trail: (r.reopen_count && r.status === 'new' ? pill('Reopened', 'warn') : '') + fbTaskPill(r) + (r.severity === 'blocking' ? pill('Blocking', 'bad') : ''), chev: true, attrs: { 'data-fb': r.id } });
 }
@@ -19188,9 +19460,15 @@ function fbSheet({ title, fields, label, tone = 'pri', anchor, onGo, dismiss = '
   const sh = openSheet({ title, anchor, cls: 'form', html: `<div class="sheet-form">${fields}<span class="err" id="fbErr" role="alert"></span><div class="sheet-acts"><button type="button" class="btn lg" data-sheet-close>${esc(dismiss)}</button><button type="button" class="btn ${tone} lg" id="fbGo">${esc(label)}</button></div></div>` });
   const errEl = $('#fbErr', sh);
   sh.addEventListener('input', (e) => { const f = e.target.closest('[aria-invalid="true"]'); if (!f) return; f.removeAttribute('aria-invalid'); if (!$('[aria-invalid="true"]', sh)) errEl.textContent = ''; });
-  $('#fbGo', sh).onclick = () => run(async () => {
+  const submit = $('#fbGo', sh);
+  submit.onclick = () => run(async () => {
+    if (submit.disabled) return;
+    submit.disabled = true;
     $$('[aria-invalid="true"]', sh).forEach((f) => f.removeAttribute('aria-invalid'));
-    const out = await onGo(sh), [err, at] = Array.isArray(out) ? out : [out];
+    let out;
+    try { out = await onGo(sh); }
+    finally { submit.disabled = false; }
+    const [err, at] = Array.isArray(out) ? out : [out];
     if (!err) { if (SHEET?.sh === sh) closeSheet(); return; } // not a sheet that opened in its place meanwhile
     errEl.textContent = err;
     const bad = $$('[data-req]', sh).filter((f) => !f.value.trim()), named = at && $('#' + at, sh);
@@ -19321,9 +19599,9 @@ VIEWS.fbr = async (id) => {
 
   // Decision: the note and the guidance agents see. Guidance edits in place.
   const decision = `<section class="pcard fb-sec fb-guide">${overline('Guidance for agents', null, info("Agents see it with the report once it is accepted, fixed, answered, won't fix or a duplicate, and in the hint on the same error only while it is accepted or won't fix. On a new report it stays hidden until you decide."))}
-    <div class="fb-gview">${r.guidance ? `<p class="fb-text">${esc(r.guidance)}</p>` : '<p class="faint">No guidance yet.</p>'}<button type="button" class="btn sm" id="fbGEdit">${ic('edit')}${r.guidance ? 'Edit' : 'Write guidance'}</button></div>
+    <div class="fb-gview">${r.guidance ? prose(r.guidance, 'fb-guidance') : '<p class="faint">No guidance yet.</p>'}<button type="button" class="btn sm" id="fbGEdit">${ic('edit')}${r.guidance ? 'Edit' : 'Write guidance'}</button></div>
     <div class="fb-gedit" hidden><textarea class="inp" id="fbGTxt" rows="3" maxlength="2000" aria-label="Guidance for agents">${esc(r.guidance || '')}</textarea><div class="row"><button type="button" class="btn sm" id="fbGCancel">Cancel</button><button type="button" class="btn sm pri" id="fbGSave">Save guidance</button></div></div>
-    ${r.status_note ? `${overline(r.status === 'needs_info' ? 'Your question' : 'Note')}<p class="fb-text">${esc(r.status_note)}</p>` : ''}</section>`;
+    ${r.status_note ? `${overline(r.status === 'needs_info' ? 'Your question' : 'Note')}${prose(r.status_note)}` : ''}</section>`;
   const cells = [['Tried', r.tried], ['Happened', r.happened], ['Expected', r.expected], ['Workaround', r.workaround]].filter(([, v]) => v);
   const account = cells.length ? `<section class="pcard fb-sec fb-accts">${overline("Agent's account", null, info('Written by the agent that filed it.'))}<div class="fb-acct">${cells.map(([k, v]) => `<div class="fb-cell">${overline(k)}${prose(v)}</div>`).join('')}</div></section>` : '';
 
@@ -19391,10 +19669,10 @@ VIEWS.fbr = async (id) => {
     + (Q.map((x) => row({ cls: 'fbq-row' + (x.id === id ? ' on' : ''), title: x.title, meta: [x.severity === 'blocking' ? 'Blocking' : '', x.closed_by_task ? 'Closed by task' : x.task_done ? 'Task done' : '', x.tool || x.area, plural(x.backers, 'agent', 'agents'), ago(x.created_at)].filter(Boolean).join(' · '),
       attrs: { 'data-fbq': x.id, title: x.title }, extra: x.id === id ? 'aria-current="true"' : '' })).join('') || none('wish', FB_EMPTY[bucket])) + '</nav>';
   return {
-    t: `${fbGlyph(r.kind)}<span class="ellip">${esc(r.title)}</span>${fbStatus(r.status)}`,
+    t: `${fbGlyph(r.kind)}<span class="ellip">${mdText(r.title)}</span>${fbStatus(r.status)}`,
     a: stepper() + split + `<button type="button" class="btn sm bad only-d" id="fbDiscard" title="Delete this report for good">${ic('x')}Discard</button>` + `<button type="button" class="btn ic" id="fbMore" aria-label="More actions" aria-haspopup="dialog">${ic('more')}</button>`,
-    here: { label: r.title, meta: `${kindL} · ${fbStatusName(r.status)} · ${plural(r.backers, 'agent', 'agents')}` },
-    dbar: { title: r.title, menu: [...statusMenu, ...otherMenu] },
+    here: { label: mdPlain(r.title), meta: `${kindL} · ${fbStatusName(r.status)} · ${plural(r.backers, 'agent', 'agents')}` },
+    dbar: { title: mdPlain(r.title), menu: [...statusMenu, ...otherMenu] },
     b: `<div class="fbx">${queue}<div class="fb-rep">${stepper(' only-m')}${dupNote}${impact}<div class="fb-cols"><div class="fb-main">${decision}${account}
       <section class="pcard fb-sec fb-tl">${overline('Timeline', ev.length)}${timeline}${noteForm}</section>${links}${dups}</div>${side}</div></div></div>`
       + (prim ? `<div class="actionbar only-m"><button type="button" class="btn pri" data-fba="${prim[0]}">${ic('check')}${prim[1]}</button></div>` : ''),
@@ -19450,7 +19728,6 @@ document.addEventListener('click', (e) => {
   const inf = t.closest('[data-info]'); if (inf) { if (matchMedia('(hover: none)').matches) openSheet({ title: inf.dataset.infoTitle || 'Details', cls: 'compact', html: `<p>${esc(inf.dataset.info)}</p>${inf.dataset.infoBy ? `<p class="meta">${esc(inf.dataset.infoBy)}</p>` : ''}` }); return; }
   const gt = t.closest('[data-gtoggle]'); if (gt) { const on = gt.getAttribute('aria-expanded') !== 'true'; gt.setAttribute('aria-expanded', String(on)); gt.nextElementSibling.hidden = !on; return; }
   const meB = t.closest('[data-me]'); if (meB) { if ($('#meMenu').hidden) openMe(meB); else closeMe(); return; }
-  const pg = t.closest('[data-pin-go]'); if (pg) { closeSheet(); openD('team', pg.dataset.pinGo); return; }
   const mi = t.closest('[data-mi]');
   if (mi) {
     if (mi.tagName === 'A') {
@@ -19559,7 +19836,8 @@ document.addEventListener('click', (e) => {
     if (fk) Promise.resolve(p).then(() => ((fk === 'q' && $('#dB .csrch-in')) || $$('[data-bp-fk]', $('#dB')).find((el) => el.dataset.bpFk === fk && el.offsetParent) || $('#dB .bp-show'))?.focus({ preventScroll: !!(xc || fk.startsWith('xo:')) }));
     return; }
   const obs = t.closest('[data-ob-src]'); if (obs) { obSourceSheet(obs); return; }
-  const obd = t.closest('[data-ob-setup]'); if (obd) { obSetupSheet(obd); return; }
+  const obd = t.closest('[data-ob-setup]'); if (obd) { run(() => obSetupSheet(obd)); return; }
+  const obBrief = t.closest('[data-ob-brief]'); if (obBrief) { closeSheet(); askTeamAbout(obBrief.dataset.obBrief, 'Use the following requirements for team setup. File them in the Blueprint.\n\n'); return; }
   const pst = t.closest('[data-prj-set]'); if (pst) { prjSetOpen(pst); return; }
   const unb = t.closest('[data-unb]'); if (unb) { unblockSheet(unb); return; }
   const stp = t.closest('[data-tkstop]'); if (stp) { stopSheet(stp); return; }
@@ -19574,11 +19852,7 @@ document.addEventListener('click', (e) => {
   const projectShortcut = t.closest('[data-pin-project-open]');
   if (projectShortcut) {
     const p = pinProjects().find((p) => p.id === projectShortcut.dataset.pinProjectOpen);
-    if (p) {
-      const anchor = projectShortcut.closest('.sheet') ? $('#moreBtn') : projectShortcut;
-      if (anchor !== projectShortcut) closeSheet();
-      pinProjectMenu(p, anchor);
-    }
+    if (p) pinProjectMenu(p, projectShortcut);
     return;
   }
   const pin = t.closest('[data-pin-team]'); if (pin) { togglePin(pin.dataset.pinTeam); return; } // before [data-team]: the toggle sits inside the row

@@ -131,7 +131,6 @@ describe('console: a search does not stop the background refresh', () => {
   const BP = { f: { q: '', at: 'p2' }, goF: (f: { q: string; at: string }) => `prj|2|q=${f.q}|at=${f.at}`, la: null };
   const onEnter: [string, string, [string, string], Record<string, unknown>, string, string][] = [
     ['Tasks', 'tasks', ['.csrch-in', '#tkQ'], { teamId: 't1', fl: 'review', tg: '' }, 'const tkArg = ', 't1|review||Tern%20Bay'],
-    ['Backlog', 'backlog', ['.csrch-in', '#blQ'], { f: { l: 'postponed' } }, 'const blArg = ', 'l=postponed&q=Tern%20Bay'],
     ['Blueprint', 'blueprint', ['.csrch-in', '[data-bp-q] in #dB'], { bpFilters: BP }, '', 'prj|2|q=Tern Bay|at='],
   ];
   for (const [name, type, boxAt, state, helper, route] of onEnter) {
@@ -153,8 +152,19 @@ describe('console: a search does not stop the background refresh', () => {
     expect(s.opened).toEqual([['sessions', 'q=Tern', true]]);
   });
 
+  const prepSearch = (viewLoading = false) => screen('prep', ['[data-prep-query]'], {
+    filters: new URLSearchParams('l=postponed&team=team_1&parkedPage=old'), viewLoading,
+  }, cut('\nfunction prepRoute(', '\n}'),
+  cut("    const query = $('[data-prep-query]');", "\n    $('[data-prep-search]').onsubmit=").split('\n    $(\'[data-prep-search]\')')[0]);
+  it('preserves the planning search and scope between refreshes', async () => {
+    const s = prepSearch();
+    await s.search(' Tern Bay ');
+    expect(s.routes).toEqual([['prep', 'l=postponed&team=team_1&q=Tern+Bay', false]]);
+    await s.tick();
+    expect(s.opened).toEqual([['prep', 'l=postponed&team=team_1&q=Tern+Bay', true]]);
+  });
   it('writes no route while another screen is on its way', async () => {
-    const s = screen('backlog', ['.csrch-in', '#blQ'], { f: {}, viewLoading: true }, line('const blArg = '));
+    const s = prepSearch(true);
     await s.search('tern');
     expect([s.routes, s.DR.arg]).toEqual([[], '']);
   });

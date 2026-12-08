@@ -38,7 +38,7 @@ describe('Usage overview and detail screens', () => {
     expect(js).toContain("const UA_F = { q: '', team: '', share: '', all: '', sort: 'tokens', dir: -1 };");
   });
   it('shows tasks 50 at a time with Show more and the three sorts', () => {
-    expect(js).toContain("const UT_SORT = [['elapsed_ms', 'Time'], ['calls', 'Calls'], ['est_tokens', 'Hub tokens']];");
+    expect(js).toContain("const UT_SORT = [['elapsed_ms', 'Time'], ['calls', 'Calls'], ['est_tokens', 'Est. hub tokens']];");
     expect(js).toContain('F.shown += 50');
     expect(js).toContain('Show more');
     expect(js).toContain('Overdue only');

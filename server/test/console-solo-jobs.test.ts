@@ -6,10 +6,10 @@ const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf
 const take = (name: string, next: string) => js.slice(js.indexOf(`function ${name}(`), js.indexOf(`function ${next}(`));
 
 describe('on-demand jobs on Home', () => {
-  it('keeps New job available without an active job and gives the phone overflow the same action', () => {
-    expect(html).toMatch(/id="soloJobNew"[^>]*>.*New job<\/button>/);
+  it('keeps on-demand creation available without an active job', () => {
+    expect(html).toMatch(/data-add [^>]*aria-haspopup="dialog"/);
     expect(html).toMatch(/id="soloJobsCard"[^>]* hidden>/);
-    expect(js).toContain("item('new-job', 'plus', 'New job')");
+    expect(js).toContain("['New on-demand task', 'Run once on an approved PC.', 'pc', () => run(() => openSoloJob(anchor))]");
     expect(js).toContain("t === 'new-job'");
     expect(take('renderSoloJobs', 'updateSoloJob')).toContain('card.hidden = !jobs.length');
   });
@@ -31,7 +31,17 @@ describe('on-demand jobs on Home', () => {
     expect(placement([{ ...pc, connector: { ...pc.connector, clients: [{ client: 'hermes' }] } }], { recruit: true }).choices[0].clients)
       .toEqual([['hermes', 'Hermes', 'hermes']]);
     expect(placement([{ ...pc, recruit_placement_ready: false }], { recruit: true }).choices).toEqual([]);
-    expect(take('openSoloJob', 'approveRecruitPlacement')).toContain("esc(draft?.run_as || '')");
+    expect(take('openSoloJob', 'approveRecruitPlacement')).toContain("esc(draft?.run_as || 'agent')");
+  });
+
+  it('uses the sole destination and keeps an unavailable remembered PC from silently switching', () => {
+    const source = take('soloDefaultDestination', 'openSoloJob').replace(/async $/, '');
+    const pick = new Function(source + '\nreturn soloDefaultDestination;')();
+    const a = { value: 'pc_one/dst_jobs' }, b = { value: 'pc_two/dst_jobs' };
+    expect(pick([a], '')).toBe(a.value);
+    expect(pick([a, b], '')).toBe('');
+    expect(pick([a, b], b.value)).toBe(b.value);
+    expect(pick([b], a.value)).toBe('');
   });
 
   it('filters both destinations and clients once Files or SSH is required', () => {
@@ -57,7 +67,7 @@ describe('on-demand jobs on Home', () => {
     expect(form).toContain("needsFiles = () => useSsh.checked || runAs() === 'team'");
     expect(form).toContain("workKind = () => needsFiles() ? 'files' : kind.value");
     expect(form).toContain('...(sshTarget ? { ssh_target: sshTarget } : {})');
-    const review = js.slice(js.indexOf('async function reviewSoloJob('), js.indexOf("$('#soloJobNew').onclick"));
+    const review = js.slice(js.indexOf('async function reviewSoloJob('), js.indexOf("document.addEventListener", js.indexOf("async function reviewSoloJob(")));
     expect(review).toContain("fetch('/connector/v1/hub'");
     expect(review).toContain('--hub ${hub.hub_id}');
     expect(review).toContain("pc?.name || 'the assigned PC'");

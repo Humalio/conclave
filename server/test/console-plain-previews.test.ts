@@ -39,7 +39,7 @@ describe('console: one-line previews of Markdown show plain text', () => {
     // A Preparation card's drop note is the coordinator's text.
     expect(js).toContain("'<p class=\"meta\">Coordinator suggests dropping this: '+esc(mdPlain(p.drop_reason))+'</p>'");
     // Requests: the stop labels use the same helper; the second, narrower copy is gone.
-    expect(asks).toContain("import { mdPlain } from './md.js';");
+    expect(asks).toMatch(/import \{[^}]*\bmdPlain\b[^}]*\} from '\.\/md\.js';/);
     expect(asks).not.toContain('rqPlain');
     expect(asks).toContain('esc(rqCut(mdPlain(s.label), 80))');
   });

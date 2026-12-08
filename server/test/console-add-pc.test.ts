@@ -43,36 +43,26 @@ describe('console fixes from the first onboarding round', () => {
 });
 
 describe('Add button', () => {
-  it('is just "Add" in the header, the More sheet and the command list', () => {
+  it('uses the same New control on the app bar and a phone detail page', () => {
     const html = read('server', 'public', 'index.html');
-    expect(html).toMatch(/<button class="btn join hide-m" id="joinBtn" aria-label="Add" title="Add: a new PC or a team">[^]*?<\/svg>Add<\/button>/);
-    expect(js).toContain("{ label: 'Add', icon: 'plus', fn: () => joinSheet(null) },");
-    expect(js).toContain("item('join', 'plus', 'Add', '', '')");
-    expect(js).not.toContain("'Add PC', icon");
+    expect(html).toMatch(/class="btn pri join sm" id="joinBtn" data-add aria-haspopup="dialog".*>New<\/button>/);
+    expect(js).toContain("if (anchor && S.me?.role === 'admin') joinSheet(anchor);");
   });
-  it('the PCs page keeps Add PC and opens on the new-PC screen', () => {
-    expect(js).toContain("const obAddPc = () => joinSheet(null, 'pc');");
+  it('offers PC pairing through New and omits the duplicate Machines actions', () => {
+    expect(js).not.toMatch(/id="obAdd(?:M)?"/);
+    expect(js).toContain("['Connect a PC', 'Pair a computer with this hub.', 'pc', () => view('pc')]");
   });
 });
 
 describe('Add dialog', () => {
   const sheet = fn('joinSheet');
-  it('opens on "What do you want to add?" with a new PC and a team, and no invented agent flow', () => {
-    expect(sheet).toContain("function joinSheet(anchor, start = 'choose')");
-    expect(sheet).toContain("title: 'What do you want to add?'");
-    expect(sheet).toContain('<b>A new PC</b><span>Connect a computer and request its first team or agent.</span>');
-    expect(sheet).toContain("<b>A team</b><span>On a PC that's already connected${known}</span>");
-    expect(sheet).toContain("<b>Someone else's agent</b>");
-    // Inviting someone's agent is the Users module's sheet (project.people's inviteAgent): core alone does not offer it.
-    expect(sheet).toContain('projectPeople()?.inviteAgent ? `<button type="button" class="jn-opt" id="jnOptInv"');
-    expect(sheet).toContain('if (agentOption) agentOption.onclick = () => { closeSheet(); run(() => projectPeople()?.inviteAgent()); };');
-    // A team opens the existing New team screen.
-    expect(sheet).toContain("$('#jnOptTeam', sh).onclick = () => { closeSheet(); go('tbuild'); };");
-  });
-  it('lists the active PCs by name, at most four', () => {
-    const known = js.slice(js.indexOf('const joinKnown'), js.indexOf('/* Add (header, the More sheet'));
-    expect(known).toContain("p.status === 'active'");
-    expect(known).toContain('n.slice(0, 4)');
+  it('lists creation, connection and both invitation paths in the same chooser', () => {
+    expect(sheet).toContain("title: 'New'");
+    expect(sheet).toContain('const actions = addChoices(anchor);');
+    expect(sheet).toContain("'Connect a PC', 'Pair a computer with this hub.'");
+    expect(sheet).toContain("'Invite someone’s agent', 'Bring their agent into an existing team.', 'hub', people?.inviteAgent");
+    expect(sheet).toContain("'Invite a person', 'Give someone project access, with an agent if needed.', 'user', people?.pickProject");
+    expect(sheet).toContain('Invitations require the Users module.');
   });
   it('the new-PC screen says what it is for, asks only for the name and has Back until the prompt exists', () => {
     expect(sheet).toContain('Connect the computer where the AI app will run.');
@@ -243,8 +233,8 @@ describe('Revoke and the PC banner (one-prompt polish)', () => {
     }
   });
   it('the PC banner leads with where it paired from and its version, then the warning, and wraps instead of cutting', () => {
-    expect(js).toContain("full: r.kind === 'paired',");
-    expect(js).toContain("msg: (r.kind === 'paired' ? [r.title, r.reason, r.summary] : r.holds ? [r.title, r.why] : [r.title, nyUntil(r), nySum(r)]).filter(Boolean).join(' · '),");
+    expect(fn('urgent')).toContain("full: r.kind === 'paired'");
+    expect(fn('urgent')).toContain("msg: (r.kind === 'paired' ? [r.title, r.reason, r.summary]");
     expect(js).toContain("${a.full ? ' full' : ''}");
     expect(css).toContain('.alert.full .alert-msg,#ovAlert .alert.full .alert-msg{display:block;-webkit-line-clamp:unset;overflow:visible;overflow-wrap:anywhere}');
   });

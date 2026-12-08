@@ -22,6 +22,26 @@ const auditMarkup = new Function('summary', `
 `);
 
 describe('console: Auditing toolbar', () => {
+  it('acknowledges only open alerts matching the visible search', async () => {
+    const calls: string[] = [];
+    const go = new Function('calls', `
+      const AL_F = { status: 'open', sev: 'info', q: 'overlapping' }, AL_STATUS = [];
+      const api = async () => ({ alerts: [
+        { id: 'login', title: 'Overlapping logins', status: 'open', severity: 'info' },
+        { id: 'withdrawn', title: 'Proposed task withdrawn', status: 'open', severity: 'info' },
+        { id: 'older', title: 'Overlapping logins', status: 'closed', severity: 'info' },
+      ] });
+      const alertInfo = (alert) => ({ title: alert.title, text: '', who: '' });
+      const run = (fn) => fn(), post = async (path) => { calls.push(path); };
+      const toast = () => {}, refresh = async () => {}, reopen = () => {};
+      const ic = () => '', auTools = () => '', alChips = () => [], segBtns = () => '';
+      ${fn('async function auditAlerts(')}
+      return auditAlerts().then((view) => view.pmenu[0].fn());
+    `);
+    await go(calls);
+    expect(calls).toEqual(['/alerts/login/ack']);
+  });
+
   it('shows a plain Export action and only charts comparable time buckets', async () => {
     const empty = { total: 0, problems: 0, denied: 0, countedFrom: null, bars: [], top: [] };
     const one = { at: 1, total: 1, label: '10 PM' };

@@ -19,7 +19,7 @@ const fn = (head: string) => part(head, '\n}\n');
 
 const SRC = [part('function mdText(', '\n'), ...['ic', 'esc', 'ago', 'plural', 'trunc', 'cap', 'pill'].map(line), part('const NY_KIND = ', '};\n'), line('nyKind'), fn('function nyOpenAttr('),
   line('nyActAttrs'), line('nyLaterBtn'), line('nyPinBtn'), fn('function awBtns('), line('nyUntil'), line('nyOffline'), line('nySum'), line('NY_EFFECT_MAX'), part('const nyWho = ', '; };\n'), line('nyTeamOf'), line('nyHeadLine'), line('nyHead'), fn('function nyOpsLine('),
-  line('nyReplyBtn'), line('nyReplyBox'), line('nyOpenBtn'), line('nyActBtn'), fn('function nyBody('), fn('function nyQCard('), part('const nyCardBox = ', '</article>`;\n'), fn('function nyCard(')].join('\n');
+  line('nyReplyBtn'), line('nyReplyBox'), line('nyOpenBtn'), line('nyActBtn'), line('nyRelayDecision'), line('nyDecisionTitle'), fn('function nyBody('), fn('function nyQCard('), part('const nyCardBox = ', '</article>`;\n'), fn('function nyCard(')].join('\n');
 const card = (r: unknown) => {
   const ctx: Record<string, unknown> = { S: { teams: [{ id: 'team_a', name: 'Conclave Developers' }] }, Date, mdPlain, mdDoc: (t: string) => `<p>${t}</p>`, NAV_NAMES: new Map([['prj_c', 'Conclave']]), BP_KIND: {}, dt: () => '', bpArg: () => '', bpItemArg: () => '', r };
   vm.createContext(ctx);
@@ -35,6 +35,30 @@ const other = { id: 'request:r1', kind: 'access_request', source: { kind: 'reque
 const acts = (c: string) => { const i = c.indexOf('<div class="ny-acts">'); return c.slice(i, c.indexOf('data-ny-more', i)); };
 
 describe("Needs you cards lead with the item's title", () => {
+
+  it('lets the operator read a long relayed question before confirming or overturning it', () => {
+    const title = 'Should a wrong but confident edit in the hidden control questions block a release on its own?';
+    const context = 'The review compares the original and updated control set.\n\nThe last paragraph explains the exception.';
+    const c = card({ ...other, id: 'question:q1', kind: 'relayed_answer', title, open: { kind: 'question', id: 'q1' },
+      actions: [{ id: 'confirm', label: 'Confirm', tone: 'ok' }, { id: 'overturn', label: 'Overturn', input: true }],
+      detail: { kind: 'question', context } });
+    expect(c).toContain(`<h3 class="ny-msg">${title}</h3>`);
+    expect(c).toContain(`<article class="md ny-qdet-md"><p>${context}</p></article>`);
+    expect(acts(c)).toContain('data-dec="q1"');
+    expect(acts(c)).toContain('>Read decision</button>');
+    expect(c).not.toMatch(/data-ny="[^"]+\|(confirm|overturn)"/);
+  });
+
+  it('uses the full question and sends relayed designs to their evidence before confirmation', () => {
+    const title = 'Should we unblock this release after reviewing both failure reports?';
+    const c = card({ ...other, id: 'question:q2', kind: 'design', title: 'Design to decide · Release gate', summary: title,
+      open: { kind: 'design', id: 'q2' }, actions: [{ id: 'confirm', label: 'Confirm', tone: 'ok' }, { id: 'overturn', label: 'Overturn', input: true }] });
+    expect(c).toContain(`<h3 class="ny-msg">${title}</h3>`);
+    expect(acts(c)).toContain('data-design="q2"');
+    expect(acts(c)).toContain('>Read decision</button>');
+    expect(c).not.toMatch(/data-ny="[^"]+\|(confirm|overturn)"/);
+  });
+
   it('one meta line (kind, who, for whom, team, age), then the title as the heading, then its summary, in that order', () => {
     const c = card(blocked);
     const order = ['<p class="ny-hd"><svg', '<span>Task blocked · Coordinator · for Developer 9 · Conclave Developers · 1m ago</span></p>', '<h3 class="ny-msg">One consistent page header</h3>',
@@ -93,7 +117,7 @@ describe("Needs you cards lead with the item's title", () => {
   it('Reply… opens the note box in place of the buttons; ⋯ runs the hidden buttons and Later opens at ⋯', () => {
     expect(js).toContain("const nyr = t.closest('[data-ny-reply]'); if (nyr) { nyReply(nyr); return; }");
     expect(js).toContain("const nym = t.closest('[data-ny-more]'); if (nym) { nyMore(nym); return; }");
-    expect(fn('function nyMore(')).toContain("fn: () => nyLater(btn, h.dataset.nyLater, nyAfter)");
+    expect(fn('function nyMore(')).toContain("fn: () => nyLater(btn, h.dataset.nyLater, nyAfter, h)");
     expect(fn('function nyMore(')).toContain('fn: () => h.click()');
     expect(css).toContain('.ny-card:has(>.ny-reply:not([hidden]))>.ny-acts{display:none}');
     // An action from ⋯ that asks for a note opens its sheet at the ⋯ button, not at its hidden button.

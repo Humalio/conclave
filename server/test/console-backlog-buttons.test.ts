@@ -21,8 +21,8 @@ vm.runInContext(
   stmt('const blPpBtn =', '/* Task tags')
   + stmt('const tkTagTrail =', 'const tagCounts')
   + stmt('const blGist =', '/* Show all appears')
-  + stmt('const blNoDesc =', '/* A task a coordinator')
-  + '\nthis.lib = { backlogRow, relayedRow: typeof relayedRow };', ctx);
+  + line(/^const backlogRow =/m)
+  + '\nthis.lib = { backlogRow };', ctx);
 const L = ctx.lib;
 const k = { id: 'k1', team_id: 't1', title: 'Plain title', tags: ['console', 'ux'], short_summary: 'The gist.', created_by_label: 'Coordinator', created_at: 'x' };
 
@@ -75,8 +75,9 @@ describe('a backlog card', () => {
     expect(css).toMatch(/\.bl-h \.tk-btns\{flex:1 0 100%;[^}]*\}\.bl-h \.tk-btns \.btn\{position:relative;flex:1\}/);
     expect(css).toContain('.bl-h .tk-btns .btn::after');
   });
-  it('leaves the filter chips and the relayed row alone', () => {
-    expect(line(/^function tagChips\(/m)).toBeTruthy(); // Work → Backlog still uses them; Home's Needs you card has a tag select instead
-    expect(js).toContain('Back to backlog: ${esc(k.title)}');
+  it('sends an operator draft to its planning board instead of accepting it here', () => {
+    const h: string = L.backlogRow({ ...k, operator_draft: true, preparation: { stage: 'ready' } }, 'Team');
+    expect(h).toContain('data-go="prep" data-arg="team=t1">Drafts &amp; Backlog');
+    expect(h).not.toContain('data-bl="accept');
   });
 });

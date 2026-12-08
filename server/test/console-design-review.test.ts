@@ -6,10 +6,30 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import vm from 'node:vm';
+import { mdInline, mdRender } from '../public/md.js';
 
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const css = readFileSync(join(process.cwd(), 'public', 'style.css'), 'utf8').replace(/\r\n/g, '\n');
 const fn = js.slice(js.indexOf('async function designOpen('), js.indexOf('function urgent() {'));
+const answerBody = js.slice(js.indexOf('function decAnswerBody('), js.indexOf('/* Attach the team', js.indexOf('function decAnswerBody(')));
+
+const designHtml = (relayed: boolean) => {
+  const design = { title: 'Release gate', key: 'GATE', status: 'proposed', mockups: [], body: '**Design evidence.**',
+    review: { by: 'Reviewer', verdict: 'approved', independent: true, summary: '## Review evidence\n\n- Supported by a control.', changes: [] } };
+  const decision = { status: relayed ? 'answered' : 'open', relay_state: relayed ? 'pending' : null,
+    question: 'Does `control.md` say to block?', context: '## Decision context\n\nDetailed [evidence](#review).',
+    relayed_label: 'Wait', relayed_text: '- Compare against the reference.\n- Review the correction.',
+    recommended: 'wait', options: [{ key: 'wait', label: '**Wait**', effect: 'Follow `control.md`.' }] };
+  const esc = (s: unknown) => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  let html = '';
+  vm.runInNewContext(`${answerBody}\n${fn}\ndesignDraw(design, decision, '/decisions/test');`, {
+    design, decision, esc, DEC_OPEN: ['open'], designPill: () => '', pill: () => '<span>Recommended</span>', mdDoc: mdRender,
+    rowLine: (s: string) => mdInline(s, { links: false }), proseLine: mdInline, prose: (s: string) => `<div class="md">${mdRender(s)}</div>`,
+    openSheet: (o: { html: string }) => { html = o.html; return { addEventListener() {} }; },
+  });
+  return html;
+};
 
 describe('the design screen', () => {
   it('is reached from a Needs you row of kind design, in both consoles', () => {
@@ -60,6 +80,18 @@ describe('the design screen', () => {
   });
   it('is a full-screen sheet on a phone', () => {
     expect(css).toMatch(/@media \(max-width:767px\)\{\.sheet\.ds\{height:100dvh/);
+  });
+  it('renders the question, context, review and option effect before the operator chooses', () => {
+    const h = designHtml(false);
+    for (const fragment of ['<code>control.md</code>', '>Decision context</h2>', '>Review evidence</h2>', 'Follow <code>control.md</code>.']) expect(h).toContain(fragment);
+    expect(h).toMatch(/<li>Supported by a control\.\s*<\/li>/);
+    expect(h.indexOf('<strong>Design evidence.</strong>')).toBeLessThan(h.indexOf('data-ds="opt"'));
+  });
+  it('keeps multiline relayed evidence and places Confirm and Overturn after the design', () => {
+    const h = designHtml(true);
+    expect(h).toMatch(/<li>Compare against the reference\.\s*<\/li>\s*<li>Review the correction\.\s*<\/li>/);
+    expect(h.indexOf('<strong>Design evidence.</strong>')).toBeLessThan(h.indexOf('data-ds="confirm"'));
+    expect(h).toContain('data-ds="overturn"');
   });
 });
 

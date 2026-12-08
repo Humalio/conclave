@@ -146,8 +146,8 @@ describe('Home: the Needs you card', () => {
     expect(none).toBeTruthy();
   });
 
-  it('Work → Backlog keeps its own #blSeg for Active and Postponed, never the card\'s #nycSeg', () => {
-    expect(js).toContain("$$('#blSeg button').forEach((b) => (b.onclick = () => openD('backlog', blArg({ ...f, l: b.dataset.v }), true)));");
+  it('Drafts & Backlog keeps its own Parked filter, separate from Needs you', () => {
+    expect(js).toContain("if (park) park.onclick=()=>navigate({l:parked?null:'postponed'});");
     expect(js).not.toContain("$$('#nycSeg button')");
   });
 });
