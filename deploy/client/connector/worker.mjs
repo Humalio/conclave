@@ -444,7 +444,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         }
         let outcome;
         try {
-          outcome = await (deps.runSoloJob ?? runSoloJob)({ home, hubKey, plan: plan.json, orderId: raw.id, signal, registerJobSsh });
+          outcome = await (deps.runSoloJob ?? runSoloJob)({ home, hubKey, plan: plan.json, orderId: raw.id, signal, registerJobSsh, log });
         } finally { clearInterval(progress); }
         if (outcome.state === 'wait') return 'wait';
         await result(hubKey, hub, auth, raw.id, outcome.state, outcome.result, payload.job_id);

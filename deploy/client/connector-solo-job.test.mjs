@@ -90,6 +90,9 @@ test('Windows cleanup retries a scratch file still held by a stopping client', {
     const [ready] = await Promise.race([once(holder.stdout, 'data'), closed]);
     assert.match(String(ready), /locked/);
     assert.throws(() => rmSync(heldFile), error => ['EBUSY', 'EPERM'].includes(error.code));
+    assert.deepEqual(await runSoloJob({ home, hubKey: 'fixture', orderId: 'pca_cleanup',
+      plan: { job_id: jobId, operation: 'solo_cleanup' }, allowCleanup: () => true }), { state: 'wait', result: null });
+    assert.equal(existsSync(heldFile), true);
     writeFileSync(release, 'ready');
     assert.deepEqual(await runSoloJob({ home, hubKey: 'fixture', orderId: 'pca_cleanup',
       plan: { job_id: jobId, operation: 'solo_cleanup' }, allowCleanup: () => true }), { state: 'done', result: null });
@@ -465,13 +468,14 @@ test('job completion requires an explicit SSH verification after the last remote
   const placement = addDestination(home, workspace, 'Fixture workspace').destination;
   const base = { operation: 'solo_start', client: 'codex', work_kind: 'files', brief: 'Run and verify the fixture', destination_id: placement.id,
     approval: placement.approval, ssh_target: 'fixture' };
-  const run = (suffix, steps, signal) => runSoloJob({ home, hubKey: 'fixture', plan: { ...base, job_id: `job_sshoutcome00${suffix}` },
+  const run = (suffix, steps, signal, afterCommand) => runSoloJob({ home, hubKey: 'fixture', plan: { ...base, job_id: `job_sshoutcome00${suffix}` },
     orderId: `pca_outcome_${suffix}`, signal, program: () => ({}), allowCleanup: () => true, sshPreflight: async () => ({ grant: { alias: 'fixture' } }),
     fileAgent: async ({ workspace: work, sshStarted }) => {
       for (const [purpose, result] of steps) {
         const attempt = beginJobSshAttempt(sshStarted, purpose);
         if (result !== null) finishJobSshAttempt(sshStarted, attempt, result);
       }
+      afterCommand?.();
       writeFileSync(join(work, 'report.txt'), 'Fixture report');
       return true;
     },
@@ -491,6 +495,11 @@ test('job completion requires an explicit SSH verification after the last remote
   assert.deepEqual(pending.result.ssh, { attempted: 2, failed: 0, unknown: 1, verification: 'unknown' });
   const replay = await run('04', [verified]);
   assert.deepEqual(replay, pending);
+  const stop = new AbortController();
+  const disconnected = await run('05', [['work', null]], stop.signal, () => stop.abort());
+  assert.equal(disconnected.result.problem, 'ssh_outcome_unknown');
+  assert.equal(disconnected.result.ssh.attempted, 1);
+  assert.deepEqual(await run('05', [verified], undefined, () => assert.fail('would replay remote work')), disconnected);
 });
 
 test('a command with unknown SSH outcome requires verification before further work', () => {

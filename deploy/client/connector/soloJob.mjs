@@ -19,10 +19,12 @@ import { preflightJobSsh, readJobSshEvidence } from './jobSsh.mjs';
 
 const failed = (problem, evidence, outputs) => ({ state: 'failed', result: { problem, ...(evidence ? { ssh: evidence } : {}), ...(outputs ? { outputs } : {}) } });
 const clean = { state: 'done', result: null };
+const interrupted = (evidence, outputs) => failed(evidence?.unknown ? 'ssh_outcome_unknown' : 'interrupted', evidence, outputs);
 const jobIdPattern = /^job_[A-Za-z0-9_-]{12,40}$/;
 const jobRecord = (home, hubKey, id) => join(home, 'solo-jobs', sha256(hubKey).slice(0, 32), id + '.json');
 const activeJobs = new Map();
 const wait = { state: 'wait', result: null };
+const windowsCleanupBusy = error => process.platform === 'win32' && ['EACCES', 'EBUSY', 'ENOTEMPTY', 'EPERM'].includes(error?.code);
 function nativeChildAlive(child) {
   if (!child?.pid || !alive(child.pid)) return false;
   const started = startTimeOf(child.pid);
@@ -50,7 +52,7 @@ export function forgetSoloCompletion(home, hubKey, jobId, orderId) {
 }
 
 /** Run one disposable job. The journal keeps a bounded result for replay until delivery or cleanup. */
-export async function runSoloJob({ home, hubKey, plan, orderId, signal, program = clientProgram, run = answerOnlyOutcome, fileAgent = runFileAgent, fileTeam = runFileTeam, sshPreflight = preflightJobSsh, registerJobSsh, allowCleanup = () => preferences(home).remote_cleanup }) {
+export async function runSoloJob({ home, hubKey, plan, orderId, signal, program = clientProgram, run = answerOnlyOutcome, fileAgent = runFileAgent, fileTeam = runFileTeam, sshPreflight = preflightJobSsh, registerJobSsh, log = () => {}, allowCleanup = () => preferences(home).remote_cleanup }) {
   if (!jobIdPattern.test(String(plan?.job_id))) return failed('workspace_changed');
   const record = jobRecord(home, hubKey, plan.job_id);
   if (activeJobs.has(record)) return activeJobs.get(record) === orderId || plan.operation === 'solo_cleanup' ? wait : failed('interrupted');
@@ -99,7 +101,7 @@ export async function runSoloJob({ home, hubKey, plan, orderId, signal, program 
               rmSync(scratch, { recursive: true });
               break;
             } catch (error) {
-              if (process.platform !== 'win32' || attempt >= 4 || !['EACCES', 'EBUSY', 'ENOTEMPTY', 'EPERM'].includes(error.code)) throw error;
+              if (!windowsCleanupBusy(error) || attempt >= 4) throw error;
               await delay(200);
             }
           }
@@ -150,16 +152,16 @@ export async function runSoloJob({ home, hubKey, plan, orderId, signal, program 
       }
       return completion;
     }
-    if (signal?.aborted) return failed('interrupted', sshEvidence());
+    if (signal?.aborted) return interrupted(sshEvidence());
     const waiting = prior?.phase === 'awaiting_source';
     const waitingNativeSsh = prior?.phase === 'awaiting_native_ssh' && files && plan.client === 'codex' &&
       plan.ssh_target && prior.sshAlias === plan.ssh_target && !plan.source && prior.briefHash === sha256(plan.brief);
     if (waitingNativeSsh && prior.startOrder === orderId) return failed(prior.sshRetry);
-    if (waitingNativeSsh && !absent(sshStarted)) return failed('interrupted', readJobSshEvidence(sshStarted));
-    const resumingNative = prior?.phase === 'native_running' && files && plan.client === 'codex' && !!orderId &&
+    if (waitingNativeSsh && !absent(sshStarted)) return interrupted(readJobSshEvidence(sshStarted));
+    const resumingRun = prior?.phase === (files ? 'native_running' : 'answer_running') && (prior.client ?? 'codex') === plan.client && !!orderId &&
       prior.startOrder === orderId && !plan.ssh_target && prior.briefHash === sha256(plan.brief);
-    if (resumingNative && nativeChildAlive(prior.child)) return wait;
-    if (resumingNative && !absent(sshStarted)) return failed('interrupted', readJobSshEvidence(sshStarted));
+    if (resumingRun && nativeChildAlive(prior.child)) return wait;
+    if (resumingRun && !absent(sshStarted)) return interrupted(readJobSshEvidence(sshStarted));
     if (waiting && orderId && prior.clientWait === orderId) return failed('client_setup_required');
     const sourceReceipts = prior?.sourceReceipts ?? [];
     const nextSource = waiting && sourceReceipts.length === 1;
@@ -178,12 +180,10 @@ export async function runSoloJob({ home, hubKey, plan, orderId, signal, program 
       textAction === 'needs_tools' && files ||
       textAction === 'needs_clarification' && (files || typeof plan.clarification === 'string' && plan.clarification.trim().length > 0 && plan.clarification.length <= 4000));
     if (retryingSsh && prior.startOrder === orderId) return failed(prior.sshRetry);
-    if (prior !== undefined && !waiting && !retryingSsh && !continuingText && !resumingNative && !waitingNativeSsh) {
-      const interruption = failed('interrupted', sshEvidence());
-      if (prior?.kind === 'files' && prior.files) interruption.result.outputs = describeJobOutputs(prior.files);
-      return interruption;
+    if (prior !== undefined && !waiting && !retryingSsh && !continuingText && !resumingRun && !waitingNativeSsh) {
+      return interrupted(sshEvidence(), prior?.kind === 'files' && prior.files ? describeJobOutputs(prior.files) : undefined);
     }
-    if (!waiting && !resumingNative && plan.source) return failed('interrupted');
+    if (!waiting && !resumingRun && plan.source) return failed('interrupted');
     const unallocated = { phase: 'unallocated', startOrder: orderId };
     if (retryingSsh) {
       const claimed = withLock(record, () => {
@@ -193,7 +193,7 @@ export async function runSoloJob({ home, hubKey, plan, orderId, signal, program 
         return true;
       });
       if (!claimed) return failed('interrupted');
-    } else if (!waiting && !continuingText && !resumingNative && !waitingNativeSsh) {
+    } else if (!waiting && !continuingText && !resumingRun && !waitingNativeSsh) {
       mkdirSync(dirname(record), { recursive: true, mode: 0o700 });
       try { writeFileSync(record, JSON.stringify(unallocated), { flag: 'wx', mode: 0o600 }); }
       catch (error) { if (error.code === 'EEXIST') return failed('interrupted'); throw error; }
@@ -201,8 +201,9 @@ export async function runSoloJob({ home, hubKey, plan, orderId, signal, program 
     if (!allowCleanup()) return failed('cleanup_off');
     const dest = resolveWorkDestination(home, plan);
     if (!dest) return failed('destination_changed');
-    const generation = files && resolveJobDecisionGrant(home, hubKey, dest.id);
-    if ((resumingNative || waitingNativeSsh) && (!generation || generation !== prior.generation)) return failed('destination_changed');
+    const generation = files ? resolveJobDecisionGrant(home, hubKey, dest.id) : null;
+    if (resumingRun && (generation ?? null) !== (prior.generation ?? null)) return failed('destination_changed');
+    if (waitingNativeSsh && (!generation || generation !== prior.generation)) return failed('destination_changed');
     if (waiting && prior.generation && prior.generation !== generation) return failed('destination_changed');
     const delegation = generation ? { home, hubKey, destinationId: dest.id, generation } : undefined;
     let remote;
@@ -219,7 +220,7 @@ export async function runSoloJob({ home, hubKey, plan, orderId, signal, program 
     const entry = { phase: 'allocated', root: dest.path, rootIdentity: dest.identity, startOrder: orderId, kind: files ? 'files' : 'answer' };
     let source, secondSource, identity, receipt, bin;
     let resumeSource;
-    if (resumingNative || waitingNativeSsh) {
+    if (resumingRun || waitingNativeSsh) {
       identity = prior.identity;
       if (dest.path !== prior.root || dest.identity !== prior.rootIdentity || !sameDirectory(workspace, identity) ||
           !prior.scratchIdentity || !sameDirectory(scratch, prior.scratchIdentity)) return failed('workspace_changed');
@@ -253,7 +254,7 @@ export async function runSoloJob({ home, hubKey, plan, orderId, signal, program 
       identity = prior.identity;
       if (dest.path !== prior.root || dest.identity !== prior.rootIdentity || !sameDirectory(workspace, identity))
         return failed('workspace_changed');
-      if (plan.ssh_target && !absent(sshStarted)) return failed('interrupted', sshEvidence());
+      if (plan.ssh_target && !absent(sshStarted)) return interrupted(sshEvidence());
       if (nextSource) {
         const previous = Array.isArray(plan.sources) && plan.sources.length === 1 ? plan.sources[0] : null;
         if (previous?.folder && previous?.grant && sourceReceipt(previous.folder, previous.grant) === sourceReceipts[0])
@@ -286,10 +287,11 @@ export async function runSoloJob({ home, hubKey, plan, orderId, signal, program 
     }
     if (!sameDirectory(dest.path, dest.identity) || !sameDirectory(workspace, identity)) return failed('workspace_changed');
     const allocated = { ...entry, identity, ...scratchState, ...(prior?.files ? { files: prior.files } : {}),
-      ...(resumingNative ? { phase: 'native_running', briefHash: prior.briefHash, generation, teamProgress: prior.teamProgress, soloFinished: prior.soloFinished } : {}),
+      ...(resumingRun ? { phase: prior.phase, client: plan.client, briefHash: prior.briefHash, generation, teamProgress: prior.teamProgress,
+        soloFinished: prior.soloFinished, textRetried: prior.textRetried } : {}),
       ...(resumeSource ? { resumeSource } : {}) };
-    if (!resumingNative) save(allocated);
-    const detected = files && !delegation && !waiting && plan.folder_preflight === true && preflightFolder(home, plan.brief, hubKey);
+    if (!resumingRun) save(allocated);
+    const detected = files && !delegation && !waiting && !resumingRun && plan.folder_preflight === true && preflightFolder(home, plan.brief, hubKey);
     if (detected) {
       save({ ...allocated, phase: 'awaiting_source', folderRequest: detected });
       return { state: 'done', result: { folder_request: detected } };
@@ -315,7 +317,18 @@ export async function runSoloJob({ home, hubKey, plan, orderId, signal, program 
     if (signal?.aborted) return failed('interrupted');
     const text = typeof plan.clarification === 'string' && plan.clarification.length <= 4000
       ? `${plan.brief}\n\nOperator clarification follows.\n${plan.clarification}` : plan.brief;
-    const options = { home: scratch, client: plan.client, model: plan.model, program: bin, text, env: runEnvironment(process.env), signal, sshStarted };
+    const durable = !!orderId && !remote && !plan.ssh_target && (!files || source?.mode !== 'edit' && ['codex', 'claude'].includes(plan.client));
+    const saveProgress = durable ? patch => {
+      Object.assign(allocated, patch, { phase: files ? 'native_running' : 'answer_running', client: plan.client, briefHash: sha256(plan.brief), generation });
+      save(allocated);
+    } : undefined;
+    const onChild = (durable || delegation && plan.client === 'codex') ? pid => {
+      allocated.child = pid ? { pid, started: startTimeOf(pid) } : null;
+      save(allocated);
+    } : undefined;
+    saveProgress?.({});
+    const options = { home: scratch, client: plan.client, model: plan.model, program: bin, text, env: runEnvironment(process.env), signal, sshStarted,
+      ...(onChild ? { onChild } : {}), log };
     if (files) {
       const runFiles = plan.run_as === 'team' ? fileTeam : fileAgent;
       const additionalSource = plan.additional_source === true && !!source && !secondSource;
@@ -331,23 +344,12 @@ export async function runSoloJob({ home, hubKey, plan, orderId, signal, program 
         delegatedSsh = true;
         return stillAllowed() ? checked : { problem: 'ssh_approval_required' };
       } : undefined;
-      const durable = delegation && plan.client === 'codex' && !!orderId && source?.mode !== 'edit' && !remote && !plan.ssh_target;
-      const saveProgress = durable ? patch => {
-        Object.assign(allocated, patch, { phase: 'native_running', briefHash: sha256(plan.brief), generation });
-        save(allocated);
-      } : undefined;
-      saveProgress?.({});
-      const onChild = delegation && plan.client === 'codex' ? pid => {
-        allocated.child = pid ? { pid, started: startTimeOf(pid) } : null;
-        save(allocated);
-      } : undefined;
       const completed = await runFiles({ ...options, workspace, identity, source, secondSource, additionalSource, remote,
         ...(delegation ? { delegation, nativeWorkspace: plan.client === 'codex' } : {}),
         ...(authorizeSsh ? { authorizeSsh } : {}),
-        ...((waiting || resumingNative || waitingNativeSsh) && prior.teamProgress ? { progress: prior.teamProgress } : {}),
-        ...(onChild ? { onChild } : {}),
-        ...(durable ? { saveProgress, soloFinished: allocated.soloFinished } : {}),
-        ...(resumingNative || waitingNativeSsh || waiting && prior.generation ? { resumed: true } : {}) });
+        ...((waiting || resumingRun || waitingNativeSsh) && prior.teamProgress ? { progress: prior.teamProgress } : {}),
+        ...(durable ? { saveProgress, soloFinished: allocated.soloFinished, retryLocal: true } : {}),
+        ...(resumingRun || waitingNativeSsh || waiting && prior.generation ? { resumed: true } : {}) });
       const evidence = sshEvidence();
       if (!sameDirectory(dest.path, dest.identity) || !sameDirectory(workspace, identity)) return failed('workspace_changed', evidence);
       let manifest;
@@ -379,7 +381,7 @@ export async function runSoloJob({ home, hubKey, plan, orderId, signal, program 
       const team = completed?.team;
       const result = { outputs, ...(review ? { review } : {}), ...(team ? { team } : {}), ...(evidence ? { ssh: evidence } : {}) };
       if (signal?.aborted && durable && !remote && !delegatedSsh && absent(sshStarted)) return wait;
-      if (signal?.aborted) return complete(recorded, { state: 'failed', result: { problem: 'interrupted', ...result } });
+      if (signal?.aborted) return complete(recorded, { state: 'failed', result: { ...result, problem: evidence?.unknown ? 'ssh_outcome_unknown' : 'interrupted' } });
       if ((remote || delegatedSsh) && evidence?.verification !== 'passed' && !['model_credentials', 'model_unavailable'].includes(completed?.problem)) {
         const problem = evidence?.unknown ? 'ssh_outcome_unknown' : evidence?.verification === 'failed' ? 'ssh_verification_failed' : 'ssh_verification_required';
         return complete(recorded, { state: 'failed', result: { problem, ...result } });
@@ -388,7 +390,17 @@ export async function runSoloJob({ home, hubKey, plan, orderId, signal, program 
         ? { state: 'done', result: { answer: `Created ${outputs.length} ${outputs.length === 1 ? 'file' : 'files'}.`, ...result } }
         : { state: 'failed', result: { problem: ['model_credentials', 'model_unavailable', 'outputs_changed', 'destination_changed'].includes(completed?.problem) ? completed.problem : 'file_run_failed', ...result } });
     }
-    const outcome = await run(options);
+    let retryable = false;
+    const observe = (_stdout, exit) => {
+      retryable = exit?.retryable === true;
+      if (retryable) log(`On-demand ${plan.client} text turn exited before a result (code ${exit.code}, last event ${exit.lastEvent ?? 'unknown'}).`);
+    };
+    let outcome = await run({ ...options, observe });
+    if (!outcome && retryable && durable && !signal?.aborted && !allocated.textRetried) {
+      saveProgress({ textRetried: true });
+      outcome = await run({ ...options, observe });
+    }
+    if (signal?.aborted && durable && !outcome) return wait;
     if (outcome?.kind === 'needs_tools' || outcome?.kind === 'needs_clarification') {
       if (plan.text_actions !== true) return failed('no_answer');
       const question = outcome.kind === 'needs_clarification' && typeof outcome.question === 'string' && outcome.question.length <= 500 ? outcome.question.trim() : null;
@@ -398,7 +410,11 @@ export async function runSoloJob({ home, hubKey, plan, orderId, signal, program 
     const answer = typeof outcome === 'string' ? outcome : outcome?.kind === 'answer' ? outcome.answer : null;
     return complete(allocated, typeof answer === 'string' && answer.trim() && answer.length <= 4000
       ? { state: 'done', result: { answer } } : failed('no_answer'));
-  } catch {
+  } catch (error) {
+    if (plan.operation === 'solo_cleanup' && windowsCleanupBusy(error)) {
+      log(`On-demand cleanup is waiting for Windows to release the workspace (${error.code}). The same order can retry.`);
+      return wait;
+    }
     return failed('filesystem', sshEvidence());
   } finally {
     try { release?.(); } finally { activeJobs.delete(record); }

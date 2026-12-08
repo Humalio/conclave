@@ -169,6 +169,36 @@ describe('request retries and changes of attempt', () => {
     expect(fetchFor(otherPc)).toHaveLength(1);
   });
 
+  it('delivers an Ask automatically when its coordinator pairs the selected key', async () => {
+    const agent = app.keys.createAgent('Coordinator awaiting pairing', null, sys);
+    const key = app.keys.createSessionKey({ agentId: agent.id, label: 'Selected key' }, sys);
+    const otherKey = app.keys.createSessionKey({ agentId: agent.id, label: 'Other key' }, sys).credential;
+    const otherPc = bindAll([otherKey.id], '1.0.22');
+    const { id: team } = app.teams.create({ name: 'Team awaiting pairing', goal: 'Respond',
+      members: [{ agent_id: agent.id, role: 'coordinator', credential_id: key.credential.id }] }, sys);
+    app.teams.start(team, sys);
+    const request = await ask(team, 'Confirm the fixture is ready.');
+    expect(await get(request.id)).toMatchObject({ state: 'waiting', reason: 'no_paired_pc' });
+    app.connector.checkIn(otherPc, { version: '1.0.22' });
+    expect(app.connector.fetchOrders(otherPc).filter(row => row.payload.agent_id === agent.id)).toEqual([]);
+
+    app.keys.setBinding(key.credential.id, connPc, sys);
+    const checkIn = () => fetch(`${base}/connector/v1/check-in`, { method: 'POST',
+      headers: { authorization: `Bearer ${connKey}`, 'content-type': 'application/json' }, body: JSON.stringify({ version: '1.0.22' }) });
+    expect((await (await checkIn()).json()).orders).toBeGreaterThan(0);
+    const deliveries = app.connector.fetchOrders(connPc).filter(row => row.payload.agent_id === agent.id);
+    expect(deliveries.map(row => row.payload.items)).toEqual([[{ notice: 'request' }]]);
+    expect(await get(request.id)).toMatchObject({ state: 'sent' });
+
+    await checkIn();
+    expect(orders(agent.id).flat().filter(item => item.request?.id === request.id)).toHaveLength(1);
+    const turn = app.connector.issueTurn(connPc, key.secret, randomUUID()).token;
+    const call = await mcp(connKey, { token: turn });
+    expect(ok(await call('request_list')).requests.map((r: { id: string }) => r.id)).toEqual([request.id]);
+    expect(ok(await call('request_reply', { request_id: request.id, text: 'Ready.', final: true })).state).toBe('done');
+    expect(await get(request.id)).toMatchObject({ state: 'done' });
+  });
+
   it('lets the operator immediately retry a seen Ask on the new PC without an automatic duplicate', async () => {
     const X = await team();
     app.connector.checkIn(connPc, { version: '1.0.22' });

@@ -5,13 +5,23 @@ import { killTree } from './processes.mjs';
 const BUFFER_LIMIT = 24 * 1024 * 1024;
 const EXIT_GRACE_MS = 5_000;
 const SUBMIT_GRACE_MS = 25_000;
+const CLIENT_EVENTS = new Set(['thread.started', 'turn.started', 'turn.completed', 'turn.failed', 'item.started', 'item.completed', 'system', 'assistant', 'user', 'result', 'error']);
+
+export function clientTurnEndedEarly(stdout, client, exit) {
+  if (!Number.isInteger(exit.code) || exit.signal || exit.termination || exit.killed || exit.truncated) return false;
+  if (/HTTP\s+(?:401|403|429)|invalid credentials|authentication failed|rate limit|usage limit/i.test(exit.stderr ?? '')) return false;
+  const rows = stdout.split(/\r?\n/).flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
+  return client === 'codex'
+    ? rows.some(row => row?.type === 'thread.started') && !rows.some(row => ['turn.completed', 'turn.failed', 'error'].includes(row?.type))
+    : client === 'claude' && rows.some(row => row?.type === 'system' && row.subtype === 'init') && !rows.some(row => row?.type === 'result');
+}
 
 /** Keep the native CLI transcript even when a command or inherited pipe holds the turn open. */
-export function runNativeJobProcess(program, args, { cwd, env, prompt, signal, timeout, completionFile, onChild, exitGrace = EXIT_GRACE_MS }) {
+export function runNativeJobProcess(program, args, { cwd, env, prompt, signal, timeout, completionFile, onChild, client, exitGrace = EXIT_GRACE_MS }) {
   return new Promise(resolve => {
     const child = spawn(program, args, { cwd, env, detached: process.platform !== 'win32', windowsHide: true });
     const stdout = { chunks: [], bytes: 0 }, stderr = { chunks: [], bytes: 0 };
-    let pending = '', terminal = false, termination, exitTimer, drainTimer, submitTimer, settled = false, truncated = false;
+    let pending = '', terminal = false, lastEvent, termination, exitTimer, drainTimer, submitTimer, settled = false, truncated = false;
     const deadline = Number.isFinite(timeout) ? setTimeout(() => stop('timeout'), timeout) : undefined;
     const submission = completionFile && setInterval(() => {
       if (!existsSync(completionFile)) return;
@@ -29,7 +39,8 @@ export function runNativeJobProcess(program, args, { cwd, env, prompt, signal, t
       clearTimeout(submitTimer);
       signal?.removeEventListener('abort', cancel);
       resolve({ stdout: Buffer.concat(stdout.chunks).toString('utf8'), stderr: Buffer.concat(stderr.chunks).toString('utf8'),
-        code, signal: exitSignal, ...(truncated ? { truncated } : {}), ...(termination ? { termination, killed: termination !== 'launch_error' } : {}) });
+        code, signal: exitSignal, ...(lastEvent ? { lastEvent } : {}), ...(truncated ? { truncated } : {}),
+        ...(termination ? { termination, killed: termination !== 'launch_error' } : {}) });
     }
     function stop(reason) {
       if (termination || settled) return;
@@ -65,7 +76,8 @@ export function runNativeJobProcess(program, args, { cwd, env, prompt, signal, t
       for (const line of lines) {
         let type;
         try { type = JSON.parse(line)?.type; } catch { continue; }
-        if (type !== 'turn.completed' && type !== 'turn.failed') continue;
+        if (CLIENT_EVENTS.has(type)) lastEvent = type;
+        if (client === 'claude' ? type !== 'result' : type !== 'turn.completed' && type !== 'turn.failed') continue;
         terminal = true;
         exitTimer = setTimeout(() => stop('exit_grace'), exitGrace);
         break;

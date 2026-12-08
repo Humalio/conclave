@@ -354,7 +354,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
       requests.notifyTaskCompletion(taskId, activeFinisher);
     }
   };
-  connector.pendingRequests = (agentId) => requests.awaitingWake(agentId);
+  connector.pendingRequests = (agentId, firstDelivery) => requests.awaitingWake(agentId, firstDelivery);
   connector.requests = requests;
   teams.requestsWaiting = (teamId, agentId) => requests.awaitingWake(agentId).filter((r) => r.team_id === teamId).length;
   // Team approvals (docs/modules.md, "Team approvals"): who besides the operator approves a team's items. Core alone: nobody.

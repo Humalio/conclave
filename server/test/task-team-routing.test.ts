@@ -141,6 +141,12 @@ describe('named task routing by team membership', () => {
     const moved = orderFor(await second.orders(), task.id)!;
     const secondScope = (await second.http('POST', '/wake/validate', { ...scope, order: moved.id })).json();
     expect(secondScope).toMatchObject({ state: 'ready', turn: prior.turn, route_epoch: 1 });
+    expect((await second.http('POST', '/wake/check', scope)).json()).toMatchObject({
+      held: [{ task: task.id, phase: 'queued' }], task_open: true,
+    });
+    expect((await second.http('POST', '/wake/check', { ...scope, route_epoch: 0 })).json()).toMatchObject({
+      held: [], task_open: false,
+    });
     const run = randomUUID();
     expect((await second.http('POST', '/wake/admit', { ...scope, order: moved.id, run, route_epoch: 1 })).json()).toMatchObject({ state: 'admitted' });
     app.connector.wakeReport(second.id, { agent_id: agent, state: 'running', task: task.id, run, route_epoch: 1 });

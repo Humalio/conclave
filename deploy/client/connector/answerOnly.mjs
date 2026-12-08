@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { clientTurnEndedEarly, runNativeJobProcess } from './nativeJobProcess.mjs';
 
 const exec = promisify(execFile);
 const schema = {
@@ -38,7 +39,7 @@ export function typedAnswer(stdout, client) {
   return parsed?.kind === 'answer' ? parsed.answer : null;
 }
 
-export async function answerOnlyOutcome({ home, client, program, model, text, env, observe, signal }) {
+export async function answerOnlyOutcome({ home, client, program, model, text, env, observe, signal, onChild }) {
   if (!['claude', 'codex'].includes(client)) return null;
   const base = join(home, 'answer-only');
   await mkdir(base, { recursive: true });
@@ -56,14 +57,26 @@ export async function answerOnlyOutcome({ home, client, program, model, text, en
       args = ['-p', prompt, '--output-format', 'json', '--json-schema', JSON.stringify(schema), '--tools', '',
         '--strict-mcp-config', '--setting-sources', 'project', '--no-session-persistence', ...(model ? ['--model', model] : [])];
     }
-    const processResult = exec(program.file, [...program.prefix, ...args], { cwd: folder,
-      env: { ...env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }, signal, timeout: 45_000, maxBuffer: 1024 * 1024, windowsHide: true });
+    const launch = [...program.prefix, ...args];
+    const clientEnv = { ...env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
+    if (onChild) {
+      const { stdout, stderr, ...exit } = await runNativeJobProcess(program.file, launch,
+        { cwd: folder, env: clientEnv, signal, timeout: 45_000, client, onChild });
+      await observe?.(stdout, { ...exit, retryable: clientTurnEndedEarly(stdout, client, { ...exit, stderr }) });
+      return typedAnswerOutcome(stdout, client);
+    }
+    const processResult = exec(program.file, launch, { cwd: folder,
+      env: clientEnv, signal, timeout: 45_000, maxBuffer: 1024 * 1024, windowsHide: true });
+    processResult.child.stdin?.on('error', () => {});
     processResult.child.stdin?.end();
     const result = await processResult;
-    await observe?.(result.stdout);
+    await observe?.(result.stdout, { code: 0, retryable: clientTurnEndedEarly(result.stdout, client, { ...result, code: 0 }) });
     return typedAnswerOutcome(result.stdout, client);
   } catch (error) {
-    if (typeof error?.stdout === 'string') await observe?.(error.stdout);
+    if (typeof error?.stdout === 'string') {
+      await observe?.(error.stdout, { code: error.code, signal: error.signal, retryable: clientTurnEndedEarly(error.stdout, client, error) });
+      if (!signal?.aborted) return typedAnswerOutcome(error.stdout, client);
+    }
     return null;
   }
   finally { await rm(folder, { recursive: true, force: true }).catch(() => {}); }

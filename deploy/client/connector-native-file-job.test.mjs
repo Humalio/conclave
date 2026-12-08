@@ -48,6 +48,9 @@ function fixture(t) {
       writeFileSync('node_modules/dependency.txt','discarded');
       writeFileSync(join(process.env.TMP, 'cache'), 'discarded');
     }
+    if (process.env.FIXTURE_END === 'early' && !prior) {
+      console.log(JSON.stringify({type:'thread.started'})); process.exit(0);
+    }
     if (delegation?.sshRequestFile) writeFileSync(delegation.sshRequestFile, JSON.stringify({ alias:'fixture-target', reason:'Inspect the service' }));
     if (native && !delegation?.sshRequestFile &&
         !['unfinished','unsubmitted_exit'].includes(process.env.FIXTURE_END)) {
@@ -57,7 +60,9 @@ function fixture(t) {
       const replies = result.stdout.trim().split(/\\r?\\n/).map(line => JSON.parse(line).result);
       if (replies[0].isError || !replies[1].isError) process.exit(1);
     }
-    if (['submit','unfinished'].includes(process.env.FIXTURE_END)) {
+    if (process.env.FIXTURE_END === 'submitted_early') {
+      console.log(JSON.stringify({type:'thread.started'}));
+    } else if (['submit','unfinished'].includes(process.env.FIXTURE_END)) {
       setInterval(() => {}, 1_000);
     } else {
       console.log(JSON.stringify({type:'turn.completed'}));
@@ -120,6 +125,30 @@ test('a normal Codex exit with files and no submission does not complete the job
   assert.equal(await runFileAgent({ ...f.options, env: { ...f.options.env, FIXTURE_END: 'unsubmitted_exit' },
     nativeWorkspace: true, delegation: f.delegation }), false);
   assert.equal(existsSync(join(f.workspace, NATIVE_JOB_ARCHIVE)), true);
+});
+
+test('a Codex file turn that stops early retries from the saved workspace once', async t => {
+  const f = fixture(t);
+  const opts = { ...f.options, env: { ...f.options.env, FIXTURE_END: 'early' }, onChild: () => {}, retryLocal: true,
+    nativeWorkspace: true, delegation: f.delegation };
+  assert.equal(await runFileAgent(opts), true);
+  assert.deepEqual(f.observations().map(run => run.prior), [false, true]);
+  assert.match(f.observations()[1].prompt, /Continue from the saved project/);
+});
+
+test('a submitted Codex role stays complete when the client exits before its terminal event', async t => {
+  const f = fixture(t);
+  const opts = { ...f.options, env: { ...f.options.env, FIXTURE_END: 'submitted_early' }, onChild: () => {}, retryLocal: true,
+    nativeWorkspace: true, delegation: f.delegation };
+  assert.equal(await runFileAgent(opts), true);
+  assert.equal(f.observations().length, 1);
+});
+
+test('an unfinished SSH turn never automatically sends the remote work again', async t => {
+  const f = fixture(t);
+  assert.equal(await runFileAgent({ ...f.options, env: { ...f.options.env, FIXTURE_END: 'early' }, onChild: () => {}, retryLocal: true,
+    nativeWorkspace: true, delegation: f.delegation, remote: { alias: 'fixture-ssh' } }), false);
+  assert.equal(f.observations().length, 1);
 });
 
 test('a terminal Codex event preserves usage and closes a still-running client', async () => {
@@ -214,6 +243,58 @@ test('a stopped connector resumes a local team on the same order and skips its f
   assert.equal(f.observations().length, 3);
   assert.deepEqual(await runSoloJob(args), finished);
   assert.equal(f.observations().length, 3);
+});
+
+test('a stopped Claude team resumes its unfinished role, retains outputs and replays its completion', async t => {
+  const f = fixture(t), placement = join(f.root, 'claude-placement');
+  mkdirSync(placement);
+  const { destination } = addDestination(f.root, placement, 'Restart fixture');
+  const stub = join(f.root, 'claude-tool-client.mjs'), trace = join(f.root, 'claude-launches');
+  writeFileSync(stub, `
+    import { appendFileSync } from 'node:fs';
+    import { spawnSync } from 'node:child_process';
+    const [trace, ...args] = process.argv.slice(2);
+    const tools = JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers.conclave_outputs.args;
+    const input = [];
+    for await (const part of process.stdin) input.push(part);
+    const prompt = Buffer.concat(input).toString();
+    const role = tools[6] === 'plan' ? 'Planner' : prompt.includes('role is Builder') ? 'Builder' : 'Verifier';
+    appendFileSync(trace, role + '\\n');
+    const call = (name, args) => {
+      const request = JSON.stringify({ jsonrpc:'2.0', id:1, method:'tools/call', params:{name,arguments:args} });
+      const child = spawnSync(process.execPath, tools, { encoding:'utf8', input:request+'\\n' });
+      const response = JSON.parse(child.stdout).result;
+      if (response.isError) throw new Error(JSON.stringify(response));
+      return response;
+    };
+    if (role === 'Planner') call('plan_team',{roles:[{role:'Builder',responsibility:'Build'},{role:'Verifier',responsibility:'Verify'}]});
+    if (role === 'Builder') call('write_output',{name:'work.txt',text:'checkpoint'});
+    if (role === 'Verifier') {
+      if (!call('read_job_file',{name:'work.txt'}).content[0].text.includes('checkpoint')) process.exit(2);
+      call('write_output',{name:'review.txt',text:'checked'});
+    }
+    console.log(JSON.stringify({type:'result',subtype:'success',is_error:false}));
+  `);
+  const plan = { job_id: 'job_claude_restart_fixture', operation: 'solo_start', client: 'claude', work_kind: 'files', run_as: 'team',
+    destination_id: destination.id, approval: destination.approval, brief: 'Build and verify the fixture.' };
+  const stop = new AbortController();
+  const args = { home: f.root, hubKey: 'fixture', plan, orderId: 'pca_claude_restart_fixture', allowCleanup: () => true,
+    program: () => ({ file: process.execPath, prefix: [stub, trace] }) };
+  const interrupted = await runSoloJob({ ...args, signal: stop.signal, fileTeam: options => runFileTeam(options, async launch => {
+    assert.equal(launch.timeout, undefined);
+    const result = await runFileAgent(launch);
+    if (launch.teamRole.role === 'Builder') stop.abort();
+    return result;
+  }) });
+  assert.equal(interrupted.state, 'wait');
+  const finished = await runSoloJob(args);
+  assert.equal(finished.state, 'done');
+  assert.deepEqual(finished.result.team.map(role => role.completed), [true, true]);
+  assert.deepEqual(await runSoloJob(args), finished);
+  assert.deepEqual(readFileSync(trace, 'utf8').trim().split(/\r?\n/), ['Planner', 'Builder', 'Verifier']);
+  const cleanup = { ...args, orderId: 'pca_claude_cleanup_fixture', plan: { ...plan, operation: 'solo_cleanup', keep: [], catalog: finished.result.outputs } };
+  assert.equal((await runSoloJob(cleanup)).state, 'done');
+  assert.equal(existsSync(join(placement, plan.job_id)), false);
 });
 
 test('a solo agent whose SSH request is denied resumes locally in the same project', async t => {

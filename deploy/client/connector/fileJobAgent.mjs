@@ -6,12 +6,12 @@ import { projectReader } from './soloJobSource.mjs';
 import { isolatedNodeTests } from './soloJobChecks.mjs';
 import { prepareProjectPatch } from './soloJobEdits.mjs';
 import { failureOf, prepareHermesFileJob } from './clients/hermes.mjs';
-import { mkdtempSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWrite, folderIdentity, readJson } from './paths.mjs';
 import { readJobSshEvidence, SSH_TARGET } from './jobSsh.mjs';
 import { archiveJobProject, NATIVE_JOB_ARCHIVE } from './soloJobOutputs.mjs';
-import { runNativeJobProcess } from './nativeJobProcess.mjs';
+import { clientTurnEndedEarly, runNativeJobProcess } from './nativeJobProcess.mjs';
 
 const exec = promisify(execFile);
 const nativeEnabled = options => (options.client ?? 'codex') === 'codex' && options.nativeWorkspace === true && Boolean(options.delegation);
@@ -38,21 +38,31 @@ function publishProject(options, project) {
 
 export async function runFileAgent(options) {
   if (!decisionsLive(options)) return { problem: 'destination_changed' };
-  if (options.teamRole?.kind === 'plan') return runFileTurn(options);
+  if (options.teamRole?.kind === 'plan') return runWithLocalRetry(options, runFileTurn);
   try {
     const project = nativeEnabled(options) ? options.project ?? nativeProject(options.home) : undefined;
-    const turn = { ...options, project, timeout: options.timeout ?? (project ? undefined : 180_000) };
-    const result = options.soloFinished && project && !options.teamRole ? true
-      : await (options.teamRole ? runFileTurn(turn) : runWithSsh(turn, runFileTurn));
+    const turn = { ...options, project, timeout: options.timeout ?? (project || options.saveProgress ? undefined : 180_000) };
+    const result = options.soloFinished && !options.teamRole ? true
+      : await runWithLocalRetry(turn, options.teamRole ? runFileTurn : current => runWithSsh(current, runFileTurn));
     if (project && !decisionsLive(options)) return { problem: 'destination_changed' };
+    if (result === true && !options.teamRole) options.saveProgress?.({ soloFinished: true });
     if (project && !options.teamRole && !options.signal?.aborted && !result?.folder_request && !result?.ssh_wait) {
-      if (result === true) options.saveProgress?.({ soloFinished: true });
       publishProject(options, project);
     }
     return result;
   } catch {
     return { problem: 'outputs_changed' };
   }
+}
+
+/** Local output can be inspected on a fresh turn. An SSH receipt always prevents automatic replay. */
+async function runWithLocalRetry(options, launch) {
+  const result = await launch(options);
+  if (result?.problem !== 'client_ended_early' || !options.retryLocal || options.signal?.aborted || options.remote ||
+      (options.sshStarted && existsSync(options.sshStarted))) return result;
+  if (!decisionsLive(options)) return { problem: 'destination_changed' };
+  options.log?.(`On-demand ${options.client} file turn exited before a result (code ${result.code}, last event ${result.lastEvent ?? 'unknown'}). Retrying the current role in its existing workspace.`);
+  return launch({ ...options, resumed: true });
 }
 
 async function runWithSsh(options, launch) {
@@ -95,7 +105,7 @@ async function runFileTurn({ home, client = 'codex', model, program, text, env, 
     ...(sshRequest ? { sshRequestFile: sshRequest } : {}) };
   const toolArgs = [tool, workspace, identity, request, source ? JSON.stringify(source) : '', edits, teamRole?.kind ?? '', roster,
     remote ? JSON.stringify(remote) : '', remoteReceipt, sshStarted ?? '', secondSource ? JSON.stringify(secondSource) : '', additionalSource ? 'yes' : '',
-    delegated ? JSON.stringify(delegated) : ''];
+    delegated ? JSON.stringify(delegated) : '', resumed ? 'resume' : ''];
   const canRequestFolder = !source || (additionalSource && !secondSource);
   const toolNames = ['write_output', 'request_folder', 'stage_edit', 'list_source', 'read_source', 'plan_team', 'read_job_file',
     ...(remote ? ['run_ssh'] : []), ...(sshRequest ? ['request_ssh'] : [])];
@@ -136,7 +146,8 @@ async function runFileTurn({ home, client = 'codex', model, program, text, env, 
       : 'Use plain filenames starting and ending with a letter or digit. Keep all files at the top level, at most 20 files, each at most 5 MB.',
     ...(project ? [`${Number.isFinite(timeout) ? `You have up to ${Math.floor(timeout / 1000)} seconds for this turn. ` : ''}Save progress as you work. Put temporary capture and check files in .conclave-tmp. The connector excludes and removes that directory.`,
       'Once your assigned deliverables are saved and your relevant checks pass, call finish_role. Use no tools after it succeeds. Give the short final summary immediately. If required work or a check is still incomplete, explain what remains without calling finish_role.'] : []),
-    ...(resumed ? ['Continue from the saved project. Inspect existing work and verify the outcome of any interrupted command before deciding what still needs to run.'] : []),
+    ...(resumed ? [project ? 'Continue from the saved project. Inspect existing work and verify the outcome of any interrupted command before deciding what still needs to run.'
+      : 'Continue this same job. Use read_job_file with an empty name to list saved outputs and read related files before writing. Keep completed files and finish only the remaining work.'] : []),
     ...(project && delegation?.policy?.folders !== 'none' ? ['If an unavailable folder is essential, try standing read access first. If it is insufficient, call request_folder again with operator_approval set to true and end the turn so the same job can continue after approval.'] : []),
     edits ? 'Use stage_edit to write corrected project files into the disposable copy. Verify a staged edit with read_source. The connector creates the review patch.' : '',
     ...(remoteAlias ? ['The first working role will be the only role with access to SSH. Give it all remote operations.'] : []),
@@ -176,9 +187,9 @@ async function runFileTurn({ home, client = 'codex', model, program, text, env, 
     const launchArgs = [...program.prefix, ...flags];
     let transcript;
     const nativePlanner = client === 'codex' && delegation && teamRole?.kind === 'plan';
-    if (project || nativePlanner) {
-      transcript = await runNativeJobProcess(program.file, launchArgs, { cwd: project?.path ?? workspace, env: clientEnv,
-        prompt, signal, timeout, completionFile: nativePlanner ? roster : completionFile, onChild });
+    if (project || nativePlanner || onChild) {
+      transcript = await runNativeJobProcess(program.file, launchArgs, { cwd: project?.path ?? (client === 'claude' ? scratch : workspace), env: clientEnv,
+        prompt, signal, client, timeout, completionFile: nativePlanner ? roster : completionFile, onChild });
     } else {
       const running = exec(program.file, launchArgs, { cwd: client === 'codex' ? workspace : scratch, env: clientEnv,
         signal, timeout: timeout ?? 180_000, maxBuffer: 1024 * 1024, windowsHide: true });
@@ -187,7 +198,7 @@ async function runFileTurn({ home, client = 'codex', model, program, text, env, 
       transcript = await running;
     }
     const { stdout, stderr, ...exit } = transcript;
-    await observe?.(stdout, exit.termination || exit.truncated ? { stderr, ...exit } : stderr ? { stderr } : undefined);
+    await observe?.(stdout, { stderr, ...exit });
     if (client === 'hermes' && /(?:HTTP\s+(?:401|403)|invalid credentials|authentication failed)/i.test(stdout + '\n' + stderr))
       return { problem: 'model_credentials' };
     const ask = readJson(request, null);
@@ -196,15 +207,17 @@ async function runFileTurn({ home, client = 'codex', model, program, text, env, 
     if (requestedSsh) return requestedSsh;
     if (teamRole?.kind === 'plan') {
       const planned = readJson(roster, null);
+      if (!planned && clientTurnEndedEarly(stdout, client, { ...exit, stderr })) return { problem: 'client_ended_early', code: exit.code, lastEvent: exit.lastEvent };
       return Array.isArray(planned) ? { roles: planned } : planned;
     }
     const rows = stdout.split(/\r?\n/).flatMap(line => {
       try { return [JSON.parse(line)]; } catch { return []; }
     });
-    const nativeCompleted = () => !signal?.aborted && decisionsLive({ delegation }) &&
-      [undefined, 'exit_grace', 'timeout', 'submitted'].includes(exit.termination) && !rows.some(row => row?.type === 'turn.failed') &&
+    const nativeCompleted = () => decisionsLive({ delegation }) &&
+      [undefined, 'exit_grace', 'timeout', 'submitted', 'aborted'].includes(exit.termination) &&
+      !rows.some(row => ['turn.failed', 'error'].includes(row?.type)) &&
       readJson(completionFile, null)?.completed === true &&
-      (rows.some(row => row?.type === 'turn.completed') || ['timeout', 'submitted'].includes(exit.termination));
+      (exit.code === 0 || rows.some(row => row?.type === 'turn.completed') || ['timeout', 'submitted', 'aborted'].includes(exit.termination));
     const completed = project ? nativeCompleted() : client === 'hermes' ? true : client === 'claude'
       ? rows.some(row => row?.type === 'result' && row.subtype === 'success' && !row.is_error)
       : rows.some(row => row?.type === 'turn.completed') && !rows.some(row => row?.type === 'turn.failed');
@@ -214,6 +227,7 @@ async function runFileTurn({ home, client = 'codex', model, program, text, env, 
         runTests: source.checks === 'node_test' ? opts => isolatedNodeTests({ ...opts, source: projectReader(source) }) : undefined });
       if (project) return projectResult(completed, project, source);
     }
+    if (!completed && clientTurnEndedEarly(stdout, client, { ...exit, stderr })) return { problem: 'client_ended_early', code: exit.code, lastEvent: exit.lastEvent };
     return completed;
   } catch (error) {
     if (typeof error?.stdout === 'string') await observe?.(error.stdout, { stderr: error.stderr, code: error.code, signal: error.signal, killed: error.killed });
@@ -221,6 +235,7 @@ async function runFileTurn({ home, client = 'codex', model, program, text, env, 
     if (ask && canRequestFolder) return { folder_request: ask };
     const requestedSsh = sshRequestResult();
     if (requestedSsh) return requestedSsh;
+    if (clientTurnEndedEarly(String(error?.stdout ?? ''), client, error)) return { problem: 'client_ended_early', code: error.code };
     if (client === 'hermes' && model && failureOf(String(error?.stdout) + '\n' + String(error?.stderr)) === 'model_unavailable')
       return { problem: 'model_unavailable' };
     return /(?:HTTP\s+(?:401|403)|invalid credentials|authentication failed)/i.test(String(error?.stdout) + '\n' + String(error?.stderr))
@@ -240,8 +255,9 @@ function projectResult(completed, project, source) {
 export async function runFileTeam(options, launch = runFileAgent) {
   if (!decisionsLive(options)) return { problem: 'destination_changed' };
   const native = nativeEnabled(options);
+  const checkpointed = native || !!options.saveProgress;
   const planned = options.progress ?? await launch({ ...options, remote: undefined, remoteAlias: options.remote?.alias, teamRole: { kind: 'plan' },
-    timeout: native ? options.timeout : 60_000 });
+    timeout: checkpointed ? options.timeout : 60_000 });
   if (planned?.folder_request || planned?.problem) return planned;
   const roles = planned?.roles;
   if (!roles || roles.length < 2 || roles.length > 3) return null;
@@ -258,10 +274,10 @@ export async function runFileTeam(options, launch = runFileAgent) {
     const project = native ? nativeProject(options.home) : undefined;
     const delegation = options.delegation && { ...options.delegation, policy: planned.policy ?? defaultPolicy('standing-read', 'standing') };
     let problem;
-    if (native) options.saveProgress?.({ teamProgress: checkpoint(completedRoles) });
+    options.saveProgress?.({ teamProgress: checkpoint(completedRoles) });
     for (let index = completedRoles; index < roles.length; index++) {
       const assignment = roles[index];
-      const timeout = native ? options.timeout : 120_000;
+      const timeout = checkpointed ? options.timeout : 120_000;
       if (options.signal?.aborted || !sameDirectory(options.workspace, options.identity)) break;
       if (!decisionsLive(options)) { problem = 'destination_changed'; break; }
       const authorizeSsh = index === 0 && delegation?.policy.ssh === 'standing' ? options.authorizeSsh : undefined;
@@ -276,7 +292,7 @@ export async function runFileTeam(options, launch = runFileAgent) {
       if (result?.problem) { problem = result.problem; break; }
       team[index].completed = result === true;
       if (!team[index].completed) break;
-      if (native) options.saveProgress?.({ teamProgress: checkpoint(index + 1) });
+      options.saveProgress?.({ teamProgress: checkpoint(index + 1) });
     }
     if (project && !decisionsLive(options)) return { problem: 'destination_changed', team };
     if (project && !options.signal?.aborted) {

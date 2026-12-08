@@ -405,6 +405,15 @@ export class Connector {
       const waiting = this.db.prepare("SELECT id FROM checkouts WHERE status='rendered' AND target_machine_id=?").all(machineId) as { id: string }[];
       for (const c of waiting) { try { this.restoreIfOneDestination(c.id, { kind: 'system', id: null }); } catch { /* the operator's Restore button stays */ } }
     }
+    // An Ask made before pairing has a notice but no connector order. Recover its first delivery
+    // on the selected team's PC, keeping the request attempt and existing delivery policy.
+    if (!this.isLocked(machineId) && this.takes(machineId, 'deliver') && this.takesNotice(machineId, 'request')) {
+      for (const agent of own) for (const request of this.pendingRequests?.(agent, true) ?? []) {
+        if (this.teamPc(request.team_id, agent) === machineId) {
+          this.deliver(agent, { notice: 'request', team: request.team_id, request: { id: request.id, attempt: request.reopened_at ?? 0 } });
+        }
+      }
+    }
     const kinds = this.handable(machineId);
     const orders = this.isLocked(machineId) ? 0 : (this.db.prepare(`SELECT COUNT(*) n FROM pc_actions WHERE machine_id=? AND ((state='queued' AND COALESCE(release_at,0)<=?) OR (state='fetched' AND kind<>'disconnect' AND COALESCE(handed_at, fetched_at, 0)<=?)) AND kind IN (${kinds.map(() => '?').join(',')})`).get(machineId, now, now - REHAND_MS, ...kinds) as { n: number }).n;
     const handovers = this.isLocked(machineId) ? 0 : this.handovers?.count(appCredentialId) ?? 0;
@@ -700,7 +709,7 @@ export class Connector {
    */
   pauseHold: ((agentId: string, task?: string, team?: string) => boolean) | null = null;
   /** Accepted operator requests still awaiting pickup, after filtering their team and workflow state. */
-  pendingRequests: ((agentId: string) => { id: string; team_id: string; reopened_at: number | null }[]) | null = null;
+  pendingRequests: ((agentId: string, firstDelivery?: boolean) => { id: string; team_id: string; reopened_at: number | null }[]) | null = null;
   requests: Requests | null = null;
   /** Set by the Assistant: whether the agent holds the role. The holder's Assistant wake passes standby (docs/assistant.md#standby). */
   holdsAssistant: ((agentId: string) => boolean) | null = null;
@@ -976,8 +985,7 @@ export class Connector {
   /** The completion check after a run: the open turns the agent still holds (a queued one was not acted on) and whether a task is still open. */
   wakeCheck(machineId: string, agentId: string, task?: string, routeEpoch?: number) {
     if (!this.ownAgents(machineId).has(agentId)) throw fail('not_found', 'Agent not found on this PC');
-    const taskCurrent = !task || (this.taskPc(task, agentId) === machineId &&
-      this.taskRouteEpoch(this.taskTeam(task), agentId) === (routeEpoch ?? 0));
+    const taskCurrent = !task || this.currentWakeCheckRoute(machineId, agentId, task, routeEpoch);
     const taskOpen = task && this.turns ? taskCurrent && this.turns.open(task) : null;
     this.turnEnded?.(agentId);
     // On standby, the wake starts nothing more for the agent, as for a paused team. While a move of it is open it is not
@@ -998,6 +1006,21 @@ export class Connector {
       .reduce((n, w) => n + w.n, pendingRequests);
     return { held, pending, pending_requests: pendingRequests,
       task_open: taskOpen, paused: this.turns?.paused?.(agentId, machineId) ?? false };
+  }
+
+  private currentWakeCheckRoute(machine: string, agent: string, task: string, reportedEpoch?: number): boolean {
+    if (this.taskPc(task, agent) !== machine) return false;
+    const epoch = this.taskRouteEpoch(this.taskTeam(task), agent);
+    if (reportedEpoch !== undefined || epoch === 0) return epoch === (reportedEpoch ?? 0);
+    // Older connectors omit the epoch. Use the handed order for the current turn as evidence
+    // so a session from before a move cannot mistake a newly queued assignment for its own.
+    const turn = this.heldTurn(task, agent);
+    if (!turn) return false;
+    const orders = this.db.prepare(`SELECT DISTINCT json_extract(i.value,'$.turn') turn_id FROM pc_actions p, json_each(p.payload,'$.items') i
+      WHERE p.machine_id=? AND p.agent_id=? AND p.kind='deliver' AND p.state IN ('fetched','done')
+        AND json_extract(i.value,'$.task')=? AND json_extract(i.value,'$.route_epoch')=?`)
+      .all(machine, agent, task, epoch) as { turn_id: string | null }[];
+    return orders.some(order => order.turn_id && this.sameAssignment(task, agent, order.turn_id, turn));
   }
   /**
    * The model the operator chose for an agent of this PC (the console's Model row), asked by the connector before it starts a run: `chosen` is false
@@ -2116,7 +2139,7 @@ export class Connector {
     const activeJob = this.db.prepare(`UPDATE pc_actions SET fetched_at=?, expires_at=MAX(expires_at,?) WHERE id=? AND machine_id=? AND kind='check'
       AND state='fetched' AND fetched_at>? AND json_extract(payload,'$.operation')='solo_start'
       AND EXISTS (SELECT 1 FROM solo_jobs j WHERE j.order_id=pc_actions.id AND j.machine_id=pc_actions.machine_id
-        AND j.state='running' AND j.work_kind='files' AND COALESCE(j.coding_client,j.client)='codex')`)
+        AND j.state='running' AND j.work_kind='files' AND COALESCE(j.coding_client,j.client) IN ('codex','claude'))`)
       .run(now, now + FETCHED_TTL_MS, id, machineId, now - FETCHED_TTL_MS);
     if (activeJob.changes) return { ok: true };
     const a = this.db.prepare("SELECT * FROM pc_actions WHERE id=? AND machine_id=? AND kind='restore' AND state='fetched'").get(id, machineId) as unknown as ActionRow | undefined;

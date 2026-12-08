@@ -149,6 +149,21 @@ describe('disposable Solo text jobs', () => {
     expect((await f.connector('POST', `/orders/${order.id}/progress`, { note: 'Too late.' })).statusCode).toBe(404);
   });
 
+  it('renews a handed-out Claude Files job while its connector is working', async () => {
+    const f = await setup();
+    await f.connector('POST', '/check-in', { version: CONNECTOR_VERSION, solo_job_opt_in: true, solo_files_opt_in: true,
+      solo_claude_opt_in: true, remote_cleanup: true, clients: [{ client: 'claude_code', version: '2.0.0' }], destinations: reportDestinations(f.home, true) });
+    const submitted = await f.admin('POST', '/solo-jobs', { ...f.input, client: 'claude', work_kind: 'files' });
+    expect(submitted.statusCode, submitted.body).toBe(200);
+    const [order] = (await f.connector('GET', '/orders')).json().orders;
+    const plan = await f.connector('POST', '/solo-job/plan', { job_id: submitted.json().job.id, order: order.id, file_jobs: true, claude_jobs: true });
+    expect(plan.json()).toMatchObject({ renewable: true });
+    const old = Date.now() - 60_000;
+    f.hub.db.prepare('UPDATE pc_actions SET fetched_at=? WHERE id=?').run(old, order.id);
+    expect((await f.connector('POST', `/orders/${order.id}/progress`, { note: 'Still running.' })).statusCode).toBe(200);
+    expect(f.hub.db.prepare('SELECT fetched_at FROM pc_actions WHERE id=?').get(order.id)).not.toMatchObject({ fetched_at: old });
+  });
+
   it('records one discovered SSH target on the negotiated order and then requires verification', async () => {
     const f = await setup();
     await f.checkIn(true);

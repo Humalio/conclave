@@ -10,11 +10,12 @@ import { MAX_JOB_FILES, MAX_JOB_FILE_BYTES, isJobOutputName, readOutput } from '
 import { approvedProjectSource, knownProjectDestination, projectReader, requestedProjectPath } from './soloJobSource.mjs';
 import { MAX_EDIT_BYTES, PROJECT_PATCH, projectEditor } from './soloJobEdits.mjs';
 
-const [workspace, identity, requestFile, sourceJson, edits, crewRole, rosterFile, remoteJson, remoteReceipt, sshStarted, secondSourceJson, additionalSource, delegationJson] = process.argv.slice(2);
+const [workspace, identity, requestFile, sourceJson, edits, crewRole, rosterFile, remoteJson, remoteReceipt, sshStarted, secondSourceJson, additionalSource, delegationJson, continuation] = process.argv.slice(2);
 const delegation = delegationJson ? JSON.parse(delegationJson) : null;
 const canDecide = () => delegation && sameDirectory(workspace, identity) &&
   resolveJobDecisionGrant(delegation.home, delegation.hubKey, delegation.destinationId) === delegation.generation;
 const planning = crewRole === 'plan';
+const canReadOutput = !planning && (crewRole === 'work' || continuation === 'resume');
 const remote = remoteJson && !planning ? JSON.parse(remoteJson) : null;
 const sshEvidenceFile = sshStarted || remoteReceipt;
 let remoteCalls = 0;
@@ -48,8 +49,8 @@ if (planning) {
     annotations: { destructiveHint: false, openWorldHint: false }, inputSchema: fields({ roles: { type: 'array', minItems: 2, maxItems: 3,
       items: fields({ role: { type: 'string', maxLength: 64 }, responsibility: { type: 'string', maxLength: 500 } }) },
       ...(delegation ? { resource_policy: fields({ folders: { enum: ['standing-read', 'none'] }, ssh: { enum: ['standing', 'none'] } }, []) } : {}) }, ['roles']) });
-} else if (crewRole === 'work') {
-  tools.push({ name: 'read_job_file', description: 'Read an earlier teammate’s text output by name. Use an empty name to list available outputs.',
+} else if (canReadOutput) {
+  tools.push({ name: 'read_job_file', description: 'Read saved text output from this job. Use an empty name to list available outputs.',
     annotations: { readOnlyHint: true }, inputSchema: fields({ name: { type: 'string', maxLength: 80 } }) });
 }
 if ((source && !planning) || delegation) {
@@ -200,7 +201,7 @@ async function callTool(params) {
       return content('Folder approval requested. End this turn. Saved work will be there when the job continues.');
     } catch { return content('The job already asked the operator for folder approval.', true); }
   }
-  if (params?.name === 'read_job_file' && crewRole === 'work' && typeof values.name === 'string') {
+  if (params?.name === 'read_job_file' && canReadOutput && typeof values.name === 'string') {
     try {
       if (!sameDirectory(workspace, identity)) throw new Error();
       if (!values.name) return content(JSON.stringify(readdirSync(workspace).filter(isJobOutputName).slice(0, MAX_JOB_FILES)));

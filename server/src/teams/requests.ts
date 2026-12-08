@@ -567,7 +567,7 @@ export class Requests {
   }
 
   /** Unread requests still eligible for delivery to an active team. */
-  awaitingWake(agentId: string): RequestView[] {
+  awaitingWake(agentId: string, firstDelivery = false): RequestView[] {
     const rows = this.db.prepare(`SELECT r.*, MAX(n.kind='request_completion') AS completion_pending
       FROM requests r JOIN teams t ON t.id=r.team_id
       JOIN team_members m ON m.team_id=r.team_id AND m.agent_id=r.agent_id AND m.removed_at IS NULL
@@ -576,7 +576,12 @@ export class Requests {
       WHERE r.agent_id=? AND r.closed_at IS NULL AND r.dismissed_at IS NULL AND t.status='running'
         AND (${REQUEST_NOTICE_ATTEMPT_SQL}
           OR (k.request_id=r.id AND k.status='done' AND k.created_at>=COALESCE(r.reopened_at,0)))
-      GROUP BY r.id ORDER BY r.created_at, r.id`).all(agentId) as unknown as (RequestRow & { completion_pending: number })[];
+        AND (?=0 OR (n.kind='request' AND NOT EXISTS (
+          SELECT 1 FROM pc_actions p, json_each(p.payload,'$.items') i
+          WHERE p.agent_id=r.agent_id AND p.kind='deliver' AND json_extract(i.value,'$.request.id')=r.id
+            AND json_extract(i.value,'$.request.attempt')=COALESCE(r.reopened_at,0)
+        )))
+      GROUP BY r.id ORDER BY r.created_at, r.id`).all(agentId, firstDelivery ? 1 : 0) as unknown as (RequestRow & { completion_pending: number })[];
     return rows.flatMap((row) => {
       const request = this.view(row);
       if (this.teams.wakePaused(agentId, undefined, request.team_id)) return [];

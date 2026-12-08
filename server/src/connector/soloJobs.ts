@@ -394,7 +394,7 @@ export class SoloJobs {
     this.db.prepare("UPDATE solo_jobs SET state='running' WHERE id=? AND state='queued'").run(id);
     return { job_id: id, operation: 'solo_start', destination_id: job.destination, approval: job.approval, client, brief: job.brief, work_kind: job.work_kind, run_as: job.run_as,
       ...(job.model ? { model: job.model } : {}),
-      ...(job.work_kind === 'files' && client === 'codex' ? { renewable: true as const } : {}),
+      ...(job.work_kind === 'files' && (client === 'codex' || client === 'claude') ? { renewable: true as const } : {}),
       ...(job.clarification ? { clarification: job.clarification } : {}), ...(job.continued_text ? { continued_text: true } : {}),
       ...(job.work_kind === 'answer' ? { text_actions: true as const } : { folder_diagnostics: true as const }),
       ...(additionalSource ? { additional_source: true as const, ...(prior ? { sources: [prior] } : {}) } : {}),

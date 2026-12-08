@@ -5,7 +5,7 @@
 
 ## Use Conclave
 
-- [Teams and workflows](workflow-reference.md) · [Roles](roles.md) · [Directives](directives.md)
+- [How jobs work](jobs.md) · [Teams and workflows](workflow-reference.md) · [Roles](roles.md) · [Directives](directives.md)
 - [Blueprint and export](blueprint.md) · [Project decisions](decisions.md) · [Task questions](task-questions.md)
 - [Assistant](assistant.md) · [Feedback](feedback.md)
 - [Vault and knowledge graph](vault.md) · [Vault sync](vault-sync.md)
