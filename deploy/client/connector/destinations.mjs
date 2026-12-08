@@ -29,6 +29,16 @@ export const destinationChanged = (d) => typeof d.identity === 'string' && folde
 export const sourceAccess = (destination, hubKey) => hubKey && Object.hasOwn(destination?.source_grants ?? {}, hubKey)
   ? destination.source_grants[hubKey] : null;
 
+const jobGrant = (destination, hubKey) => hubKey && Object.hasOwn(destination?.job_decision_grants ?? {}, hubKey)
+  ? destination.job_decision_grants[hubKey] : null;
+
+/** The standing job decision grant is local to this hub and this directory identity. */
+export function resolveJobDecisionGrant(home, hubKey, id) {
+  const destination = resolveDestination(home, id);
+  const grant = jobGrant(destination, hubKey);
+  return typeof grant === 'string' && /^[a-f0-9]{32}$/.test(grant) && sameDirectory(destination.path, destination.identity) ? grant : null;
+}
+
 export const reportDestinations = (home, withApprovals = false, hubKey) => listDestinations(home).filter(d => !destinationChanged(d)).map(d => {
   const grant = sourceAccess(d, hubKey);
   return { id: d.id, label: d.label, ...(withApprovals && d.identity && /^[a-f0-9]{32}$/.test(d.approval ?? '')
@@ -61,9 +71,11 @@ const saveDestinations = (home, destinations) => atomicWrite(destinationsPath(ho
   JSON.stringify({ version: 1, destinations }, null, 2) + '\n');
 
 /** Placement stays PC-wide. Read and patch permissions apply only to the selected paired hub. */
-export function addDestination(home, folderArg, label, { hubKey, sourceRead = false, sourceWrite = false } = {}) {
-  sourceRead ||= sourceWrite;
-  if (sourceRead && !hubKey) return { ok: false, reason: 'Choose a paired hub for job access' };
+export function addDestination(home, folderArg, label, { hubKey, sourceRead, sourceWrite, agentDecisions } = {}) {
+  const changeSource = agentDecisions === undefined || sourceRead !== undefined || sourceWrite !== undefined;
+  sourceRead = Boolean(sourceRead || sourceWrite);
+  sourceWrite = sourceWrite === true;
+  if ((sourceRead || agentDecisions !== undefined) && !hubKey) return { ok: false, reason: 'Choose a paired hub for job access' };
   const folder = canonicalFolder(folderArg);
   if (!folder) return { ok: false, reason: 'the folder does not exist' };
   return withLock(destinationsPath(home), () => {
@@ -72,18 +84,25 @@ export function addDestination(home, folderArg, label, { hubKey, sourceRead = fa
     if (!have && list.length >= MAX_DESTINATIONS) return { ok: false, reason: `at most ${MAX_DESTINATIONS} destinations` };
     const unchanged = have?.approval && !destinationChanged(have);
     const previous = unchanged ? sourceAccess(have, hubKey) : null;
-    const grantChanged = hubKey && (Boolean(previous) !== sourceRead || (previous && previous.write !== sourceWrite));
-    if (unchanged && !grantChanged) return { ok: true, destination: have, existed: true };
+    const grantChanged = hubKey && changeSource && (Boolean(previous) !== sourceRead || (previous && previous.write !== sourceWrite));
+    const decisionsChanged = hubKey && agentDecisions !== undefined && Boolean(jobGrant(unchanged ? have : null, hubKey)) !== agentDecisions;
+    if (unchanged && !grantChanged && !decisionsChanged) return { ok: true, destination: have, existed: true };
     const grants = { ...(unchanged ? have.source_grants : null) };
-    if (hubKey) {
+    if (hubKey && changeSource && (!unchanged || grantChanged)) {
       delete grants[hubKey];
       if (sourceRead) Object.defineProperty(grants, hubKey, { value: { approval: randomBytes(16).toString('hex'), write: sourceWrite }, enumerable: true });
+    }
+    const decisionGrants = { ...(unchanged ? have.job_decision_grants : null) };
+    if (decisionsChanged) {
+      delete decisionGrants[hubKey];
+      if (agentDecisions) Object.defineProperty(decisionGrants, hubKey, { value: randomBytes(16).toString('hex'), enumerable: true });
     }
     const destination = {
       id: have?.id ?? `dst_${randomBytes(6).toString('hex')}`,
       label: have?.label ?? (oneLine(label || basename(folder) || folder).slice(0, 80) || 'Destination'),
       path: folder, identity: folderIdentity(folder),
       approval: unchanged ? have.approval : randomBytes(16).toString('hex'), source_grants: grants,
+      ...(Object.keys(decisionGrants).length ? { job_decision_grants: decisionGrants } : {}),
     };
     saveDestinations(home, have ? list.map(d => d.id === have.id ? destination : d) : [...list, destination]);
     return { ok: true, destination, ...(have ? { reapproved: true } : {}) };

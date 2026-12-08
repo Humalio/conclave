@@ -315,6 +315,15 @@ describe('what leaves the PC', () => {
     assert.equal((await collectUsage(t.home, { env: t.env })).hubs[0].days[0].rows[0].model, 'unknown');
   });
 
+  test('empty unknown-model events cannot suppress usage measured in the session file', async () => {
+    const t = setup(); setUsageOptIn(t.home, true);
+    t.claudeFile('claude-A.jsonl', 'sess-A'); t.reg('claude_code', 'sess-A');
+    recordUsageEvent(t.home, { client: 'claude_code', sessionId: 'sess-A', model: 'unknown' });
+    const r = await collectUsage(t.home, { env: t.env });
+    assert.equal(session(r, 'sess-A').source, 'session_file');
+    assert.deepEqual(sum(session(r, 'sess-A').usage), { input: 14, output: 29, cache_read: 103, cache_write: 9, turns: 3 });
+  });
+
   test('events the connector recorded from the client are used instead of the session file', async () => {
     const t = setup(); setUsageOptIn(t.home, true);
     t.claudeFile('claude-A.jsonl', 'sess-A'); t.reg('claude_code', 'sess-A');

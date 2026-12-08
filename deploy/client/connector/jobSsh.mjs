@@ -1,5 +1,5 @@
 /** SSH for disposable jobs through an exact, locally approved OpenSSH alias. */
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -22,6 +22,27 @@ const flags = [
 ];
 
 const runSsh = (args, timeout) => {
+  if (timeout === undefined) return new Promise((resolve, reject) => {
+    const child = spawn('ssh', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const capture = stream => {
+      const chunks = [];
+      let remaining = 64 * 1024;
+      stream.on('data', chunk => {
+        if (!remaining) return;
+        const kept = chunk.subarray(0, remaining);
+        chunks.push(kept);
+        remaining -= kept.length;
+      });
+      return () => Buffer.concat(chunks).toString('utf8');
+    };
+    const stdout = capture(child.stdout), stderr = capture(child.stderr);
+    child.once('error', reject);
+    child.once('close', (code, signal) => {
+      const result = { stdout: stdout(), stderr: stderr() };
+      if (code === 0) resolve(result);
+      else reject(Object.assign(new Error('SSH command exited'), { code, signal, ...result }));
+    });
+  });
   const pending = execute('ssh', args, { timeout, maxBuffer: 64 * 1024, windowsHide: true });
   pending.child.stdin?.on('error', () => {});
   pending.child.stdin?.end();
@@ -96,7 +117,7 @@ export async function runJobSsh(grant, command, run = runSsh, beforeExecute) {
       : 'Could not record this SSH attempt. Check the server before retrying.' };
   }
   try {
-    const { stdout, stderr } = await run([...flags, '--', grant.alias, command], 30000);
+    const { stdout, stderr } = await run([...flags, '--', grant.alias, command]);
     return { exit: 0, stdout: String(stdout).slice(0, 4000), stderr: String(stderr).slice(0, 1000) };
   } catch (error) {
     if (!Number.isInteger(error.code) || error.code === 255) return { error: 'SSH did not complete. Confirm the connection and job state before retrying.' };

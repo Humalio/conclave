@@ -17,10 +17,10 @@
  *
  * Everything the wake needs from outside is a dependency (`deps`) so a test runs it with a fake program and no hub.
  */
-import { join, dirname, delimiter } from 'node:path';
+import { join, dirname, delimiter, isAbsolute, resolve, sep } from 'node:path';
 import { shimTarget, isOurShim } from './shim.mjs';
 import { spawn as spawnDefault } from 'node:child_process';
-import { openSync, closeSync, readFileSync, readdirSync, statSync, mkdirSync, existsSync, rmSync } from 'node:fs';
+import { openSync, closeSync, readFileSync, readdirSync, statSync, mkdirSync, existsSync, rmSync, realpathSync, lstatSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readJson, atomicWrite, pathKey, canonicalFolder, folderIdentity } from './paths.mjs';
 import { runFolders, commandsOn, folderForDigest, probeWrite, wakeBaseline, setWakeBaseline } from './workaccess.mjs';
@@ -50,6 +50,7 @@ export const NO_ACTIVITY_MS = 30 * 60_000;    // the console says "No activity f
 export const RESUME_SPREAD_MS = 4 * 60_000;   // resumes after a usage limit are spread over this long
 export const HERMES_PAUSE_MS = 10 * 60_000;   // a rate-limited Hermes run waits this long before the same session resumes
 export const RETRY_MAX_MS = 30 * 60_000;        // an item refused as chat_in_use is offered again for this long, once the agent is free
+const PERMISSION_RETRY_MAX_MS = 24 * 3600_000;
 export const MAX_RETRIES = 1;                 // a turn that left the work unacted is continued once
 export const RELAY_EXIT_MS = 10_000;          // how long the next turn waits for the relay of an ended gateway to exit
 /** Failures another turn would only repeat: a person fixes the provider, the credentials or the model first. */
@@ -287,7 +288,8 @@ export function usageOf(e) {
   const read = count(u.cache_read_input_tokens ?? u.cached_input_tokens ?? u.cache_read_tokens ?? u.cached_tokens ?? 0) ?? 0;
   const write = count(u.cache_creation_input_tokens ?? u.cache_write_input_tokens ?? u.cache_write_tokens ?? 0) ?? 0;
   const model = e.modelUsage && typeof e.modelUsage === 'object' ? Object.keys(e.modelUsage)[0] : e.model;
-  return { model: typeof model === 'string' ? model : 'unknown', input: claudeStyle ? input : Math.max(0, input - read - write), output, cache_read: read, cache_write: write };
+  if ((!model || model === 'unknown') && !input && !output && !read && !write) return null;
+  return { model: typeof model === 'string' && model ? model : 'unknown', input: claudeStyle ? input : Math.max(0, input - read - write), output, cache_read: read, cache_write: write };
 }
 
 /** A resumed Codex turn reports cumulative counters over the thread. */
@@ -307,6 +309,21 @@ const SIGNED_OUT = /^\s*not logged in\b|please run \/login/i;
 function firstLine(t) {
   const line = String(t ?? '').replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).map((s) => s.trim()).find(Boolean) ?? '';
   return line.replace(/\bah_[a-z]+_[\w-]+|\b(?:sk|key|tok)[-_][\w-]{6,}|(?<=\bBearer\s+)\S+|[A-Za-z0-9_+=-]{32,}/gi, '[redacted]').slice(0, 200);
+}
+
+// Compare the target and its closest existing ancestor to the approved scope. A link out
+// of the approved folder, a broken link or a protected settings path earns no retry.
+function withinWorkFolder(file, folder) {
+  const inside = path => pathKey(path) === pathKey(folder) || pathKey(path).startsWith(pathKey(folder).replace(/[\\/]$/, '') + pathKey(sep));
+  const protectedPath = path => /(?:^|[\\/])(?:\.git|\.claude|\.codex|\.mcp\.json)(?:$|[\\/])/i.test(path);
+  if (!inside(file) || protectedPath(file)) return false;
+  for (let target = file; inside(target); target = dirname(target)) {
+    try { lstatSync(target); }
+    catch (e) { if (e.code === 'ENOENT' && dirname(target) !== target) continue; return false; }
+    try { const real = realpathSync.native(target); return inside(real) && !protectedPath(real); }
+    catch { return false; }
+  }
+  return false;
 }
 
 /**
@@ -355,11 +372,19 @@ function readRunOutput(text, nowMs) {
       out.result = true; out.error = e.is_error === true;
       if (Array.isArray(e.permission_denials)) {
         out.denials = e.permission_denials.length;
+        delete out.denial;
+        delete out.deniedFile;
         const entry = e.permission_denials.find(d => typeof d?.tool_name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(d.tool_name));
         if (entry) {
-          const path = /^(?:Read|Write|Edit|MultiEdit|NotebookEdit)$/.test(entry.tool_name)
-            ? entry.tool_input?.file_path ?? entry.tool_input?.notebook_path : null;
+          const path = /^(?:Glob|Grep)$/.test(entry.tool_name) ? entry.tool_input?.path
+            : /^(?:Read|Write|Edit|MultiEdit|NotebookEdit)$/.test(entry.tool_name)
+              ? entry.tool_input?.file_path ?? entry.tool_input?.notebook_path : null;
           out.denial = { tool: entry.tool_name, ...(typeof path === 'string' && path.trim() ? { path: firstLine(path) } : {}) };
+          // The hub receives only the redacted path. The PC needs the full local path to match a later grant.
+          if (typeof path === 'string' && path.length <= 4096 && isAbsolute(path) &&
+              !/\bah_[a-z]+_[\w-]+|\b(?:sk|key|tok)[-_][\w-]{6,}|\bBearer\s+\S+/i.test(path)
+              && !/[\x00-\x1f]/.test(path) && !/(?:^|[\\/])\.{1,2}(?:$|[\\/])/.test(path)
+              && (process.platform !== 'win32' || /^[A-Za-z]:[\\/][^:]*$/.test(path))) out.deniedFile = resolve(path);
         }
       }
       // Claude Code puts the reason of a failed turn in the result's text ("Not logged in · Please run /login") or its `errors`,
@@ -488,9 +513,27 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
   setWakeOwnsSession((h, k, agentId) => { const a = load(h, k).agents[agentId], ctx = hubs.get(k), b = a && ctx ? folderOf(ctx, a.label) : null; return !!b && wakeEnabled(h, b); });
 
   const routeScope = w => Number.isSafeInteger(w.route_epoch) && w.route_epoch >= 0 ? { route_epoch: w.route_epoch } : {};
+  const samePermissionBinding = (binding, hold) => binding?.team === hold.team &&
+    binding.identity === hold.identity && canonicalFolder(binding.path) === hold.folder && folderIdentity(hold.folder) === hold.identity;
+  const permissionGranted = (binding, hold) => samePermissionBinding(binding, hold) && (hold.file
+    ? runFolders(home, binding).some(folder => !hold.dirs.includes(pathKey(folder)) && withinWorkFolder(hold.file, folder))
+    : commandsOn(home, binding, hold.team));
+
+  function rememberPermission(a, run, seen) {
+    const scope = run.permissionScope;
+    if (!scope || run.permissionRetry || !seen.session) return;
+    const bash = seen.denial?.tool === 'Bash' && !scope.commands;
+    const file = seen.deniedFile && !scope.dirs.some(folder => withinWorkFolder(seen.deniedFile, folder)) ? seen.deniedFile : null;
+    if (!bash && !file) return;
+    const at = now();
+    const hold = { at, team: scope.team, identity: scope.identity, folder: run.folder, session: seen.session,
+      task: run.task, turn: run.turn, ...routeScope(run), ...(file ? { file, dirs: scope.dirs.map(folder => pathKey(folder)) } : {}) };
+    a.permissions = [...(a.permissions ?? []).filter(old => old.task !== hold.task && at - old.at < PERMISSION_RETRY_MAX_MS), hold].slice(-20);
+  }
   /** What waiting work has already used up: its continuation count, a fresh start and its one retry. */
   const used = (w) => ({ tries: w.tries ?? 0, ...(w.fresh ? { fresh: true } : {}), ...(w.again ? { again: true } : {}),
-    ...(w.turn ? { turn: w.turn } : {}), ...routeScope(w), ...((w.receipt ?? w.order) ? { receipt: w.receipt ?? w.order } : {}) });
+    ...(w.turn ? { turn: w.turn } : {}), ...routeScope(w), ...(w.permissionRetry ? { permissionRetry: w.permissionRetry } : {}),
+    ...((w.receipt ?? w.order) ? { receipt: w.receipt ?? w.order } : {}) });
 
   /**
    * An item the agent could not take now because its chat was in use: kept here (the order still fails with the reason, so the hub shows it)
@@ -507,7 +550,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     const run = a.run;
     try {
       const body = { agent_id: agentId, state,
-        ...((run?.id ?? extra.run) ? { run: run?.id ?? extra.run } : {}), ...(run?.turn ? { turn: run.turn } : {}), ...routeScope(run ?? extra),
+        ...((run?.id ?? extra.run) ? { run: run?.id ?? extra.run } : {}), ...((run?.turn ?? extra.turn) ? { turn: run?.turn ?? extra.turn } : {}), ...routeScope(run ?? extra),
         ...(run?.task ? { task: run.task } : extra.task ? { task: extra.task } : {}), ...((run?.session ?? extra.session) ? { session_id: run?.session ?? extra.session } : {}),
         ...(run ? { last_activity: Math.floor(run.activity ?? run.began) } : {}), ...(extra.resumes_at ? { resumes_at: extra.resumes_at } : {}), ...(extra.waiting_on ? { waiting_on: extra.waiting_on } : {}), ...(extra.problem ? { problem: extra.problem } : {}), ...(extra.denial ? { denial: extra.denial } : {}) };
       const send = (b) => req(ctx.hub, 'POST', '/connector/v1/wake/report', { headers: ctx.auth, body: b });
@@ -609,6 +652,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
 
   /** Starts one turn. Returns the new state, or false if it could not start. */
   async function startTurn(ctx, agentId, a, work) {
+    if (work.permissionRetry && now() - work.permissionRetry.at >= PERMISSION_RETRY_MAX_MS) return 'stale_work';
     const bind = folderOf(ctx, a.label);
     const folder = bind && canonicalFolder(bind.path);
     if (!folder) return false;
@@ -644,20 +688,22 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     // begun on another model, so that run starts a new session and says so (the record of the run, and the log).
     const chosen = await applyChosenModel(ctx, agentId, client, folder, a.label);
     const taskWork = work.task && (work.turn || work.route_epoch !== undefined || work.items.some((item) => taskWorkNotices.has(item.notice)));
-    let operatorBrief = '';
+    let operatorBrief = '', verifiedTeam;
     if (taskWork) {
       const path = '/connector/v1/wake/validate';
       const receipt = work.order ?? work.receipt;
       const check = await req(ctx.hub, 'POST', path, { headers: ctx.auth, body: { agent_id: agentId, task: work.task,
         ...(receipt ? { order: receipt } : {}), ...(work.turn ? { turn: work.turn } : {}), ...routeScope(work) } }).catch(() => null);
       if (check?.status === 200 && check.json?.state === 'stale') return 'stale_work';
-      if (check?.status === 200 && check.json?.state === 'held') return check.json.reason === 'wake_held' ? 'wake_held' : 'team_paused';
+      if (check?.status === 200 && check.json?.state === 'held') return work.permissionRetry ? 'permission_wait' : check.json.reason === 'wake_held' ? 'wake_held' : 'team_paused';
       const priorHub = check?.status === 404 && check.json?.message === `Route POST:${path} not found`;
       if (check?.status === 200 && check.json?.state === 'ready') {
         work.turn = check.json.turn;
         Object.assign(work, routeScope(check.json));
+        if (typeof check.json.team_id === 'string') verifiedTeam = check.json.team_id;
         if (typeof check.json.operator_brief === 'string') operatorBrief = check.json.operator_brief;
       }
+      else if (work.permissionRetry) return 'permission_wait';
       else if (!priorHub) return cannotStart(ctx, agentId, 'wake: the hub could not confirm the next task turn; it stays waiting');
     }
     // A relay can sign in while the hub is answering the model lookup. Keep the order queued so drain can hold it for that chat.
@@ -669,6 +715,11 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     else if (known && stamp && known.stamp !== stamp) newSettings = true;
     const newRoute = !!(work.task && known && (known.route_epoch ?? 0) !== (work.route_epoch ?? 0));
     if (newModel || newSettings || newRoute) known = null;
+    if (work.permissionRetry) {
+      if (known?.id !== work.permissionRetry.session || verifiedTeam !== work.permissionRetry.team ||
+          !samePermissionBinding(bind, work.permissionRetry)) return 'stale_work';
+      if (!permissionGranted(bind, work.permissionRetry)) return 'permission_wait';
+    }
     const resume = !!known, session = known?.id ?? client.newSessionId();
     const clientEnv = runEnvironment(process.env, { ...runEnv(home, folder), ...(clientFor(provider).runEnv?.(folder) ?? {}) }, deps.env);
     const before = provider === 'codex' && resume && usageOptIn(home) ? await checkpoint(session, folder, clientEnv).catch(() => null) : null;
@@ -687,12 +738,17 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       const order = work.order ?? work.receipt;
       const reply = await req(ctx.hub, 'POST', '/connector/v1/wake/admit', { headers: ctx.auth,
         body: { agent_id: agentId, run: runId, ...(work.task ? { task: work.task } : {}), ...(order ? { order } : {}), ...routeScope(work),
-          ...(work.route_epoch !== undefined && work.turn ? { turn: work.turn } : {}) } }).catch(() => null);
+          ...((work.route_epoch !== undefined || work.permissionRetry) && work.turn ? { turn: work.turn } : {}) } }).catch(() => null);
       if (reply?.status === 200 && reply.json?.state === 'stale') return 'stale_work';
       if (reply?.status === 200 && reply.json?.state === 'admitted') budget = reply.json;
       else if (reply?.status !== 200 || reply.json?.state !== 'unmetered')
         return cannotStart(ctx, agentId, 'wake: the hub has not admitted this wake under its team token budget; it stays waiting');
     }
+    if (work.permissionRetry && !permissionGranted(folderOf(ctx, a.label), work.permissionRetry)) {
+      if (budget) cancelReservation(ctx, agentId, runId);
+      return 'permission_wait';
+    }
+    const access = provider === 'claude' ? { dirs: runFolders(home, bind), commands: commandsOn(home, bind, verifiedTeam) } : {};
     mkdirSync(dirOf(home), { recursive: true });
     const out = join(dirOf(home), `run-${createHash('sha256').update(ctx.hubKey + agentId).digest('hex').slice(0, 12)}-${now()}-${++runSeq}.jsonl`);
     const fd = openSync(out, 'a');
@@ -704,10 +760,14 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       markLaunch(ctx, folder, budget?.task_token === true ? runId : null);
       client.beforeRun?.(folder); // a Hermes agent home's .env is derived again from the user's own before every start
       const base = promptFor(work.items, work.task, work.reason);
+      const taskPrompt = work.permissionRetry ? base + '\n\nThe PC user granted the permission that stopped your previous turn. Check the current task and any work already done before continuing.' : base;
+      const workDirs = access.dirs?.filter(dir => pathKey(dir) !== pathKey(folder)) ?? [];
+      const workspace = workDirs.length ? '\n\nWork folders approved on this PC: ' + JSON.stringify(workDirs) +
+        '. Start in the relevant work folder when the task needs the project checkout. Keep searches inside the listed work folders or your own workspace.' : '';
+      const shell = access.commands === false && !work.reason && (work.task || !knowledgeOnly(work.items)) ? '\n\nShell commands (Bash) are disabled for this wake on this PC. Use the available file and hub tools. If shell commands are essential, tell the coordinator what needs to run.' : '';
       const prompt = operatorBrief
-        ? base + '\n\nThe operator’s original brief (L1) follows verbatim. Use it as the acceptance contract. The task description contains the coordinator’s notes.\n\n' + operatorBrief
-        : base;
-      const access = provider === 'claude' ? { dirs: runFolders(home, bind), commands: commandsOn(home, bind) } : {};
+        ? taskPrompt + workspace + shell + '\n\nThe operator’s original brief (L1) follows verbatim. Use it as the acceptance contract. The task description contains the coordinator’s notes.\n\n' + operatorBrief
+        : taskPrompt + workspace + shell;
       // What the run starts with is what the next one is held to (settingsHeld).
       if (provider === 'claude') setWakeBaseline(home, folder, { guard_sha256: guardHash(folder, home), guard_items: guardItems(folder, home) });
       const env = withShimOnPath(clientEnv, deps.shim);
@@ -739,11 +799,15 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     const d = load(home, ctx.hubKey);
     a = d.agents[agentId];
     a.queue.shift();
+    if (work.task && a.permissions) a.permissions = a.permissions.filter(hold => hold.task !== work.task);
     if (noResume || newModel || newSettings || newRoute) { if (work.task) delete a.sessions[work.task]; else delete a.inbox; }
     a.run = { pid: child.pid, id: runId, ...(work.turn ? { turn: work.turn } : {}), ...routeScope(work),
       ...(!work.task && work.items.some(requestItem) ? { ask_receipt: work.order ?? work.receipt } : {}),
       ...(budget ? { budget } : {}), ...(before ? { token_start: before } : {}),
       ...(clientEnv.CODEX_HOME && provider === 'codex' ? { token_home: clientEnv.CODEX_HOME } : {}),
+      ...(work.permissionRetry ? { permissionRetry: work.permissionRetry } : {}),
+      ...(provider === 'claude' && work.task && work.turn && verifiedTeam && bind.team === verifiedTeam && bind.identity
+        ? { permissionScope: { team: verifiedTeam, identity: bind.identity, ...access } } : {}),
       started: startTime(child.pid) ?? now(), began: now(), out, task: work.task ?? null, session, ...(session ? {} : { title }), provider, tries: work.tries ?? 0, items: work.items.length, work: work.items.slice(0, 20), ...(work.reason ? { reason: work.reason } : {}), ...(work.again ? { again: true } : {}), inbox: work.task || work.reason || solo ? null : (resume ? 'resumed' : 'fresh'), ...(resume ? { resumed: true } : {}), ...(chosen ? { model: chosen.model } : {}), ...(newModel ? { new_session: 'model_changed' } : newSettings ? { new_session: 'settings_changed' } : {}), ...(stamp ? { stamp } : {}), profile: profileOf(home, folder), folder };
     delete a.blocked;
     save(home, ctx.hubKey, d);
@@ -814,21 +878,21 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     if (seen.limit) {
       const spread = Math.floor(parseInt(createHash('sha256').update(agentId).digest('hex').slice(0, 6), 16) / 0xffffff * RESUME_SPREAD_MS);
       d.pause[pauseKey(run.provider, run.profile)] = { until: seen.limit + spread };
-      a.queue.unshift({ order: null, ...askReceipt, task: run.task, turn: run.turn, ...routeScope(run), items: !run.task && (run.ask_receipt || knowledgeOnly(run.work)) ? run.work : [{ notice: 'limit' }], tries: run.tries, ...(run.again ? { again: true } : {}) });
+      a.queue.unshift({ order: null, ...askReceipt, task: run.task, turn: run.turn, ...routeScope(run), items: !run.task && (run.ask_receipt || knowledgeOnly(run.work)) ? run.work : [{ notice: 'limit' }], tries: run.tries, ...(run.again ? { again: true } : {}), ...(run.permissionRetry ? { permissionRetry: run.permissionRetry } : {}) });
       save(home, ctx.hubKey, d);
       log(`wake: ${a.label}: usage limit, resumes at ${clock(seen.limit + spread)}`);
       await report(ctx, agentId, a, 'paused_usage', { run: run.id, task: run.task, resumes_at: seen.limit + spread, ...(seen.failure === 'rate_limited' ? { problem: 'rate_limited' } : {}) });
       return;
     }
-    // A turn that ended on a refused tool is not continued by itself (a person acts first). Work waiting behind it for another task
-    // is not held back: the next check-in starts it.
+    // A refused tool does not repeat without a matching, newly granted permission. Other tasks keep their place.
     if (seen.failure === 'provider') log(`wake: ${a.label}: Hermes cannot use the model's provider, so the turn is not tried again (check hermes model, then run conclave repair)`);
     if (seen.failure === 'credentials') log(`wake: ${a.label}: the model credentials are missing or invalid (run hermes model once)`);
     if (seen.failure === 'model_unavailable') log(`wake: ${a.label}: the model is not served by its endpoint (the run failed); choose another model on the agent's page`);
     if (seen.denials > 0) {
+      rememberPermission(a, run, seen);
       save(home, ctx.hubKey, d);
       log(`wake: ${a.label}: ${seen.denial?.tool ?? 'a tool'} needed approval; the turn ended`);
-      await report(ctx, agentId, a, 'needs_approval', { run: run.id, task: run.task, session: run.session, denial: seen.denial });
+      await report(ctx, agentId, a, 'needs_approval', { run: run.id, task: run.task, turn: run.turn, ...routeScope(run), session: run.session, denial: seen.denial });
       return;
     }
     const failed = seen.error || !seen.result;
@@ -1101,6 +1165,9 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     if (typeof started === 'string') {
       const current = load(home, ctx.hubKey), agent = current.agents[agentId];
       agent.queue.shift(); // the reserved head was not started
+      if (started === 'permission_wait' && next.permissionRetry) {
+        agent.permissions = [...(agent.permissions ?? []), { ...next.permissionRetry, checkAfter: now() + 60_000 }];
+      }
       save(home, ctx.hubKey, current);
       const code = started;
       if (next.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log },
@@ -1110,6 +1177,26 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     if (!started) return;
     await report(ctx, agentId, started, 'running');
     if (next.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, next.order, 'done', { code: 'new_session' });
+  }
+
+  /** A denial itself never queues a wake. Only a matching local grant can move it to the ordinary queue. */
+  async function retryAfterPermission(ctx, agentId) {
+    const key = `${ctx.hubKey}|${agentId}`;
+    const d = load(home, ctx.hubKey), a = d.agents[agentId];
+    if (!a?.permissions?.length || a.run || a.queue.length || a.signed_out || starting.has(key) || ending.has(key)) return;
+    const binding = folderOf(ctx, a.label);
+    if (!binding || !wakeEnabled(home, binding) || pausedUntil(d, binding) ||
+        runningAgents(home, ctx.hubKey).some(r => r.agent_id === agentId)) return;
+    const at = now();
+    const pending = a.permissions.filter(hold => at - hold.at < PERMISSION_RETRY_MAX_MS &&
+      a.sessions[hold.task]?.id === hold.session && samePermissionBinding(binding, hold));
+    const next = pending.find(hold => (hold.checkAfter ?? 0) <= at && permissionGranted(binding, hold));
+    if (!next && pending.length === a.permissions.length) return;
+    a.permissions = pending.filter(hold => hold !== next);
+    if (next) a.queue.push({ order: null, task: next.task, turn: next.turn, ...routeScope(next),
+      items: [{ notice: 'retry', task: next.task }], tries: MAX_RETRIES, permissionRetry: next });
+    save(home, ctx.hubKey, d);
+    if (next) await drain(ctx, agentId);
   }
 
   /** Items kept after `chat_in_use` are offered again once nothing runs for the agent; those older than RETRY_MAX_MS are dropped (the hub still shows why they were not delivered). */
@@ -1233,7 +1320,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       return { state: load(home, ctx.hubKey).agents[agentId]?.run ? 'reported' : 'open' };
     },
 
-    async checkWorkAccess(ctx, { agent_id, folder_digest }) {
+    async checkWorkAccess(ctx, { agent_id, folder_digest, team_id }) {
       const label = await labelOf(ctx, agent_id, load(home, ctx.hubKey));
       const binding = label && folderOf(ctx, label);
       const folder = binding && canonicalFolder(binding.path);
@@ -1245,7 +1332,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       if (clientFor(binding.provider).kind !== 'claude') return 'work_provider_unsupported';
       try { if (!program('claude', folder)) return 'work_runtime_unavailable'; } catch { return 'work_runtime_unavailable'; }
       const written = await probeWrite(target);
-      return written === 'files_allowed' && commandsOn(home, binding) ? 'files_and_commands_allowed' : written;
+      return written === 'files_allowed' && commandsOn(home, binding, team_id) ? 'files_and_commands_allowed' : written;
     },
 
     /** Each check-in: finds runs that ended (including ones this process did not start), heartbeats, resumes paused work. */
@@ -1265,6 +1352,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
           await report(ctx, agentId, a, 'running', {});
         } else if (a.queue.length) await drain(ctx, agentId);
         else if (a.retry?.length) await retryHeld(ctx, agentId);
+        else if (a.permissions?.length) await retryAfterPermission(ctx, agentId);
       }
     },
 

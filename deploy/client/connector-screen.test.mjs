@@ -18,6 +18,7 @@ import { commandsOn } from './connector/workaccess.mjs';
 import { validateOrder } from './connector/orders.mjs';
 import { canonicalFolder, folderIdentity, pathKey } from './connector/paths.mjs';
 import { writeMarker } from './connector/isolation.mjs';
+import { addDestination, resolveJobDecisionGrant, sourceAccess } from './connector/destinations.mjs';
 
 process.env.CONCLAVE_KEY_STORE = 'file';
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'cx-home-')); // the Codex user config the connector writes trust to
@@ -193,6 +194,25 @@ describe('the screen', () => {
     const post = (path, body, h = {}) => fetch(base + path, { method: 'POST', redirect: 'manual', headers: { cookie, origin: base, 'content-type': 'application/x-www-form-urlencoded', ...h }, body: new URLSearchParams(body) });
     return { s, get, post, base, cookie };
   }
+  test('the approved folder screen changes job decisions only for the selected hub', async () => {
+    const home = mk();
+    const primary = keys(home), secondary = keys(home, 'other-hub', 'https://127.0.0.1:10');
+    const path = folderOf(home, 'job-destination');
+    const { destination } = addDestination(home, path, 'Job workspace', { hubKey: primary, sourceRead: true });
+    const original = sourceAccess(destination, primary);
+    const { s, get, post } = await open(home);
+    try {
+      assert.match(await get(), /Let jobs decide within PC permissions/);
+      assert.equal(resolveJobDecisionGrant(home, primary, destination.id), null);
+      assert.equal((await post('/destination-add', { destination: destination.id, hub: primary, source_read: 'on', agent_decisions: 'on' })).status, 303);
+      assert.ok(resolveJobDecisionGrant(home, primary, destination.id));
+      assert.equal(resolveJobDecisionGrant(home, secondary, destination.id), null);
+      assert.match(await get(), /name="agent_decisions" checked/);
+      assert.equal((await post('/destination-add', { destination: destination.id, hub: primary, source_read: 'on' })).status, 303);
+      assert.equal(resolveJobDecisionGrant(home, primary, destination.id), null);
+      assert.deepEqual(sourceAccess(addDestination(home, path, 'Job workspace', { hubKey: primary, sourceRead: true }).destination, primary), original);
+    } finally { s.close(); await s.closed; }
+  });
   test('top to bottom: the status line, the teams, the settings with Disconnect last; nothing to allow means no Needs you card', async () => {
     const home = mk();
     keys(home);
@@ -374,8 +394,8 @@ test('team command approval is local, scoped to the roster, and does not carry t
     const page = async () => (await fetch(origin, { headers: { cookie } })).text();
     const roster = async () => /action="\/team-commands"[^>]+><input type="hidden" name="team" value="[^"]+fixture-team[^"]+"><input type="hidden" name="roster" value="([a-f0-9]+)"/.exec(await page())?.[1];
     const key = JSON.stringify([a.hub_id, a.ca_sha256, a.team]);
-    const submit = (revision, on, confirm) => fetch(origin + '/team-commands', { method: 'POST', redirect: 'manual',
-      headers: { cookie, origin }, body: new URLSearchParams({ team: key, roster: revision, on, confirm }) });
+    const submit = (revision, on, confirm, standing = '0') => fetch(origin + '/team-commands', { method: 'POST', redirect: 'manual',
+      headers: { cookie, origin }, body: new URLSearchParams({ team: key, roster: revision, on, confirm, standing }) });
     const first = await roster();
     assert.ok(first);
     await submit(first, '1', '');
@@ -394,6 +414,16 @@ test('team command approval is local, scoped to the roster, and does not carry t
     assert.equal(commandsOn(home, { ...a, team: 'another-team' }), false);
     await submit(next, '0', '');
     assert.equal(commandsOn(home, a), false);
+    await submit(next, '1', 'commands', '1');
+    const future = bindTeamMember('future', 'fixture-team');
+    assert.equal(commandsOn(home, future), false);
+    assert.equal(commandsOn(home, future, future.team), true);
+    assert.equal(commandsOn(home, future, 'other-team'), false);
+    assert.equal(commandsOn(home, { ...future, ca_sha256: 'b'.repeat(64) }, future.team), false);
+    assert.equal(commandsOn(home, { ...future, identity: 'other-dir' }, future.team), false);
+    assert.equal(commandsOn(home, a, a.team), false, 'an explicit local denial still applies');
+    await submit(await roster(), '0', '', '1');
+    assert.equal(commandsOn(home, future, future.team), false);
   } finally { screen.close(); await screen.closed; }
 });
 

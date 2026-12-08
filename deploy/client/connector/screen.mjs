@@ -35,7 +35,7 @@ import { runRemoval } from './uninstall.mjs';
 import { notice } from './notices.mjs';
 import { installPrivateGit, GIT_OFFER } from './git.mjs';
 import { WIN, oneLine } from './paths.mjs';
-import { listDestinations, addDestination, removeDestination, destinationChanged, sameDirectory, sourceAccess } from './destinations.mjs';
+import { listDestinations, addDestination, removeDestination, destinationChanged, sameDirectory, sourceAccess, resolveJobDecisionGrant } from './destinations.mjs';
 import { restoreView, approveFolder } from './restore.mjs';
 import { waiting, deliveryLine } from './deliveries.mjs';
 import { listProfiles, addProfile, setHidden, removeProfile, bindAgent, profileOf, listTeams, bindRegisteredTeam } from './profiles.mjs';
@@ -52,7 +52,7 @@ import { clientFor } from './clients/index.mjs';
 import { checksOff, setChecksOff } from './settings.mjs';
 import { readReachLog } from './reach.mjs';
 import { signInProblems } from './signin.mjs';
-import { listWorkFolders, addWorkFolder, removeWorkFolder, commandsOn, setCommands, setCommandsForBindings, WORK_FOLDER_LINES } from './workaccess.mjs';
+import { listWorkFolders, addWorkFolder, removeWorkFolder, commandsOn, setCommands, setCommandsForBindings, teamCommandKey, standingTeamCommands, setStandingTeamCommands, WORK_FOLDER_LINES } from './workaccess.mjs';
 
 export const IDLE_MS = 60 * 60_000;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -275,14 +275,14 @@ function restoreNotes(home, hubKey, { claudeJson, win }) {
 /** Shared destinations and hub-scoped source permissions. */
 function restoreFoldersBody(home, hubs) {
   const dests = listDestinations(home);
-  const access = (read, write) => `<label><input type="checkbox" name="source_read"${read ? ' checked' : ''}> Allow job reading</label><label><input type="checkbox" name="source_write"${write ? ' checked' : ''}> Allow approved patches</label>`;
-  let h = '<p class="muted">Approve destinations for jobs, recruits and restores. Job reading and patch access apply to the selected hub.</p>';
+  const access = (read, write, decide) => `<label><input type="checkbox" name="source_read"${read ? ' checked' : ''}> Allow job reading</label><label><input type="checkbox" name="source_write"${write ? ' checked' : ''}> Allow approved patches</label><label><input type="checkbox" name="agent_decisions"${decide ? ' checked' : ''}> Let jobs decide within PC permissions</label>`;
+  let h = '<p class="muted">Job permissions apply to the selected hub. Agent decisions let Codex run commands in the job workspace. Commands can read files available to the PC account. Windows requires the Codex MXC sandbox.</p>';
   for (const d of dests) {
     h += `<div class="row"><b>${esc(d.label)}</b><code>${esc(d.path)}</code>${destinationChanged(d) ? '<span class="muted">The folder was replaced. Approve it again below.</span>' : ''}${form('/destination-remove', { id: d.id }, 'Remove destination')}</div>`;
     if (destinationChanged(d)) continue;
     for (const [key, pairing] of hubs) {
       const grant = sourceAccess(d, key);
-      h += `<form method="post" action="/destination-add" class="row"><input type="hidden" name="hub" value="${esc(key)}"><input type="hidden" name="destination" value="${esc(d.id)}"><span>${esc(pairing.origin)}</span>${access(Boolean(grant), grant?.write)}<button>Save job access</button></form>`;
+      h += `<form method="post" action="/destination-add" class="row"><input type="hidden" name="hub" value="${esc(key)}"><input type="hidden" name="destination" value="${esc(d.id)}"><span>${esc(pairing.origin)}</span>${access(Boolean(grant), grant?.write, Boolean(resolveJobDecisionGrant(home, key, d.id)))}<button>Save job access</button></form>`;
     }
   }
   const select = hubs.length ? `<label>Hub for job access <select name="hub"><option value="">Choose if granting job access</option>${hubs.map(([key, pairing]) => `<option value="${esc(key)}">${esc(pairing.origin)}</option>`).join('')}</select></label>${access(false, false)}` : '';
@@ -295,7 +295,8 @@ function commandTeams(agents) {
   const teams = new Map();
   for (const agent of agents) {
     if (!agent.team || !sameDirectory(agent.path, agent.identity)) continue;
-    const key = JSON.stringify([agent.hub_id, agent.ca_sha256, agent.team]);
+    const key = teamCommandKey(agent);
+    if (!key) continue;
     if (!teams.has(key)) teams.set(key, { name: agent.team_name || 'Team', members: [] });
     teams.get(key).members.push(agent);
   }
@@ -322,11 +323,17 @@ function workFoldersBody(home, names = new Map(), gone = new Set()) {
     h += `<div class="row"><b>${hub(team.name)}</b><span>${enabled} of ${team.members.length} local agents can run commands</span>`;
     if (enabled < team.members.length) h += `<form method="post" action="/team-commands" data-ask="${esc(COMMANDS_ASK.replace('this agent', 'these listed agents'))}" data-type="commands"><input type="hidden" name="team" value="${esc(fields.team)}"><input type="hidden" name="roster" value="${esc(fields.roster)}"><input type="hidden" name="on" value="1"><input type="hidden" name="confirm" value=""><button>Enable commands for these agents</button></form>`;
     if (enabled) h += form('/team-commands', { ...fields, on: '0' }, 'Turn commands off for these agents');
+    if (standingTeamCommands(home, team.members[0])) {
+      h += form('/team-commands', { ...fields, on: '0', standing: '1' }, 'Revoke standing team command access');
+    } else {
+      h += `<form method="post" action="/team-commands" data-ask="${esc(COMMANDS_ASK.replace('this agent run shell commands in its woken turns', 'current and future agents of this team run shell commands for verified tasks on this PC'))}" data-type="commands"><input type="hidden" name="team" value="${esc(fields.team)}"><input type="hidden" name="roster" value="${esc(fields.roster)}"><input type="hidden" name="on" value="1"><input type="hidden" name="standing" value="1"><input type="hidden" name="confirm" value=""><button>Allow commands for this team on this PC</button></form>`;
+    }
     h += `<div class="muted">${team.members.map(b => hub(names.get(b.agent_id) ?? b.agent)).join(', ')}</div></div>`;
   }
   for (const b of agents) {
     const name = names.get(b.agent_id) ?? b.agent, on = commandsOn(home, b), id = { hub_id: b.hub_id, label: b.agent };
-    h += `<div class="row between"><b>${hub(name)}</b><span class="muted">${on ? 'Files and commands' : 'Files only'}</span>${switchForm('/work-commands', id, on, `Files and commands for ${name}`, { ask: `Turn shell commands off for ${name}? Its woken turns then edit files only.`, askOn: COMMANDS_ASK, type: 'commands' })}</div>`;
+    const inherits = !on && commandsOn(home, b, b.team);
+    h += `<div class="row between"><b>${hub(name)}</b><span class="muted">${on ? 'Files and commands' : inherits ? 'Commands on verified team tasks' : 'Files only'}</span>${switchForm('/work-commands', id, on || inherits, `Files and commands for ${name}`, { ask: `Turn shell commands off for ${name}? Its woken turns then edit files only.`, askOn: COMMANDS_ASK, type: 'commands' })}</div>`;
     for (const f of listWorkFolders(home, b)) h += `<div class="row"><code>${esc(f.path)}</code>${f.live ? '' : '<span class="muted">The folder is gone or was replaced since you approved it. Approve it again below.</span>'}${form('/work-folder-remove', { ...id, path: f.path }, 'Remove')}</div>`;
     h += `<form method="post" action="/work-folder-add" class="row"><input type="hidden" name="hub_id" value="${esc(b.hub_id)}"><input type="hidden" name="label" value="${esc(b.agent)}"><input type="text" name="path" required placeholder="Project folder, e.g. ${esc(WIN ? 'C:\\Workspace\\project' : '/home/you/project')}"><button>Approve for ${esc(name)}</button></form>`;
   }
@@ -742,7 +749,11 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
         return back(res, { bad: true, text: 'The team’s folders changed. Open Work folders again and check the listed agents.' });
       const on = f.get('on') === '1';
       if (on && String(f.get('confirm') ?? '').trim().toLowerCase() !== 'commands')
-        return back(res, { bad: true, text: 'Type commands to allow shell commands for the listed agents.' });
+        return back(res, { bad: true, text: 'Type commands to allow shell commands.' });
+      if (f.get('standing') === '1') {
+        setStandingTeamCommands(home, team.members[0], on);
+        return back(res, { text: on ? 'Current and future team agents may run shell commands for verified team tasks on this PC.' : 'Standing team command access is off. Individual approvals still apply.' });
+      }
       setCommandsForBindings(home, team.members, on);
       return back(res, { text: on ? 'The listed agents may run shell commands from their next wake.' : 'The listed agents will edit files only from their next wake.' });
     }
@@ -819,7 +830,9 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
       const id = f.get('destination');
       const path = id ? listDestinations(home).find(d => d.id === id)?.path : String(f.get('path') ?? '').trim();
       if (!path) return back(res, { bad: true, text: 'Choose an existing folder.' });
-      const r = addDestination(home, path, f.get('label') ?? undefined, { hubKey, sourceRead: f.get('source_read') === 'on', sourceWrite: f.get('source_write') === 'on' });
+      const decide = f.get('agent_decisions') === 'on';
+      const r = addDestination(home, path, f.get('label') ?? undefined, { hubKey, sourceRead: f.get('source_read') === 'on', sourceWrite: f.get('source_write') === 'on',
+        ...(hubKey || decide ? { agentDecisions: decide } : {}) });
       return back(res, r.ok ? { text: id ? 'Job access saved for this hub.' : `${r.destination.label} is an approved destination.` } : { bad: true, text: r.reason });
     }
     if (u.pathname === '/destination-remove') return back(res, removeDestination(home, String(f.get('id'))) ? { text: 'Destination and its job grants removed.' } : { bad: true, text: 'No such folder.' });

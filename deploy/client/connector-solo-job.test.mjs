@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -66,6 +67,38 @@ for (const addFile of [false, true]) {
     }
   });
 }
+
+test('Windows cleanup retries a scratch file still held by a stopping client', { skip: process.platform !== 'win32' }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'conclave-scratch-lock-'));
+  t.after(() => rmSync(root, { force: true, recursive: true, maxRetries: 4, retryDelay: 200 }));
+  const home = join(root, 'connector'), jobId = 'job_fixture_scratch_lock';
+  const recordDir = join(home, 'solo-jobs', sha256('fixture').slice(0, 32));
+  const scratch = join(recordDir, jobId + '.scratch');
+  mkdirSync(scratch, { recursive: true });
+  writeFileSync(join(recordDir, jobId + '.json'), JSON.stringify({ phase: 'unallocated', scratchIdentity: folderIdentity(scratch) }));
+  const heldFile = join(scratch, 'held'), release = join(root, 'release');
+  writeFileSync(heldFile, 'fixture');
+  const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
+    "$file = [IO.File]::Open($env:CONCLAVE_FIXTURE_HELD, 'Open', 'Read', 'None')",
+    '[Console]::WriteLine("locked")',
+    'for ($i = 0; $i -lt 100 -and !(Test-Path -LiteralPath $env:CONCLAVE_FIXTURE_RELEASE); $i++) { Start-Sleep -Milliseconds 50 }',
+    'Start-Sleep -Milliseconds 350',
+    '$file.Dispose()',
+  ].join('; ')], { env: { ...process.env, CONCLAVE_FIXTURE_HELD: heldFile, CONCLAVE_FIXTURE_RELEASE: release }, windowsHide: true });
+  const closed = once(holder, 'close');
+  try {
+    const [ready] = await Promise.race([once(holder.stdout, 'data'), closed]);
+    assert.match(String(ready), /locked/);
+    assert.throws(() => rmSync(heldFile), error => ['EBUSY', 'EPERM'].includes(error.code));
+    writeFileSync(release, 'ready');
+    assert.deepEqual(await runSoloJob({ home, hubKey: 'fixture', orderId: 'pca_cleanup',
+      plan: { job_id: jobId, operation: 'solo_cleanup' }, allowCleanup: () => true }), { state: 'done', result: null });
+    assert.equal(existsSync(scratch), false);
+  } finally {
+    if (!existsSync(release)) holder.kill();
+    await closed;
+  }
+});
 
 function call(workspace, identity, names) {
   const request = names.map(({ name, text }, id) => JSON.stringify({
@@ -377,7 +410,7 @@ test('SSH approval pins the effective alias and does not inherit after revoke an
   refused = '';
   const { grant } = await preflightJobSsh(home, 'fixture', 'hub-fixture', ssh);
   assert.deepEqual(await runJobSsh(grant, 'printf "ok"', ssh), { exit: 0, stdout: 'fixture output', stderr: '' });
-  assert.deepEqual(commands.at(-1), { command: 'printf "ok"', timeout: 30000 });
+  assert.deepEqual(commands.at(-1), { command: 'printf "ok"', timeout: undefined });
   assert.match((await runJobSsh(grant, ' -V', ssh)).error, /Provide a remote command/);
   assert.equal(commands.at(-1).command, 'printf "ok"');
   port = 2222;

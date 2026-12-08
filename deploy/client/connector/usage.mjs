@@ -263,6 +263,8 @@ async function eventUsage(home, io) {
     const c = { input: n(e.input), output: n(e.output), cache_read: n(e.cache_read), cache_write: n(e.cache_write) };
     const day = dayOf(e.at);
     if (!CLIENTS.includes(e.client) || typeof e.session_id !== 'string' || !day || Object.values(c).includes(null)) return;
+    // Older connectors wrote an empty result as an unknown-model event. It must not mask a real session transcript.
+    if (cleanModel(e.model) === 'unknown' && !Object.values(c).some(Boolean)) return;
     const k = `${e.client}:${e.session_id}`;
     if (!by.has(k)) by.set(k, new Map());
     add(by.get(k), day, cleanModel(e.model), c);

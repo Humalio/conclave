@@ -319,18 +319,21 @@ function modelExtras(userText, model) {
 }
 
 /** Prepare a fresh home that carries the existing model setup and only the job’s MCP tools. */
-export function prepareHermesFileJob(dir, command, args, folder, env = process.env) {
-  mkdirSync(dir, { mode: 0o700 });
+export function prepareHermesFileJob(dir, command, args, folder, { env = process.env, modelName } = {}) {
   const user = userHome(env);
   let userText = '';
   try { userText = readFileSync(join(user, 'config.yaml'), 'utf8'); } catch { /* The client reports missing auth or model. */ }
-  const model = modelSection(userText), extra = modelExtras(userText, model);
+  const section = modelSection(userText);
+  if (modelName !== undefined && (!section || !MODEL_NAME.test(modelName))) return false;
+  const model = withModelName(section, modelName), extra = modelExtras(userText, model);
+  mkdirSync(dir, { mode: 0o700 });
   const block = [`  conclave_outputs:`, `    command: ${q(command)}`, `    args: ${JSON.stringify(args)}`,
     `    cwd: ${q(folder)}`, '    trust: trusted', '    resources: false', '    prompts: false'].join('\n');
   const config = withEntry('', block, model, { extra });
   writeConfig(join(dir, 'config.yaml'), () => config);
   writeModelEnv(user, dir, extra.providers, modelProvider(model));
   for (const file of LINKED) linkCredential(join(user, file), join(dir, file));
+  return true;
 }
 
 /** Owner-only access: mode 600, and on Windows an ACL without inheritance that grants the current user alone. Failing to tighten never stops a run (the file holds only what the user's own file holds). */

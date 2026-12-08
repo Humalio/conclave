@@ -22,6 +22,7 @@ import { ORDER_REASONS, validateOrder } from './connector/orders.mjs';
 import { pathKey, canonicalFolder, folderIdentity } from './connector/paths.mjs';
 import { collectUsage } from './connector/usage.mjs';
 import { turnUsage, usageOf } from './connector/wake.mjs';
+import { addWorkFolder, setStandingTeamCommands } from './connector/workaccess.mjs';
 
 const SHA = 'b'.repeat(64);
 const tmp = [];
@@ -62,17 +63,21 @@ function world({ mode = 'quick', hub = {}, start = 1_800_000_000_000, log = () =
     if (path === '/connector/v1/turn-tokens') { const label = o.body.session_key === 'k-dev' ? 'dev' : 'dev2'; return { status: 200, json: { token: 'ah_turn_x', agent_id: `agent-${label}` } }; }
     if (path === '/connector/v1/wake/check') return { status: 200, json: { held: state.held, pending: state.pending ?? 0,
       pending_requests: state.pendingRequests, task_open: state.open, paused: state.paused } };
-    if (path === '/connector/v1/wake/admit') return { status: 200, json: (o.body.answer_only ? state.answerBudget : state.budget) ?? { state: 'unmetered' } };
+    if (path === '/connector/v1/wake/admit') {
+      state.onAdmit?.(o.body);
+      return { status: 200, json: (o.body.answer_only ? state.answerBudget : state.budget) ?? { state: 'unmetered' } };
+    }
     if (path === '/connector/v1/wake/answer-plan') return { status: 200, json: { plan: state.answerPlan ?? null } };
     if (path === '/connector/v1/wake/answer-result') return state.answerResult ?? { status: 200, json: { ok: true } };
     if (path.endsWith('/wake/validate')) return state.validation ?? { status: 200, json: { state: 'ready', turn: 'turn_fixture' } };
     return { status: 200, json: {} };
   };
   const launcherRuns = new Set();
-  const wake = createWake({ home, log, broker: { launcherRuns }, deps: {
+  const restart = () => createWake({ home, log, broker: { launcherRuns }, deps: {
     now: () => state.t, request: req, bin: () => process.execPath,
     args: (_p, { prompt, session, resume }) => [FAKE, state.mode, session ?? 'sid-new', argsLog, resume ? 'resume' : 'fresh', prompt],
     startTime: (pid) => (pid === process.pid ? 1234 : Date.now()), ...hub } });
+  const wake = restart();
   const section = { hub_id: 'hub-w', ca_sha256: SHA, app_key: 'x', agents: { dev: { session_key: 'k-dev' }, dev2: { session_key: 'k-dev2' } } };
   const ctx = { hubKey: 'hk', section, hub: { origin: 'https://127.0.0.1:1' }, auth: {} };
   const order = (n, agent, items, extra = {}) => ({ id: `pca_${n}`, kind: 'deliver', payload: { agent_id: agent, items, ...extra } });
@@ -80,7 +85,7 @@ function world({ mode = 'quick', hub = {}, start = 1_800_000_000_000, log = () =
   const started = () => (existsSync(argsLog) ? readFileSync(argsLog, 'utf8') : '').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
   const until = async (fn, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (fn()) return; await new Promise((r) => setTimeout(r, 25)); } throw new Error('timed out'); };
   const idle = async (agent = 'agent-dev') => { await until(() => !wake.state('hk').agents[agent]?.run); await wake.finishAll(); };
-  return { home, folder, other, wake, ctx, state, calls, order, sent, started, until, idle, launcherRuns, ids };
+  return { home, folder, other, wake, restart, ctx, state, calls, order, sent, started, until, idle, launcherRuns, ids };
 }
 const TASK_A = 'task_aaaa1111', TASK_B = 'task_bbbb2222';
 const item = (task, notice = 'task_assigned') => ({ notice, ...(task ? { task } : {}) });
@@ -335,7 +340,8 @@ describe('a turn starts for the agent', () => {
     await w.until(() => w.started().length >= 3); await w.idle();
     const s = w.started();
     assert.deepEqual(s.map((x) => x.argv[3]), ['fresh', 'resume', 'fresh']);
-    assert.equal(s[2].argv[4], promptFor([item(null, 'decision')], null), 'the fresh run carries the items the resume was for');
+    assert.ok(s[2].argv[4].startsWith(promptFor([item(null, 'decision')], null)), 'the fresh run carries the items the resume was for');
+    assert.match(s[2].argv[4], /Shell commands \(Bash\) are disabled/);
     assert.notEqual(s[2].argv[1], s[0].argv[1]);
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(w.started().length, 3, 'no loop');
@@ -383,7 +389,8 @@ describe('a turn starts for the agent', () => {
     assert.equal(folderApproved(w.home, w.folder, { agent: 'dev', hub_id: 'hub-w', identity: folderIdentity(canonicalFolder(w.folder)) }), false);
     await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev', [item(TASK_A, 'review_requested')]), ORDER_REASONS); await w.idle();
     const s = w.started()[0];
-    assert.equal(s.argv[4], promptFor([item(TASK_A, 'review_requested')], TASK_A));
+    assert.ok(s.argv[4].startsWith(promptFor([item(TASK_A, 'review_requested')], TASK_A)));
+    assert.match(s.argv[4], /Shell commands \(Bash\) are disabled/);
     assert.match(s.argv[4], /a review was requested \(task task_aaaa1111\)/);
     assert.equal(s.env.hasKey, false, 'no long-lived key in the run\'s environment');
     assert.equal(folderApproved(w.home, w.folder, { agent: 'dev', hub_id: 'hub-w', identity: folderIdentity(canonicalFolder(w.folder)) }), false, 'nothing is written to the approvals');
@@ -682,6 +689,23 @@ describe('when a turn ends', () => {
     assert.equal(w.started().length, 0);
   });
 
+  test('a team command approval applies only to its authenticated task wake', async () => {
+    const launches = [];
+    const w = world({ provider: 'claude', hub: { args: (_provider, access) => {
+      launches.push(access.commands);
+      return ['-e', 'console.log(JSON.stringify({type:"result",is_error:false}))'];
+    } } });
+    const team = { id: 'team_fixture', name: 'Fixture team' };
+    const binding = bindFolder(w.home, w.folder, { hubId: w.ctx.section.hub_id, caSha256: SHA, agent: 'dev', provider: 'claude', team });
+    setStandingTeamCommands(w.home, binding, true);
+    for (const [n, team_id] of [[1, team.id], [2, 'team_other'], [3, undefined]]) {
+      w.state.validation = { status: 200, json: { state: 'ready', turn: 'turn_fixture', team_id } };
+      await w.wake.onDeliver(w.ctx, w.order(n, 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+      await w.idle();
+    }
+    assert.deepEqual(launches, [true, false, false]);
+  });
+
   test('a standard-level run that met an approval ends, says so, and is not started again', async () => {
     const w = world({ mode: 'denial' });
     await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev', [item(TASK_A)]), ORDER_REASONS); await w.idle();
@@ -692,6 +716,136 @@ describe('when a turn ends', () => {
     assert.doesNotMatch(JSON.stringify(denied.body), /excluded/);
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(w.started().length, 1);
+  });
+
+  function permissionWorld(tool, file) {
+    const launches = [];
+    const w = world({ provider: 'claude', hub: { args: (_provider, access) => {
+      launches.push(access);
+      const search = tool === 'Glob' || tool === 'Grep';
+      const denial = { tool_name: tool, tool_input: { command: 'excluded-command', pattern: 'excluded-pattern',
+        ...(file ? { [search ? 'path' : 'file_path']: file(w) } : {}) } };
+      return ['-e', `console.log(JSON.stringify(${JSON.stringify({ type: 'result', is_error: false, session_id: 'sid-permission',
+        permission_denials: w.state.mode === 'permission-allowed' ? [] : [denial] })}))`];
+    } } });
+    const team = { id: 'team_fixture', name: 'Fixture team' };
+    const binding = bindFolder(w.home, w.folder, { hubId: w.ctx.section.hub_id, caSha256: SHA, agent: 'dev', provider: 'claude', team });
+    w.state.validation = { status: 200, json: { state: 'ready', turn: 'turn-permission', route_epoch: 2, team_id: team.id } };
+    return { ...w, launches, binding };
+  }
+
+  test('a command grant retries the same task session once after a connector restart and route validation', async () => {
+    const w = permissionWorld('Bash');
+    await w.wake.onDeliver(w.ctx, w.order('permission', 'agent-dev', [item(TASK_A, 'review_requested')]), ORDER_REASONS);
+    await w.idle();
+    const logged = w.sent('/wake/report').find(c => c.body.state === 'needs_approval').body;
+    assert.deepEqual(logged.denial, { tool: 'Bash' });
+    assert.equal(logged.task, TASK_A);
+    assert.equal(logged.route_epoch, 2);
+    await w.wake.tick(w.ctx);
+    assert.equal(w.launches.length, 1);
+    setStandingTeamCommands(w.home, w.binding, true);
+    const restarted = w.restart();
+    await restarted.tick(w.ctx);
+    await w.until(() => !restarted.state('hk').agents['agent-dev']?.run);
+    await restarted.finishAll();
+    const recheck = w.sent('/wake/validate').at(-1).body;
+    assert.deepEqual(recheck, { agent_id: 'agent-dev', task: TASK_A, turn: 'turn-permission', route_epoch: 2 });
+    assert.deepEqual(w.launches.map(a => [a.resume, a.commands]), [[false, false], [true, true]]);
+    assert.equal(w.launches[1].session, 'sid-permission');
+    await restarted.tick(w.ctx);
+    assert.equal(w.launches.length, 2);
+  });
+
+  test('a folder denial waits for the matching approved folder and does not stop another task', async () => {
+    const external = mk();
+    const project = join(external, 'project-with-a-long-local-directory-identifier');
+    const w = permissionWorld('Write', () => join(project, 'new', 'report.md'));
+    mkdirSync(project);
+    const unrelated = join(external, 'project-other');
+    mkdirSync(unrelated);
+    await w.wake.onDeliver(w.ctx, w.order('permission', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+    await w.idle();
+    assert.match(w.sent('/wake/report').find(c => c.body.state === 'needs_approval').body.denial.path, /\[redacted\]/);
+    addWorkFolder(w.home, w.binding, unrelated);
+    await w.wake.tick(w.ctx);
+    assert.equal(w.launches.length, 1);
+    w.state.mode = 'permission-allowed';
+    await w.wake.onDeliver(w.ctx, w.order('unrelated', 'agent-dev', [item(TASK_B)]), ORDER_REASONS);
+    await w.idle();
+    assert.equal(w.launches.length, 2);
+    addWorkFolder(w.home, w.binding, project);
+    await w.wake.tick(w.ctx);
+    await w.idle();
+    assert.equal(w.launches.length, 3);
+    assert.equal(w.launches[2].resume, true);
+    assert.ok(w.launches[2].dirs.includes(canonicalFolder(project)));
+    await w.wake.tick(w.ctx);
+    assert.equal(w.launches.length, 3);
+  });
+
+  test('a local grant does not wake work the hub can no longer verify on this PC', async () => {
+    const w = permissionWorld('Bash');
+    await w.wake.onDeliver(w.ctx, w.order('permission', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+    await w.idle();
+    setStandingTeamCommands(w.home, w.binding, true);
+    w.state.validation = { status: 200, json: { state: 'stale' } };
+    await w.wake.tick(w.ctx);
+    assert.equal(w.launches.length, 1);
+    const rechecks = w.sent('/wake/validate').length;
+    await w.wake.tick(w.ctx);
+    assert.equal(w.sent('/wake/validate').length, rechecks);
+  });
+
+  test('a denied folder search reports its location and retries only after that folder is approved', async () => {
+    const external = mk();
+    const project = join(external, 'search-folder');
+    const other = join(external, 'other');
+    mkdirSync(project);
+    mkdirSync(other);
+    const w = permissionWorld('Glob', () => project);
+    await w.wake.onDeliver(w.ctx, w.order('glob', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+    await w.idle();
+    const receipt = w.sent('/wake/report').find(c => c.body.state === 'needs_approval').body;
+    assert.equal(receipt.denial.tool, 'Glob');
+    assert.ok(receipt.denial.path);
+    assert.doesNotMatch(JSON.stringify(receipt), /excluded-pattern|excluded-command/);
+    w.state.mode = 'permission-allowed';
+    addWorkFolder(w.home, w.binding, other);
+    await w.wake.tick(w.ctx);
+    assert.equal(w.launches.length, 1);
+    addWorkFolder(w.home, w.binding, project);
+    await w.wake.tick(w.ctx);
+    await w.idle();
+    assert.equal(w.launches.length, 2);
+    assert.equal(w.launches[1].resume, true);
+    assert.equal(w.launches[1].commands, false);
+    assert.ok(w.launches[1].prompt.includes(JSON.stringify([canonicalFolder(other), canonicalFolder(project)])));
+    assert.match(w.launches[1].prompt, /Start in the relevant work folder/);
+  });
+
+  test('revocation while the hub admits a retry prevents the wake', async () => {
+    const w = permissionWorld('Bash');
+    await w.wake.onDeliver(w.ctx, w.order('permission', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+    await w.idle();
+    setStandingTeamCommands(w.home, w.binding, true);
+    w.ctx.wakeBudget = true;
+    w.state.onAdmit = () => setStandingTeamCommands(w.home, w.binding, false);
+    await w.wake.tick(w.ctx);
+    assert.equal(w.sent('/wake/admit').length, 1);
+    assert.equal(w.launches.length, 1);
+    await w.wake.tick(w.ctx);
+    assert.equal(w.sent('/wake/admit').length, 1);
+  });
+
+  test('a folder grant does not retry an edit to protected settings in that folder', async () => {
+    const project = mk();
+    const w = permissionWorld('Edit', () => join(project, '.claude', 'settings.json'));
+    await w.wake.onDeliver(w.ctx, w.order('permission', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+    await w.idle();
+    addWorkFolder(w.home, w.binding, project);
+    await w.wake.tick(w.ctx);
+    assert.equal(w.launches.length, 1);
   });
 
   test('a reset waits for the turn to end, then the next item starts a fresh session', async () => {
@@ -1257,6 +1411,7 @@ describe('the tokens of a woken turn reach the usage report', () => {
     assert.deepEqual(usageOf({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 80, output_tokens: 7 } }), { model: 'unknown', input: 20, output: 7, cache_read: 80, cache_write: 0 });
     assert.deepEqual(usageOf({ type: 'result', exit_code: 0, model: 'vm003/qwen3.8-27b', usage: { prompt_tokens: 91000, completion_tokens: 700 } }), { model: 'vm003/qwen3.8-27b', input: 91000, output: 700, cache_read: 0, cache_write: 0 });
     assert.equal(usageOf({ type: 'result' }), null);
+    assert.equal(usageOf({ type: 'result', is_error: true, usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, modelUsage: {} }), null);
     assert.equal(usageOf({ type: 'result', usage: { input_tokens: 'x', output_tokens: 1 } }), null);
   });
 });

@@ -1,6 +1,8 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { sameDirectory } from './destinations.mjs';
+import { holdsKey, neverPacked } from './pack.mjs';
 import { folderIdentity, sha256 } from './paths.mjs';
 
 export const MAX_JOB_FILES = 20;
@@ -42,6 +44,80 @@ export function inspectJobOutputs(workspace) {
   });
 }
 export const describeJobOutputs = files => files.map(({ name, bytes }) => ({ name, bytes }));
+
+export const NATIVE_JOB_ARCHIVE = 'project.tar.gz';
+const PROJECT_LIMIT = 1024;
+const PROJECT_BYTES = 24 * 1024 * 1024;
+const PROJECT_IGNORED = new Set(['.git', '.hg', '.svn', '.claude', '.codex', '.ssh', '.conclave', '.conclave-tmp', 'node_modules', '.cache', '.venv', '__pycache__']);
+const ignored = name => PROJECT_IGNORED.has(name.toLowerCase()) || neverPacked(name) === 'credential';
+
+function tarHeader(path, size, mode) {
+  const header = Buffer.alloc(512);
+  const cut = path.length > 100 ? path.lastIndexOf('/') : -1;
+  const name = path.slice(cut + 1), prefix = cut < 0 ? '' : path.slice(0, cut);
+  if (!name || name.length > 100 || prefix.length > 155) throw new Error('Unsupported project path');
+  const octal = (value, offset, length) => header.write(value.toString(8).padStart(length - 1, '0') + '\0', offset, length, 'ascii');
+  header.write(name, 0, 100, 'ascii');
+  octal(mode, 100, 8);
+  octal(0, 108, 8);
+  octal(0, 116, 8);
+  octal(size, 124, 12);
+  octal(0, 136, 12);
+  header.fill(32, 148, 156);
+  header[156] = 48;
+  header.write('ustar\x0000', 257, 8, 'ascii');
+  header.write(prefix, 345, 155, 'ascii');
+  const checksum = header.reduce((sum, byte) => sum + byte, 0);
+  header.write(checksum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii');
+  return header;
+}
+
+/** Snapshot normal project files into the existing flat output catalog. Links and replacements fail closed. */
+export function archiveJobProject(project, projectIdentity, workspace, workspaceIdentity) {
+  const entries = [];
+  let bytes = 0, count = 0;
+  function walk(directory, relative, id, depth) {
+    if (depth > 10 || !sameDirectory(project, projectIdentity) || !sameDirectory(directory, id)) throw new Error('Project folder changed');
+    const names = readdirSync(directory).sort();
+    count += names.length;
+    if (count > PROJECT_LIMIT) throw new Error('Too many project entries');
+    const seen = new Set();
+    for (const name of names) {
+      if (ignored(name)) continue;
+      if (!/^[A-Za-z0-9._-]{1,100}$/.test(name) || name.endsWith('.') || RESERVED.test(name) || seen.has(name.toLowerCase()))
+        throw new Error('Unsupported project entry');
+      seen.add(name.toLowerCase());
+      const path = join(directory, name), archivePath = relative + name;
+      const stat = lstatSync(path, { bigint: true });
+      if (!sameDirectory(directory, id)) throw new Error('Project folder changed');
+      if (stat.isDirectory()) walk(path, archivePath + '/', identity(stat), depth + 1);
+      else {
+        const file = readOutput(path);
+        if (file.id !== identity(stat) || !sameDirectory(directory, id)) throw new Error('Project file changed');
+        if (holdsKey(file.data)) throw new Error('A project file contains a credential');
+        bytes += file.bytes;
+        if (bytes > PROJECT_BYTES) throw new Error('Project exceeds the artifact limit');
+        entries.push(tarHeader(archivePath, file.bytes, stat.mode & 0o111n ? 0o755 : 0o644), file.data, Buffer.alloc((512 - file.bytes % 512) % 512));
+      }
+    }
+    if (!sameDirectory(directory, id)) throw new Error('Project folder changed');
+  }
+  walk(project, '', projectIdentity, 0);
+  if (!entries.length) return false;
+  if (!sameDirectory(workspace, workspaceIdentity)) throw new Error('Job workspace changed');
+  const outputs = readdirSync(workspace);
+  const archived = gzipSync(Buffer.concat([...entries, Buffer.alloc(1024)]));
+  if (archived.length > MAX_JOB_FILE_BYTES) throw new Error('Project archive exceeds 5 MB');
+  if (!sameDirectory(workspace, workspaceIdentity)) throw new Error('Job workspace changed');
+  const output = join(workspace, NATIVE_JOB_ARCHIVE);
+  if (outputs.includes(NATIVE_JOB_ARCHIVE)) {
+    if (!readOutput(output).data.equals(archived)) throw new Error('Job archive changed');
+    return true;
+  }
+  if (outputs.length >= MAX_JOB_FILES) throw new Error('Job output limit reached');
+  writeFileSync(output, archived, {flag: 'wx', mode: 0o600, flush: true});
+  return true;
+}
 
 const matches = (file, expected) => file.id === expected.id && file.hash === expected.hash && file.bytes === expected.bytes;
 const stagePrefix = jobId => `.conclave-kept-${jobId}-`;

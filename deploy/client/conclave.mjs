@@ -15,6 +15,8 @@
  *   conclave sync add <hub> <folder> [--name n] | list [--json] | pause <name> | resume <name> | remove <name>
  *                                         a read-only mirror of a vault reader's scope in a folder (docs/vault-sync.md); the code is read from stdin
  *   conclave destinations [add <folder> [--label t] | remove <id>] [--json]
+ *   conclave work-access list | allow <folder> | remove <folder> | commands on|off
+ *                                         the selected agent's work folders and command permission, with --folder <agent-folder>
  *   conclave job-ssh [list | allow <alias> [--confirm digest] | revoke <alias>]
  *                                         the folders you approved for a restored team (the hub sees a label, never the path)
  *   conclave restores                     how to open each agent of the teams restored on this PC
@@ -57,7 +59,7 @@
  * for ~/.claude.json like Claude Code does. Exit codes: 0 ok, 1 a problem was reported, 2 usage, 3 the user must decide.
  * Output never contains a key or a token.
  */
-import { join, resolve, dirname } from 'node:path';
+import { join, resolve, dirname, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { confDir } from './connector/paths.mjs';
@@ -238,6 +240,34 @@ if (cmd === 'mcp') {
     }
   } else usage('sync takes add <hub> <folder> [--name n], list [--json], pause <name>, resume <name> or remove <name>');
   process.exit(0);
+} else if (cmd === 'work-access') {
+  const { resolveFolder } = await import('./connector/registry.mjs');
+  const { addWorkFolder, removeWorkFolder, listWorkFolders, commandsOn, setCommandsForBindings, WORK_FOLDER_LINES } = await import('./connector/workaccess.mjs');
+  const parsed = flags(rest, ['--folder'], ['--confirm-commands']);
+  const [action, value, extra] = parsed._;
+  if (!parsed.folder || !isAbsolute(parsed.folder) || extra !== undefined)
+    usage('work-access needs --folder <absolute-registered-agent-folder> and one action');
+  const registered = resolveFolder(home, resolve(parsed.folder));
+  if (!registered.ok) usage('the agent folder is unregistered or its identity changed');
+  const { binding } = registered;
+  if ((action === 'list' || action === undefined) && value === undefined && !parsed['confirm-commands']) {
+    process.stdout.write(JSON.stringify({ work_folders: listWorkFolders(home, binding), commands: commandsOn(home, binding) }) + '\n');
+  } else if (action === 'allow' && value && !parsed['confirm-commands']) {
+    if (!isAbsolute(value)) usage('give the absolute path of the project folder');
+    const r = addWorkFolder(home, binding, value);
+    if (!r.ok) usage(WORK_FOLDER_LINES[r.reason] ?? r.reason);
+    process.stdout.write('Work folder approved for this agent.\n');
+  } else if (action === 'remove' && value && !parsed['confirm-commands']) {
+    if (!isAbsolute(value)) usage('give the absolute path of the project folder');
+    if (!removeWorkFolder(home, binding, value)) usage('this folder is not approved for the agent');
+    process.stdout.write('Work folder removed for this agent.\n');
+  } else if (action === 'commands' && (value === 'on' || value === 'off')) {
+    if (value === 'on' && !parsed['confirm-commands'])
+      usage('shell commands can access files outside the approved work folders. Pass --confirm-commands to allow commands for this agent.');
+    setCommandsForBindings(home, [binding], value === 'on');
+    process.stdout.write(value === 'on' ? 'Commands allowed for this agent.\n' : 'Commands removed for this agent.\n');
+  } else usage('work-access takes list, allow <project-folder>, remove <project-folder>, or commands on|off');
+  process.exit(0);
 } else if (cmd === 'job-ssh') {
   const { allowJobSshTarget, describeJobSshTarget, jobSshTargets, revokeJobSshTarget } = await import('./connector/jobSsh.mjs');
   const parsed = flags(rest, ['--hub', '--confirm'], []);
@@ -261,15 +291,18 @@ if (cmd === 'mcp') {
   } else usage('job-ssh takes list, allow <alias>, or revoke <alias>');
 } else if (cmd === 'destinations') {
   const d = await import('./connector/destinations.mjs');
-  const f = flags(rest, ['--label', '--hub'], ['--json', '--source-read', '--source-write']);
+  const f = flags(rest, ['--label', '--hub'], ['--json', '--source-read', '--source-write', '--agent-decisions', '--operator-decisions']);
   const [sub, arg] = f._;
   if (sub === 'add' || sub === 'access') {
     if (!arg) usage(sub === 'add' ? 'destinations add needs a folder' : 'destinations access needs a destination id');
     const sourceRead = f['source-read'] === true, sourceWrite = f['source-write'] === true;
-    const [hubKey] = sub === 'access' || sourceRead || sourceWrite ? await choosePairedHub(home, f.hub) : [];
+    if (f['agent-decisions'] && f['operator-decisions']) usage('Choose one decision mode');
+    const agentDecisions = f['agent-decisions'] ? true : f['operator-decisions'] ? false : undefined;
+    const changeSource = sourceRead || sourceWrite || (sub === 'access' && agentDecisions === undefined);
+    const [hubKey] = sub === 'access' || sourceRead || sourceWrite || agentDecisions !== undefined ? await choosePairedHub(home, f.hub) : [];
     const folder = sub === 'add' ? resolve(arg) : d.resolveDestination(home, arg)?.path;
     if (!folder) usage('no destination with that id');
-    const r = d.addDestination(home, folder, f.label, { hubKey, sourceRead, sourceWrite });
+    const r = d.addDestination(home, folder, f.label, { hubKey, ...(changeSource ? { sourceRead, sourceWrite } : {}), agentDecisions });
     if (!r.ok) { process.stderr.write(`conclave: ${r.reason}\n`); process.exit(1); }
     process.stdout.write(`${r.existed ? 'already approved' : 'approved'}: ${r.destination.label} (${r.destination.id}). The hub sees the label only, never the folder.\n`);
   } else if (sub === 'remove') {
@@ -280,7 +313,7 @@ if (cmd === 'mcp') {
     if (f.json) process.stdout.write(JSON.stringify(list.map(({ id, label }) => ({ id, label }))) + '\n');
     else if (!list.length) process.stdout.write('no restore destination is approved on this PC (conclave destinations add <folder>)\n');
     else for (const x of list) process.stdout.write(`${x.id}  ${x.label}  ${x.path}\n`);
-  } else usage('destinations takes add <folder>, access <id> [--hub id] [--source-read] [--source-write], remove <id> or nothing');
+  } else usage('destinations takes add <folder>, access <id> [--hub id] [--source-read] [--source-write] [--agent-decisions | --operator-decisions], remove <id> or nothing');
   process.exit(0);
 } else if (cmd === 'restores') {
   // The start lines of the teams restored on this PC (also on the local screen): one command per agent.

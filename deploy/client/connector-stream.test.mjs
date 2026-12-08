@@ -127,13 +127,15 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
       const app = key === APP || key === workerKey(APP) ? APP : key === workerKey(SECOND_APP) ? SECOND_APP : null;
       if (!app) return json(401, { error: 'unauthorized' });
       const url = new URL(req.url, 'https://x');
-      if (url.pathname === '/connector/v1/check-in') { s.checkIns++; return json(200, { ok: true, orders: jobPlan || repeatOrders ? queue.length : 0, ignored_agents: 0, ...(stopOnlyOrders ? { stop_only_orders: true } : {}), ...(jobPlan ? { solo_jobs: true } : {}), ...(jobPlan?.ssh_evidence ? { solo_ssh_evidence: true } : {}), ...(jobPlan?.additional_source ? { solo_additional_source: true } : {}), ...(measureOnly ? { measure_only: true } : {}) }); }
+      if (url.pathname === '/connector/v1/check-in') { s.checkIns++; return json(200, { ok: true, orders: jobPlan || repeatOrders ? queue.length : 0, ignored_agents: 0, ...(stopOnlyOrders ? { stop_only_orders: true } : {}), ...(jobPlan ? { solo_jobs: true } : {}), ...(jobPlan?.ssh_evidence ? { solo_ssh_evidence: true } : {}), ...(jobPlan?.additional_source ? { solo_additional_source: true } : {}), ...(jobPlan?.model ? { solo_hermes_job_model: true } : {}), ...(measureOnly ? { measure_only: true } : {}) }); }
       if (url.pathname === '/connector/v1/solo-job/plan' && jobPlan) {
         if (legacySshRefusal) return json(409, { error: 'invalid_state', message: 'This order requires a connector with SSH job support.' });
         const body = JSON.parse(raw);
         if (jobPlan.ssh_evidence && (!body.ssh_jobs || !body.ssh_evidence)) return json(400, { error: 'missing_fixture_capability' });
         if (Boolean(jobPlan.additional_source) !== Object.hasOwn(body, 'additional_source') ||
             (jobPlan.additional_source && body.additional_source !== true)) return json(400, { error: 'incorrect_folder_capability' });
+        if (Boolean(jobPlan.model) !== Object.hasOwn(body, 'hermes_job_model') ||
+            (jobPlan.model && body.hermes_job_model !== true)) return json(400, { error: 'incorrect_model_capability' });
         return json(200, { ...jobPlan, job_id: body.job_id });
       }
       if (url.pathname === '/connector/v1/stream') {
@@ -263,6 +265,23 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
     try {
       assert.ok(await waitFor(() => s.results.some(r => r.id === order)));
       assert.equal(advertised, true);
+      assert.equal(s.results.find(r => r.id === order).state, 'done');
+    } finally { await w.stop(); }
+  });
+
+  test('a hub that advertises Hermes job models receives the capability on the job plan request', async () => {
+    reset();
+    const order = 'pca_hermes_model', id = 'job_hermes_model_fixture';
+    jobPlan = { operation: 'solo_start', job_id: id, client: 'hermes', model: 'local/available-model' };
+    queue = [{ id: order, kind: 'check', payload: { operation: 'solo_start', job_id: id } }];
+    let selected;
+    const w = run(freshHome(), { noStream: true, intervalMs: 30, runSoloJob: async ({ plan }) => {
+      selected = plan.model;
+      return { state: 'done', result: { answer: 'fixture' } };
+    } });
+    try {
+      assert.ok(await waitFor(() => s.results.some(r => r.id === order)));
+      assert.equal(selected, jobPlan.model);
       assert.equal(s.results.find(r => r.id === order).state, 'done');
     } finally { await w.stop(); }
   });

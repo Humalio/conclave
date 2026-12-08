@@ -12,9 +12,10 @@ import { createWake, setWake } from './connector/wake.mjs';
 import { ORDER_REASONS } from './connector/orders.mjs';
 import { clientFor } from './connector/clients/index.mjs';
 import { guardHash } from './connector/guard.mjs';
-import { canonicalFolder } from './connector/paths.mjs';
+import { canonicalFolder, folderIdentity } from './connector/paths.mjs';
 import { MODEL_NAME } from './connector/clients/shared.mjs';
 import { agentHome, chosenModel } from './connector/clients/hermes.mjs';
+import { runFileAgent } from './connector/fileJobAgent.mjs';
 
 const SHA = 'c'.repeat(64);
 const tmp = [];
@@ -79,6 +80,26 @@ const withHermes = async (fn) => {
     for (const [k, v] of [['CONCLAVE_HOME', saved.c], ['HERMES_HOME', saved.h]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 };
+
+test('a disposable Hermes job pins the model in its temporary home and preserves the PC default', async () => {
+  await withHermes(async ({ root, user }) => {
+    const workspace = join(root, 'workspace'), seen = join(root, 'seen');
+    mkdirSync(workspace);
+    const options = { home: root, client: 'hermes', program: { file: process.execPath, prefix: [PROBE, seen] },
+      model: 'local/available-model', text: 'Write a result', env: process.env, workspace, identity: folderIdentity(workspace) };
+    const original = readFileSync(join(user, 'config.yaml'), 'utf8');
+    assert.equal(await runFileAgent(options), true);
+    assert.equal(await runFileAgent({ ...options, model: undefined }), true);
+    const [selected, defaults] = readFileSync(seen, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.match(selected.hermes, /default: local\/available-model/);
+    assert.match(selected.hermes, /provider: openrouter/);
+    assert.match(defaults.hermes, /default: some\/model/);
+    assert.equal(readFileSync(join(user, 'config.yaml'), 'utf8'), original);
+    rmSync(join(user, 'config.yaml'));
+    assert.deepEqual(await runFileAgent(options), { problem: 'model_unavailable' });
+    assert.equal(readFileSync(seen, 'utf8').trim().split('\n').length, 2, 'missing PC config does not fall back and launch');
+  });
+});
 
 describe('a woken Claude Code run uses the model chosen for the agent', () => {
   test('a chosen model is in settings.local.json at the start; PC default removes it; nobody having chosen leaves it', async () => {

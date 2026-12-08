@@ -19,17 +19,20 @@ export const MAX_WORK_FOLDERS = 20;
 export const workAccessPath = (home) => join(home, 'work-access.json');
 const keyOf = (b) => `${b.hub_id}/${b.agent}`;
 const commandScope = b => JSON.stringify([b.ca_sha256, b.team, b.agent_id, b.path, b.identity]);
+export const teamCommandKey = b => b.hub_id && b.ca_sha256 && b.team ? JSON.stringify([b.hub_id, b.ca_sha256, b.team]) : null;
 
 function load(home) {
   const j = readJson(workAccessPath(home), null);
   const d = j && typeof j === 'object' && j.agents && typeof j.agents === 'object' ? j : { version: 1, agents: {} };
   if (!d.guards || typeof d.guards !== 'object') d.guards = {};
+  if (!Array.isArray(d.commandTeams)) d.commandTeams = [];
   return d;
 }
-const save = (home, d) => atomicWrite(workAccessPath(home), JSON.stringify({ version: 1, agents: d.agents, guards: d.guards }, null, 2) + '\n');
+const save = (home, d) => atomicWrite(workAccessPath(home), JSON.stringify({ version: 1, agents: d.agents, guards: d.guards, commandTeams: d.commandTeams }, null, 2) + '\n');
 const entryOf = (d, b) => {
   const e = d.agents[keyOf(b)];
-  return { folders: Array.isArray(e?.folders) ? e.folders.filter((f) => f && typeof f.path === 'string' && f.path) : [], commands: e?.commands === true, ...(typeof e?.commandScope === 'string' ? { commandScope: e.commandScope } : {}) };
+  return { folders: Array.isArray(e?.folders) ? e.folders.filter((f) => f && typeof f.path === 'string' && f.path) : [], commands: e?.commands === true, ...(typeof e?.commandScope === 'string' ? { commandScope: e.commandScope } : {}),
+    ...(typeof e?.denyTeamCommands === 'string' ? { denyTeamCommands: e.denyTeamCommands } : {}) };
 };
 
 /**
@@ -45,11 +48,26 @@ export function listWorkFolders(home, binding) {
   return entryOf(load(home), binding).folders.map((f) => ({ path: f.path, live: live.has(f.path) }));
 }
 /** Whether this agent's woken runs may use the shell (Files and commands). Off unless the PC user turned it on. */
-export function commandsOn(home, binding) {
-  const entry = entryOf(load(home), binding);
-  return entry.commands && (entry.commandScope === undefined || entry.commandScope === commandScope(binding));
+export function commandsOn(home, binding, verifiedTeam) {
+  const d = load(home), entry = entryOf(d, binding);
+  if (entry.commands && (entry.commandScope === undefined || entry.commandScope === commandScope(binding))) return true;
+  const key = teamCommandKey(binding);
+  return Boolean(key && verifiedTeam === binding.team && entry.denyTeamCommands !== key && d.commandTeams.includes(key) &&
+    binding.identity && canonicalFolder(binding.path) === binding.path && folderIdentity(binding.path) === binding.identity);
 }
 
+export const standingTeamCommands = (home, binding) => load(home).commandTeams.includes(teamCommandKey(binding));
+export function setStandingTeamCommands(home, binding, on) {
+  const key = teamCommandKey(binding);
+  if (!key) return false;
+  return withLock(workAccessPath(home), () => {
+    const d = load(home);
+    d.commandTeams = d.commandTeams.filter(old => old !== key);
+    if (on) d.commandTeams.push(key);
+    save(home, d);
+    return true;
+  });
+}
 /** The folders a woken run may edit: the agent's own folder first, then its approved work folders. */
 export function runFolders(home, binding) {
   const own = canonicalFolder(binding.path);
@@ -84,21 +102,25 @@ export function addWorkFolder(home, binding, folderArg) {
   const folder = canonicalFolder(String(folderArg ?? '').trim() || '\0');
   const why = workFolderRefusal(home, folder);
   if (why) return { ok: false, reason: why };
-  const d = load(home), e = entryOf(d, binding);
-  const rest = e.folders.filter((f) => pathKey(f.path) !== pathKey(folder));
-  if (rest.length >= MAX_WORK_FOLDERS) return { ok: false, reason: 'too_many' };
-  // Approving again renews the identity: a folder replaced since it was approved is approved as it is now.
-  d.agents[keyOf(binding)] = { ...e, folders: [...rest, { path: folder, identity: folderIdentity(folder) }] };
-  save(home, d);
-  return { ok: true, path: folder };
+  return withLock(workAccessPath(home), () => {
+    const d = load(home), e = entryOf(d, binding);
+    const rest = e.folders.filter((f) => pathKey(f.path) !== pathKey(folder));
+    if (rest.length >= MAX_WORK_FOLDERS) return { ok: false, reason: 'too_many' };
+    // Approving again renews the identity: a folder replaced since it was approved is approved as it is now.
+    d.agents[keyOf(binding)] = { ...e, folders: [...rest, { path: folder, identity: folderIdentity(folder) }] };
+    save(home, d);
+    return { ok: true, path: folder };
+  });
 }
 export function removeWorkFolder(home, binding, folderPath) {
-  const d = load(home), e = entryOf(d, binding);
-  const rest = e.folders.filter((f) => pathKey(f.path) !== pathKey(String(folderPath)));
-  if (rest.length === e.folders.length) return false;
-  d.agents[keyOf(binding)] = { ...e, folders: rest };
-  save(home, d);
-  return true;
+  return withLock(workAccessPath(home), () => {
+    const d = load(home), e = entryOf(d, binding);
+    const rest = e.folders.filter((f) => pathKey(f.path) !== pathKey(String(folderPath)));
+    if (rest.length === e.folders.length) return false;
+    d.agents[keyOf(binding)] = { ...e, folders: rest };
+    save(home, d);
+    return true;
+  });
 }
 function writeCommands(home, bindings, on, scopeToBinding) {
   return withLock(workAccessPath(home), () => {
@@ -106,7 +128,10 @@ function writeCommands(home, bindings, on, scopeToBinding) {
     for (const binding of bindings) {
       const entry = entryOf(d, binding);
       delete entry.commandScope;
-      d.agents[keyOf(binding)] = { ...entry, commands: on === true, ...(scopeToBinding ? { commandScope: commandScope(binding) } : {}) };
+      delete entry.denyTeamCommands;
+      const key = teamCommandKey(binding);
+      d.agents[keyOf(binding)] = { ...entry, commands: on === true, ...(scopeToBinding ? { commandScope: commandScope(binding) } : {}),
+        ...(!on && key ? { denyTeamCommands: key } : {}) };
     }
     save(home, d);
   });
@@ -120,10 +145,12 @@ export const setCommands = (home, binding, on) => writeCommands(home, [binding],
  */
 export const wakeBaseline = (home, folder) => load(home).guards[pathKey(folder)] ?? null;
 export function setWakeBaseline(home, folder, rec) {
-  const d = load(home), k = pathKey(folder);
-  if (d.guards[k]?.guard_sha256 === rec.guard_sha256) return;
-  d.guards[k] = { guard_sha256: rec.guard_sha256, guard_items: rec.guard_items };
-  save(home, d);
+  withLock(workAccessPath(home), () => {
+    const d = load(home), k = pathKey(folder);
+    if (d.guards[k]?.guard_sha256 === rec.guard_sha256) return;
+    d.guards[k] = { guard_sha256: rec.guard_sha256, guard_items: rec.guard_items };
+    save(home, d);
+  });
 }
 
 /** The digest the hub sends for a folder: forward slashes, lower case on Windows, no trailing slash. */

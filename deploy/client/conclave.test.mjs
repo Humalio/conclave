@@ -45,6 +45,23 @@ const SES = 'ah_ses_FAKEsessionKEYforCONNECTOR0001';
 const SES2 = 'ah_ses_FAKEsessionKEYforCONNECTOR0002';
 const tmp = [];
 const mk = (p = 'conclave-test-') => { const d = mkdtempSync(join(tmpdir(), p)); tmp.push(d); return d; };
+
+test('work-access approves one project for one registered agent over a noninteractive shell', () => {
+  const home = mk(), agent = mk(), other = mk(), project = mk();
+  for (const [folder, label] of [[agent, 'fixture-worker'], [other, 'fixture-reviewer']]) {
+    bindFolder(home, folder, { hubId: 'fixture-hub', caSha256: 'a'.repeat(64), agent: label });
+  }
+  const cli = (folder, ...args) => execFileSync(process.execPath, [CLI, 'work-access', ...args, '--folder', folder],
+    { env: { ...process.env, CONCLAVE_HOME: home }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  cli(agent, 'allow', project);
+  assert.throws(() => cli(agent, 'commands', 'on'), /--confirm-commands/);
+  cli(agent, 'commands', 'on', '--confirm-commands');
+  assert.deepEqual(JSON.parse(cli(agent, 'list')), { work_folders: [{ path: canonicalFolder(project), live: true }], commands: true });
+  assert.deepEqual(JSON.parse(cli(other, 'list')), { work_folders: [], commands: false });
+  cli(agent, 'remove', project);
+  cli(agent, 'commands', 'off');
+  assert.deepEqual(JSON.parse(cli(agent, 'list')), { work_folders: [], commands: false });
+});
 after(() => { for (const d of tmp) rmSync(d, { recursive: true, force: true }); });
 
 // ───────────── throwaway certificates ─────────────

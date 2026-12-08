@@ -235,6 +235,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   const interval = deps.intervalMs ?? CHECK_IN_MS;
   const bridges = new Map();
   const budgetHubs = new Set();
+  const soloHermesModelHubs = new Set();
   const soloHubs = new Set(), soloFileHubs = new Set(), soloFolderHubs = new Set(), soloPreflightHubs = new Set(), soloEditHubs = new Set(), soloClaudeHubs = new Set(), soloHermesHubs = new Set(), soloTeamHubs = new Set(), soloApplyHubs = new Set(), soloSshHubs = new Set(), soloAdditionalSourceHubs = new Set();
   // Vault sync (docs/vault-sync.md): the mirrors of this PC, one loop each, nudged by the stream's `vault_changed`.
   const syncHost = createSyncHost({ home, log: (m) => log(m), ...(deps.syncHost ?? {}) });
@@ -405,7 +406,8 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         const plan = await request(hub, 'POST', '/connector/v1/solo-job/plan', { headers: auth, body: { order: raw.id, job_id: payload.job_id, ...(soloFileHubs.has(hubKey) ? { file_jobs: true } : {}), ...(soloFolderHubs.has(hubKey) ? { folder_jobs: true } : {}),
           ...(soloPreflightHubs.has(hubKey) ? { folder_preflight: true } : {}), ...(soloSshHubs.has(hubKey) ? { ssh_jobs: true, ssh_evidence: true } : {}),
           ...(soloAdditionalSourceHubs.has(hubKey) ? { additional_source: true } : {}),
-          ...(soloEditHubs.has(hubKey) ? { project_edits: true } : {}), ...(soloClaudeHubs.has(hubKey) ? { claude_jobs: true } : {}), ...(soloHermesHubs.has(hubKey) ? { hermes_jobs: true } : {}), ...(soloTeamHubs.has(hubKey) ? { team_jobs: true } : {}), ...(soloApplyHubs.has(hubKey) ? { apply_jobs: true } : {}) } }).catch(() => null);
+          ...(soloEditHubs.has(hubKey) ? { project_edits: true } : {}), ...(soloClaudeHubs.has(hubKey) ? { claude_jobs: true } : {}), ...(soloHermesHubs.has(hubKey) ? { hermes_jobs: true } : {}),
+          ...(soloHermesModelHubs.has(hubKey) ? { hermes_job_model: true } : {}), ...(soloTeamHubs.has(hubKey) ? { team_jobs: true } : {}), ...(soloApplyHubs.has(hubKey) ? { apply_jobs: true } : {}) } }).catch(() => null);
         // A job already queued on a hub without SSH receipts cannot run safely. Its old result parser still accepts this failure.
         const oldSshRefusal = !soloSshHubs.has(hubKey) && plan?.status === 409
           && plan.json?.message === 'This order requires a connector with SSH job support.';
@@ -417,7 +419,34 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
           return;
         }
         if (plan?.status !== 200 || plan.json?.job_id !== payload.job_id || plan.json.operation !== payload.operation) return 'wait';
-        const outcome = await (deps.runSoloJob ?? runSoloJob)({ home, hubKey, plan: plan.json, orderId: raw.id, signal: jobSignal });
+        const registerJobSsh = soloSshHubs.has(hubKey) && plan.json.register_ssh_target === true
+          ? async alias => {
+            if (jobSignal.aborted) return false;
+            const r = await request(hub, 'POST', '/connector/v1/solo-job/ssh-target',
+              { headers: auth, body: { order: raw.id, job_id: payload.job_id, alias } }).catch(() => null);
+            return !jobSignal.aborted && r?.status === 200 && r.json?.ok === true;
+          } : undefined;
+        const jobController = new AbortController();
+        const signal = AbortSignal.any([jobSignal, jobController.signal]);
+        let progress;
+        const renew = async () => {
+          if (signal.aborted) return false;
+          try {
+            const r = await request(hub, 'POST', `/connector/v1/orders/${raw.id}/progress`, { headers: auth, body: { note: 'Files job is running.' } });
+            if ([401, 403, 404, 409, 423].includes(r?.status)) jobController.abort();
+            return r?.status === 200 && !signal.aborted;
+          } catch { return false; }
+        };
+        if (plan.json.renewable === true) {
+          if (!await renew()) return 'wait';
+          progress = setInterval(renew, 60_000);
+          progress.unref?.();
+        }
+        let outcome;
+        try {
+          outcome = await (deps.runSoloJob ?? runSoloJob)({ home, hubKey, plan: plan.json, orderId: raw.id, signal, registerJobSsh });
+        } finally { clearInterval(progress); }
+        if (outcome.state === 'wait') return 'wait';
         await result(hubKey, hub, auth, raw.id, outcome.state, outcome.result, payload.job_id);
       }
       else if (kind !== 'update' && measured.has(hubKey)) await result(hubKey, hub, auth, raw.id, 'failed', { reason: ORDER_REASONS.measure_only });
@@ -717,6 +746,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     if (r.json?.solo_project_edits === true) soloEditHubs.add(hubKey); else soloEditHubs.delete(hubKey);
     if (r.json?.solo_claude === true) soloClaudeHubs.add(hubKey); else soloClaudeHubs.delete(hubKey);
     if (r.json?.solo_hermes === true) soloHermesHubs.add(hubKey); else soloHermesHubs.delete(hubKey);
+    if (r.json?.solo_hermes_job_model === true) soloHermesModelHubs.add(hubKey); else soloHermesModelHubs.delete(hubKey);
     if (r.json?.solo_teams === true) soloTeamHubs.add(hubKey); else soloTeamHubs.delete(hubKey);
     if (r.json?.solo_ssh_evidence === true) soloSshHubs.add(hubKey); else soloSshHubs.delete(hubKey);
     if (r.json?.solo_apply === true) soloApplyHubs.add(hubKey); else soloApplyHubs.delete(hubKey);
