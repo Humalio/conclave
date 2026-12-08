@@ -1,8 +1,8 @@
 /**
  * The workspace tab bars (docs/design-guidelines.md, Workspace tab bar): one row at every width. Security's tabs never wrap
  * (they scroll sideways when they do not fit) and the screen's buttons share their line: the view's actions, then one "New"
- * button, an action and not a tab, at the right end, apart from the tabs. New's menu creates a session key, an app key or a permission template, or opens every access option
- * (Agent access). On a phone Agent access stays the last tab.
+ * button, an action and not a tab, at the right end, apart from the tabs. New's menu creates a session key, an app key or a permission
+ * template. Access and agents is the first tab (docs/design-guidelines.md, Settings workspace); Keys and Agent access are part of it.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -30,19 +30,20 @@ describe('the Settings entry (the security area)', () => {
 });
 
 describe('Security tab bar', () => {
-  it('the desktop tabs no longer hold Agent access; one New menu button sits beside them in the same row', () => {
+  it('the desktop tabs start with Access and agents, hold no Keys or Agent access; one New menu button sits beside them in the same row', () => {
     const seg = bar.slice(bar.indexOf('<nav class="seg ws-tabs'), bar.indexOf('</nav>'));
     expect(seg).not.toContain('data-go="grant"');
-    expect([...seg.matchAll(/data-go="([a-z]+)"/g)].map((x) => x[1])).toEqual(['keys', 'pcs', 'req', 'shares', 'relays', 'db', 'mods']);
+    expect([...seg.matchAll(/data-go="([a-z]+)"/g)].map((x) => x[1])).toEqual(['sessions', 'pcs', 'req', 'shares', 'relays', 'db', 'mods']);
+    expect(seg).toContain('<button data-go="sessions"><svg class="i"><use href="#i-key"/></svg>Access and agents</button>');
     expect(seg).not.toContain('data-go="reset"'); // Reset is in the Database page's danger zone, not a tab
     const row = bar.slice(bar.indexOf('<div class="ws-row only-d">'), bar.indexOf('</div>'));
     expect(row).toContain('<nav class="seg ws-tabs');
     expect(row).toContain('<button type="button" class="btn sm ws-grant" data-sec-new aria-haspopup="true"><svg class="i"><use href="#i-plus"/></svg>New<svg class="i"><use href="#i-cdown"/></svg></button>');
     expect(row).not.toContain('data-go="grant"');
   });
-  it('the phone tabs end with Agent access, have no Reset tab and no New button', () => {
+  it('the phone tabs start with Access and agents, have no Agent access or Reset tab and no New button', () => {
     const m = bar.slice(bar.indexOf('<nav class="tabs only-m"'));
-    expect([...m.slice(0, m.indexOf('</nav>')).matchAll(/data-go="([a-z]+)"/g)].map((x) => x[1])).toEqual(['keys', 'pcs', 'req', 'shares', 'db', 'mods', 'grant']);
+    expect([...m.slice(0, m.indexOf('</nav>')).matchAll(/data-go="([a-z]+)"/g)].map((x) => x[1])).toEqual(['sessions', 'pcs', 'req', 'shares', 'db', 'mods']);
     expect(m).not.toContain('data-sec-new');
   });
   it('Reset is a danger zone at the end of the Database page, for admins only (operator walk-through finding 3)', () => {
@@ -85,38 +86,38 @@ describe('the Security bar\'s New menu', () => {
   vm.runInContext(part('const SEC_NEW = ', '}];\n') + part('function openMenu(', '\n}\n') + '\nthis.F = { SEC_NEW, openMenu };', ctx);
   const F = (ctx as unknown as { F: Record<string, any> }).F;
 
-  it('lists Session key and Permission template, then a divider and All access options; each opens its route', () => {
+  it('lists Session key, App key (with its one line) and Permission template; each opens its route', () => {
     const items = F.SEC_NEW();
-    expect(items.map((m: { label?: string; divider?: boolean }) => m.divider ? '---' : m.label)).toEqual(['Session key', 'Permission template', '---', 'All access options']);
+    expect(items.map((m: { label?: string; divider?: boolean }) => m.divider ? '---' : m.label)).toEqual(['Session key', 'App key', 'Permission template']);
+    expect(items[1].val).toBe('For a PC set up by hand; use Add PC instead');
     for (const m of items) if (m.fn) m.fn();
-    expect(went).toEqual(['new', 'tplnew', 'grant']);
+    expect(went).toEqual(['new', 'app', 'tplnew']);
   });
 
-  it('draws the divider as a rule between the items, in the console\'s menu, and a click runs the item', () => {
+  it('draws the items in the console\'s menu, each with its line, and a click runs the item', () => {
     went.length = 0;
     F.openMenu(F.SEC_NEW(), {});
-    expect(sheet.match(/class="sheet-item"/g)).toHaveLength(3);
-    expect(sheet).toMatch(/Permission template<\/span><\/button><hr class="sheet-sep"><button type="button" class="sheet-item" data-ovf="3">/);
+    expect(sheet.match(/class="sheet-item[ "]/g)).toHaveLength(3);
+    expect(sheet).toContain('class="sheet-item wrap" data-ovf="1"');
+    expect(sheet).not.toContain('sheet-sep');
     expect(sheet).toContain('<span class="sheet-val">for an agent</span>');
-    const b = { dataset: { ovf: '3' }, classList: { contains: () => false } };
+    expect(sheet).toContain('<span class="sheet-val">For a PC set up by hand; use Add PC instead</span>');
+    const b = { dataset: { ovf: '1' }, classList: { contains: () => false } };
     sh.listeners[0]!({ target: { closest: () => b } });
-    expect(went).toEqual(['grant']);
-    expect(css).toContain('.sheet-list .sheet-sep{border:0;border-top:1px solid var(--line);margin:var(--s1) 0}');
+    expect(went).toEqual(['app']);
   });
 
-  it('is wired: the button opens the menu, and it is lit while a key, a template or Agent access is open', () => {
+  it('is wired: the button (and the phone +) opens the menu, and it is lit while a new key or template is being made', () => {
     expect(js).toContain("const sn = t.closest('[data-sec-new]'); if (sn) { openMenu(SEC_NEW(), sn); return; }");
-    expect(js).toContain("grant: 'grant', new: 'grant', app: 'grant', tpls: 'grant', tplnew: 'grant',");
-    expect(js).toContain("$$('#securityBar [data-sec-new]').forEach(button => highlight(button, securityTab === 'grant'));");
+    expect(js).toContain("if (nk) { openMenu(SEC_NEW(), nk); return; }");
+    expect(js).toContain("sessions: 'sessions', ses: 'sessions', key: 'sessions', new: 'sessions', app: 'sessions', tpls: 'sessions', tplnew: 'sessions',");
+    expect(js).toContain("$$('#securityBar [data-sec-new]').forEach(button => highlight(button, ['new', 'app', 'tplnew'].includes(t)));");
   });
 
-  it('the Keys header no longer has Session or App buttons; its filters and search stay', () => {
-    const keys = part('  async keys() {', '\n  },\n');
-    expect(keys).not.toContain('data-go="new"');
-    expect(keys).not.toContain('data-go="app"');
-    expect(keys).not.toMatch(/\ba: `/);
-    expect(keys).toContain('id="fKind"');
-    expect(keys).toContain('id="fMore"');
+  it('the Keys view and the Agent access page are gone; their addresses open Access and agents', () => {
+    expect(js).not.toContain('  async keys() {');
+    expect(js).not.toContain('  async grant() {');
+    expect(js).toContain("keys: async () => ['sessions', ''], grant: async () => ['sessions', ''],");
   });
 });
 

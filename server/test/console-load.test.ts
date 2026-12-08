@@ -66,7 +66,7 @@ describe('console: loading and polling', () => {
     const t = fn('refreshTopo');
     expect(t.match(/api\('/g)).toHaveLength(4);
     for (const p of ["'/invocations'", "'/topology'", "'/sessions?all=1'", "'/links'"]) expect(t).toContain(p);
-    expect(t).toContain('renderAgentGraph();');
+    expect(t).toContain('renderWorkMap();');
     expect(t).not.toContain('renderAll(');
     expect(t).not.toContain('openD(');
   });

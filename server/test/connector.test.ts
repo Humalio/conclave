@@ -643,7 +643,7 @@ describe('usage', () => {
     app.keys.createSessionKey({ agentId: a2.id, label: 'k', machineId: pc2.id }, sys);
     app.keys.createSessionKey({ agentId: out.id, label: 'k', machineId: pc2.id }, sys);
     const team = app.teams.create({ name: 'Usage view team', goal: 'Count', members: [{ agent_id: a1.id, role: 'coordinator' }, { agent_id: a2.id, role: 'worker' }] }, sys);
-    expect((await api('GET', `/agents/${a1.id}/usage`)).body).toEqual({ reported: false, total: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, turns: null, cost_usd: null }, priced_at: 'API list prices', by: [] });
+    expect((await api('GET', `/agents/${a1.id}/usage`)).body).toMatchObject({ reported: false, total: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, turns: null, cost_usd: null }, priced_at: 'API list prices', by: [], daily: [] });
     for (const pc of [pc1, pc2]) await cn('POST', '/check-in', pc.key, { ...report, usage_opt_in: true });
     const day = new Date().toISOString().slice(0, 10);
     const row = (agent_id: string, input_tokens: number, turns?: number) => ({ agent_id, client: 'claude_code', model: 'model-a', input_tokens, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, sessions: 1, ...(turns === undefined ? {} : { turns }) });
@@ -655,6 +655,8 @@ describe('usage', () => {
     const ag = (await api('GET', `/agents/${a1.id}/usage`)).body;
     expect(ag.reported).toBe(true);
     expect(ag.total).toEqual({ input_tokens: 3_000_000, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, turns: 9, cost_usd: 9 });
+    expect(ag.daily).toEqual([{ day, ...ag.total }]);
+    expect(ag.period.through).toBe(day);
     expect(ag.by).toEqual([
       expect.objectContaining({ pc_id: pc1.id, pc_name: 'conn-usage-v1', input_tokens: 2_000_000, turns: 5, cost_usd: 6 }),
       expect.objectContaining({ pc_id: pc2.id, pc_name: 'conn-usage-v2', input_tokens: 1_000_000, turns: 4, cost_usd: 3 }),
@@ -666,6 +668,11 @@ describe('usage', () => {
     await cn('POST', '/usage', pc2.key, { day, rows: [row(a1.id, 1_000_000, 4), row(a2.id, 2_000_000)] });
     expect((await api('GET', `/teams/${team.id}/usage`)).body.total.turns).toBeNull();
     expect((await api('GET', `/agents/${a1.id}/usage`)).body.total.turns).toBe(9);
+    const yesterday = new Date(Date.parse(day) - 86400_000).toISOString().slice(0, 10);
+    expect((await cn('POST', '/usage', pc1.key, { day: yesterday, rows: [{ ...row(a1.id, 10, 1), cache_read_tokens: 350, cache_write_tokens: 50, output_tokens: 30 }] })).status).toBe(200);
+    const series = (await api('GET', `/agents/${a1.id}/usage?days=2`)).body;
+    expect(series.period).toEqual({ from: yesterday, through: day });
+    expect(series.daily).toMatchObject([{ day: yesterday, input_tokens: 10, cache_read_tokens: 350, cache_write_tokens: 50, output_tokens: 30 }, { day, input_tokens: 3_000_000 }]);
     expect((await api('GET', '/agents/agent-nobody/usage')).status).toBe(404);
     expect((await api('GET', '/teams/team-nobody/usage')).status).toBe(404);
     expect((await api('GET', `/teams/${team.id}/usage?days=91`)).status).toBe(400);

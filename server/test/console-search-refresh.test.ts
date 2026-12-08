@@ -143,9 +143,9 @@ describe('console: a search does not stop the background refresh', () => {
     });
   }
 
-  it('Sessions narrows as you type, then refreshes with the search kept in its route', async () => {
+  it('Access and agents narrows as you type, then refreshes with the search kept in its route', async () => {
     const f: { q?: string } = {}, asked: string[] = [];
-    const s = screen('sessions', ['.csrch-in', '#sQ'], { f, all: [], facets: [], rowsOf: (q: string) => { asked.push(q); return []; }, body: () => 'rows' }, line('const lsArg = '));
+    const s = screen('sessions', ['.csrch-in', '#sQ'], { f, all: [], facets: [], body: (q: string) => { asked.push(q); return 'rows'; } }, line('const lsArg = '));
     await s.search('Tern');
     expect([asked, s.found.get('#sB')!.innerHTML, f.q]).toEqual([['Tern'], 'rows', 'Tern']);
     await s.tick();
@@ -197,13 +197,14 @@ describe('console: a search does not stop the background refresh', () => {
 async function sessionsView(arg: string) {
   const session = { agent: { label: 'Field worker', project: 'Tern Bay', role: 'worker' }, live: false, teams: [{ id: 't1', name: 'Tern crew' }], logins: [] };
   const real: Record<string | symbol, unknown> = {
-    api: async () => ({ sessions: [session] }), esc: (s: unknown) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;'), VIEWS: {},
-    Set, Boolean, Object, String, encodeURIComponent, decodeURIComponent,
+    api: async (path: string) => (path === '/templates' ? { templates: [] } : { sessions: [session] }), esc: (s: unknown) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;'), VIEWS: {},
+    S: { keys: [] }, Set, Boolean, Object, String, Promise, encodeURIComponent, decodeURIComponent,
   };
   const scope = new Proxy(real, { has: () => true, get: (t, k) => (k === Symbol.unscopables ? undefined : k in t ? t[k] : any) });
   const view = new Function('scope', `with (scope) {
-    ${['const blDec = ', 'const lsArgOf = ', 'const lsArg = ', 'const lsHas = ', 'const sesFacts = ', 'const sesHay = ', 'const sesMatch = '].map(line).join('\n')}
+    ${['const blDec = ', 'const lsArgOf = ', 'const lsArg = ', 'const lsHas = ', 'const sesFacts = ', 'const sesHay = ', 'const sesMatch = ', 'const keyHay = ', 'const keyGone = ', 'const ACC_TYPE = ', 'const ACC_STATUS = '].map(line).join('\n')}
     ${cut('\nconst lsSugH = ', '\n};')}
+    ${cut('\nconst accParts = ', '\n};')}
     ${cut('\nVIEWS.sessions = ', '\n};')}
     return VIEWS.sessions;
   }`)(scope) as (arg: string) => Promise<{ b: string }>;

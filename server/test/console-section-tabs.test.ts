@@ -20,8 +20,9 @@ vm.runInContext(stmt('const SECTION_BARS', 'const AREA_TITLE') + '\nthis.section
 
 describe('section tab bar placement', () => {
   it('names the bar for each area, and none inside a team', () => {
-    expect(ctx.sectionBar('keys')?.id).toBe('#securityBar');
-    expect(ctx.sectionBar('sessions')?.id).toBe('#agentsBar');
+    expect(ctx.sectionBar('sessions')?.id).toBe('#securityBar');
+    expect(ctx.sectionBar('key')?.id).toBe('#securityBar');
+    expect(ctx.sectionBar('topology')?.id).toBe('#agentsBar');
     expect(ctx.sectionBar('knowledge')?.id).toBe('#vaultBar');
     expect(ctx.sectionBar('log')?.id).toBe('#auditBar');
     expect(ctx.sectionBar('team')).toBeNull();

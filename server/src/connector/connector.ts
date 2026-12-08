@@ -2613,8 +2613,10 @@ export class Connector {
    */
   usageOf(agentIds: string[], days: number, by: 'pc' | 'agent') {
     const ids = [...new Set(agentIds)];
+    const now = this.now(), through = new Date(now).toISOString().slice(0, 10);
+    const from = new Date(now - (days - 1) * 86400_000).toISOString().slice(0, 10);
     const stored = ids.length ? this.db.prepare(`SELECT u.*, m.name AS pc_name FROM connector_usage u JOIN machines m ON m.id=u.machine_id
-      WHERE u.agent_id IN (${ids.map(() => '?').join(',')}) AND u.day>=? ORDER BY u.day DESC, u.agent_id, u.model`).all(...ids, this.since(days)) as unknown as (UsageRow & { day: string; machine_id: string; pc_name: string })[] : [];
+      WHERE u.agent_id IN (${ids.map(() => '?').join(',')}) AND u.day BETWEEN ? AND ? ORDER BY u.day DESC, u.agent_id, u.model`).all(...ids, from, through) as unknown as (UsageRow & { day: string; machine_id: string; pc_name: string })[] : [];
     const rows = stored.filter(measuredUsage);
     const p = this.priced(rows);
     const groups = new Map<string, { key: string; name: string | null; rows: typeof p.rows }>();
@@ -2623,8 +2625,17 @@ export class Connector {
       const g = groups.get(key) ?? { key, name: by === 'pc' ? rows[i]!.pc_name : null, rows: [] };
       g.rows.push(r); groups.set(key, g);
     });
+    const daily = new Map<string, typeof p.rows>();
+    if (by === 'pc') for (const [i, row] of p.rows.entries()) {
+      const day = rows[i]!.day;
+      const bucket = daily.get(day) ?? [];
+      bucket.push(row);
+      daily.set(day, bucket);
+    }
     return {
       reported: rows.length > 0, total: p.total, priced_at: 'API list prices',
+      ...(by === 'pc' ? { daily: [...daily].map(([day, bucket]) => ({ day, ...this.totalOf(bucket) })).reverse(),
+        period: { from, through } } : {}),
       by: [...groups.values()].map((g) => ({ ...(by === 'pc' ? { pc_id: g.key, pc_name: g.name } : { agent_id: g.key }), ...this.totalOf(g.rows) }))
         .sort((a, b) => b.input_tokens + b.output_tokens - (a.input_tokens + a.output_tokens)),
     };

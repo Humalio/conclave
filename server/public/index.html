@@ -125,7 +125,6 @@
       <button data-go="home"><svg class="i"><use href="#i-home"/></svg>Home</button>
       <button data-go="prep"><svg class="i"><use href="#i-note"/></svg>Drafts &amp; Backlog</button>
       <button data-go="topology"><svg class="i"><use href="#i-graph"/></svg>Map</button>
-      <button data-go="sessions"><svg class="i"><use href="#i-user"/></svg>Agents</button>
       <button data-go="feedback"><svg class="i"><use href="#i-wish"/></svg>Feedback<i class="bdg" data-feedback-badge hidden></i></button>
       <button data-go="directives"><svg class="i"><use href="#i-sl"/></svg>Directives<i class="bdg" data-dir-badge hidden></i></button>
       <button data-go="usage"><svg class="i"><use href="#i-pulse"/></svg>Usage</button>
@@ -134,7 +133,6 @@
       <button type="button" role="tab" data-go="home">Home</button>
       <button type="button" role="tab" data-go="prep">Drafts &amp; Backlog</button>
       <button type="button" role="tab" data-go="topology">Map</button>
-      <button type="button" role="tab" data-go="sessions">Agents</button>
       <button type="button" role="tab" data-go="feedback">Feedback<i class="bdg" data-feedback-badge hidden></i></button>
       <button type="button" role="tab" data-go="directives">Directives<i class="bdg" data-dir-badge hidden></i></button>
       <button type="button" role="tab" data-go="usage">Usage</button>
@@ -144,7 +142,7 @@
     <h2 id="securityTitle"><svg class="i"><use href="#i-gear"/></svg>Settings</h2>
     <div class="ws-row only-d">
     <nav class="seg ws-tabs only-d" aria-label="Settings views">
-      <button data-go="keys"><svg class="i"><use href="#i-key"/></svg>Keys</button>
+      <button data-go="sessions"><svg class="i"><use href="#i-key"/></svg>Access and agents</button>
       <button data-go="pcs"><svg class="i"><use href="#i-pc"/></svg>PCs</button>
       <button data-go="req"><svg class="i"><use href="#i-clock"/></svg>Requests<i class="bdg" data-request-badge hidden></i></button>
       <button data-go="shares"><svg class="i"><use href="#i-link"/></svg>File transfers</button>
@@ -155,13 +153,12 @@
     <button type="button" class="btn sm ws-grant" data-sec-new aria-haspopup="true"><svg class="i"><use href="#i-plus"/></svg>New<svg class="i"><use href="#i-cdown"/></svg></button>
     </div>
     <nav class="tabs only-m" role="tablist" aria-label="Settings views">
-      <button type="button" role="tab" data-go="keys">Keys</button>
+      <button type="button" role="tab" data-go="sessions">Access and agents</button>
       <button type="button" role="tab" data-go="pcs">PCs</button>
       <button type="button" role="tab" data-go="req">Requests<i class="bdg" data-request-badge hidden></i></button>
       <button type="button" role="tab" data-go="shares">File transfers</button>
       <button type="button" role="tab" data-go="db">Database</button>
       <button type="button" role="tab" data-go="mods">Modules</button>
-      <button type="button" role="tab" data-go="grant">Agent access</button>
     </nav>
   </section>
   <section class="workspace-bar section-bar" id="vaultBar" aria-labelledby="vaultTitle" hidden>
@@ -228,10 +225,6 @@
       <div class="hd"><h2 id="tmH">Teams</h2><span class="meta" id="tmN"></span><div class="grow"></div><button type="button" class="btn sm" data-go="projects" aria-label="Projects"><svg class="i"><use href="#i-proj"/></svg><span class="hd-lbl">Projects</span></button><button type="button" class="btn sm ic" id="homeTlMore" aria-label="More team actions" aria-haspopup="dialog"><svg class="i"><use href="#i-more"/></svg></button></div>
       <div id="homeOb"></div>
       <div id="homeTl"></div>
-    </article>
-    <article class="card w-fleet" id="fleetCard" aria-labelledby="fleetH">
-      <div class="hd"><h2 id="fleetH">PCs and apps</h2><div class="grow"></div><span class="meta" id="fleetN"></span></div>
-      <div id="topo"></div>
     </article>
     <article class="card w-exp" id="expCard" aria-labelledby="expH">
       <div class="hd"><h2 id="expH">Folder reach</h2><span id="expInfo"></span><div class="grow"></div><span class="meta" id="expMeta">keys per folder</span></div>

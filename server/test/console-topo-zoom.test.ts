@@ -125,7 +125,7 @@ describe('the zoom in the address', () => {
   it('leaves a malformed suffix in the focus, where the route check refuses it', () => {
     expect(L.tzArg('team:t1|z9@0.5,0.5').f).toBe('team:t1|z9@0.5,0.5');
     expect(L.tzArg('|z2@2,0.5').f).toBe('|z2@2,0.5');
-    expect(js).toMatch(/topology: \(a\) => \{ const t = tzArg\(a\); return !t\.f \|\| TM_FOCUS\.test\(t\.f\); \}/);
+    expect(js).toMatch(/topology: \(a\) => \{ const t = tzArg\(a\); return !t\.f \|\| t\.f === 'machines' \|\| TM_FOCUS\.test\(t\.f\); \}/);
   });
   it('writes it back, and nothing at 1x', () => {
     expect(L.tzArgStr('project:Echo', 2.6, { fx: 0.4214, fy: 0.3 })).toBe('project:Echo|z2.6@0.421,0.3');
@@ -152,8 +152,8 @@ describe('the two levels', () => {
     expect(js).toContain('const TZ_MIN = 1, TZ_MAX = 3, TZ_DET = 1.8, TZ_PROJ = 2.6;');
     expect(fnSrc('egoApply')).toContain("const det = G.tz && (TZ.z >= TZ_DET || !!TG_S.focus);");
   });
-  it('Esc zooms back out before it leaves a project scope', () => {
-    const esc = js.indexOf("if (topoOn() && TZ.z > TZ_MIN) { tzTo(TZ_MIN); return; }"), scope = js.indexOf('if (topoOn() && TG_S.focus) { topoFocus(null); return; }');
+  it('Esc clears the selected connection before it leaves a project scope', () => {
+    const esc = js.indexOf('if (topoOn() && WORK_MAP.selected)'), scope = js.indexOf("$('#workMapUp').click(); return;");
     expect(esc).toBeGreaterThan(0);
     expect(esc).toBeLessThan(scope);
   });

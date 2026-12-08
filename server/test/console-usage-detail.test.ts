@@ -8,6 +8,20 @@ import { readFileSync } from 'node:fs';
 const js = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
 
+it('distinguishes days with zero measured tokens from days with no usage report', () => {
+  const start = js.indexOf('const cnNum ='), end = js.indexOf('const cnTokenRows =', start);
+  const chart = new Function('esc', js.slice(start, end) + '\nreturn agentUsageChart;')(String);
+  const html = chart({ period: { from: '2026-01-01', through: '2026-01-03' }, daily: [
+    { day: '2026-01-01', input_tokens: 10, cache_read_tokens: 50, cache_write_tokens: 15, output_tokens: 25 },
+    { day: '2026-01-03', input_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, output_tokens: 0 },
+  ] });
+  expect(html).toContain('100 tokens at top');
+  expect(html).toContain('2026-01-01 UTC · Uncached input 10 · Cache read 50 · Cache write 15 · Output 25');
+  expect(html).toContain('2026-01-02 UTC · No measured report');
+  expect(html).toContain('2026-01-03 UTC · Uncached input 0');
+  expect(html).toContain('<summary>Daily values</summary>');
+});
+
 describe('Usage overview and detail screens', () => {
   it('keeps the overview to the Spend list and one row of buttons to the Tasks and Agents screens', () => {
     expect(js).toContain('const USAGE_TOP = 5;');

@@ -38,7 +38,7 @@ describe('the scope a screen asks for', () => {
   it('has no team switch on any screen', () => {
     for (const gone of ['data-bp-team', 'teamSel', 'bp-hsel', 'BP_SHARED']) expect(js, gone).not.toContain(gone);
     // The header holds only Refine with coordinator (on Requirements) and ⋯.
-    expect(view).toContain(`a: (tab === '2' && (sum.parts || []).length ? '<button type="button" class="btn sm pri only-d" id="bpRefine" aria-haspopup="dialog">Refine with coordinator</button>' : '')
+    expect(view).toContain(`a: (!emptyTeamPlan && tab === '2' && (sum.parts || []).length ? '<button type="button" class="btn sm pri only-d" id="bpRefine" aria-haspopup="dialog">Refine with coordinator</button>' : '')
       + (chatTeam ? '<button type="button" class="btn sm pri only-d" id="bpChat" aria-haspopup="dialog">Chat with coordinator</button>' : '') + moreBtn(),`);
   });
 

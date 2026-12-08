@@ -109,7 +109,7 @@ describe('route registry', () => {
 
   it('roots the tabs and hangs team screens under Home with the list filters', () => {
     const { ROUTES } = nav();
-    for (const t of ['home', 'topology', 'sessions', 'chats', 'feedback', 'directives', 'keys', 'pcs', 'vault', 'log']) expect(ROUTES[t].parent(SAMPLE[t] ?? '')).toBeNull();
+    for (const t of ['home', 'topology', 'sessions', 'chats', 'feedback', 'directives', 'pcs', 'vault', 'log']) expect(ROUTES[t].parent(SAMPLE[t] ?? '')).toBeNull();
     expect(ROUTES.team.parent('team_cd')).toEqual(['home', 'o=az']);
     expect(ROUTES.ob.parent('ob_1')).toEqual(['home', 'o=az']);
     expect(ROUTES.tbuild.parent('')).toEqual(['home', 'o=az']);
@@ -194,10 +194,10 @@ describe('navTrail', () => {
     expect(n.backLabel()).toBe('Home');
   });
 
-  it('sends Back from the agent page to the Members list it came from, else to Agents (4.A5)', () => {
+  it('sends Back from the agent page to the Members list it came from, else to Access and agents (4.A5)', () => {
     const n = nav();
     n.reload('ses', 'agt_leonor|overview');
-    expect(n.navTrail('ses', 'agt_leonor|overview').back).toMatchObject({ type: 'sessions', label: 'Agents' });
+    expect(n.navTrail('ses', 'agt_leonor|overview').back).toMatchObject({ type: 'sessions', label: 'Access and agents' });
     n.go('home'); n.go('members', 'team_cd'); n.open('ses', 'agt_leonor|overview');
     expect(n.navTrail('ses', 'agt_leonor|overview').back).toMatchObject({ type: 'members', arg: 'team_cd', label: 'Members' });
   });
@@ -331,7 +331,7 @@ describe('one Back rule in the source', () => {
     expect(js).toContain("if (t.closest('[data-ctx-back]')) { detailBack(); return; }");
     expect(js).toContain("$('#dBack').onclick = () => detailBack();");
     // Esc on an open screen is the same Back, after the topology focus steps.
-    expect(js).toContain("if (topoOn() && TG_S.focus) { topoFocus(null); return; }\n    // On an open screen Esc is Back");
+    expect(js).toContain("if (topoOn() && !$('#workMapUp')?.hidden && $('#workMapUp')) { $('#workMapUp').click(); return; }");
     expect(js).toContain("\n    if (DR.type && !$('#workspaceView').hidden) { detailBack(); return; }\n    back(); return;\n");
     // openD builds one trail and hands it to the context bar, the phone app bar and the header.
     expect(js).toContain('const trail = navTrail(type, arg);');
@@ -439,7 +439,7 @@ describe('trail rendering', () => {
     n.go('home'); n.go('members', 'team_cd'); n.open('ses', 'agt_leonor|overview');
     const bar = u.ctxTrailH(u.trail!('ses', 'agt_leonor|overview'));
     expect(bar).toMatch(/^<div class="trail ctx-trail"><button type="button" class="btn sm dback-up" data-ctx-back aria-label="Back to Members" title="Back to Members">/);
-    expect(bar).toMatch(/<span>Members<\/span><\/button><nav class="crumbs" aria-label="Breadcrumb"><a href="#sessions" data-crumb="0"><span>Agents<\/span><\/a><svg class="i sep">/);
+    expect(bar).toMatch(/<span>Members<\/span><\/button><nav class="crumbs" aria-label="Breadcrumb"><a href="#sessions" data-crumb="0"><span>Access and agents<\/span><\/a><svg class="i sep">/);
     // A root tab has no trail in the context bar.
     expect(u.ctxTrailH(u.trail!('sessions', undefined))).toBe('');
   });
@@ -627,20 +627,19 @@ describe('a Blueprint link that names no team', () => {
     expect(nav(TEAMS).ROUTES.needs.parent('project=prj_c')).toEqual(['team', 'team_a']);
   });
 
-  it('keeps Ask for a plan on a section a team owns nothing of', () => {
-    const i = js.indexOf('// A team that owns nothing here keeps Ask for a plan');
+  it('offers one action when a team owns nothing and preserves shared project entries', () => {
+    const i = js.indexOf('// Shared project items should not make an empty team list look populated.');
     expect(i).toBeGreaterThan(-1);
     const src = js.slice(i, js.indexOf('bpFilters = ', i));
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
-    const f = new Function('bpPart', 'none', 'emptyAct', 'team', 'tab', 'lst', 'tools', 'body', `${src}\nreturn body;`);
-    const run = (team: string, tab: string, own: number | undefined, rows = '<rows>') => f((t: string) => !!t && t !== 'project',
+    const f = new Function('bpPart', 'none', 'emptyAct', 'team', 'tab', 'lst', 'tools', 'body', 'r', 'filtered', `let emptyTeamPlan = false;\n${src}\nreturn { body, emptyTeamPlan };`);
+    const run = (team: string, tab: string, own: number | undefined, filtered = false, items = [{}]) => f((t: string) => !!t && t !== 'project',
       (_i: string, text: string, _ok: boolean, act: string) => text + act, (label: string, attr: string) => `<button ${attr}>${label}</button>`,
-      team, tab, { counts: { all: 3, own } }, '<tools>', '<tools>' + rows) as string;
-    expect(run('team_a', '2', 0)).toBe('<tools><div class="bp-c">Nothing here is this team’s own yet<button data-bp-plan>Ask for a plan</button></div><rows>');
-    expect(run('team_a', '4', 0)).toContain('data-bp-plan');
-    for (const [t, tab, own] of [['team_a', '2', 2], ['team_a', '3', 0], ['', '2', 0], ['team_a', '2', undefined]] as const) expect(run(t, tab, own), `${t}|${tab}|${own}`).toBe('<tools><rows>');
-    // An empty state that already offers it is not given a second one.
-    expect(run('team_a', '2', 0, '<button data-bp-plan>')).toBe('<tools><button data-bp-plan>');
+      team, tab, { counts: { all: 3, own } }, '<tools>', '<tools><rows>', { items }, filtered) as { body: string; emptyTeamPlan: boolean };
+    expect(run('team_a', '2', 0)).toEqual({ emptyTeamPlan: true, body: '<div class="bp-c">This team has no items here yet<button data-bp-plan>Ask for a plan</button></div><details class="bp-c bp-shared-plan"><summary>Shared project items (3)</summary><rows></details>' });
+    expect(run('team_a', '4', 0, false, []).body).not.toContain('Shared project items');
+    expect(run('team_a', '2', 0, true)).toEqual({ emptyTeamPlan: false, body: '<tools><rows>' });
+    for (const [t, tab, own] of [['team_a', '2', 2], ['team_a', '3', 0], ['', '2', 0], ['team_a', '2', undefined]] as const) expect(run(t, tab, own), `${t}|${tab}|${own}`).toEqual({ emptyTeamPlan: false, body: '<tools><rows>' });
   });
 
   /* VIEWS.bp's own crumb team, as an item page of prj_c opened from the harness's open screen would say it. */

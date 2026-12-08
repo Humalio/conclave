@@ -125,11 +125,12 @@ describe('HOME-3: Topology as its own Work tab', () => {
     return new Function(`${take(/^const TM_FOCUS = /m)}\n${tz}\nreturn ${fn[1]};`)() as (a: string) => boolean;
   };
 
-  it('VIEWS.topology draws the graph with its window, layers and legend only, no Organize and no team requests', () => {
+  it('VIEWS.topology draws the work graph and a separate machine view', () => {
     const v = take(/^VIEWS\.topology = /m);
     expect(v).toContain('await topoPrep(arg)');
-    expect(v).toContain('${topoTools()}</div>${topoBody()}');
-    expect(v).toContain('topoAfter()');
+    expect(v).toContain('id="workMapGraph"');
+    expect(v).toContain('data-map-route="machines">PCs and apps');
+    expect(v).toContain('renderWorkMap()');
     expect(v).not.toMatch(/tmToolbar|tlHtml|obTeamsCard|TM_ORG/);
   });
 
@@ -155,7 +156,7 @@ describe('HOME-3: Topology as its own Work tab', () => {
   });
 
   it('a focus change writes #topology/<focus>, and the background refresh never rebuilds the Topology screen', () => {
-    expect(take(/^function topoFocus\(/m)).toContain("setRoute('topology', DR.arg, false)");
+    expect(take(/^VIEWS\.topology = /m)).toContain("openD('topology', arg, true)");
     expect(SRC).toContain("REFRESH_VIEWS.has(DR.type) && (DR.type !== 'tpage' || TP_LIVE.includes(tpTabNow())) && DR.type !== 'topology' && !viewInUse()");
     expect(take(/^const REFRESH_VIEWS = /m)).not.toContain("'topology'");
     expect(take(/^const topoOn = /m)).toContain("DR.type === 'topology'");
@@ -184,7 +185,9 @@ describe('HOME-4: aliases, Teams tab removed, one Home parent', () => {
   it('the Work bar has no Teams tab and the console has no Teams view (5.A2)', () => {
     expect(HTML).not.toContain('data-go="teams"');
     const bar = HTML.slice(HTML.indexOf('id="agentsBar"'), HTML.indexOf('id="securityBar"'));
-    for (const tab of ['home', 'topology', 'sessions', 'feedback', 'directives']) expect(bar.match(new RegExp(`data-go="${tab}"`, 'g'))).toHaveLength(2);
+    for (const tab of ['home', 'topology', 'feedback', 'directives']) expect(bar.match(new RegExp(`data-go="${tab}"`, 'g'))).toHaveLength(2);
+    // Agents is Settings → Access and agents now, not a Work tab.
+    expect(bar).not.toContain('data-go="sessions"');
     // Chats has no Work tab (desktop or phone): the list opens from the Msgs figure and shortcut G C, a chat from its agent or team.
     expect(bar).not.toContain('data-go="chats"');
     expect(take(/^function navOn\(/m)).not.toMatch(/chats: 'chats'|room: 'chats'/);
@@ -273,12 +276,12 @@ describe('HOME-2: declared Home layout and card registry', () => {
   it('index.html has no Sessions card and no old Teams card (5.A1)', () => {
     for (const gone of ['w-ses', 'w-teams', 'sesT', 'sesN', 'tmCard']) expect(HTML).not.toContain(gone);
     expect(SRC).not.toMatch(/\brenderSes\b|\bSES_N\b|\brenderTeamsCard\b|\bhomeTeams\(|\bhomeTeam\b|#tmCard|#sesT|TEAMS_WIDE/);
-    // sesCard stays: Work → Sessions draws its rows with it.
-    expect(take(/^VIEWS\.sessions = /m)).toContain('map(sesCard)');
+    // sesCard stays: Settings → Access and agents draws its agent rows with it.
+    expect(take(/^const accAgent = /m)).toContain('sesCard(s)');
   });
 
   it('the cards in the Home grid are HOME_CARDS, in the same order, after the alerts and key figures (5.A1)', () => {
-    expect(CARDS.map((c) => c.id)).toEqual(['blCard', 'soloJobsCard', 'wmCard', 'actCard', 'homeTeams', 'fleetCard', 'expCard']);
+    expect(CARDS.map((c) => c.id)).toEqual(['blCard', 'soloJobsCard', 'wmCard', 'actCard', 'homeTeams', 'expCard']);
     const ids = [...GRID.matchAll(/<article class="card[^"]*" id="(\w+)"/g)].map((m) => m[1]);
     expect(ids).toEqual(CARDS.map((c) => c.id));
     expect(OV.indexOf('id="ovAlert"')).toBeLessThan(OV.indexOf('id="kpis"'));
@@ -289,15 +292,15 @@ describe('HOME-2: declared Home layout and card registry', () => {
   });
 
   it('the Teams card has its header actions, then the Team requests band, then the list host', () => {
-    const tm = GRID.slice(GRID.indexOf('id="homeTeams"'), GRID.indexOf('id="fleetCard"'));
+    const tm = GRID.slice(GRID.indexOf('id="homeTeams"'), GRID.indexOf('id="expCard"'));
     expect(tm).toContain('<h2 id="tmH">Teams</h2><span class="meta" id="tmN"></span>');
-    expect(tm.indexOf('data-go="projects"')).toBeLessThan(tm.indexOf('data-go="tbuild"'));
-    expect(tm.indexOf('data-go="tbuild"')).toBeLessThan(tm.indexOf('id="homeTlMore"'));
-    // The overflow button is the same small size as its sibling header buttons.
+    expect(tm).toContain('id="homeTlMore"');
+    expect(tm.indexOf('data-go="projects"')).toBeLessThan(tm.indexOf('id="homeTlMore"'));
+    expect(tm).not.toContain('data-go="tbuild"');
+    // The overflow button is the same small size as Projects.
     expect(tm).toContain('<button type="button" class="btn sm ic" id="homeTlMore"');
-    // On phones Projects and + Team drop their words (aria-label names them) and no header button shrinks, so 320 px fits.
+    // On phones Projects keeps its accessible name when the visible label is hidden.
     expect(tm).toContain('data-go="projects" aria-label="Projects"><svg class="i"><use href="#i-proj"/></svg><span class="hd-lbl">Projects</span>');
-    expect(tm).toContain('data-go="tbuild" aria-label="New team"><svg class="i"><use href="#i-plus"/></svg><span class="hd-lbl">Team</span>');
     const css = readFileSync(join(HERE, '..', 'public', 'style.css'), 'utf8').replace(/\r\n/g, '\n');
     expect(css).toContain('#homeTeams>.hd>.btn{flex:none}');
     expect(css).toContain('@media (max-width:767.98px){\n  #homeTeams>.hd>.btn .hd-lbl{display:none}\n  #homeTeams>.hd>.btn.sm{width:32px;padding:0}\n}');
@@ -307,7 +310,7 @@ describe('HOME-2: declared Home layout and card registry', () => {
 
   it('style.css places the cards in two columns from 1180 px, each stacking on its own (5.A1)', () => {
     const main = column('1 / span 8'), side = column('9 / span 4');
-    expect(main).toEqual(['blCard', 'soloJobsCard', 'homeTeams', 'fleetCard']);
+    expect(main).toEqual(['blCard', 'soloJobsCard', 'homeTeams']);
     expect(side).toEqual(['wmCard', 'actCard', 'expCard']);
     expect([...main, ...side].sort()).toEqual(CARDS.map((c) => c.id).sort());
     expect(CSS).toContain('@media (max-width:1179.98px){.home-grid>.card{grid-column:1 / -1}}');
@@ -337,7 +340,7 @@ describe('HOME-2: declared Home layout and card registry', () => {
     expect(seen).toEqual(CARDS.map((c) => c.id + ' border-box'));
     expect(classes).toEqual(['stacked']);
     notify([{ target: cards.blCard }, { target: cards.expCard }]);
-    expect(set).toEqual({ blCard: '--home-rows:112', expCard: '--home-rows:118' });
+    expect(set).toEqual({ blCard: '--home-rows:112', expCard: '--home-rows:117' });
     // Without ResizeObserver the grid keeps its ordinary rows, so no card covers another.
     const bare: string[] = [];
     new Function('$', 'HOME_CARDS', 'ResizeObserver', code)(() => ({ classList: { add: (x: string) => bare.push(x) } }), CARDS, undefined);
@@ -348,7 +351,7 @@ describe('HOME-2: declared Home layout and card registry', () => {
     const r = take(/^function renderAll\(/m);
     expect(r).toContain('for (const c of HOME_CARDS) c.render?.();');
     expect(r).not.toMatch(/renderNeedsCard\(|renderTopo\(|renderAct\(|renderHomeTeams\(|loadTree\(/);
-    expect(CARDS.map((c) => c.render)).toEqual(['renderNeedsCard', 'renderSoloJobs', 'null', 'renderAct', 'renderHomeTeams', 'renderTopo', '() => { loadTree(); renderTree(); }']);
+    expect(CARDS.map((c) => c.render)).toEqual(['renderNeedsCard', 'renderSoloJobs', 'null', 'renderAct', 'renderHomeTeams', '() => { loadTree(); renderTree(); }']);
   });
 
   it('Activity sizes from its own box and redraws through a ResizeObserver; no code reads another card\'s size (5.A9)', () => {
@@ -369,7 +372,7 @@ describe('HOME-2: declared Home layout and card registry', () => {
 
   it('the Needs you card keeps its place in the grid and has no one-line empty layout any more', () => {
     expect(CSS).not.toContain('bl-empty');
-    expect(CSS).toContain('.w-bl,.w-jobs,.w-tl,.w-fleet{grid-column:1 / span 8}');
+    expect(CSS).toContain('.w-bl,.w-jobs,.w-tl{grid-column:1 / span 8}');
     // With nothing to show the whole card is hidden (console-needs-card.test.ts).
     expect(take(/^function renderNeedsCard\(/m)).not.toContain('bl-empty');
   });
@@ -493,13 +496,12 @@ describe('HOME-6: design review fixes', () => {
     expect(CSS).toContain('#tmBar .tl-orgw{order:2;flex:1 1 100%}');
   });
 
-  it('a team row puts its pills, task bar, time and chevron at the right in fixed columns; the name takes the free width', () => {
-    // Desktop: the free width goes to the name, so the pills sit right-aligned next to the bar and the bars line up row under row.
-    expect(CSS).toContain('.tl-row{position:relative;display:grid;grid-template-columns:var(--s8) minmax(240px,1fr) 232px 148px 48px var(--icon);');
+  it('a team row keeps the name, pills and progress shrinkable within the card', () => {
+    expect(CSS).toContain('.tl-row{position:relative;display:grid;grid-template-columns:var(--s8) minmax(0,1.3fr) minmax(0,1fr) minmax(min-content,148px) var(--s12) var(--icon);');
     expect(CSS).toMatch(/.tl-at{[^}]*justify-content:flex-end/);
     expect(CSS).toContain('.tl-pg{grid-column:4;');
     expect(CSS).toContain('.tl-wh{grid-column:5;');
-    expect(CSS).toContain('.tl-list.reorder .tl-row{grid-template-columns:var(--s8) minmax(240px,1fr) 232px auto;cursor:default}');
+    expect(CSS).toContain('.tl-list.reorder .tl-row{grid-template-columns:var(--s8) minmax(0,1.3fr) minmax(0,1fr) auto;cursor:default}');
     expect(CSS).toContain('.tl-mv{grid-column:4;');
     // 768 to 1179 px: the same order with narrower fixed columns.
     expect(CSS).toContain('  .tl-row{grid-template-columns:var(--s8) minmax(0,1fr) minmax(0,200px) 120px 48px var(--icon)}');

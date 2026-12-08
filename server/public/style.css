@@ -160,6 +160,7 @@ svg.i{width:var(--icon);height:var(--icon);fill:none;stroke:currentColor;stroke-
 .sheet-item.wrap{height:auto;min-height:var(--h-touch);padding-block:var(--s2);overflow-wrap:anywhere} /* a long label takes the lines it needs */
 .sheet-item>span:first-of-type{flex:1;min-width:0}
 .sheet-item.wrap svg{flex:none}
+.sheet-item.wrap>span:not(.sheet-val){flex:none}.sheet-item.wrap .sheet-val{flex:1 1 0;min-width:0;text-align:right} /* a long line beside the label wraps, the label stays whole */
 .sheet-item .sheet-val{flex:none;font:var(--t-meta);color:var(--muted)}
 .sheet-item svg{color:var(--muted)}
 .sheet-item.bad svg{color:var(--bad-t)}
@@ -200,6 +201,10 @@ svg.i{width:var(--icon);height:var(--icon);fill:none;stroke:currentColor;stroke-
 .lrow-sub{display:flex;align-items:center;min-width:0;margin-top:var(--s1);overflow:hidden}
 .lrow:has(>.lrow-main>.lrow-sub){height:auto;min-height:56px}
 .lrow-sub .cx-bar{max-width:100%}
+/* Settings → Access and agents: a key sits under its agent, indented to the agent's name; Show opens Expired and revoked. */
+.lrow.acc-key{padding-left:44px;border-top-style:dashed}
+.lrow.acc-none{height:40px}.lrow.acc-none .lrow-title{font:var(--t-meta);color:var(--faint)}
+.overline .acc-show{margin-left:auto;font:var(--t-meta);text-transform:none;letter-spacing:0}
 .lrow-sub .cx-t{overflow:hidden;text-overflow:ellipsis}
 .lrow-trail{display:flex;align-items:center;gap:var(--s2);flex:none;font:var(--t-meta);color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .lrow-trail .chev{color:var(--faint)}
@@ -574,7 +579,7 @@ button.info.end .info-tip{left:auto;right:0}
 @media (max-width:1179.98px){.home-grid>.card{grid-column:1 / -1}}
 @media (min-width:1180px){
   .home-grid{align-items:start}
-  .w-bl,.w-jobs,.w-tl,.w-fleet{grid-column:1 / span 8}
+  .w-bl,.w-jobs,.w-tl{grid-column:1 / span 8}
   .w-motion,.w-act,.w-exp{grid-column:9 / span 4}
   .home-grid.stacked{grid-auto-rows:1px;row-gap:0;margin-bottom:calc(-1 * var(--s3))}
   .home-grid.stacked>.card{grid-row-end:span var(--home-rows,1)}
@@ -596,6 +601,51 @@ button.info.end .info-tip{left:auto;right:0}
 /* PCs and apps: the hub in the middle, the PCs around it with their apps. A card too narrow for that (every phone) reads the same
    nodes as a list: each PC with its apps as chips under it. The line says the state: solid online, dotted offline, dashed unpaired. */
 #topo{container:net / inline-size}
+#workMap{display:grid;gap:var(--s4);min-width:0}
+#workMap .map-views{justify-self:start;max-width:100%}
+#workMap .map-tools{flex-wrap:wrap;gap:var(--s2);margin-bottom:var(--s3)}
+#workMapJump{flex:1 1 14rem;min-width:0;max-width:24rem}
+.work-map-graph{position:relative;display:grid;gap:var(--s8);min-width:0;isolation:isolate}
+.map-edges{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1}
+.map-edges path{fill:none;stroke:var(--line-2);stroke-width:2}
+.map-edges .relation{stroke:var(--accent);opacity:.68}
+.map-root{display:flex;justify-content:center}
+.map-nodes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:var(--s6) var(--s4);align-items:stretch}
+.map-node{min-width:0;display:flex;align-items:center;text-align:left;gap:var(--s2);min-height:var(--h-touch);padding:var(--s2) var(--s3);background:var(--panel-2);border:1px solid var(--line-2);border-radius:var(--r-md);color:var(--text);font:var(--t-body);cursor:pointer}
+.map-node:disabled{opacity:1;cursor:default}
+.map-node:hover:not(:disabled),.map-node[aria-pressed=true]{border-color:var(--accent);background:var(--panel-3)}
+.map-node .i{flex:none;color:var(--accent)}
+.map-node span{min-width:0;overflow-wrap:anywhere}
+.map-node b,.map-node small{display:block}
+.map-node small,.map-near small{font:var(--t-meta);color:var(--muted)}
+.map-node small.work{color:var(--ok)}
+.map-node small.wait{color:var(--warn)}
+.map-detail{margin-top:var(--s3)}
+.map-detail .row,.map-near{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2)}
+.map-near{margin-top:var(--s2)}
+.bp-shared-plan>summary,.ag-usage-values>summary{cursor:pointer;color:var(--text);font:var(--t-body)}
+.ag-usage-chart{margin:0 0 var(--s3)}
+.ag-usage-bars{display:flex;gap:var(--s1);align-items:stretch;height:7rem;border-bottom:1px solid var(--line-2)}
+.ag-usage-day{display:flex;flex:1 1 0;min-width:0;flex-direction:column-reverse}
+.ag-usage-day i,.ag-usage-key i{display:block;background:var(--muted)}
+.ag-usage-day .input,.ag-usage-key .input{background:var(--accent)}
+.ag-usage-day .read,.ag-usage-key .read{background:var(--idle)}
+.ag-usage-day .write,.ag-usage-key .write{background:var(--warn)}
+.ag-usage-day .output,.ag-usage-key .output{background:var(--ok)}
+.ag-usage-day.missing{border-bottom:2px dashed var(--line-2)}
+.ag-usage-chart figcaption,.ag-usage-key{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s1) var(--s2);font:var(--t-meta);color:var(--muted);margin-top:var(--s2)}
+.ag-usage-key{justify-content:flex-start}
+.ag-usage-key span{display:inline-flex;align-items:center;gap:var(--s1)}
+.ag-usage-key i{width:var(--s2);height:var(--s2);border-radius:var(--r-sm)}
+.ag-usage-key .missing{background:none;border-bottom:2px dashed var(--line-2);border-radius:0}
+.ag-usage-values{margin-bottom:var(--s3)}
+.ag-usage-table{overflow:auto}
+.ag-usage-table table{width:100%;font:var(--t-meta);text-align:left;border-collapse:collapse}
+.ag-usage-table :is(th,td){white-space:nowrap;padding:var(--s1) var(--s2);border-bottom:1px solid var(--line)}
+@media (max-width:767.98px){
+  #workMap .map-tools :is(button,input,select),#workMap .map-views button{min-height:var(--h-touch)}
+  #workMapJump{max-width:none}
+}
 .net{display:flex;flex-direction:column}
 .net-hub,.net-sp{display:none}
 .net-side{display:contents}
@@ -1826,7 +1876,7 @@ button.av{cursor:pointer}
 .tl-den .i{width:var(--s3);height:var(--s3)}
 .tl-list{display:flex;flex-direction:column}
 /* A team row: pin, then the name and meta take the free width; the pills, the task bar, the time and the chevron sit at the right in fixed columns, so the bars line up row under row. */
-.tl-row{position:relative;display:grid;grid-template-columns:var(--s8) minmax(240px,1fr) 232px 148px 48px var(--icon);column-gap:var(--s3);align-items:center;height:56px;margin:0 calc(-1 * var(--tl-pad));padding:7px var(--tl-pad) 8px;border-top:1px solid var(--line);cursor:pointer;min-width:0}
+.tl-row{position:relative;display:grid;grid-template-columns:var(--s8) minmax(0,1.3fr) minmax(0,1fr) minmax(min-content,148px) var(--s12) var(--icon);column-gap:var(--s3);align-items:center;height:56px;margin:0 calc(-1 * var(--tl-pad));padding:7px var(--tl-pad) 8px;border-top:1px solid var(--line);cursor:pointer;min-width:0}
 .tl-list>.tl-row:first-child{border-top:0}
 .tl-row:hover{background:var(--panel-2)}
 .tl-nm{min-width:0;display:flex;flex-direction:column;align-items:flex-start}
@@ -1836,7 +1886,7 @@ button.av{cursor:pointer}
 .tl-at:empty{display:none}
 .tl-at .pill{flex:none}
 .tl-pg{grid-column:4;display:flex;align-items:center;justify-content:flex-end;gap:var(--s2);font:var(--t-meta);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
-.tl-pg .pb{flex:none;width:88px;min-width:0}
+.tl-pg .pb{flex:0 1 88px;width:88px;min-width:0}
 .tl-pg .pb i.s-paused{background:var(--warn)}
 .tl-pg .pb i.s-done{background:var(--ok)}
 .tl-pg .pb i.s-draft{background:var(--idle)}
@@ -1852,7 +1902,7 @@ button.av{cursor:pointer}
 .tl-row .pinbtn.on{color:var(--accent)}
 .tl-grip{color:var(--muted);cursor:grab;touch-action:none;user-select:none}
 /* Reorder mode: the grip leads, the arrows trail; progress, time and chevron step aside and the rest of the list is dimmed. */
-.tl-list.reorder .tl-row{grid-template-columns:var(--s8) minmax(240px,1fr) 232px auto;cursor:default}
+.tl-list.reorder .tl-row{grid-template-columns:var(--s8) minmax(0,1.3fr) minmax(0,1fr) auto;cursor:default}
 .tl-list.reorder .tl-row:hover{background:none}
 .tl-mv{grid-column:4;display:flex;justify-content:flex-end;gap:var(--s1)}
 .tl-mv .btn{position:relative}

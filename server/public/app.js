@@ -476,7 +476,7 @@ function openOverflow(btn) {
   openMenu([...DBAR_MENU.filter((m) => m && !m.phone), ...(path.length ? [{ heading: 'Path' }, ...path.map((c) => ({ label: c.label, icon: 'back', fn: () => navGo(c.type, c.arg) }))] : [])], btn);
 }
 /* The Security bar's one New button (docs/dashboard-ux.md, Security): what to create, then every access option (Agent access). */
-const SEC_NEW = () => [{ label: 'Session key', val: 'for an agent', icon: 'key', fn: () => go('new') }, { label: 'Permission template', icon: 'file', fn: () => go('tplnew') }, { divider: true }, { label: 'All access options', icon: 'shield', fn: () => go('grant') }];
+const SEC_NEW = () => [{ label: 'Session key', val: 'for an agent', icon: 'key', fn: () => go('new') }, { label: 'App key', val: 'For a PC set up by hand; use Add PC instead', icon: 'app', wrap: true, fn: () => go('app') }, { label: 'Permission template', icon: 'file', fn: () => go('tplnew') }];
 function openMenu(items, btn, title = '') {
   items = items.filter(Boolean); if (!items.some((m) => !m.heading && !m.divider)) return;
   if (items[0].heading && !items[0].keepHeading) items = items.slice(1); // skip the generic heading before standalone actions
@@ -623,6 +623,7 @@ function netGroup(L) {
    Home). A narrow card reads the same nodes as a list, so the DOM order (left side, then right) is the list's order. */
 function renderTopo() {
   const box = $('#topo'), T = S.top;
+  if (!box || box.closest('[hidden]')) return;
   if (!T || !T.pcs.length) { htmlIf(box, none('hub', 'No PCs paired yet')); $('#fleetN').textContent = ''; return; }
   const n = T.pcs.reduce((a, p) => a + netApps(p).length, 0);
   $('#fleetN').textContent = `${T.pcs.length} PC${T.pcs.length === 1 ? '' : 's'} · ${plural(n, 'app')}`;
@@ -826,40 +827,19 @@ const keyTone = (k) => KEY_TONE[stOf(k)[2]] || (k.effective_status === 'suspende
 /* The status dot's class ("info" is the info button's class, so a new key's dot is "new"). */
 const dotCls = (tone) => (tone === 'info' ? 'new' : tone);
 const keyKind = (k) => (k.kind === 'app_key' ? 'App key' : 'Session key');
-function keyRow(k) {
+function keyRow(k, extra = '') {
   const tone = keyTone(k), used = k.last_used_at ? ago(k.last_used_at) + ' ago' : 'never used';
   // A moved key: the name, and "moved by the <team> checkout" in the meta line, never the checkout's id.
   const { title, by } = keyMoved(k);
   const meta = k.kind === 'app_key' ? ['App key', k.pc?.name, admOnbMeta(k), used].filter(Boolean).join(' · ') : `Session key${by ? ` · moved by ${by}` : ''} · ${k.last_used_at ? 'seen ' + used : used}`;
-  return row({ lead: `<i class="dot ${dotCls(tone)}"></i>`, dot: true, title, meta, attrs: { 'data-key': k.id }, cls: 'top' + (['revoked', 'expired'].includes(k.effective_status) ? ' dim' : ''),
+  return row({ lead: `<i class="dot ${dotCls(tone)}"></i>`, dot: true, title, meta, attrs: { 'data-key': k.id }, cls: 'top' + (['revoked', 'expired'].includes(k.effective_status) ? ' dim' : '') + (extra ? ' ' + extra : ''),
     trail: pill(stOf(k)[1], tone) }); // the PC is in the meta line; a second copy on the right only made the pills ragged
 }
-/* The Keys search: a key's name, its agent and its PC. */
-const keyHit = (k, q) => !q || [keyName(k), k.label, k.agent_id && AG(k.agent_id)?.label, k.pc?.name].some((s) => String(s || '').toLowerCase().includes(q));
-function renderKeys() {
-  if (!$('#keys')) return;
-  const f = S.f, rank = { live: 0, new: 1, idle: 2, susp: 3 };
-  if (f.pc && !S.pcs.some((p) => p.id === f.pc)) f.pc = '';
-  if (f.agent && !S.agents.some((a) => a.id === f.agent)) f.agent = '';
-  const L = S.keys.filter((k) => (!f.kind || k.kind === f.kind) && (!f.status || k.effective_status === f.status) && (!f.pc || k.machine_id === f.pc || k.pc?.id === f.pc) && (!f.agent || k.agent_id === f.agent) && keyHit(k, f.q || ''))
-    .sort((a, b) => rank[stOf(a)[2]] - rank[stOf(b)[2]] || (b.last_used_at || b.created_at) - (a.last_used_at || a.created_at));
-  $('#keyN').textContent = L.length;
-  const groups = [['Active', (k) => !['revoked', 'expired'].includes(k.effective_status)], ['Expired', (k) => k.effective_status === 'expired'], ['Revoked', (k) => k.effective_status === 'revoked']];
-  $('#keys').innerHTML = L.length ? groups.map(([name, fn]) => { const g = L.filter(fn); return g.length ? overline(name, g.length) + g.map(keyRow).join('') : ''; }).join('') : S.keys.length && f.q ? noneQ('key', 'No keys match', 'keyQ') : none('key', S.keys.length ? 'No keys match' : 'No keys');
-  const n = [f.status, f.pc, f.agent].filter(Boolean).length, b = $('#fMore');
-  if (b) { b.classList.toggle('on', n > 0); b.querySelector('.fcount').textContent = n ? ' · ' + n : ''; }
-}
-/* Filters: Status, PC and Agent in a sheet (a popover on desktop); the kind segment stays in the row. */
-function openKeyFilters(btn) {
-  const sel = (id, label, first, items, cur) => `<label class="fld"><span class="vlabel">${label}</span><select class="sel" id="${id}" aria-label="${label}"><option value="">${first}</option>${items.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
-  const sh = openSheet({ title: 'Filter keys', anchor: btn, html: `<div class="sheet-form">
-    ${sel('fStatus', 'Status', 'Any status', ['active', 'suspended', 'revoked', 'expired'].map((s) => [s, cap(s)]), S.f.status)}
-    ${sel('fPc', 'PC', 'Any PC', S.pcs.map((p) => [p.id, p.name]), S.f.pc)}
-    ${sel('fAgent', 'Agent', 'Any agent', S.agents.map((a) => [a.id, a.label]), S.f.agent)}
-    <div class="sheet-acts"><button type="button" class="btn lg" id="fClear">Clear</button><button type="button" class="btn pri lg" data-sheet-close>Done</button></div></div>` });
-  [['#fStatus', 'status'], ['#fPc', 'pc'], ['#fAgent', 'agent']].forEach(([s, key]) => ($(s, sh).onchange = () => { S.f[key] = $(s, sh).value; renderKeys(); }));
-  $('#fClear', sh).onclick = () => { S.f.status = S.f.pc = S.f.agent = ''; $$('select', sh).forEach((x) => (x.value = '')); renderKeys(); };
-}
+/* The Keys search: a key's name, its agent and its PC, as words (each must appear). */
+const keyHay = (k) => [keyName(k), k.label, k.agent_id && AG(k.agent_id)?.label, k.pc?.name].filter(Boolean).join(' ').toLowerCase();
+const keyGone = (k) => ['revoked', 'expired'].includes(k.effective_status);
+const KEY_RANK = { live: 0, new: 1, idle: 2, susp: 3 };
+const keySort = (a, b) => (KEY_RANK[stOf(a)[2]] ?? 4) - (KEY_RANK[stOf(b)[2]] ?? 4) || (b.last_used_at || b.created_at) - (a.last_used_at || a.created_at);
 
 /* ---------- refresh (docs/dashboard-ux.md, Loading and polling) ---------- */
 // readAt: when Home's and Topology's own data was last read.
@@ -895,7 +875,7 @@ function readViewCatalog(type) {
     team: ['agents', 'pcs', 'sessions'], members: ['agents', 'pcs', 'keys', 'sessions'],
     keys: ['keys', 'pcs', 'agents'], key: ['keys', 'pcs', 'agents'], grant: ['keys', 'pcs', 'agents'],
     pcs: ['keys', 'pcs', 'enrolments'], pc: ['keys', 'pcs', 'enrolments'],
-    sessions: ['agents', 'pcs'], topology: ['keys', 'agents', 'pcs', 'teamList'],
+    sessions: ['agents', 'pcs', 'keys'], topology: ['keys', 'agents', 'pcs', 'teamList'],
   };
   return Promise.all((names[type] || names[from] || []).map(name => readCatalog(name, 10000)));
 }
@@ -967,7 +947,7 @@ async function refreshTopo() {
     const [iv, tp, ss, ln] = await Promise.all([api('/invocations'), api('/topology').catch(() => null), api('/sessions?all=1').catch(() => null), api('/links').catch(() => null)]);
     if (!topoOn()) return; // left while reading: nothing to draw
     S.inv = iv.invocations; S.top = tp; if (ss) S.ses = ss.sessions; if (ln) S.links = ln.links; readAt.topology = Date.now();
-    renderAgentGraph();
+    renderWorkMap();
   } catch { /* the next tick retries; the 10 s refresh marks the live dot */ } finally { topoBusy = false; }
 }
 /* Back on Home or Topology after another screen: its own data was not read there, so read it now when the copy is over 10 s old. */
@@ -997,7 +977,6 @@ const HOME_CARDS = [
   { id: 'wmCard', render: null }, // Work in progress draws itself (wmPoll, every 2 s)
   { id: 'actCard', render: renderAct },
   { id: 'homeTeams', render: renderHomeTeams },
-  { id: 'fleetCard', render: renderTopo },
   { id: 'expCard', render: () => { loadTree(); renderTree(); } },
 ];
 /* Home from 1180 px: two columns that stack on their own (style.css). The grid's rows are 1 px high and each card spans its own
@@ -1013,7 +992,7 @@ if (HOME_RO) {
 function renderAll() {
   const ov = !$('#overview').hidden;
   if (ov) { renderKpis(); for (const c of HOME_CARDS) c.render?.(); }
-  renderAlerts(ov); renderAgentGraph(); renderKeys(); renderLock(); tipIcons(); renderPinBar();
+  renderAlerts(ov); renderAgentGraph(); renderWorkMap(); renderLock(); tipIcons(); renderPinBar();
 }
 /* The background refresh does not redraw a view the user is working in: a focused field, or edits since it was drawn
    (a redraw would put the saved values back, and Save would then save those). A search box wired by onSearch is not an
@@ -4311,7 +4290,7 @@ const pcRouteArg = (id, tab) => tab === 'overview' ? id : `${id}|${tab}`;
 const RQ_F = ['', 'needs', 'working', 'waiting', 'today'];
 const ROUTE_OK = {
   usage: (a) => ['', 'agents', 'tasks'].includes(a),
-  sessions: (a) => !a || a.split('&').every((x) => /^l=1$/.test(x) || /^g=(project|team)$/.test(x) || /^[ptrcq]=[^&|]{1,600}$/.test(x)),
+  sessions: (a) => !a || a.split('&').every((x) => /^[lx]=1$/.test(x) || /^g=(project|team)$/.test(x) || /^y=(session_key|app_key)$/.test(x) || /^s=(active|suspended|revoked|expired)$/.test(x) || /^[ptrcq]=[^&|]{1,600}$/.test(x)),
   chats: (a) => !a || a.split('&').every((x) => /^m=1$/.test(x) || /^k=(direct|group)$/.test(x) || /^[ptq]=[^&|]{1,600}$/.test(x)),
   key: (a) => RID.test(a.split('|')[0]), pc: (a) => { const [id, tab = 'overview', ...extra] = a.split('|'); return RID.test(id) && PC_TAB_OK.includes(tab) && !extra.length; }, ses: (a) => RID.test(a.split('|')[0]),
   team: (a) => RID.test(a), tstatus: (a) => RID.test(a), goal: (a) => RID.test(a), ob: (a) => RID.test(a),
@@ -4324,7 +4303,7 @@ const ROUTE_OK = {
   relays: (a) => !a, db: (a) => !a, mods: (a) => !a,
   needs: (a) => !a || a.split('&').every((x) => x === 'shared=1' || /^s=(aw|later)$/.test(x) || (/^(team|project)=/.test(x) && RID.test(x.slice(x.indexOf('=') + 1)))),
   feedback: (a) => ['', 'new', 'open', 'closed'].includes(a), fbr: (a) => RID.test(a),
-  directive: (a) => { const [i, k] = dirAgSplit(a); return RID.test(i) && dirAgOk(k); }, directives: (a) => !!dirArgs(a), teams: (a) => !!tmArgs(a) || !!tmTopo(a), home: tmArgs, topology: (a) => { const t = tzArg(a); return !t.f || TM_FOCUS.test(t.f); },
+  directive: (a) => { const [i, k] = dirAgSplit(a); return RID.test(i) && dirAgOk(k); }, directives: (a) => !!dirArgs(a), teams: (a) => !!tmArgs(a) || !!tmTopo(a), home: tmArgs, topology: (a) => { const t = tzArg(a); return !t.f || t.f === 'machines' || TM_FOCUS.test(t.f); },
   dec: (a) => RID.test(a),
   // Requests (docs/design-guidelines.md, Requests): #asks/<filter> for every team, #treqs/<team>|<filter> for one.
   asks: (a) => RQ_F.includes(a), treqs: (a) => { const [i, f = '', ...x] = a.split('|'); return RID.test(i) && RQ_F.includes(f) && !x.length; },
@@ -4382,8 +4361,8 @@ const navUnder = (parent, label) => ({ parent, label: () => label });
 const LOG_TABS = { audit: 'Audit', calls: 'Calls', files: 'Files', alerts: 'Alerts' };
 const ROUTES = {
   // Root tabs: Work, Security, Vault, Audit, and the rail's own screens.
-  home: navRoot('Home'), topology: navRoot('Map'), usage: { parent: (a) => (a ? ['usage', ''] : null), label: (a) => (a === 'agents' ? 'Agents' : a === 'tasks' ? 'Tasks' : 'Usage') }, sessions: navRoot('Agents'), chats: navRoot('Chats'), feedback: navRoot('Feedback'), directives: navRoot('Directives'), asks: navRoot('Requests'),
-  keys: navRoot('Keys'), pcs: navRoot('PCs'), req: navRoot('Requests'), shares: navRoot('File transfers'), grant: navRoot('Agent access'), reset: navUnder(() => ['db'], 'Delete hub data'),
+  home: navRoot('Home'), topology: navRoot('Map'), usage: { parent: (a) => (a ? ['usage', ''] : null), label: (a) => (a === 'agents' ? 'Agents' : a === 'tasks' ? 'Tasks' : 'Usage') }, sessions: navRoot('Access and agents'), chats: navRoot('Chats'), feedback: navRoot('Feedback'), directives: navRoot('Directives'), asks: navRoot('Requests'),
+  pcs: navRoot('PCs'), req: navRoot('Requests'), shares: navRoot('File transfers'), reset: navUnder(() => ['db'], 'Delete hub data'),
   relays: navRoot('Relays'), db: navRoot('Database'), mods: navRoot('Modules'),
   vault: navRoot('Vault'), knowledge: navRoot('Knowledge'), vreaders: navRoot('Vault readers'), log: { parent: () => null, label: (a) => LOG_TABS[navArg0(a) || 'audit'] || 'Audit' },
   account: navRoot('Account'), shortcuts: navRoot('Shortcuts'),
@@ -4413,12 +4392,12 @@ const ROUTES = {
   replan: { parent: (a) => { const s = navSeen('replan', a), t = s.project && bpTeam(s.project, s.team); return t ? ['team', t] : homeUp(); }, label: () => 'Start over' },
   // Lists under their tab.
   ses: { parent: () => ['sessions'], label: (a) => AG(navArg0(a))?.label || 'Agent' },
-  key: { parent: () => ['keys'], label: (a) => { const k = K(navArg0(a)); return k ? keyName(k) : 'Key'; } },
+  key: { parent: () => ['sessions'], label: (a) => { const k = K(navArg0(a)); return k ? keyName(k) : 'Key'; } },
   pc: { parent: () => ['pcs'], label: (a) => PC(navArg0(a))?.name || 'PC' },
-  new: navUnder(() => ['keys'], 'New key'), app: navUnder(() => ['keys'], 'New app key'),
+  new: navUnder(() => ['sessions'], 'New key'), app: navUnder(() => ['sessions'], 'New app key'),
   share: navUnder(() => ['shares'], 'Share'), room: navUnder(() => ['chats'], 'Chat'), fbr: navUnder(() => ['feedback'], 'Feedback'),
   directive: navUnder(() => ['directives'], 'Directive'),
-  tpls: navUnder(() => ['grant'], 'Templates'), tplnew: navUnder(() => ['tpls', ''], 'New template'), diff: navUnder(() => ['vault'], 'Changes'),
+  tpls: navUnder(() => ['sessions'], 'Templates'), tplnew: navUnder(() => ['tpls', ''], 'New template'), diff: navUnder(() => ['vault'], 'Changes'),
 };
 const navParent = (type, arg) => (ROUTES[type] ? ROUTES[type].parent(arg) : type === 'home' ? null : homeUp());
 const navLabel = (type, arg) => navSeen(type, arg).label || (ROUTES[type] ? ROUTES[type].label(arg) : cap(type));
@@ -4635,7 +4614,7 @@ function closeD() {
   lastFocus && lastFocus.focus && lastFocus.isConnected && lastFocus.focus({ preventScroll: true });
   lastFocus = null;
 }
-const TAB_BAR = { relays: '#securityBar', db: '#securityBar', mods: '#securityBar', knowledge: '#vaultBar', vreaders: '#vaultBar', keys: '#securityBar', pcs: '#securityBar', req: '#securityBar', shares: '#securityBar', grant: '#securityBar', reset: '#securityBar', sessions: '#agentsBar', topology: '#agentsBar', usage: '#agentsBar', chats: '#agentsBar', feedback: '#agentsBar', prep: '#agentsBar', log: '#auditBar' };
+const TAB_BAR = { relays: '#securityBar', db: '#securityBar', mods: '#securityBar', knowledge: '#vaultBar', vreaders: '#vaultBar', pcs: '#securityBar', req: '#securityBar', shares: '#securityBar', reset: '#securityBar', sessions: '#securityBar', topology: '#agentsBar', usage: '#agentsBar', chats: '#agentsBar', feedback: '#agentsBar', prep: '#agentsBar', log: '#auditBar' };
 const clearBarActions = () => $$('.ws-act').forEach((x) => x.remove());
 const SECTION_BARS = { security: '#securityBar', agents: '#agentsBar', vault: '#vaultBar', log: '#auditBar' };
 /* The section tab bar a screen shows (navOn's rule): its area's, except inside a team, which has none. */
@@ -4663,8 +4642,8 @@ function tabTitle() {
 }
 /* The area a screen belongs to; the rail, the bottom nav and the bar titles all follow it (detail screens included). */
 const AREA = {
-  security: ['security', 'keys', 'key', 'new', 'app', 'pcs', 'pc', 'req', 'shares', 'share', 'grant', 'reset', 'lock', 'relays', 'db', 'mods'],
-  agents: ['home', 'needs', 'monitoring', 'work', 'agents', 'topology', 'usage', 'sessions', 'chats', 'team', 'task', 'tstatus', 'blueprint', 'bp', 'tasks', 'tpage', 'members', 'tsettings', 'tbuild', 'room', 'ses', 'feedback', 'fbr', 'dec', 'decisions', 'directives', 'directive', 'ob', 'tdirs', 'tdir', 'tchats', 'tses', 'backlog', 'prep', 'rules', 'asks', 'treqs'],
+  security: ['security', 'sessions', 'ses', 'key', 'new', 'app', 'tpls', 'tplnew', 'pcs', 'pc', 'req', 'shares', 'share', 'reset', 'lock', 'relays', 'db', 'mods'],
+  agents: ['home', 'needs', 'monitoring', 'work', 'agents', 'topology', 'usage', 'chats', 'team', 'task', 'tstatus', 'blueprint', 'bp', 'tasks', 'tpage', 'members', 'tsettings', 'tbuild', 'room', 'feedback', 'fbr', 'dec', 'decisions', 'directives', 'directive', 'ob', 'tdirs', 'tdir', 'tchats', 'tses', 'backlog', 'prep', 'rules', 'asks', 'treqs'],
   vault: ['vault', 'diff', 'knowledge', 'vreaders'],
   log: ['log'],
 };
@@ -4672,8 +4651,8 @@ const AREA = {
 const TEAM_SCREENS = new Set(['team', 'task', 'tstatus', 'blueprint', 'bp', 'tasks', 'tpage', 'members', 'tsettings', 'dec', 'decisions', 'tdirs', 'tdir', 'tchats', 'tses', 'treqs']);
 for (const [t, ar, team] of ADM_NAV) { AREA[ar].push(t); if (team) TEAM_SCREENS.add(t); }
 const SETTINGS_TABS = new Map(Object.entries({
-  keys: 'keys', key: 'keys', pcs: 'pcs', pc: 'pcs', req: 'req', shares: 'shares', share: 'shares',
-  grant: 'grant', new: 'grant', app: 'grant', tpls: 'grant', tplnew: 'grant', reset: 'reset',
+  sessions: 'sessions', ses: 'sessions', key: 'sessions', new: 'sessions', app: 'sessions', tpls: 'sessions', tplnew: 'sessions',
+  pcs: 'pcs', pc: 'pcs', req: 'req', shares: 'shares', share: 'shares', reset: 'reset',
   relays: 'relays', db: 'db', mods: 'mods',
 }));
 const settingsTabOf = (screen) => AREA.security.includes(screen) ? SETTINGS_TABS.get(screen) || moduleScreens.get(screen)?.tab : null;
@@ -4708,7 +4687,7 @@ const AREA_TITLE = { agents: 'Work', vault: 'Vault', security: 'Settings', log: 
 function navOn(t, arg, ctx = false) {
   const securityTab = settingsTabOf(t);
   // Home is Work's first tab: the overview (no screen open) and #home both light it, and so do the team screens, which hang under Home.
-  const agentTab = moduleScreens.get(t)?.tab ?? { home: 'home', monitoring: 'home', sessions: 'sessions', ses: 'sessions', topology: 'topology', usage: 'usage', team: 'home', tasks: 'home', tpage: 'home', members: 'home', tsettings: 'home', rules: 'home', tbuild: 'home', feedback: 'feedback', fbr: 'feedback', dec: 'home', decisions: 'home', directives: 'directives', directive: 'directives', ob: 'home', prep: 'prep', backlog: 'prep', work: 'home', needs: 'home', treqs: 'home' }[t || 'home'];
+  const agentTab = moduleScreens.get(t)?.tab ?? { home: 'home', monitoring: 'home', topology: 'topology', usage: 'usage', team: 'home', tasks: 'home', tpage: 'home', members: 'home', tsettings: 'home', rules: 'home', tbuild: 'home', feedback: 'feedback', fbr: 'feedback', dec: 'home', decisions: 'home', directives: 'directives', directive: 'directives', ob: 'home', prep: 'prep', backlog: 'prep', work: 'home', needs: 'home', treqs: 'home' }[t || 'home'];
   const area = t ? areaOf(t) : 'agents';
   const highlight = (button, active) => {
     button.classList.toggle('on', active);
@@ -4728,8 +4707,8 @@ function navOn(t, arg, ctx = false) {
     button.toggleAttribute('data-settings-tab-moved', !!settingsTabArea(button.dataset.go));
     highlight(button, button.dataset.go === securityTab);
   });
-  // The bar's New button stands for the pages it opens (a key, a template, Agent access): lit while one of them is open.
-  $$('#securityBar [data-sec-new]').forEach(button => highlight(button, securityTab === 'grant'));
+  // The bar's New button stands for the pages it opens (a session key, an app key, a template): lit while one of them is open.
+  $$('#securityBar [data-sec-new]').forEach(button => highlight(button, ['new', 'app', 'tplnew'].includes(t)));
   $$('#agentsBar [data-go]').forEach(button => highlight(button, button.dataset.go === agentTab));
   if (moduleSections.has(area)) $$('[data-go]', $(SECTION_BARS[area])).forEach(button => highlight(button, button.dataset.go === (securityTab || moduleScreens.get(t)?.tab || t)));
   $$('#auditBar [data-arg]').forEach(button => highlight(button, t === 'log' && button.dataset.arg === String(arg || 'audit').split('|')[0]));
@@ -5043,14 +5022,6 @@ const VIEWS = {
   relays: () => relaysView(),
   vreaders: () => readersView(),
   knowledge: (a) => knowledgeView(a), // Vault → Knowledge, see the Knowledge graph view block
-  async grant() {
-    // Two list rows, each a flow: the title says what it is, one line says what you get.
-    const flow = (icn, title, meta, go) => row({ lead: `<span class="av lg">${ic(icn)}</span>`, title, meta, chev: true, attrs: { 'data-grant-flow': go } });
-    return {
-      t: `${ic('shield')}Agent access`,
-      b: `<div class="pcard">${flow('key', 'Agent session', 'A session key for a new or existing agent', 'new')}${flow('sl', 'Permission templates', 'Rules to start session keys from', 'tpls')}</div>${overline('Advanced')}<div class="pcard">${flow('app', 'New app key', 'Only for a PC that is set up by hand. To add a PC, use Add PC.', 'app')}</div>`,
-    };
-  },
   async new(arg) {
     if (!S.tpl.length) S.tpl = (await api('/templates')).templates;
     const OWN = await ownUsers();
@@ -5143,24 +5114,6 @@ const VIEWS = {
     return auditList(tab === 'calls' || tab === 'files' ? tab : 'audit', pre?.includes('w=') ? pre : '', pre?.includes('w=') ? '' : pre, r);
   },
 
-  async keys() {
-    return {
-      t: `${ic('key')}Keys <span class="n" id="keyN">0</span>`,
-      // New keys come from the Security bar's New button (on phones, the app bar's +), not from this header.
-      b: vtools(`<div class="seg" id="fKind" role="group" aria-label="Kind">${[['', 'All'], ['session_key', 'Session'], ['app_key', 'App']].map(([v, l]) => `<button type="button" data-v="${v}" class="${S.f.kind === v ? 'on' : ''}">${l}</button>`).join('')}</div>
-        <button type="button" class="btn" id="fMore" aria-haspopup="dialog">${ic('sl')}Filters<span class="fcount"></span></button>
-        <div class="srch pc-q key-q">${ic('search')}<input class="inp" id="keyQ" type="search" placeholder="Search keys, agents, PCs" aria-label="Search keys" value="${esc(S.f.q || '')}" autocomplete="off"></div>`) +
-        `<div class="pcard" id="keys"></div>`,
-      after() {
-        onSearch($('#keyQ'), (v) => { S.f.q = v; renderKeys(); });
-        $('#fKind').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; $$('#fKind button').forEach((x) => x.classList.toggle('on', x === b)); S.f.kind = b.dataset.v; renderKeys(); };
-        $('#fMore').onclick = (e) => openKeyFilters(e.currentTarget);
-        renderKeys();
-      },
-    };
-  },
-
-  /* Account: the admin, two-factor, theme, change password and sign out, as a screen. */
   async account() {
     const me = S.me, dark = document.documentElement.dataset.theme === 'dark';
     const name = me.display_name || me.username;
@@ -5713,7 +5666,7 @@ const initials = (s) => { const w = String(s).trim().split(/\s+/); return (w.len
 /* The model is read from a source shaped like S (agents, keys, inv, ses, teams, links, top, convs, and an optional `win`): the
    operator passes S; the member console passes what its project page may see (muTopoSource), with `plain` set because live
    state and progress are not known to it. */
-function topoModel(src = S) {
+function topoModel(src = S, layers = TG_S.layers) {
   const now = Date.now(), agents = src.agents.filter((a) => a.status !== 'archived'), ids = new Set(agents.map((a) => a.id));
   const keyAgent = new Map(src.keys.map((k) => [k.id, k.agent_id]));
   const act = new Map(agents.map((a) => [a.id, { last: 0, tool: null, result: null, denied: 0, teamLast: 0 }]));
@@ -5737,10 +5690,10 @@ function topoModel(src = S) {
   for (const t of src.teams) for (const aid of t.agent_ids || []) if (ids.has(aid)) edges.set('t:' + aid + '|' + t.id, { kind: 'team', a: aid, b: 'team:' + t.id, count: 1, last: act.get(aid).teamLast, team: t.id });
   for (const l of src.links) if (ids.has(l.from_agent_id) && ids.has(l.to_agent_id)) {
     const k = 'l:' + [l.from_agent_id, l.to_agent_id].sort().join('|');
-    if (!edges.has(k) && !edges.has('m' + k.slice(1))) edges.set(k, { kind: 'link', a: l.from_agent_id, b: l.to_agent_id, count: 1, last: 0, link: l });
+    if (!edges.has(k) && (!layers.msg || !edges.has('m' + k.slice(1)))) edges.set(k, { kind: 'link', a: l.from_agent_id, b: l.to_agent_id, count: 1, last: 0, link: l });
   }
   const proj = new Map(agents.map((a) => [a.id, projectOf(a, src.teams)]));
-  return { agents, act, live, rooms, proj, teams: src.teams, plain: !!src.plain, ag: src === S ? AG : (id) => src.agents.find((a) => a.id === id), edges: [...edges.values()].filter((e) => TG_S.layers[e.kind === 'room' ? 'msg' : e.kind]) };
+  return { agents, act, live, rooms, proj, teams: src.teams, plain: !!src.plain, ag: src === S ? AG : (id) => src.agents.find((a) => a.id === id), edges: [...edges.values()].filter((e) => layers[e.kind === 'room' ? 'msg' : e.kind]) };
 }
 /* Which part of the model a focus shows: a project (Topology → project, opened from a project's Connections graph button) or one team's members (Team → Members).
    Without one, the whole hub. */
@@ -6216,12 +6169,11 @@ const tzNow = (G) => tzCentre(TZ.c ? { x: TZ.c.fx * G.W, y: TZ.c.fy * G.H } : nu
 function tzTo(z, px, instant) {
   const G = EGO.G;
   // At Overview the project tiles are drawn, not the graph: zooming in (Details, the slider) brings the graph back, and the other way round.
-  if (!G?.tz) { if (TG_T.on && DR.type === 'topology') { TZ.z = tzClampZ(z); TZ.c = null; tzChrome(); tzUrl(); EGO.sig = ''; renderAgentGraph(); } return; }
+  if (!G?.tz) return;
   const cur = tzNow(G);
   TZ.z = tzClampZ(z);
   const c = TZ.z === 1 ? null : tzCentre(px || cur, TZ.z, G.W, G.H);
   TZ.c = c && { fx: c.x / G.W, fy: c.y / G.H };
-  if (topoTilesOn()) { tzChrome(); tzUrl(); EGO.sig = ''; renderAgentGraph(); return; }
   egoApply(instant); tzChrome(); tzUrl();
 }
 function tzProject(name) {
@@ -6248,17 +6200,6 @@ function tzChrome() {
   dt.setAttribute('aria-pressed', String(det)); dt.classList.toggle('on', det);
   const r = box.querySelector('input'); if (+r.value !== TZ.z) r.value = TZ.z;
   r.setAttribute('aria-valuetext', (det ? 'Details' : 'Overview') + ', ' + Math.round(TZ.z * 100) + '%');
-}
-const tzBar = () => `<div class="tg-zoom" id="tgZoom" role="group" aria-label="Zoom"><button type="button" class="tog" data-tz="ov" aria-pressed="true" title="Overview: agents as dots (Esc)">Overview</button><input type="range" class="only-d" min="${TZ_MIN}" max="${TZ_MAX}" step="0.1" value="${TZ.z}" aria-label="Zoom"><button type="button" class="tog" data-tz="det" aria-pressed="false" title="Details: role names and links">Details</button></div>`;
-function tzBarBind() {
-  const box = $('#tgZoom'); if (!box) return;
-  box.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-tz]'); if (!b) return;
-    if (b.dataset.tz === 'ov') { if (EGO.focus) egoSet(null); if (TG_S.focus) { topoFocus(null); return; } tzTo(1); }
-    else tzTo(Math.max(TZ.z, TZ_PROJ));
-  });
-  box.querySelector('input').addEventListener('input', (e) => tzTo(+e.target.value, null, true));
-  tzChrome();
 }
 /* Wheel or trackpad pinch zooms about the pointer (scrolling down at Overview scrolls the page); dragging the background pans
    a zoomed graph; two fingers pinch on touch screens. The focus view does not zoom. */
@@ -6323,53 +6264,9 @@ function tzDecor(svg, G) {
     const els = [...lg.querySelectorAll('path')]; svg._pl = lk.map(([a, b], i) => ({ a, b, el: els[i] }));
   }
 }
-/* Project tiles (Work → Topology at Overview, instead of every agent): per project its agents, how many are live, and how many were
-   active in the window (a call, or a message in a room). Projects with no activity in the window are folded into the Quiet row.
-   `links` are the pairs of drawn projects that share a room in the window (dashed lines, no thickness). */
-function topoTiles(M, comm, win, now = Date.now()) {
-  const by = new Map();
-  for (const a of M.agents) {
-    const name = M.proj.get(a.id); let o = by.get(name);
-    if (!o) by.set(name, (o = { name, agents: 0, live: 0, active: new Set() }));
-    o.agents++; if (M.live.has(a.id)) o.live++;
-    const last = M.act.get(a.id)?.last; if (last && now - last < win) o.active.add(a.id);
-  }
-  const rooms = new Map();
-  for (const e of comm || []) {
-    if (now - e.last_at >= win) continue;
-    const s = rooms.get(e.room_id) || new Set();
-    for (const id of [e.from, e.to]) { const p = M.proj.get(id); if (p === undefined) continue; s.add(p); by.get(p).active.add(id); }
-    rooms.set(e.room_id, s);
-  }
-  const order = (x, y) => (x.name === NO_PROJECT) - (y.name === NO_PROJECT) || y.active.size - x.active.size || x.name.localeCompare(y.name);
-  const all = [...by.values()].sort(order), tiles = all.filter((p) => p.active.size).map((p) => ({ name: p.name, agents: p.agents, live: p.live, active: p.active.size }));
-  const shown = new Set(tiles.map((t) => t.name)), pl = new Set();
-  rooms.forEach((s) => { const L = [...s].filter((n) => shown.has(n)).sort(); L.forEach((a, i) => L.slice(i + 1).forEach((b) => pl.add(a + '\n' + b))); });
-  return { tiles, quiet: all.filter((p) => !p.active.size).map((p) => p.name), links: [...pl].map((k) => k.split('\n')) };
-}
-/* "Quiet: A · B · C · +N": the first three names, then a button that lists the rest. */
-const TILE_QUIET = 3;
-const TG_T = { on: false, all: false };
-const topoTilesOn = () => DR.type === 'topology' && !TG_S.focus && !EGO.focus && TZ.z < TZ_DET;
-function renderTopoTiles(M, box) {
-  const T = topoTiles(M, S.top?.comm_edges, TG_S.win), win = (TGW.find(([, ms]) => ms === TG_S.win) || ['24h'])[0].replace(/(\d)([a-z])/, '$1 $2');
-  const tile = (t) => `<div class="tg-ti" role="listitem"><button type="button" class="tg-tile${t.live ? ' on' : ''}" data-tile="${esc(t.name)}" title="${esc(`${t.name} · open its graph`)}"><b class="tg-tn">${esc(trunc(t.name, 28))}</b>`
-    + `<span class="tg-tm">${plural(t.agents, 'agent')}</span><span class="tg-tm"><i class="dot ${t.live ? 'ok' : 'idle'}"></i>${t.live} live now</span><span class="tg-tm">${t.active} active · ${esc(win)}</span></button></div>`;
-  const q = T.quiet, qs = TG_T.all ? q : q.slice(0, TILE_QUIET), qb = (n) => `<button type="button" class="tg-qn" data-tile="${esc(n)}">${esc(trunc(n, 24))}</button>`;
-  const quiet = q.length ? `<p class="tg-quiet" title="${esc(q.join(' · ') + ' · A project with agents live but no call or message in the window counts as quiet.')}"><span>Quiet · no activity in ${esc(win)}:</span> ${qs.map(qb).join(' · ')}${q.length > qs.length ? ` · <button type="button" class="tg-qn" data-quiet-more>+${q.length - qs.length}</button>` : TG_T.all && q.length > TILE_QUIET ? ' · <button type="button" class="tg-qn" data-quiet-more>Fewer</button>' : ''}</p>` : '';
-  htmlIf(box, `<svg class="tg-tl" aria-hidden="true"></svg><div class="tg-tiles" role="list" aria-label="Projects">${T.tiles.map(tile).join('') || none('graph', 'No project was active in ' + win)}</div>${quiet}<p class="tg-hint">${esc(matchMedia('(hover: none)').matches ? 'Tap a project to open its graph' : 'Click a project to open its graph')}</p>`);
-  // The dashed lines between projects that share a room, from tile middle to tile middle (measured after the layout).
-  const svg = box.querySelector('.tg-tl'), host = box.getBoundingClientRect(), at = new Map();
-  box.querySelectorAll('.tg-tile').forEach((el) => { const r = el.getBoundingClientRect(); at.set(el.dataset.tile, { x: r.left - host.left + r.width / 2, y: r.top - host.top + r.height / 2 }); });
-  svg.innerHTML = T.links.filter(([a, b]) => at.has(a) && at.has(b)).map(([a, b]) => `<path class="tg-pl" d="M${at.get(a).x.toFixed(1)} ${at.get(a).y.toFixed(1)}L${at.get(b).x.toFixed(1)} ${at.get(b).y.toFixed(1)}"/>`).join('');
-  svg.setAttribute('width', host.width); svg.setAttribute('height', host.height);
-  renderTopoFeed(M, null); renderTgRank(M);
-}
-/* What the graph is drawn from. The 4 s refresh redraws only when this changes; the 10 s bucket keeps "12s ago" labels and the
-   30 s activity colours current without redrawing on every poll. */
 function topoSig() {
   const inv = S.inv, i0 = inv[0] || {}, f = TG_S.focus;
-  return [EGO.vk, topoTilesOn() ? 't' + innerWidth : 'g', TG_T.all, TG_S.win, TG_S.layers.team, TG_S.layers.msg, TG_S.layers.link, topoPcsOn(), topoPcsOn() ? JSON.stringify(topoPcs(S.top)) : '', f ? f.kind + f.id : '', Math.floor(Date.now() / 10_000),
+  return [EGO.vk, TG_S.win, TG_S.layers.team, TG_S.layers.msg, TG_S.layers.link, f ? f.kind + f.id : '', Math.floor(Date.now() / 10_000),
     S.agents.map((a) => a.id + a.status + a.label + a.project + a.role).join(), S.keys.length, inv.length, i0.id, i0.created_at, i0.result,
     S.ses.map((s) => (s.live ? s.agent.id : '')).join(), S.teams.map((t) => [t.id, t.name, t.status, t.members, t.lead_id, t.room_id, t.progress?.pct, (t.agent_ids || []).join()].join('/')).join(),
     (S.top?.comm_edges || []).map((e) => e.from + e.to + e.room_id + e.count + e.last_at).join(), S.links.map((l) => l.id || l.from_agent_id + l.to_agent_id).join(), S.convs.length].join('|');
@@ -6377,21 +6274,10 @@ function topoSig() {
 function renderAgentGraph() {
   const graph = $('#agentGraph');
   if (!graph) return;
-  renderTopoPcs();
-  // Topology at Overview draws project tiles in #tgTiles; the agent graph (below) is for a project, a focus and Details.
-  const tiles = $('#tgTiles'), tilesMode = !!tiles && topoTilesOn() && S.agents.some((a) => a.status !== 'archived');
-  if (tiles) { tiles.hidden = !tilesMode; graph.hidden = tilesMode; }
-  TG_T.on = tilesMode;
-  if (tilesMode) {
-    syncTopoBar(); EGO.vk = ''; EGO.G = null;
-    const tsig = topoSig(); if (tsig === EGO.sig) return;
-    EGO.sig = tsig; renderTopoTiles(topoModel(), tiles); return;
-  }
   const fresh = !graph.querySelector('svg.tg'), vk = innerWidth + 'x' + innerHeight + (TG_S.focus ? 'p' : '');
   // Measure only when the window or the level changed: reading the layout during a refresh, after the rest of the page was
   // written, forces a reflow. The graph gets the width and the height left in the window under it.
   if (fresh || EGO.vk !== vk) {
-    syncTopoBar();
     const r = graph.getBoundingClientRect(), narrow = r.width < 560;
     EGO.vk = vk; EGO.W = Math.max(Math.round(r.width), 240);
     EGO.avail = Math.max(Math.round(innerHeight - (r.top + scrollY) - 44 - (narrow ? 104 : 40)), 300);
@@ -6441,40 +6327,6 @@ function renderTopoFeed(M, only) {
       return `<button class="fe" data-ses="${esc(aid)}"><span class="dot${recency(i.created_at) === 'act' ? ' pulse' : ''} ${i.result === 'ok' ? 'ok' : 'bad'}"></span><span class="fe-main"><b>${esc(agLabel(aid))}</b><span class="mono">${esc(i.tool)}${i.result !== 'ok' ? ' · ' + esc(i.result) : ''}</span></span><span class="mono fe-age">${ago(i.created_at)}</span></button>`; }).join('') : none('pulse', 'Quiet')));
 }
 /* The focus breadcrumb (Topology → project/team) lives above the graph; it follows TG_S on every render. */
-function syncTopoBar() {
-  const crumb = $('#tgCrumb'); if (!crumb) return;
-  const f = TG_S.focus; crumb.hidden = !f; if (!f) { crumb.innerHTML = ''; return; }
-  const up = 'Projects';
-  crumb.innerHTML = `<button class="btn sm" data-tg-up>${ic('back')}${up}</button>${ic('chev', 'sep')}<b>${f.kind === 'project' ? `${ic('graph')}Connections graph · ${esc(S.teams.find((t) => t.project_id === f.id)?.project_name || f.id)}` : f.kind === 'team' ? `${ic('team')}${esc(S.teams.find((x) => x.id === f.id)?.name || 'Team')}` : esc(f.id)}</b>`;
-}
-function topoFocus(f, agent) {
-  DR.arg = f ? f.kind + ':' + f.id : ''; setRoute('topology', DR.arg, false);
-  EGO.focus = null; EGO.pinned = false; EGO.trail = []; TZ.z = 1; TZ.c = null; tzChrome();
-  TG_S.focus = f; if (agent) Object.assign(EGO, { focus: agent, pinned: true });
-  renderAgentGraph(); window.scrollTo(0, 0);
-}
-const TG_LAYERS = [['team', 'Teams', 'team'], ['msg', 'Messages', 'chat'], ['link', 'Links', 'link']];
-/* The PCs layer shows which PC runs which agents. Only the operator gets PC data from /api/topology (a member's pcs is empty), so only the
-   operator sees its toggle. */
-const topoLayers = () => (S.me?.role === 'admin' ? [...TG_LAYERS, ['pcs', 'PCs', 'pc']] : TG_LAYERS);
-const topoPcsOn = () => S.me?.role === 'admin' && !!TG_S.layers.pcs;
-/* Each PC with the agents signed in through its app keys (each agent once, named as the agent list names it), connected PCs first. */
-function topoPcs(top, agents = S.agents) {
-  const name = new Map(agents.map((a) => [a.id, a.label || a.id]));
-  return (top?.pcs || []).map((p) => {
-    const seen = new Map();
-    for (const k of p.app_keys || []) for (const x of k.sessions || []) if (x.agent_id && !seen.has(x.agent_id)) seen.set(x.agent_id, { id: x.agent_id, label: name.get(x.agent_id) || x.label || x.agent_id });
-    return { id: p.id, name: p.name, status: p.status, online: !!(p.bridge?.online || (p.app_keys || []).some((k) => k.sessions?.length)), agents: [...seen.values()].sort((a, b) => a.label.localeCompare(b.label)) };
-  }).sort((a, b) => b.online - a.online || a.name.localeCompare(b.name));
-}
-function renderTopoPcs() {
-  const box = $('#tgPcs'); if (!box) return;
-  const on = topoPcsOn(); box.hidden = !on; if (!on) return;
-  const L = topoPcs(S.top);
-  htmlIf(box, `<h3 class="tg-pt">${ic('pc')}PCs and their agents</h3>` + (L.length ? `<div class="tg-pcl" role="list">${L.map((p) => `<div class="tg-pc" role="listitem"><span class="tg-pn"><i class="dot ${p.online ? 'ok' : 'idle'}"></i><b>${esc(trunc(p.name, 28))}</b><span class="meta">${p.online ? 'connected' : 'not connected'}${p.status !== 'active' ? ' · ' + esc(p.status) : ''}</span></span>`
-    + (p.agents.length ? `<span class="tg-pa">${p.agents.map((a) => `<button type="button" class="tg-qn" data-jump-agent="${esc(a.id)}">${esc(trunc(a.label, 28))}</button>`).join('')}</span>` : '<span class="meta">No agent signed in</span>') + '</div>').join('')}</div>` : none('pc', 'No PCs paired yet')));
-}
-/* Jump to…: every project, team and agent by name, as the options of one search box. The option text names the kind, so equal names stay apart. */
 function topoJumpList() {
   const L = [], P = new Set();
   for (const a of S.agents) if (a.status !== 'archived') { L.push({ value: `${a.label || a.id} · agent`, kind: 'agent', id: a.id }); P.add(projectOf(a)); }
@@ -6489,11 +6341,6 @@ function topoJumpFind(text, L = topoJumpList()) {
   const same = L.filter((e) => e.value.toLowerCase().replace(/ · (agent|project|team)$/, '') === q);
   return same.length === 1 ? same[0] : null;
 }
-function topoJump(e) {
-  if (e.kind === 'agent') { const a = S.agents.find((x) => x.id === e.id); if (a) topoFocus({ kind: 'project', id: projectOf(a) }, e.id); }
-  else topoFocus({ kind: e.kind, id: e.id });
-}
-const TG_STATES = Object.entries(AG_STATE).map(([k, l]) => `<span><i class="tg-sw is-st s-${k}"></i>${l}</span>`).join('');
 const TG_LEGEND = '<span><i class="tg-sw is-act"></i>Active 30s</span><span><i class="tg-sw is-msg"></i>Messages</span><span><i class="tg-sw is-team"></i>Team</span><span><i class="tg-sw is-link"></i>Link</span><span><i class="tg-sw is-den"></i>Denied 5m</span>';
 /* Work → Topology (#topology/<focus>, VIEWS.topology); old #teams/o=topology&g=<focus> links land there (BP_REDIRECT.teams). */
 async function topoPrep(arg) {
@@ -6506,45 +6353,8 @@ async function topoPrep(arg) {
   else if (typeof arg === 'string' && arg.startsWith('agent:')) Object.assign(EGO, { focus: arg.slice(6), pinned: true });
   S.convs = (await api('/conversations').catch(() => ({ conversations: S.convs }))).conversations;
 }
-/* The graph's controls (time window, layers, legend): the Topology tab's one toolbar line; Topology has no Organize. */
-const topoTools = () =>
-  `<input class="inp sm tg-jump" id="tgJump" type="search" list="tgJumpL" placeholder="Jump to…" aria-label="Jump to a project, team or agent" autocomplete="off" maxlength="120"><datalist id="tgJumpL">${topoJumpList().map((e) => `<option value="${esc(e.value)}"></option>`).join('')}</datalist>
-        <button type="button" class="btn only-m" id="tgLayersBtn" aria-haspopup="dialog">${ic('sl')}Layers</button>
-        <div class="seg" id="tgWin" role="group" aria-label="Time window">${TGW.map(([l, ms]) => `<button data-ms="${ms}" class="${ms === TG_S.win ? 'on' : ''}">${l}</button>`).join('')}</div>
-        <div class="row only-d" id="tgLayers">${topoLayers().map(([k, l, icn]) => `<button class="tog${TG_S.layers[k] ? ' on' : ''}" data-layer="${k}">${ic(icn)}${l}</button>`).join('')}</div>
-        ${tzBar()}
-        <span class="tg-lg only-d">${TG_STATES}${TG_LEGEND}</span>`;
-const topoBody = () =>
-      `<nav class="tg-crumb" id="tgCrumb" aria-label="Map level" hidden></nav>` +
-      `<div class="tg-wrap"><div class="pcard tg-card"><div id="agentGraph" class="agent-graph"></div><div id="tgTiles" class="tg-tiles-wrap" hidden></div></div><aside id="topoFeed" class="tg-feed only-d" aria-label="Recent activity"></aside></div><section class="pcard tg-pcs" id="tgPcs" aria-label="PCs and their agents" hidden></section><div class="pcard only-m" id="tgRank"></div>`;
-function topoAfter() {
-  $('#tgWin').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; TG_S.win = +b.dataset.ms; $$('#tgWin button').forEach((x) => x.classList.toggle('on', x === b)); renderAgentGraph(); };
-  $('#tgLayers').onclick = (e) => { const b = e.target.closest('[data-layer]'); if (!b) return; TG_S.layers[b.dataset.layer] = !TG_S.layers[b.dataset.layer]; b.classList.toggle('on'); renderAgentGraph(); };
-  // Phones: the three layers are switches in one sheet, with the legend under them.
-  $('#tgLayersBtn').onclick = (e) => {
-    const sh = openSheet({ title: 'Layers', anchor: e.currentTarget, html: `<div class="sheet-list">${topoLayers().map(([k, l, icn]) => row({ one: true, lead: ic(icn), title: l, trail: switchBtn(l, TG_S.layers[k], `data-layer="${k}"`) })).join('')}</div><div class="tg-lg sheet-lg">${TG_STATES}${TG_LEGEND}</div>` });
-    sh.addEventListener('click', (ev) => {
-      const b = ev.target.closest('[data-layer]'); if (!b) return;
-      const k = b.dataset.layer; TG_S.layers[k] = flipSwitch(b);
-      $$(`#tgLayers [data-layer="${k}"]`).forEach((x) => x.classList.toggle('on', TG_S.layers[k]));
-      renderAgentGraph();
-    });
-  };
-  $('#tgCrumb').onclick = (e) => { if (e.target.closest('[data-tg-up]')) topoFocus(null); };
-  const jump = $('#tgJump'), go = () => { const hit = topoJumpFind(jump.value); if (!hit) return; jump.value = ''; jump.blur(); topoJump(hit); };
-  jump.onchange = go; jump.onkeydown = (e) => { if (e.key === 'Enter') go(); };
-  $('#tgPcs').onclick = (e) => { const b = e.target.closest('[data-jump-agent]'); if (b) topoJump({ kind: 'agent', id: b.dataset.jumpAgent }); };
-  $('#tgTiles').onclick = (e) => {
-    const t = e.target.closest('[data-tile]'); if (t) { topoFocus({ kind: 'project', id: t.dataset.tile }); return; }
-    if (e.target.closest('[data-quiet-more]')) { TG_T.all = !TG_T.all; EGO.sig = ''; renderAgentGraph(); }
-  };
-  egoPanelBind($('#topoFeed')); egoPanelBind($('#tgRank'));
-  tzBarBind();
-  renderAgentGraph();
-}
 const sesDot = (s) => `<span class="dot${s.live ? ' pulse ok' : ' idle'}"></span>`;
-/* A session row (Work → Sessions): who (live or when last seen), what they last did and touched, and where they run. */
-/* Last active, from the agent's own calls (docs/dashboard-ux.md, "Agent status"); a setup login test does not count. */
+/* Last active comes from the agent's own calls. A setup login test does not count. */
 const actWhen = (a) => (a.last_active_at ? ago(a.last_active_at) : 'not connected yet');
 function sesCard(s) {
   const a = s.agent, l = s.logins[0], lc = s.last_tool_call;
@@ -6611,7 +6421,7 @@ async function togglePin(id) {
    The route arg keeps the view in the link: p=<project>, t=<team>, r=<role>, c=<pc>, g=project|team (Sessions group by), l=1 (Sessions:
    live only), k=direct|group (Chats type), m=1 (Chats: search messages) and q=<text>, joined by &, each value URL-encoded. */
 const lsArgOf = (a) => Object.fromEntries(String(a || '').split('&').map((x) => /^([a-z])=(.*)$/.exec(x)).filter(Boolean).map((m) => [m[1], blDec(m[2])]));
-const lsArg = (f) => ['l', 'k', 'm', 'p', 't', 'r', 'c', 'g', 'q'].filter((k) => f[k]).map((k) => k + '=' + encodeURIComponent(f[k])).join('&');
+const lsArg = (f) => ['l', 'k', 'm', 'y', 's', 'x', 'p', 't', 'r', 'c', 'g', 'q'].filter((k) => f[k]).map((k) => k + '=' + encodeURIComponent(f[k])).join('&');
 const lsHas = (h, text) => String(text || '').toLowerCase().split(/\s+/).filter(Boolean).every((w) => h.includes(w));
 /* Typing offers matching values as suggestions; picking one turns it into a chip (data-cs-nav opens the route with the chip added). */
 const lsSugH = (type, f, facets, text) => {
@@ -6629,36 +6439,82 @@ const lsGroupsH = (rows, groupsOf, rowH, none) => {
 const sesFacts = (s) => ({ project: s.agent.project || '', teams: (s.teams || []).map((t) => t.name), role: s.agent.role || '', pc: s.logins[0]?.pc?.name || '' });
 const sesHay = (s) => { const x = sesFacts(s); return [s.agent.label, x.role, x.project, x.pc, ...x.teams].join(' ').toLowerCase(); };
 const sesMatch = (s, f) => { const x = sesFacts(s); return (!f.l || s.live) && (!f.p || x.project === f.p) && (!f.t || x.teams.includes(f.t)) && (!f.r || x.role === f.r) && (!f.c || x.pc === f.c) && lsHas(sesHay(s), f.q); };
+const ACC_TYPE = [['session_key', 'Session'], ['app_key', 'App']];
+const ACC_STATUS = ['active', 'suspended', 'revoked', 'expired'];
+/* Settings → Access and agents (docs/design-guidelines.md, Settings workspace): one list. The agents, each with its keys under it,
+   then App keys, Keys with no agent, Expired and revoked (behind Show) and Templates. Every action is on the page a row opens, or
+   under New. The route arg keeps the view in the link: l, p, t, r, c, g and q as on the old Agents list, y=session_key|app_key (key
+   type), s=<key status> and x=1 (Expired and revoked shown). The search matches an agent by its keys' names too. */
+const accParts = (all, keys, tpl, f, q) => {
+  const ids = new Set(all.map((s) => s.agent.id)), under = new Map();
+  for (const k of keys) if (k.agent_id && ids.has(k.agent_id) && k.kind !== 'app_key' && !keyGone(k)) { if (!under.has(k.agent_id)) under.set(k.agent_id, []); under.get(k.agent_id).push(k); }
+  const keyOk = (k) => (!f.y || k.kind === f.y) && (!f.s || k.effective_status === f.s) && (!f.c || k.pc?.name === f.c);
+  const subOf = (s) => (under.get(s.agent.id) || []).filter((k) => !f.s || k.effective_status === f.s).sort(keySort);
+  // Project, team, role and Live describe agents only: with one of them set, the sections of keys and templates stay out.
+  const agentOnly = !!(f.l || f.p || f.t || f.r), keyOnly = !!(f.y || f.s);
+  const agents = f.y === 'app_key' ? [] : all.filter((s) => sesMatch(s, { ...f, q: '' }) && (!f.s || subOf(s).length) && (lsHas(sesHay(s), q) || (under.get(s.agent.id) || []).some((k) => lsHas(keyHay(k), q))));
+  const loose = (fn) => (agentOnly ? [] : keys.filter((k) => fn(k) && keyOk(k) && lsHas(keyHay(k), q)).sort(keySort));
+  return {
+    agents, subOf,
+    app: loose((k) => k.kind === 'app_key' && !keyGone(k)),
+    alone: loose((k) => k.kind !== 'app_key' && !keyGone(k) && !(k.agent_id && ids.has(k.agent_id))),
+    gone: loose(keyGone),
+    tpl: agentOnly || keyOnly || f.c ? [] : tpl.filter((t) => lsHas([t.name, t.description].filter(Boolean).join(' ').toLowerCase(), q)),
+  };
+};
+const accAgent = (s, subOf, showNone) => { const L = subOf(s); return sesCard(s) + (L.length ? L.map((k) => keyRow(k, 'acc-key')).join('') : showNone ? row({ title: 'No key', one: true, cls: 'acc-key acc-none' }) : ''); };
+const accTpl = (t) => row({ lead: ic('sl'), title: t.name, meta: [t.description, plural(t.rules.length, 'rule')].filter(Boolean).join(' · '), chev: true, attrs: { 'data-admtpl': t.id, title: `Show the rules of ${t.name}` } });
 VIEWS.sessions = async (arg) => {
-  const all = (await api('/sessions?all=1')).sessions.sort((a, b) => b.live - a.live || (b.agent.last_seen_at || 0) - (a.agent.last_seen_at || 0));
+  const [{ sessions }, tpl] = await Promise.all([api('/sessions?all=1'), api('/templates').then((r) => r.templates)]);
+  S.tpl = tpl;
+  const all = sessions.sort((a, b) => b.live - a.live || (b.agent.last_seen_at || 0) - (a.agent.last_seen_at || 0)), keys = S.keys || [];
   const f = lsArgOf(arg), liveN = all.filter((s) => s.live).length, F = all.map(sesFacts);
   const uniq = (g) => [...new Set(F.flatMap(g).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  const facets = [['p', 'Project', uniq((x) => [x.project])], ['t', 'Team', uniq((x) => x.teams)], ['r', 'Role', uniq((x) => [x.role])], ['c', 'PC', uniq((x) => [x.pc])]];
+  const pcs = [...new Set([...uniq((x) => [x.pc]), ...keys.map((k) => k.pc?.name).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
+  const facets = [['p', 'Project', uniq((x) => [x.project])], ['t', 'Team', uniq((x) => x.teams)], ['r', 'Role', uniq((x) => [x.role])], ['c', 'PC', pcs]];
   const go = (nf) => `data-cs-nav="sessions|${esc(lsArg(nf))}"`, clearTo = go({ l: f.l });
-  const chips = facets.filter(([k]) => f[k]).map(([k, label]) => ({ label: `${label}: ${f[k]}`, name: `Remove ${label.toLowerCase()} ${f[k]}`, attrs: go({ ...f, [k]: '' }) }));
+  const chips = [
+    ...(f.y ? [{ label: `Keys: ${ACC_TYPE.find(([v]) => v === f.y)[1]}`, name: 'Remove key type', attrs: go({ ...f, y: '' }) }] : []),
+    ...(f.s ? [{ label: `Status: ${cap(f.s)}`, name: 'Remove status', attrs: go({ ...f, s: '' }) }] : []),
+    ...facets.filter(([k]) => f[k]).map(([k, label]) => ({ label: `${label}: ${f[k]}`, name: `Remove ${label.toLowerCase()} ${f[k]}`, attrs: go({ ...f, [k]: '' }) })),
+  ];
   const seg = (v, l, n) => `<button type="button" class="${(f.l || '') === v ? 'on' : ''}" aria-pressed="${(f.l || '') === v}" ${go({ ...f, l: v })}>${l} · ${n}</button>`;
-  const tools = `<div class="ltb">${chipSearch({ attrs: 'id="sQ"', label: 'Search sessions', value: f.q, chips, clear: clearTo, more: 'data-cs-filt="sFl"' })}<div id="sSugBox">${lsSugH('sessions', f, facets, f.q)}</div>`
-    + `<div class="seg" id="sF" role="group" aria-label="Filter">${seg('', 'All', all.length)}${seg('1', 'Live', liveN)}</div>${filterBtn('sFl', chips.length)}</div>`;
-  const rowsOf = (q) => all.filter((s) => sesMatch(s, { ...f, q }));
-  const body = (L) => (!L.length ? none('user', all.length ? 'No session matches these filters' : 'No sessions', false, all.length ? emptyAct('Clear search and filters', clearTo) : '')
-    : f.g === 'project' ? lsGroupsH(L, (s) => [s.agent.project || 'No project'], sesCard, 'No project')
-    : f.g === 'team' ? lsGroupsH(L, (s) => (s.teams?.length ? s.teams.map((t) => t.name) : ['No team']), sesCard, 'No team') : `<div class="pcard">${L.map(sesCard).join('')}</div>`);
-  const first = rowsOf(f.q);
+  const tools = `<div class="ltb">${chipSearch({ attrs: 'id="sQ"', label: 'Search agents, keys and PCs', value: f.q, chips, clear: clearTo, more: 'data-cs-filt="sFl"' })}<div id="sSugBox">${lsSugH('sessions', f, facets, f.q)}</div>`
+    + `<div class="seg" id="sF" role="group" aria-label="Filter">${seg('', 'All', all.length)}${seg('1', 'Live', liveN)}</div>${filterBtn('sFl', chips.length + (f.g ? 1 : 0))}</div>`;
+  const sec = (title, n, html, extra = '') => `<section class="sec acc-sec">${overline(title, n, extra)}<div class="pcard">${html}</div></section>`;
+  const body = (q) => {
+    const P = accParts(all, keys, tpl, f, q), none_ = !f.s && !f.y, block = (s) => accAgent(s, P.subOf, none_);
+    const agents = !P.agents.length ? ''
+      : f.g === 'project' ? overline('Agents', P.agents.length) + lsGroupsH(P.agents, (s) => [s.agent.project || 'No project'], block, 'No project')
+      : f.g === 'team' ? overline('Agents', P.agents.length) + lsGroupsH(P.agents, (s) => (s.teams?.length ? s.teams.map((t) => t.name) : ['No team']), block, 'No team')
+      : sec('Agents', P.agents.length, P.agents.map(block).join(''));
+    const show = `<button type="button" class="lnk acc-show" ${go({ ...f, x: f.x ? '' : '1' })} aria-expanded="${!!f.x}">${f.x ? 'Hide' : 'Show'}</button>`;
+    const out = agents
+      + (P.app.length ? sec('App keys', P.app.length, P.app.map((k) => keyRow(k)).join('')) : '')
+      + (P.alone.length ? sec('Keys with no agent', P.alone.length, P.alone.map((k) => keyRow(k)).join('')) : '')
+      + (P.gone.length ? (f.x ? sec('Expired and revoked', P.gone.length, P.gone.map((k) => keyRow(k)).join(''), show) : `<section class="sec acc-sec">${overline('Expired and revoked', P.gone.length, show)}</section>`) : '')
+      + (P.tpl.length ? sec('Templates', P.tpl.length, P.tpl.map(accTpl).join('')) : '');
+    const any = all.length || keys.length || tpl.length;
+    return out || none('user', any ? 'Nothing matches these filters' : 'No agents or keys yet', false, any ? emptyAct('Clear search and filters', clearTo) : '');
+  };
   return {
-    t: `${ic('user')}Agents <span class="n">${all.length}</span>`,
-    here: { label: 'Agents', meta: [f.l ? 'Live' : '', ...facets.filter(([k]) => f[k]).map(([k]) => f[k]), f.q ? `“${f.q}”` : ''].filter(Boolean).join(' · ') },
-    b: `${tools}<section class="sec">${all.length ? listOverline(['Agents', lovN(first.length, all.length, 'sShown'), { name: 'Group by', attrs: 'id="sG"', options: [['', 'Not grouped'], ['project', 'Group by project'], ['team', 'Group by team']], value: f.g || '' }]) : ''}<div id="sB">${body(first)}</div></section>`,
+    t: `${ic('key')}Access and agents <span class="n">${all.length}</span>`,
+    here: { label: 'Access and agents', meta: [f.l ? 'Live' : '', ...chips.map((c) => c.label), f.q ? `“${f.q}”` : ''].filter(Boolean).join(' · ') },
+    b: `${tools}<div id="sB">${body(f.q)}</div>`,
     after() {
       csrchFit($('#sQ'));
-      const shown = $('#sShown');
-      const paint = (q) => { const L = rowsOf(q); $('#sB').innerHTML = body(L); if (shown) shown.innerHTML = `<b>${L.length}</b> of ${all.length}`; $('#sSugBox').innerHTML = lsSugH('sessions', f, facets, q); };
+      const paint = (q) => { $('#sB').innerHTML = body(q); $('#sSugBox').innerHTML = lsSugH('sessions', f, facets, q); };
       keepSearch($('.csrch-in', $('#sQ')), (q) => lsArg({ ...f, q }), (q) => { f.q = q; paint(q); });
       $('#sQ').onsubmit = async (e) => { e.preventDefault(); await openD('sessions', lsArg({ ...f, q: $('#sQ').q.value.trim() }), true); $('#dB .csrch-in')?.focus(); };
-      const group = $('#sG');
-      if (group) group.onchange = (e) => openD('sessions', lsArg({ ...f, g: e.target.value }), true);
+      $('#sB').onclick = (e) => { const b = e.target.closest('[data-admtpl]'); if (b) admTplSheet(tpl.find((t) => t.id === b.dataset.admtpl)); };
       $('#sFl').onclick = (e) => {
-        const sh = openSheet({ title: 'Filter sessions', anchor: e.currentTarget, html: `<div class="sheet-form">${facets.map(([k, label, vals]) => selField('sFl' + k, label, [['', 'All'], ...(vals.includes(f[k]) || !f[k] ? vals : [...vals, f[k]]).map((v) => [v, v])], f[k] || '')).join('')}</div>` });
-        $$('select', sh).forEach((x) => (x.onchange = () => { const nf = { ...f }; for (const [k] of facets) nf[k] = $('#sFl' + k, sh).value; closeSheet(); openD('sessions', lsArg(nf), true); }));
+        const opt = (vals, k) => [['', 'All'], ...(vals.includes(f[k]) || !f[k] ? vals : [...vals, f[k]]).map((v) => [v, v])];
+        const sh = openSheet({ title: 'Filters', anchor: e.currentTarget, html: `<div class="sheet-form">`
+          + selField('sFlg', 'Group by', [['', 'None'], ['project', 'Project'], ['team', 'Team']], f.g || '')
+          + selField('sFly', 'Keys', [['', 'All'], ...ACC_TYPE], f.y || '')
+          + selField('sFls', 'Status', [['', 'Any status'], ...ACC_STATUS.map((s) => [s, cap(s)])], f.s || '')
+          + facets.map(([k, label, vals]) => selField('sFl' + k, label, opt(vals, k), f[k] || '')).join('') + `</div>` });
+        $$('select', sh).forEach((x) => (x.onchange = () => { const nf = { ...f }; for (const k of ['g', 'y', 's', ...facets.map(([k]) => k)]) nf[k] = $('#sFl' + k, sh).value; closeSheet(); openD('sessions', lsArg(nf), true); }));
       };
     },
   };
@@ -6814,7 +6670,6 @@ const dlgUi = () => ({ kv, clients: clientLabels, permNames: CO_PERM, pcs: () =>
 VIEWS.ses = async (arg) => {
   const [id, tab0, ...pathRest] = String(arg).split('|'), want = SES_TAB_MOVED[tab0] || tab0, tab = SES_TABS.some(([k]) => k === want) ? want : 'overview';
   const u = encodeURIComponent(id);
-  await wcLoad();
   const [d, lkr, conversations, teams, dv, dl, ms, use, cx, wk] = await Promise.all([api('/sessions/' + u), api('/links?agent=' + u), api('/conversations'), api('/teams'), api('/agents/' + u + '/directives').catch(() => ({ directives: [], reports: [] })), slot('agent.delegate') ? Promise.resolve().then(() => slot('agent.delegate').load(u)).catch(() => null) : null,
     S.me?.role === 'admin' ? api('/agents/' + u + '/message-states').catch(() => null) : null, S.me?.role === 'admin' ? api('/agents/' + u + '/usage').catch(() => null) : null,
     S.me?.role === 'admin' ? api('/agents/' + u + '/context').catch(() => null) : null, S.me?.role === 'admin' ? api('/agents/' + u + '/wake').catch(() => null) : null]);
@@ -6863,7 +6718,8 @@ VIEWS.ses = async (arg) => {
   const endLogins = () => run(async () => { for (const k of sk) await post(`/keys/${k}/end-logins`); toast('Ended'); await refresh(); re(); });
   const archive = () => run(async () => { await post(`/sessions/${u}/archive`); toast('Archived'); closeD(); refresh(); });
   const wb = wakeBlockOf(id);
-  const bar = `<h2 id="ctxTitle">${sesDot(d)}<span class="ctx-name">${esc(a.label)}</span>${a.role ? `<span class="tag txt">${esc(a.role)}</span>` : ''}${wbPill(wb)}${dl ? slot('agent.delegate')?.badge(dl) || '' : ''}</h2>
+  const role = a.role ? cap(a.role.replace(/[_-]+/g, ' ')) : '';
+  const bar = `<h2 id="ctxTitle">${sesDot(d)}<span class="ctx-name">${esc(a.label)}</span>${role && role.toLowerCase() !== a.label.toLowerCase() ? `<span class="tag txt">${esc(role)}</span>` : ''}${wbPill(wb)}${dl ? slot('agent.delegate')?.badge(dl) || '' : ''}</h2>
     <nav class="seg ws-tabs" aria-label="Agent sections">${SES_TABS.map(([k, l, icn]) => `<button data-ses-tab="${esc(id)}|${k}" class="${k === tab ? 'on' : ''}"${k === tab ? ' aria-current="page"' : ''}>${ic(icn)}${l}${counts[k] ? `<span class="tabn">${counts[k]}</span>` : ''}</button>`).join('')}</nav>`;
   const tabsH = `<nav class="tabs only-m" role="tablist" aria-label="Agent sections">${SES_TABS.map(([k, l]) => `<button type="button" role="tab" aria-selected="${k === tab}" data-ses-tab="${esc(id)}|${k}" class="${k === tab ? 'on' : ''}">${l}${counts[k] ? `<span class="cnt">${counts[k]}</span>` : ''}</button>`).join('')}</nav>`;
   const tkRow = (k) => row({ lead: ic('note'), title: k.title, meta: `${(MU_TK_ST[k.status] || [cap(k.status.replace(/_/g, ' '))])[0]} · ${ago(k.updated_at || k.created_at)} ago`, chev: true, attrs: { 'data-task': `${k.team_id}|${k.id}` } });
@@ -6932,7 +6788,7 @@ VIEWS.ses = async (arg) => {
       ];
       const ACT_CARDS = [
         ...(cx?.shared ? [{ key: 'context', col: 1, narrow: 1.5, html: card('pulse', 'Context', cxCardH(cx), `${info("How full the agent's context is, from its PC under the usage opt-in: tokens in context now of the model's window. Reset gives it a fresh context: it records its progress first, and a session the connector started closes after its current turn, never in the middle. Audited.")}`) }] : []),
-        ...(use?.reported ? [{ key: 'usage', col: cx?.shared ? 2 : 1, narrow: 2, html: card('pulse', 'Usage · 30 days', cnUseH(use, 'pc'), info("Tokens, turns and cost at API list prices, summed over every PC that reported this agent's worker sessions. Admins only.")) }] : []),
+        ...(use?.reported ? [{ key: 'usage', col: cx?.shared ? 2 : 1, narrow: 2, html: card('pulse', 'Usage · 30 days', agentUsageChart(use) + cnUseH(use, 'pc'), info("Measured usage from PCs that reported it. Cached input is shown separately. Daily bars use UTC dates and distinguish days without reports. Admins only.")) }] : []),
       ];
       const CONN_CARDS = [
         { key: 'status', col: 1, narrow: 1, html: status },
@@ -6945,8 +6801,7 @@ VIEWS.ses = async (arg) => {
       const go = (tab) => ({ 'data-ses-tab': id + '|' + tab }), run0 = liveWakeRuns[0];
       const nowMeta = [liveWakeRuns.length > 1 ? `${liveWakeRuns.length} PCs running` : run0?.task ? 'on ' + (run0.task_title || run0.task) : run0 ? 'working' : '', lc ? `last call ${lc.tool}${lc.result !== 'ok' ? ' (' + lc.result + ')' : ''} ${ago(lc.at)} ago` : 'no calls yet'].filter(Boolean).join(' · ');
       const cxMeta = !cx ? 'Not shared' : cx.shared ? cxWords(cx) : (CX_WHY[cx.why] || 'Unknown');
-      const useMeta = !use ? 'Not shared' : use.reported ? [`${cnNum(use.total.input_tokens)} in`, `${cnNum(use.total.output_tokens)} out`, cnCost(use.total.cost_usd)].filter(Boolean).join(' · ') : 'Not reported yet';
-      const wcA = wcH(WC?.agents[id]), useMeta2 = wcA ? `${useMeta} · ${wcA}` : useMeta;
+      const useMeta = !use ? 'Not shared' : use.reported ? `${cnNum(cnTokenTotal(use.total))} tokens · ${use.total.cost_usd == null ? 'Cost unavailable' : `$${use.total.cost_usd.toFixed(2)} at API list prices`}` : 'Not reported yet';
       const n = AGC.inPending + AGC.unread, attMeta = n ? [AGC.inPending ? plural(AGC.inPending, 'notice') + ' not confirmed' : '', AGC.unread ? plural(AGC.unread, 'directive') + ' unread' : ''].filter(Boolean).join(' · ') : 'Nothing waiting';
       // Tasks first: each open task with its status and age (three at most, the rest in Work), or No open tasks.
       const TK_OV = myTasks.length ? myTasks.slice(0, 3).map(tkRow).join('') + (myTasks.length > 3 ? row({ one: true, title: `${myTasks.length - 3} more in Work`, chev: true, attrs: go('work') }) : '')
@@ -6957,7 +6812,7 @@ VIEWS.ses = async (arg) => {
         b: `<div class="pcard ag-ov">${TK_OV}
           ${row({ lead: ic('pulse'), title: 'Now', meta: nowMeta, trail: d.live ? pill('Live', 'ok') : pill('Idle', 'idle'), chev: true, attrs: go('activity') })}
           ${row({ lead: ic('pulse'), title: 'Context', meta: cx?.shared ? '' : cxMeta, sub: cx?.shared ? cxBar(cx, { quiet: true }) : '', chev: true, attrs: go('activity') })}
-          ${row({ lead: ic('pulse'), title: 'Usage · 30 days', meta: useMeta2, chev: true, attrs: go('activity') })}
+          ${row({ lead: ic('pulse'), title: 'Usage · 30 days', meta: useMeta, chev: true, attrs: go('activity') })}
           ${myNeeds.map(needRow).join('')}
           ${row({ lead: ic('note'), title: 'Attention', meta: attMeta, trail: n ? pill(String(n), 'warn') : '', chev: true, attrs: go('messages') })}</div>`,
       };
@@ -7331,6 +7186,25 @@ function pcDisconnectSheet(p, cn, done) {
 }
 const cnNum = (n) => Number(n || 0).toLocaleString('en-US');
 const cnTokenTotal = (u) => (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_read_tokens ?? 0) + (u.cache_write_tokens ?? 0);
+const AG_USAGE_PARTS = [['input_tokens', 'Uncached input', 'input'], ['cache_read_tokens', 'Cache read', 'read'], ['cache_write_tokens', 'Cache write', 'write'], ['output_tokens', 'Output', 'output']];
+function agentUsageChart({ daily, period }) {
+  if (!daily?.length || !period) return '';
+  const rows = new Map(daily.map((r) => [r.day, r])), days = [];
+  const first = Date.parse(period.from), last = Date.parse(period.through);
+  for (let at = first; at <= last && days.length < 90; at += 86400_000) days.push(new Date(at).toISOString().slice(0, 10));
+  const peak = Math.max(1, ...daily.map(cnTokenTotal));
+  const bars = days.map((day) => {
+    const r = rows.get(day), label = `${day} UTC · ${r ? AG_USAGE_PARTS.map(([key, name]) => `${name} ${cnNum(r[key])}`).join(' · ') : 'No measured report'}`;
+    return `<span class="ag-usage-day${r ? '' : ' missing'}" title="${esc(label)}">${r ? AG_USAGE_PARTS.map(([key, , cls]) => `<i class="${cls}" style="height:${100 * (r[key] ?? 0) / peak}%"></i>`).join('') : ''}</span>`;
+  });
+  return `<figure class="ag-usage-chart"><div class="ag-usage-bars" aria-hidden="true">${bars.join('')}</div><figcaption>
+    <span>${esc(period.from)}–${esc(period.through)} · UTC</span><span>${cnNum(peak)} tokens at top</span></figcaption>
+    <div class="ag-usage-key">${AG_USAGE_PARTS.map(([, title, cls]) => `<span><i class="${cls}"></i>${title}</span>`).join('')}<span><i class="missing"></i>No report</span></div></figure>
+    <details class="ag-usage-values"><summary>Daily values</summary><div class="ag-usage-table"><table><thead><tr><th scope="col">Date (UTC)</th>${AG_USAGE_PARTS.map(([, name]) => `<th scope="col">${name}</th>`).join('')}</tr></thead><tbody>${days.map((day) => {
+      const r = rows.get(day);
+      return `<tr><th scope="row">${esc(day)}</th>${r ? AG_USAGE_PARTS.map(([key]) => `<td>${cnNum(r[key])}</td>`).join('') : '<td colspan="4">No measured report</td>'}</tr>`;
+    }).join('')}</tbody></table></div></details>`;
+}
 const cnTokenRows = (u) => kv('Total tokens', cnNum(cnTokenTotal(u))) + kv('Uncached input', cnNum(u.input_tokens)) + kv('Output tokens', cnNum(u.output_tokens)) + kv('Cache read', cnNum(u.cache_read_tokens)) + kv('Cache write', cnNum(u.cache_write_tokens));
 const cnCost = (c) => (c === null ? '' : `$${c.toFixed(2)}<span class="kv-sub"> at API list prices</span>`);
 const cnUseRows = (t) => `${cnTokenRows(t)}${kvIf('Measured usage records', t.turns === null ? '' : cnNum(t.turns))}${kvIf('Cost', cnCost(t.cost_usd))}`;
@@ -8902,11 +8776,145 @@ function mountTeamList(host, route) {
   // A bare route opens the remembered choice; show it in the address like any other filter.
   if (!tlArg() && (S.org || S.tkw)) setTimeout(() => { if (tlOn() && !tlArg()) tlWrite(tmArgStr(tmFilters(''))); }, 0);
 }
-/* Work → Topology (#topology/<focus>, D-10): the connections graph as its own tab. Toolbar: time window, layers and legend; no Organize.
-   The background refresh redraws the graph in place (renderAll), never the screen, so the focus and the pinned agent stay. */
+/* Work Map uses responsive rows of native buttons. Edges follow their positions without moving the nodes. */
+const MAP_REL = [['team', 'Membership'], ['msg', 'Messages'], ['link', 'Links']];
+const WORK_MAP = { layer: 'team', selected: null };
+function workMapModel(M, focus) {
+  const project = (t) => t.project_id || t.project_name || t.project || NO_PROJECT;
+  const byProject = new Map(), membership = new Map();
+  for (const t of M.teams) {
+    const parent = byProject.get(project(t)) || { id: project(t), label: t.project_name || project(t), teams: [], agents: new Set() };
+    parent.teams.push(t);
+    for (const id of t.agent_ids || []) {
+      if (!M.act.has(id)) continue;
+      parent.agents.add(id);
+      if (!membership.has(id)) membership.set(id, parent.id);
+    }
+    byProject.set(parent.id, parent);
+  }
+  for (const a of M.agents) {
+    if (membership.has(a.id)) continue;
+    const label = M.proj.get(a.id) || NO_PROJECT;
+    const parent = [...byProject.values()].find((p) => p.label === label) || { id: label, label, teams: [], agents: new Set() };
+    parent.agents.add(a.id); membership.set(a.id, parent.id); byProject.set(parent.id, parent);
+  }
+  const team = focus?.kind === 'team' ? M.teams.find((t) => t.id === focus.id) : null;
+  const p = team ? byProject.get(project(team)) : focus?.kind === 'project'
+    ? byProject.get(focus.id) || [...byProject.values()].find((x) => x.label === focus.id) : null;
+  const members = new Set(team?.agent_ids || []);
+  const teamNode = (t) => ({ id: 'team:' + t.id, label: t.name, meta: plural((t.agent_ids || []).filter((id) => M.act.has(id)).length, 'agent'), icon: 'team', route: 'team:' + t.id });
+  const agentNode = (a) => ({ id: a.id, label: a.label || 'Agent', meta: AG_STATE[agState(M, a.id)], icon: 'user', state: agState(M, a.id), target: a.id });
+  const sorted = (nodes) => nodes.sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+  const inside = M.agents.filter((a) => team ? members.has(a.id) : p?.agents.has(a.id));
+  const assigned = new Set(p?.teams.flatMap((t) => t.agent_ids || []) || []);
+  const shown = team || WORK_MAP.layer !== 'team' ? inside : inside.filter((a) => a.id === WORK_MAP.selected || !assigned.has(a.id));
+  const root = { id: 'root', label: team?.name || p?.label || 'Hub', icon: team ? 'team' : p ? 'proj' : 'hub' };
+  const groups = team ? [sorted(shown.map(agentNode))] : p ? [sorted(p.teams.map(teamNode)), sorted(shown.map(agentNode))]
+    : [sorted([...byProject.values()].map((x) => ({ id: 'project:' + x.id, label: x.label, meta: `${plural(x.teams.length, 'team')} · ${plural(x.agents.size, 'agent')}`, icon: 'proj', route: 'project:' + x.id })))];
+  const primary = new Set(groups.flat().map((n) => n.id));
+  const nodes = new Map(groups.flat().map((n) => [n.id, n]));
+  const relations = [];
+  const extra = [];
+  const addExtra = (id) => {
+    if (nodes.has(id)) return;
+    const a = M.agents.find((x) => x.id === id);
+    const n = a ? agentNode(a) : id.startsWith('room:') ? { id, label: M.rooms.get(id.slice(5)) || 'Group chat', icon: 'chat', room: id.slice(5) } : null;
+    if (n) { extra.push(n); nodes.set(id, n); }
+  };
+  const selected = primary.has(WORK_MAP.selected) ? WORK_MAP.selected : null;
+  if (WORK_MAP.layer !== 'team') {
+    const scope = (id) => !p && membership.has(id) ? 'project:' + membership.get(id) : id;
+    const pairs = new Map();
+    for (const e of M.edges) {
+      if (e.kind === 'team') continue;
+      const a = scope(e.a), b = scope(e.b);
+      if (a === b || (selected ? a !== selected && b !== selected : !primary.has(a) || !primary.has(b))) continue;
+      if (selected) { addExtra(a); addExtra(b); }
+      const key = JSON.stringify([a, b].sort()), prev = pairs.get(key);
+      if (nodes.has(a) && nodes.has(b)) pairs.set(key, { a, b, count: (prev?.count || 0) + e.count });
+    }
+    relations.push(...pairs.values());
+  }
+  if (extra.length) groups.push(sorted(extra));
+  const baseline = WORK_MAP.layer === 'team' || !relations.length;
+  if (baseline) {
+    const children = p && !team ? groups[0] : groups.flat();
+    relations.push(...children.map((n) => ({ a: 'root', b: n.id, membership: true })));
+    if (p && !team) for (const a of shown) {
+      const leads = p.teams.filter((t) => (t.agent_ids || []).includes(a.id));
+      for (const t of leads.length ? leads : [{ id: null }]) relations.push({ a: t.id ? 'team:' + t.id : 'root', b: a.id, membership: true });
+    }
+  }
+  return { root, groups, nodes, relations, selected, up: team ? `project:${p.id}` : p ? '' : null };
+}
+function workMapLines(graph) {
+  if (!graph.isConnected || graph.closest('[hidden]')) return;
+  const frame = graph.getBoundingClientRect(), positions = new Map();
+  for (const n of graph.querySelectorAll('[data-map-node]')) {
+    const r = n.getBoundingClientRect(); positions.set(n.dataset.mapNode, { left: r.left - frame.left, x: r.left + r.width / 2 - frame.left, y: r.top + r.height / 2 - frame.top });
+  }
+  const svg = graph.querySelector('svg.map-edges'); if (!svg) return;
+  const paths = graph.relations.map(({ a, b, membership }) => {
+    const s = positions.get(a), t = positions.get(b); if (!s || !t) return '';
+    const mid = (s.y + t.y) / 2;
+    const rail = t.left / 2;
+    const line = membership && frame.width < 460
+      ? `M${s.x} ${s.y} H${rail} V${t.y} H${t.left}`
+      : `M${s.x} ${s.y} C${s.x} ${mid} ${t.x} ${mid} ${t.x} ${t.y}`;
+    return `<path class="${membership ? 'membership' : 'relation'}" d="${line}"/>`;
+  }).join('');
+  htmlIf(svg, paths);
+}
+function renderWorkMap() {
+  const graph = $('#workMapGraph'); if (!graph) return;
+  renderTopo();
+  if (graph.closest('[hidden]')) return;
+  const activeLayers = { team: true, msg: WORK_MAP.layer === 'msg', link: WORK_MAP.layer === 'link' };
+  const M = topoModel(S, activeLayers), { root, groups, nodes, relations, selected, up } = workMapModel(M, TG_S.focus);
+  const node = (n) => `<button type="button" class="map-node" data-map-node="${esc(n.id)}"${n.id === 'root' ? ' disabled' : ` aria-pressed="${selected === n.id}"`}>${ic(n.icon)}<span><b>${esc(n.label)}</b>${n.meta ? `<small class="${esc(n.state || '')}">${esc(n.meta)}</small>` : ''}</span></button>`;
+  const active = graph.contains(document.activeElement) ? document.activeElement?.dataset.mapNode : null;
+  const crowded = !selected && relations.filter((edge) => !edge.membership).length > 24;
+  graph.relations = crowded ? [] : relations;
+  if (htmlIf(graph, `<svg class="map-edges" aria-hidden="true"></svg><div class="map-root">${node(root)}</div>${groups.filter((g) => g.length).map((g) => `<div class="map-nodes">${g.map(node).join('')}</div>`).join('')}${nodes.size ? '' : none('graph', 'No teams or agents in this scope')}`)) {
+    if (active) graph.querySelector(`[data-map-node="${CSS.escape(active)}"]`)?.focus({ preventScroll: true });
+  }
+  workMapLines(graph);
+  $('#workMapHint').hidden = !crowded;
+  const crumb = $('#workMapUp'); crumb.hidden = up === null; crumb.dataset.mapRoute = up ?? '';
+  const n = nodes.get(selected), detail = $('#workMapDetail');
+  const link = (x) => x.route != null ? `<button type="button" class="btn sm" data-map-route="${esc(x.route)}">${esc(x.label)}</button>` : x.target ? `<button type="button" class="btn sm" data-ses="${esc(x.target)}">${esc(x.label)}</button>` : x.room ? `<button type="button" class="btn sm" data-room="${esc(x.room)}">${esc(x.label)}</button>` : '';
+  const nearby = n ? relations.filter((e) => !e.membership && (e.a === selected || e.b === selected)) : [];
+  detail.hidden = !n;
+  if (n) htmlIf(detail, `<div class="row"><b>${esc(n.label)}</b><span class="grow"></span>${n.route ? `<button type="button" class="btn sm pri" data-map-route="${esc(n.route)}">Open ${n.icon === 'team' ? 'team graph' : 'project graph'}</button>` : n.target ? `<button type="button" class="btn sm pri" data-ses="${esc(n.target)}">Open agent</button>` : ''}</div>${WORK_MAP.layer !== 'team' ? `<div class="map-near">${nearby.map((e) => { const other = nodes.get(e.a === selected ? e.b : e.a); return `<span>${link(other)} <small>${plural(e.count, WORK_MAP.layer === 'msg' ? 'message' : 'link')}</small></span>`; }).join('') || '<span class="meta">No recorded connections in this layer</span>'}</div>` : ''}`);
+}
 VIEWS.topology = async (arg = '') => {
   await topoPrep(arg);
-  return { t: `${ic('graph')}Map`, b: `<div class="tl-tools tl-topo" id="tgBar">${topoTools()}</div>${topoBody()}`, after() { topoAfter(); } };
+  WORK_MAP.selected = EGO.focus;
+  if (EGO.focus) { const a = S.agents.find((x) => x.id === EGO.focus); if (a) TG_S.focus = { kind: 'project', id: projectOf(a) }; }
+  const machines = arg === 'machines' && S.me?.role === 'admin', admin = S.me?.role === 'admin';
+  return { t: `${ic('graph')}Map`, b: `<div id="workMap">
+    ${admin ? `<nav class="seg map-views" aria-label="Map view"><button type="button" ${!machines ? 'class="on" aria-current="page"' : ''} data-map-route="">Work connections</button><button type="button" ${machines ? 'class="on" aria-current="page"' : ''} data-map-route="machines">PCs and apps</button></nav>` : ''}
+    <section ${machines ? 'hidden' : ''}><div class="row map-tools"><button type="button" class="btn sm" id="workMapUp" hidden>${ic('back')}Up a level</button>
+    <input class="inp sm" id="workMapJump" type="search" list="workMapOptions" aria-label="Find project, team or agent" placeholder="Find project, team or agent"><datalist id="workMapOptions">${topoJumpList().map((e) => `<option value="${esc(e.value)}"></option>`).join('')}</datalist>
+    <select class="sel sm" id="workMapLayer" aria-label="Connections shown">${MAP_REL.map(([k, label]) => `<option value="${k}"${k === WORK_MAP.layer ? ' selected' : ''}>${label}</option>`).join('')}</select>
+    <select class="sel sm" id="workMapWindow" aria-label="Message time window"${WORK_MAP.layer !== 'msg' ? ' hidden' : ''}>${TGW.map(([l, ms]) => `<option value="${ms}"${ms === TG_S.win ? ' selected' : ''}>Last ${l}</option>`).join('')}</select></div>
+    <p class="meta" id="workMapHint" hidden>Select a node to see its connections.</p><div class="pcard work-map-graph" id="workMapGraph" aria-label="Connections graph"></div><section class="pcard map-detail" id="workMapDetail" aria-label="Selected connection" hidden></section></section>
+    ${admin ? `<section class="pcard" ${machines ? '' : 'hidden'}><div class="row"><h2>PCs and apps</h2><span class="grow"></span><span class="meta" id="fleetN"></span></div><div id="topo"></div></section>` : ''}</div>`, after() {
+      const graph = $('#workMapGraph'), jump = $('#workMapJump');
+      const route = (arg) => openD('topology', arg, true);
+      $('#workMap').onclick = (e) => {
+        const nav = e.target.closest('[data-map-route]'); if (nav) { route(nav.dataset.mapRoute); return; }
+        const b = e.target.closest('button[data-map-node]'); if (!b || b.disabled) return;
+        if (WORK_MAP.layer === 'team' && /^(project|team):/.test(b.dataset.mapNode)) { route(b.dataset.mapNode); return; }
+        WORK_MAP.selected = WORK_MAP.selected === b.dataset.mapNode ? null : b.dataset.mapNode; renderWorkMap();
+      };
+      const find = () => { const hit = topoJumpFind(jump.value); if (hit) route(`${hit.kind}:${hit.id}`); };
+      jump.onchange = find; jump.onkeydown = (e) => { if (e.key === 'Enter') find(); };
+      $('#workMapLayer').onchange = (e) => { WORK_MAP.layer = e.target.value; $('#workMapWindow').hidden = WORK_MAP.layer !== 'msg'; renderWorkMap(); };
+      $('#workMapWindow').onchange = (e) => { TG_S.win = Number(e.target.value); renderWorkMap(); };
+      renderWorkMap();
+      if (!machines) requestAnimationFrame(() => workMapLines(graph));
+    } };
 };
 
 /* Task deadline on a board card: overdue (on-demand), check-in or lease time, waiting to start, awaiting review. */
@@ -10565,7 +10573,7 @@ VIEWS.blueprint = async (arg) => {
   // Proposals across teams (|prop|<team>|all) lists every team's; a start over's review opens it when this team's list lacks it.
   const every = tab === 'prop' && status === 'all';
   const rpGo = (r) => go('prop', undefined, bpPropIn(r, team) ? '' : 'all');
-  let body = '', cur = new Map(), bpFilters = null, bpRfShown = null;
+  let body = '', cur = new Map(), bpFilters = null, bpRfShown = null, emptyTeamPlan = false;
   if (tab === 'res') {
     body = await bpResearch(pid, team, status, go);
   } else if (tab === 'prop') {
@@ -10673,9 +10681,12 @@ VIEWS.blueprint = async (arg) => {
       body = tools + (r.items.length || (+tab === 6 && mine.plain?.undefined_codes?.length) ? (sumOk ? bpSummary(pid, r.items, kind, dl, rl, team, go) : bpSection(pid, +tab, r.items, kind, mine.plain)) : `<div class="bp-c">${none('note', team ? 'Nothing in this section for this part' : 'Nothing in this section yet', false, first)}</div>`)
         + (r.more ? '<p class="meta bp-none">Showing the first 2 500 items; search or filter to see the rest.</p>' : '');
     }
-    // A team that owns nothing here keeps Ask for a plan, though the project-level rows fill the section.
-    if (bpPart(team) && ['2', '4'].includes(tab) && lst.counts.own === 0 && !body.includes('data-bp-plan'))
-      body = tools + `<div class="bp-c">${none('note', 'Nothing here is this team’s own yet', false, emptyAct('Ask for a plan', 'data-bp-plan'))}</div>` + body.slice(tools.length);
+    // Shared project items should not make an empty team list look populated.
+    if (!filtered && bpPart(team) && ['2', '4'].includes(tab) && (lst.counts.own === 0 || !r.items.length)) {
+      emptyTeamPlan = true;
+      body = `<div class="bp-c">${none('note', 'This team has no items here yet', false, emptyAct('Ask for a plan', 'data-bp-plan'))}</div>`
+        + (r.items.length ? `<details class="bp-c bp-shared-plan"><summary>Shared project items (${lst.counts.all})</summary>${body.slice(tools.length)}</details>` : '');
+    }
     bpFilters = { f, st: stx, kept: kept.length > 0, fq, goF, statuses: lst.statuses, la: la && pg ? pg : null, canSave: la && filtered };
     bpRfShown = filtered ? lst.total : null;
     // Foundation opens the project's information (docs/dashboard-ux.md): vision first, then teams, milestones and its projects.
@@ -10705,12 +10716,12 @@ VIEWS.blueprint = async (arg) => {
     t: `${ic('graph')}<span class="ellip">${esc(secLabel)}</span>${blLink('p=' + pid, blN?.ready_total, 'tmeta')}`,
     // A project no team works on has nobody to report: Ask is left out of ⋯ there. Refine with coordinator is the accent button
     // just before ⋯ on desktop; on a phone it is in the ⋯ menu (docs/blueprint.md).
-    a: (tab === '2' && (sum.parts || []).length ? '<button type="button" class="btn sm pri only-d" id="bpRefine" aria-haspopup="dialog">Refine with coordinator</button>' : '')
+    a: (!emptyTeamPlan && tab === '2' && (sum.parts || []).length ? '<button type="button" class="btn sm pri only-d" id="bpRefine" aria-haspopup="dialog">Refine with coordinator</button>' : '')
       + (chatTeam ? '<button type="button" class="btn sm pri only-d" id="bpChat" aria-haspopup="dialog">Chat with coordinator</button>' : '') + moreBtn(),
     here: { label: secLabel },
     dbar: { title: secLabel,
       menu: [!wide && chatTeam ? { label: 'Chat with coordinator', icon: 'chat', fn: chatFn } : null, wide ? { label: 'Export', icon: 'dl', fn: exportMd } : null, wide ? { label: 'Start over', icon: 'rot', bad: true, fn: () => startOverFn($('[data-dbar-more]')) } : null,
-      !wide && tab === '2' && (sum.parts || []).length ? { label: 'Refine with coordinator', icon: 'graph', fn: () => refineFn($('[data-dbar-more]')) } : null,
+      !emptyTeamPlan && !wide && tab === '2' && (sum.parts || []).length ? { label: 'Refine with coordinator', icon: 'graph', fn: () => refineFn($('[data-dbar-more]')) } : null,
       ...projectItems.map((item) => ({...item,fn:()=>item.fn($('[data-dbar-more]'))}))] },
     b: `<div class="bp-main">${capacity.length?`<section class="bp-c">${overline('Blueprint capacity', null, '<button type="button" class="btn sm" data-bp-capacity>Blueprint limits</button>')}
       ${capacity.map(x=>row({lead:ic('warn'),title:x.label,meta:`${x.used} of ${x.limit} items · ${x.used>=x.limit?'At capacity':'Nearly full'}`})).join('')}</section>`:''}
@@ -11400,6 +11411,8 @@ const bpTeamTo = async (teamId, tab) => { const t = (await api('/teams/' + encod
 const BP_REDIRECT = {
   objective: (id) => bpTeamTo(id, 'ov'), goal: (id) => bpTeamTo(id, 'ov'),
   backlog: async (a) => ['prep',a],
+  // The Keys tab and the Agent access page are one Settings tab now: Access and agents (#sessions).
+  keys: async () => ['sessions', ''], grant: async () => ['sessions', ''],
   telemetry: async () => ['usage', ''],
   log: async (a) => (String(a).split('|')[0] === 'telemetry' ? ['usage', ''] : ['log', a]),
   plan: async (a) => { const [id, k = 'req', f = ''] = String(a).split('|'), to = await bpTeamTo(id, k === 'ms' ? '4' : k === 'sum' ? 'ov' : '2'); return BP_KEY.test(f) && to[0] === 'blueprint' ? ['bp', bpItemArg(to[1].split('|')[0], f)] : to; },
@@ -15631,8 +15644,8 @@ const RS_TABLE = {
   rooms: ['Chats and rooms', 'chats'], room_memberships: ['Room memberships', 'chats'], messages: ['Messages', 'chats'], message_delivery_cursors: ['Read positions'],
   teams: ['Teams', 'hometeams'], team_members: ['Team members', 'hometeams'], team_roles: ['Team playbooks', 'hometeams'], tasks: ['Tasks', 'hometeams'], task_events: ['Task history', 'hometeams'],
   work_items: ['Queued work items'], team_status_reports: ['Coordinator reports', 'hometeams'],
-  agents: ['Agents', 'sessions'], credentials: ['Keys', 'keys'], session_tokens: ['Logins', 'sessions'], agent_links: ['Agent links', 'sessions'], agent_notices: ['Notices to agents', 'sessions'],
-  access_requests: ['Access requests', 'req'], temporary_grants: ['Temporary grants', 'req'], permission_policies: ['Key permissions', 'keys'], permission_rules: ['Permission rules', 'keys'], policy_versions: ['Permission history', 'keys'],
+  agents: ['Agents', 'sessions'], credentials: ['Keys', 'sessions'], session_tokens: ['Logins', 'sessions'], agent_links: ['Agent links', 'sessions'], agent_notices: ['Notices to agents', 'sessions'],
+  access_requests: ['Access requests', 'req'], temporary_grants: ['Temporary grants', 'req'], permission_policies: ['Key permissions', 'sessions'], permission_rules: ['Permission rules', 'sessions'], policy_versions: ['Permission history', 'sessions'],
   machines: ['PCs', 'pcs'], machine_folders: ['Approved PC folders', 'pcs'], bridge_keys: ['Bridge pairings', 'pcs'], setup_keys: ['PC setup codes', 'pcs'],
   shares: ['File transfers', 'shares'], share_versions: ['Share versions', 'shares'], share_recipients: ['Share recipients', 'shares'], share_feedback: ['Share feedback', 'shares'], share_promotions: ['Share promotions', 'shares'], data_channels: ['Transfer channels', 'shares'],
   files: ['Vault file index', 'vault'], file_revisions: ['File revisions', 'log', 'files'], file_conflicts: ['File conflicts', 'vault', 'conf'], write_intents: ['Pending writes'],
@@ -16109,7 +16122,7 @@ const demoReply = (r, q) => r && q.status === 'answered' && Object.hasOwn(r.next
 const DEMO_PANELS = () => [
   ['Work', 'After Act 5, check what waits in Needs you, what the paused team left under For awareness, and which question was set aside in Later. Try the Backlog, New team, and New directive forms.', [
     ['Home', 'home'], ['Needs you', 'needs'], ['Work in progress', 'work'], ['Backlog', 'backlog'], ['Projects', 'projects'],
-    ['Map', 'topology'], ['Agents', 'sessions'], ['Chats', 'chats'], ['Feedback', 'feedback'], ['Directives', 'directives'], ...moduleHelpLinks.filter(([, route]) => modOn(moduleScreens.get(route)?.id)), ['Usage', 'usage'], ['New team', 'tbuild'],
+    ['Map', 'topology'], ['Chats', 'chats'], ['Feedback', 'feedback'], ['Directives', 'directives'], ...moduleHelpLinks.filter(([, route]) => modOn(moduleScreens.get(route)?.id)), ['Usage', 'usage'], ['New team', 'tbuild'],
   ]],
   ['Case Command', 'Compare the plan with the progress report. Open a witness-sheet review, or follow An echo model for the dish from the paper to its manuscript, research and claim evidence.', [
     ['Team', 'team'], ['Blueprint', 'blueprint'], ['Tasks', 'tasks'], ['Decisions', 'decisions'], ['Coordinator reports', 'tstatus'], ['Checkout', 'tco'],
@@ -16119,8 +16132,8 @@ const DEMO_PANELS = () => [
     ['Knowledge health', 'knowledge', 'health'], ['Entities', 'knowledge', 'entities'], ['Flags', 'knowledge', 'flags'], ['Jobs', 'knowledge', 'jobs'], ['Knowledge settings', 'knowledge', 'settings'],
   ]],
   ['Settings', 'Inspect the Watch Console’s collected key and the Tern-9 lockdown. In Users, Ellis Vale is the demo member. Use the existing password reset to try Ellis’s board, Topology and Vault access.', [
-    ['Keys', 'keys'], ['PCs', 'pcs'], ['Users', 'users'], ['Requests', 'req'], ['File transfers', 'shares'],
-    ['Agent access', 'grant'], ['Lockdown', 'lock'], ['Delete hub data', 'reset'], ['Account', 'account'],
+    ['Access and agents', 'sessions'], ['PCs', 'pcs'], ['Users', 'users'], ['Requests', 'req'], ['File transfers', 'shares'],
+    ['Lockdown', 'lock'], ['Delete hub data', 'reset'], ['Account', 'account'],
   ]],
   ['Audit', 'Trace an approval or file change to the person or agent who made it. Filter the calls, then compare file activity and alerts.', [
     ['Audit trail', 'log', 'audit'], ['Calls', 'log', 'calls'], ['Files', 'log', 'files'], ['Alerts', 'log', 'alerts'], 
@@ -19867,11 +19880,9 @@ document.addEventListener('click', (e) => {
   const df = t.closest('[data-df]'); if (df) { openD('diff', df.dataset.df); return; }
   const asb = t.closest('[data-asst]'); if (asb) { e.preventDefault(); run(() => asstOpen(asb.dataset.asst)); return; }
   const asd = t.closest('[data-asst-do]'); if (asd) { e.preventDefault(); asstAct(asd); return; }
-  const grant = t.closest('[data-grant-flow]');
-  if (grant) { openD(grant.dataset.grantFlow); return; }
   const sn = t.closest('[data-sec-new]'); if (sn) { openMenu(SEC_NEW(), sn); return; }
   const nk = t.closest('[data-new-key]');
-  if (nk) { openMenu([{ label: 'New session key', icon: 'key', fn: () => go('new') }, { label: 'Advanced: new app key', icon: 'app', fn: () => go('app') }], nk); return; }
+  if (nk) { openMenu(SEC_NEW(), nk); return; }
   const fdb = t.closest('[data-fd-pc]'); if (fdb) { fdDecide(fdb); return; }
   // The Assistant icon (rail, phone app bar, a detail screen's bar) is every data-go=asks button.
   const ae = t.closest('[data-go="asks"]'); if (ae) { e.preventDefault(); closeSheet(); askAssistant(); return; }
@@ -19950,9 +19961,9 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     // Escape while typing leaves the field; it must not navigate away and drop a drafted directive or form.
     if (e.target.matches?.('input,select,textarea')) { e.target.blur(); return; }
-    if ((topoOn() || tpTabNow() === 'members') && EGO.focus) { egoSet(null); return; }
-    if (topoOn() && TZ.z > TZ_MIN) { tzTo(TZ_MIN); return; } // Esc zooms back out to Overview first
-    if (topoOn() && TG_S.focus) { topoFocus(null); return; }
+    if (topoOn() && WORK_MAP.selected) { WORK_MAP.selected = null; renderWorkMap(); return; }
+    if (topoOn() && !$('#workMapUp')?.hidden && $('#workMapUp')) { $('#workMapUp').click(); return; }
+    if (tpTabNow() === 'members' && EGO.focus) { egoSet(null); return; }
     // On an open screen Esc is Back by the one rule (detailBack, as ‹ and the phone back); a screen opened by a link or a reload has no stack.
     if (DR.type && !$('#workspaceView').hidden) { detailBack(); return; }
     back(); return;
@@ -19968,7 +19979,7 @@ document.addEventListener('keydown', (e) => {
   const key = e.key === '/' && e.shiftKey ? '?' : e.key.toLowerCase();
   // On a feedback report, j and k step through the queue (k is Keys elsewhere).
   if (DR.type === 'fbr' && !$('#workspaceView').hidden && (key === 'j' || key === 'k')) { e.preventDefault(); fbStep(key === 'j' ? 1 : -1); return; }
-  const m = { s: 'sessions', m: 'hometeams', c: 'chats', k: 'keys', p: 'pcs', v: 'vault', r: 'req', h: 'shares', o: 'lock', g: 'agents', l: 'log', t: 'theme', '?': 'shortcuts' }[key];
+  const m = { s: 'sessions', m: 'hometeams', c: 'chats', k: 'sessions', p: 'pcs', v: 'vault', r: 'req', h: 'shares', o: 'lock', g: 'agents', l: 'log', t: 'theme', '?': 'shortcuts' }[key];
   if (m) { e.preventDefault(); closeMe(); go(m); }
 });
 /* An info tooltip that would run off the right edge opens leftwards instead. */
@@ -19976,7 +19987,7 @@ const placeInfo = (e) => { const b = e.target.closest?.('.info'); if (b) b.class
 document.addEventListener('mouseover', placeInfo); document.addEventListener('focusin', placeInfo);
 document.addEventListener('scroll', (e) => { if (e.target.matches?.(SCROLL_TABS)) tabsFadeOne(e.target); }, true);
 // Activity is not redrawn here: ACT_RO redraws it when its own box changes size.
-let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { tabsFade(); if (S.me) { renderTopo(); renderTree(); renderAgentGraph(); } }, 120); });
+let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { tabsFade(); if (S.me) { renderTree(); renderAgentGraph(); renderWorkMap(); } }, 120); });
 // Pins, Organize and Keyword may have changed in another tab: Home's Teams card redraws with them; refresh() redraws the rest.
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.me) loadPrefs().then(() => { if (!$('#overview').hidden) renderHomeTeams(); refresh(); }); });
 // The shell refreshes 10 s after the last refresh ended (nextTick, from refresh() itself).

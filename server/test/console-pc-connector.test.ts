@@ -214,7 +214,7 @@ describe('Usage and messages', () => {
     expect(u).toContain('${cnUseRows(u.total)}');
     expect(u).toContain("overline(team ? 'By agent' : 'By PC', L.length)");
     expect(view('ses')).toContain("S.me?.role === 'admin' ? api('/agents/' + u + '/usage')");
-    expect(view('ses')).toContain("card('pulse', 'Usage · 30 days', cnUseH(use, 'pc')");
+    expect(view('ses')).toContain("card('pulse', 'Usage · 30 days', agentUsageChart(use) + cnUseH(use, 'pc')");
     expect(view('team')).toContain("S.me?.role === 'admin' ? api(tp + '/usage')");
     // The team page has no 30-day card: its week line opens the same figures in a dialog.
     expect(view('team')).toContain('use: tmSwUse(WC?.teams[id], tUse)'); // the Teams popup's footer line

@@ -26,7 +26,10 @@ describe('the link keeps the view', () => {
     expect(ok.sessions!('')).toBe(true);
     expect(ok.sessions!('l=1&p=Conclave&t=Developers&r=developer&c=pc-one&g=team&q=dev')).toBe(true);
     expect(ok.sessions!('g=pc')).toBe(false);
-    expect(ok.sessions!('x=1')).toBe(false);
+    expect(ok.sessions!('z=1')).toBe(false);
+    expect(ok.sessions!('x=1&y=app_key&s=suspended')).toBe(true);
+    expect(ok.sessions!('y=pc_key')).toBe(false);
+    expect(ok.sessions!('s=gone')).toBe(false);
     expect(ok.chats!('k=direct&p=Conclave&t=Developers&m=1&q=hello')).toBe(true);
     expect(ok.chats!('k=other')).toBe(false);
     expect(ok.chats!('r=dev')).toBe(false);

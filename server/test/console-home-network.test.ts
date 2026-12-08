@@ -1,5 +1,5 @@
 /**
- * Home's PCs and apps card (docs/dashboard-ux.md, Home): the hub in the middle, the paired PCs around it with their apps, and one node for
+ * The Map's PCs and apps view: the hub in the middle, the paired PCs around it with their apps, and one node for
  * the PCs never paired. The card's code is loaded from public/app.js; /api/topology says who joined and when each PC was last heard from.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
@@ -24,7 +24,7 @@ const away = (name: string, apps: unknown[] = []) => pc(name, { connector: { sta
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 const page = (pcs: Pc[]) => {
-  const box = { innerHTML: '' }, count = { textContent: '' }, sheets: any[] = [];
+  const box = { innerHTML: '', closest: () => null }, count = { textContent: '' }, sheets: any[] = [];
   const api = new Function('S', '$', 'esc', 'ic', 'plural', 'ago', 'htmlIf', 'none', 'row', 'pill', 'openSheet',
     `${slice('/* ---------- fleet ---------- */', '/* ---------- alerts + chips ---------- */')}\nreturn { renderTopo, unpairedSheet, pcOnline, pcPaired, netState };`)(
     { top: { pcs } }, (s: string) => (s === '#topo' ? box : count), esc, (n: string) => `<i-${n}>`, (n: number, w: string) => `${n} ${n === 1 ? w : w + 's'}`,
