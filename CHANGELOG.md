@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 2.0.5 · Delegated work and a simpler console
 
+- Coordinators and solo agents can make job decisions within the permissions set for their PC. Held work and requests can resume without sending routine decisions to the operator.
+- Connector 1.0.25 runs delegated jobs in approved workspaces and renews expired folder approval requests when work still needs them.
+- The console puts creation and invitations under New and simplifies the Hardware and Drafts & Backlog views.
 - **Module interface 3.** Collaborator invites moved out of core into the Users module, behind a new agent-links hook (see [Agent links](docs/modules.md#agent-links)). A module built for interface 2 must be rebuilt: the hub refuses it at start with a message that names both versions, and does not load it. The route scope for items the team approvals route to a person is now `routed` (it was `decider`); a module that declares routes with the old scope must use the new one.
 
 ## 2.0.4 · Job and request recovery

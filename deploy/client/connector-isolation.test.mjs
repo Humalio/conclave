@@ -11,7 +11,7 @@ import { testCa } from '../../server/test/test-ca.mjs';
 import { putHub, putAgentKey, readKeyFile, keyFilePath, encryptInPlace } from './connector/keyfile.mjs';
 import { storeName, STORE_LINES, forgetMasters, masterPath, io as storeIo, preferredStores } from './connector/keystore.mjs';
 import { scanTranscript } from './connector/leak.mjs';
-import { pendingList, approveFolder, approvePickup, requestFolder, requestPickup, folderApproved, pickupApproved, spendPickup, approveFolderByConnector, revokeFolder, grandfather, unauditedGrandfathered, markAudited } from './connector/approvals.mjs';
+import { pendingList, approveFolder, denyFolder, approvePickup, requestFolder, requestPickup, folderApproved, pickupApproved, spendPickup, approveFolderByConnector, revokeFolder, grandfather, unauditedGrandfathered, markAudited } from './connector/approvals.mjs';
 import { bindFolder } from './connector/registry.mjs';
 import { wakeEnabled, wakeSettings } from './connector/wake.mjs';
 import { startScreen } from './connector/screen.mjs';
@@ -192,10 +192,24 @@ describe('what waits for the PC user\'s click', () => {
     spendPickup(home, 'hub@ca', 'obr_1');
     assert.equal(pickupApproved(home, 'hub@ca', 'obr_1'), false, 'spent');
   });
-  test('a request nobody clicked is forgotten after a day', () => {
+  test('a folder request expires after a day and can be requested again', () => {
+    const home = mk(), { folder, binding } = agentFolder(home);
+    const now = Date.now(), hour = 3600_000;
+    requestFolder(home, folder, binding, now);
+    requestFolder(home, folder, binding, now + 23 * hour);
+    assert.equal(pendingList(home, now + 25 * hour).folders.length, 0, 'a visible repeat keeps the original age');
+    requestFolder(home, folder, binding, now + 25 * hour);
+    assert.equal(pendingList(home, now + 25 * hour).folders.length, 1);
+    assert.equal(folderApproved(home, folder, binding), false, 'a renewed request still needs a click');
+  });
+  test('retrying a folder request respects a recent denial', () => {
     const home = mk(), { folder, binding } = agentFolder(home);
     requestFolder(home, folder, binding);
-    assert.equal(pendingList(home, Date.now() + 25 * 3600_000).folders.length, 0);
+    assert.equal(denyFolder(home, pendingList(home).folders[0].key), true);
+    requestFolder(home, folder, binding);
+    assert.equal(pendingList(home).folders.length, 0);
+    assert.equal(pendingList(home).denied.length, 1);
+    assert.equal(folderApproved(home, folder, binding), false);
   });
   test('the pending and approval files hold no key', () => {
     const home = mk(), { folder, binding } = agentFolder(home);

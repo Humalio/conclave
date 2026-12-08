@@ -667,8 +667,8 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     const held = settingsHeld(provider, folder, bind);
     if (held) {
       const line = `wake: the turn for ${a.label} waits: ${held.why}; it starts once the folder is allowed again on the connector screen`;
+      requestFolder(home, folder, bind, now());
       if (load(home, ctx.hubKey).agents[agentId]?.blocked !== line) {
-        requestFolder(home, folder, bind);
         await report(ctx, agentId, a, 'needs_approval', { denial: { tool: 'FolderSettings', ...(held.what ? { path: held.what } : {}) } });
       }
       return cannotStart(ctx, agentId, line);

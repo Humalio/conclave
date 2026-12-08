@@ -64,11 +64,16 @@ export function allowanceChanges(home, folder, binding, opts = {}) {
 }
 
 /** Records that a folder's chat waits for a click. Idempotent. */
-export function requestFolder(home, folder, binding) {
+export function requestFolder(home, folder, binding, now = Date.now()) {
   const p = load(pendingPath(home));
   const k = pathKey(folder);
+  if (live(denied(p)[`f|${k}`], now)) return;
   // The row on the connector's screen shows which program asks, how long ago, and whether the folder's settings changed since it was registered.
-  p.folders[k] = { folder, agent: binding.agent, hub_id: binding.hub_id, identity: binding.identity ?? null, program: clientFor(binding.provider).kind, config_sha256: binding.config_sha256 ?? null, at: p.folders[k]?.at ?? Date.now() };
+  const prior = p.folders[k];
+  const details = { folder, agent: binding.agent, hub_id: binding.hub_id, identity: binding.identity ?? null,
+    program: clientFor(binding.provider).kind, config_sha256: binding.config_sha256 ?? null };
+  if (prior && now - prior.at < PENDING_MS && Object.entries(details).every(([key, value]) => prior[key] === value)) return;
+  p.folders[k] = { ...details, at: now };
   atomicWrite(pendingPath(home), JSON.stringify(p, null, 2) + '\n');
 }
 

@@ -15,7 +15,7 @@ import { setPathSetting } from './connector/settings.mjs';
 import { clientFor } from './connector/clients/index.mjs';
 import { EventEmitter } from 'node:events';
 import { addProfile, bindAgent } from './connector/profiles.mjs';
-import { folderApproved, approveFolderByConnector } from './connector/approvals.mjs';
+import { folderApproved, approveFolderByConnector, approveFolder, pendingList } from './connector/approvals.mjs';
 import { recordReset, setWakeOwnsSession, wakeOwnsSession, onResetOrder } from './connector/reset.mjs';
 import { waiting } from './connector/deliveries.mjs';
 import { ORDER_REASONS, validateOrder } from './connector/orders.mjs';
@@ -91,6 +91,26 @@ const TASK_A = 'task_aaaa1111', TASK_B = 'task_bbbb2222';
 const item = (task, notice = 'task_assigned') => ({ notice, ...(task ? { task } : {}) });
 
 describe('a turn starts for the agent', () => {
+  test('reopens an expired folder approval on a later wake and still waits for the PC user', async () => {
+    const w = world({ provider: 'claude', start: Date.now() });
+    const folder = canonicalFolder(w.folder), key = pathKey(folder);
+    approveFolderByConnector(w.home, folder, { agent: 'dev', hub_id: 'hub-w', identity: folderIdentity(folder) });
+    writeFileSync(join(folder, '.mcp.json'), JSON.stringify({ mcpServers: { fixture: { command: 'fixture-server' } } }));
+    const deliver = (id) => w.wake.onDeliver(w.ctx, w.order(id, 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+    await deliver('approval-first');
+    assert.equal(pendingList(w.home, w.state.t).folders.length, 1);
+    assert.equal(w.started().length, 0);
+
+    w.state.t += 25 * 3600_000;
+    assert.equal(pendingList(w.home, w.state.t).folders.length, 0);
+    await deliver('approval-retry');
+    assert.equal(pendingList(w.home, w.state.t).folders[0]?.key, key);
+    assert.equal(w.started().length, 0);
+    assert.equal(approveFolder(w.home, key), true);
+    await w.wake.tick(w.ctx);
+    await w.idle();
+    assert.ok(w.started().length > 0);
+  });
   for (const [notice, provider] of [['task_assigned', 'codex'], ['review_requested', 'claude']]) {
     test(`passes the exact operator brief to a ${notice} wake`, async () => {
       const w = world({ provider });
