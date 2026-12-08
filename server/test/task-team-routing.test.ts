@@ -49,6 +49,7 @@ function team(name: string, agent: string, machineId: string, createdAt: number)
   const { id } = app.teams.create({ name, goal: 'Respond', members: [
     { agent_id: coordinator.id, role: 'coordinator', credential_id: lead }, { agent_id: agent, role: 'worker', credential_id: worker },
   ] }, actor);
+  app.teams.update(id, { coordinator_reviews: true }, actor);
   app.teams.start(id, actor);
   return { id, worker, secret: key.secret };
 }

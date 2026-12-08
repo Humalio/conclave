@@ -250,6 +250,7 @@ export interface BpDeps {
   approvalLabel?: (projectId: string, team: Seat['team'], ops: Op[]) => string;
   /** A draft team's refusal, naming who can start it. */
   notStarted?: (teamId: string) => string;
+  stopTeam?: (teamId: string, actor: Actor) => void;
 }
 /** A backup a restore reads: a plain file name ending .db, never a path. */
 const BACKUP_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,118}\.db$/;
@@ -969,6 +970,10 @@ export class Blueprint {
           ? (status === 'active' ? `is active again: writes and proposals work` : status === 'paused' ? 'is paused: the blueprint stays readable, writes and proposals wait until it resumes' : 'is closed: the blueprint stays readable, writes and proposals are refused')
           : `changed: ${[name !== p.name ? `now named "${name}"` : '', kind !== p.kind ? `now a ${kind} project` : ''].filter(Boolean).join(', ')}`;
         this.notify(this.projectMembers(p.id), status !== p.status && status !== 'active' ? 'project_paused' : 'project_changed', `Project ${p.key} ${what} (set by the administrator).`);
+      }
+      if (p.status !== 'closed' && status === 'closed') {
+        const teams = this.db.prepare("SELECT id FROM teams WHERE project_id=? AND status IN ('draft','running','paused') ORDER BY id").all(p.id) as { id: string }[];
+        for (const team of teams) this.deps.stopTeam?.(team.id, auditActor(actor));
       }
     });
     // Each change is audited on its own.
@@ -2148,7 +2153,7 @@ export class Blueprint {
         return { status: 'applied', ...r, ...(rule ? { rule } : {}), ops: opVerdicts(a.ops, rights, { result: 'applied' }) };
       }
       const proposal = this.propose(p, team, agentId, a.ops, a.version, reason, false, req?.id,
-        () => opVerdicts(a.ops, rights, { result: 'proposed', to: this.proposedTo(p.id, team, a.ops) }));
+        () => opVerdicts(a.ops, rights, { result: 'proposed', to: this.proposedTo(p, team, a.ops, agentId, req?.id) }));
       return { status: 'proposed', proposal, why: [...new Set(rights.filter((r) => r.verdict === 'propose').map((r) => r.why))], ops: proposal.verdicts! };
     } catch (e) {
       if (!(e instanceof KeyError)) throw e;
@@ -2409,7 +2414,36 @@ export class Blueprint {
     });
   }
 
-  private proposedTo(projectId: string, team: Seat['team'], ops: Op[]): string { return this.deps.approvalLabel?.(projectId, team, ops) ?? 'the admin'; }
+  private proposedTo(p: ProjectRow, team: Seat['team'], ops: Op[], agentId: string, requestId?: number): string {
+    if (requestId === undefined && this.decisionReviewers(p, team.id, agentId, ops).length) return 'your team coordinator';
+    return this.deps.approvalLabel?.(p.id, team, ops) ?? 'the admin';
+  }
+
+  /** A coordinator can accept a single new decision filed by a team member for that team's own part. */
+  private decisionReviewers(p: ProjectRow, teamId: string, agentId: string, ops: Op[]): string[] {
+    const [op] = ops;
+    if (ops.length !== 1 || op?.op !== 'upsert' || op.kind !== 'decision' || op.restore || op.parent_key ||
+      (op.status !== undefined && op.status !== 'proposed') || op.fields?.review != null || op.fields?.mockups != null || op.fields?.superseded_by != null ||
+      (!op.key.endsWith('*') && this.row(p.id, op.key)) || p.status !== 'active') return [];
+    const team = this.db.prepare("SELECT status FROM teams WHERE id=? AND project_id=?").get(teamId, p.id) as { status: string } | undefined;
+    if (team?.status !== 'running' || this.silenced(teamId, 'coordinator')) return [];
+    const live = this.db.prepare("SELECT m.agent_id, m.role FROM team_members m JOIN agents a ON a.id=m.agent_id WHERE m.team_id=? AND m.removed_at IS NULL AND a.status<>'archived'").all(teamId) as { agent_id: string; role: string }[];
+    const writer = live.find((m) => m.agent_id === agentId);
+    if (!writer || writer.role === 'coordinator' || this.contributorOf(agentId) || this.wallRefusal(p, teamId, ops) ||
+      this.rightsOf(p, teamId, 'member', ops, agentId).verdict !== 'propose') return [];
+    const lock = this.deps.lockdown;
+    if (lock?.writes() || lock?.team(teamId)) return [];
+    return live.filter((m) => m.role === 'coordinator' && !lock?.agent(m.agent_id) && !this.contributorOf(m.agent_id)).map((m) => m.agent_id);
+  }
+
+  /** Only while the original proposal and its team's coordinator route can still be used. */
+  coordinatorDecisionReview(pr: Proposal): boolean { return this.proposalDecisionReviewers(pr).length > 0; }
+
+  private proposalDecisionReviewers(pr: Proposal): string[] {
+    if (pr.type !== 'ops' || pr.status !== 'open' || pr.request_id !== null || !pr.team_id || !pr.agent_id || pr.via) return [];
+    const p = this.project(pr.project_id);
+    return p ? this.decisionReviewers(p, pr.team_id, pr.agent_id, pr.ops) : [];
+  }
 
   /** Why a new proposal of this person would be refused for the open-proposal limits, or null when there is room (5 each, 20 a project, §1.5). */
   private memberProposalRoom(p: ProjectRow, userId: string): string | null {
@@ -2737,7 +2771,7 @@ export class Blueprint {
     if (verdict === 'deny') return denied('deny', `Not yours to change: ${whys('deny').join('; ')}. ${RIGHTS_RULE}`);
     if (verdict === 'propose' && this.silenced(team.id, role)) return denied('propose', NOT_PROPOSING);
     if (verdict === 'propose') {
-      const limit = this.proposalRoom(p, agentId), ops = listed({ result: 'proposed', to: this.proposedTo(p.id, team, a.ops) });
+      const limit = this.proposalRoom(p, agentId), ops = listed({ result: 'proposed', to: this.proposedTo(p, team, a.ops, agentId) });
       return { outcome: 'propose', ops, would, why: whys('propose'), problems: [], ...(limit ? { limit } : {}) };
     }
     return { outcome: 'apply', ops: listed({ result: 'applied' }), would, why: [], problems: [] };
@@ -3038,9 +3072,15 @@ export class Blueprint {
     });
     const pr = this.proposal(id)!, who = this.label(agentId), keys = this.opKeys(ops);
     // Hub-written text only: the agent's reason is L2 and is read with the proposal, never carried in a notice.
-    this.notify(this.coordinators(team.id).filter((c) => c !== agentId), 'bp_proposal',
-      `${who} proposed a blueprint change in ${p.key} (${id}, ${ops.length} op${ops.length === 1 ? '' : 's'}: ${l2(keys, 300)}). The operator applies or rejects it.`);
-    this.deps.audit?.alert('info', 'bp_proposal', id, { project: p.key, team: team.name, agent: who, ops: ops.length, keys });
+    const reviewers = this.proposalDecisionReviewers(pr);
+    if (reviewers.length) {
+      this.notify(reviewers, 'bp_proposal',
+        `A team member proposed a new Blueprint decision in ${p.key} (${id}). Inspect it with bp_proposals {action: "review_decisions", team_id: "${team.id}"}. If you agree, accept it with bp_proposals {action: "accept_decision", proposal_id: "${id}", team_id: "${team.id}"}.`, team.id);
+    } else {
+      this.notify(this.coordinators(team.id).filter((c) => c !== agentId), 'bp_proposal',
+        `${who} proposed a blueprint change in ${p.key} (${id}, ${ops.length} op${ops.length === 1 ? '' : 's'}: ${l2(keys, 300)}). The operator applies or rejects it.`);
+      this.deps.audit?.alert('info', 'bp_proposal', id, { project: p.key, team: team.name, agent: who, ops: ops.length, keys });
+    }
     this.deps.audit?.event({ kind: 'agent', id: agentId }, 'blueprint.propose', { kind: 'bp_proposal', id }, { project: p.key, ops: ops.length });
     return pr;
   }
@@ -3087,6 +3127,22 @@ export class Blueprint {
   applyProposal(id: string, actor: BpActor, note?: string | null, pick?: number[]): { proposal: Proposal; result: WriteResult | null; stale: string | null } {
     return atomic(this.db, () => this.applyOpen(this.mustOpen(id), actor, note, pick));
   }
+  coordinatorDecisions(projectId: string, teamId: string, agentId: string): Proposal[] {
+    if (this.seat(projectId, agentId, teamId).role !== 'coordinator') throw err('denied', NOT_ALLOWED);
+    return this.proposals(projectId, { status: 'open' })
+      .filter((pr) => pr.team_id === teamId && this.proposalDecisionReviewers(pr).includes(agentId));
+  }
+
+  acceptCoordinatorDecision(id: string, projectId: string, teamId: string, agentId: string, note?: string) {
+    return atomic(this.db, () => {
+      const pr = this.proposal(id);
+      if (!pr || pr.project_id !== projectId || pr.team_id !== teamId || !this.proposalDecisionReviewers(pr).includes(agentId)) throw err('denied', NOT_ALLOWED);
+      const original = pr.ops[0] as Extract<Op, { op: 'upsert' }>;
+      const accepted: Op = { ...original, status: 'accepted', fields: { ...original.fields, decided_at: Date.now(), decided_by: 'coordinator' } };
+      return this.applyOpen({ ...pr, ops: [accepted] }, { kind: 'agent', id: agentId }, note);
+    });
+  }
+
   private applyOpen(pr0: Proposal, actor: BpActor, note?: string | null, pick?: number[]): { proposal: Proposal; result: WriteResult | null; stale: string | null } {
     if (pr0.type === 'replan') {
       if (pick) throw err('invalid_argument', 'A re-plan is applied as a whole; choose items in its review instead.');
@@ -3174,15 +3230,16 @@ export class Blueprint {
     // Tasks that named keys this proposal writes keep them, live, only if it was applied (inside the caller's transaction).
     if (pr.team_id && pr.type === 'ops') this.onProposalClosed?.(pr.team_id, pr.id, status);
     const p = this.project(pr.project_id)!, who = pr.agent_id ? this.label(pr.agent_id) : pr.member_user_id ? 'a person' : 'an agent';
+    const approver = actor.kind === 'agent' ? 'The team coordinator' : 'The operator';
     const mine = pr.type === 'replan' && status === 'rejected' ? `The operator sent back your re-plan submission ${pr.id} (re-plan ${pr.replan_id}) in ${p.key}${note ? `: ${note}` : '.'} The re-plan stays open: revise its items, then submit again with bp_proposals {action: "submit_replan"}.`
       : pr.type === 'replan' && status === 'stale' ? `Your re-plan submission ${pr.id} in ${p.key} could not be applied: ${note}. The re-plan stays open: check its items and submit again.`
       : status === 'applied' && part?.declined ? `The operator applied ${part.applied} of ${pr.ops.length} ops of your blueprint proposal ${pr.id} in ${p.key} (now version ${p.version}). Left out: ${part.declined.map((d) => `op ${d.index}${d.key ? ` (${l2(d.key, 80)})` : ''}`).join(', ')}.${note ? ` Operator's note: ${note}` : ''}`
-      : status === 'applied' ? `The operator applied your blueprint proposal ${pr.id} in ${p.key} (now version ${p.version}).`
+      : status === 'applied' ? `${approver} applied your blueprint proposal ${pr.id} in ${p.key} (now version ${p.version}).`
       : status === 'rejected' ? `The operator rejected your blueprint proposal ${pr.id} in ${p.key}${note ? `: ${note}` : '.'}`
       : `Your blueprint proposal ${pr.id} in ${p.key} could not be applied: ${note}. Read the blueprint again and propose anew.`;
     if (pr.agent_id) this.notify([pr.agent_id], 'bp_proposal', mine);
     if (pr.team_id) this.notify(this.coordinators(pr.team_id).filter((c) => c !== pr.agent_id), 'bp_proposal',
-      `${status === 'stale' ? `${who}'s blueprint proposal ${pr.id} in ${p.key} turned stale (the blueprint moved under it)` : `The operator ${status} ${who}'s blueprint proposal ${pr.id} in ${p.key}`}.`);
+      `${status === 'stale' ? `${who}'s blueprint proposal ${pr.id} in ${p.key} turned stale (the blueprint moved under it)` : `${approver} ${status} ${who}'s blueprint proposal ${pr.id} in ${p.key}`}.`);
     this.deps.audit?.event({ kind: actor.kind === 'operator' ? 'admin' : actor.kind === 'agent' ? 'agent' : 'system', id: actor.id }, `blueprint.proposal_${status}`, { kind: 'bp_proposal', id: pr.id }, { project: p.key });
   }
 
@@ -3666,7 +3723,7 @@ export class Blueprint {
    * status screen); the item carries that row's id. `then` runs inside the same transaction once the report is written
    * (the tool charges the message budget and posts it there), so a failure there files nothing.
    */
-  fileReport(teamId: string, agentId: string, a: ReportInput, then?: (r: { key: string; short: string }) => void): { key: string; version: number; short: string; facts: ReportFacts; requested: boolean } {
+  fileReport(teamId: string, agentId: string, a: ReportInput, then?: (r: { key: string; short: string }) => void, operatorRequestId?: string | null): { key: string; version: number; short: string; facts: ReportFacts; requested: boolean } {
     const p = this.projectOfTeam(teamId) ?? this.ensureTeamProject(teamId);
     const { team, role } = this.seat(p.id, agentId, teamId);
     if (role !== 'coordinator') throw err('denied', 'Status reports are written by the team coordinator. As a member, tell the coordinator what moved.');
@@ -3695,7 +3752,10 @@ export class Blueprint {
     const last = reports[0], lastKnown = reports.find((r) => r.fields['health'] && r.fields['health'] !== 'unknown');
     // Only this team's open status requests count (F-04): a project request answered by another team stays open here.
     const asked = openRequests(this.db, team.id, 'status');
-    const requested = asked.length > 0;
+    const operatorRequest = operatorRequestId ? this.db.prepare(`SELECT r.reopened_at FROM requests r WHERE r.id=? AND r.team_id=? AND r.closed_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM bp_items b WHERE b.request_id=r.id AND b.kind='report' AND b.deleted_at IS NULL
+        AND b.created_at>=COALESCE(r.reopened_at,0))`).get(operatorRequestId, team.id) : null;
+    const requested = asked.length > 0 || !!operatorRequest;
     // A note is the operator's question: the report that closes the request must answer it (§7).
     const question = asked.find((r) => r.note)?.note;
     if (question && !answer) throw err('invalid_argument', `The operator asked: "${question.slice(0, 300)}". Answer it in answer (plain sentences, at most ${R.answer} characters), then file the report.`);
@@ -3728,7 +3788,7 @@ export class Blueprint {
     const short = [`Status ${label}`, done.length ? `Done: ${done.join('; ')}` : '', next.length ? `Next: ${next.join('; ')}` : '', blockers.length ? `Blockers: ${blockers.join('; ')}` : '',
       refs.length ? `Refs: ${refs.join(', ')}` : '', a.escalate ? 'Escalated to the operator.' : ''].filter(Boolean).join('\n');
     const statusId = `tsr_${randomToken(10)}`;
-    let fields: Record<string, unknown> = { health: a.health, done, next, blockers, escalate: !!a.escalate, refs, auto: facts, ...(answer ? { answer } : {}), requested: requested ? (asked.find((r) => r.note)?.note ?? `asked ${new Date(asked[0]!.requested_at).toISOString()}`).slice(0, 300) : null };
+    let fields: Record<string, unknown> = { health: a.health, done, next, blockers, escalate: !!a.escalate, refs, auto: facts, ...(answer ? { answer } : {}), requested: asked.length ? (asked.find((r) => r.note)?.note ?? `asked ${new Date(asked[0]!.requested_at).toISOString()}`).slice(0, 300) : operatorRequest ? 'Operator request' : null };
     if (JSON.stringify(fields).length > this.limits.fields) fields = { ...fields, auto: { ...facts, support: {} } };
     const key = atomic(this.db, () => {
       const key = this.allocate(p.id, 'report', 'SR-*');

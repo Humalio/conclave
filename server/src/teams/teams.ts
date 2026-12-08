@@ -134,6 +134,7 @@ export type TaskReview = 'required' | 'none';
 /** Where a project's new tasks land: in the operator's backlog (the default) or open at once. */
 export type TaskIntake = 'backlog' | 'open';
 export const PREP_STAGES = ['request','design','review','ready'] as const;
+const OPERATOR_DRAFT_EVENT = 'saved as an operator draft';
 export type PrepStage = typeof PREP_STAGES[number];
 export type FindingSource = 'team' | 'feedback' | 'message' | 'share' | 'hub';
 
@@ -239,7 +240,7 @@ export const REFINE_LINE = "On a refine request (a notice naming a request id), 
 export const STALE_QUESTIONS_LINE = 'When task_list shows open questions for the operator, read them with team_decisions and withdraw any that finished work already settled or that no longer fits the plan, with team_ask_update {withdraw: true, reason} and a one-line reason: never leave a stale question for the operator to find.';
 const LEGACY_HANDOFF_LINE = 'After task_submit or task_assign, if the result names a hand-off to an on-demand member, end your turn by passing its wake line to whoever runs you.';
 export const HANDOFF_LINE = 'Leave connector hand-offs queued. Pass along a manual wake line only when the hub supplies one, and only to the person running that session.';
-export const COORDINATOR_WORK_LINE = 'Keep task briefs short and state the result and how to verify it. When the plan calls for research, finish it before assigning the build. Before the first assignment outside a worker\'s own folder, call team_check_work_access if available. Confirm that the worker can write there and can run any commands the task needs. If access is missing or cannot be verified and you need the operator, ask once with the worker, folder, permissions and what needs to change. Check that the cause is fixed before using task_unblock. Use the hub for wakes. Never start a worker or reviewer outside the hub yourself, and never wake an agent for a task already done.';
+export const COORDINATOR_WORK_LINE = 'Keep task briefs short and state the result and how to verify it. When the plan calls for research, finish it before assigning the build. Before the first assignment outside a worker\'s own folder, call team_check_work_access if available. Confirm that the worker can write there and can run any commands the task needs. If access is missing or cannot be verified and you need the operator, ask once with the worker, folder, permissions and what needs to change. Use task_list with attention:true to inspect stalled work and the available recovery actions. Check that the cause is fixed before using task_unblock or retrying delivery. Use the hub for wakes. Never start a worker or reviewer outside the hub yourself, and never wake an agent for a task already done.';
 const ARTIFACT_GUIDANCE = 'For a task that delivers files, name the exact relative paths the operator needs in task_create.required_artifacts. Tell the reviewer to retrieve those files from the submitted version and verify the result independently.';
 /**
  * The role playbooks (one delivery model, migration 0153): the agent works when a person, another client or its connector
@@ -483,6 +484,12 @@ export class Teams {
   tasks(teamId: string): TaskRow[] { return this.db.prepare('SELECT * FROM tasks WHERE team_id=? ORDER BY created_at, rowid').all(teamId) as unknown as TaskRow[]; }
   limits(t: TeamRow): Record<string, number> { return parse(t.limits, {}); }
   checkpoints(t: TeamRow): string[] { return parse(t.checkpoints, []); }
+  /** Operator briefs may change while this task is being drafted, before its first release. */
+  private isOperatorDraft(t: TaskRow): boolean {
+    if (t.status !== 'backlog' || t.created_by_agent || t.operator_brief !== null) return false;
+    return !!this.db.prepare(`SELECT 1 FROM task_events e WHERE e.task_id=? AND e.from_status IS NULL
+      AND e.to_status='backlog' AND e.tool='task_create' AND e.actor_kind='admin' AND e.note=?`).get(t.id, OPERATOR_DRAFT_EVENT);
+  }
   /** A task as agents and the console see it. A caller that views many tasks passes the team's review policy once. */
   taskView(t: TaskRow, policy: ReviewPolicy | undefined = t.team_id ? this.reviewPolicy(t.team_id) : 'required') {
     return {
@@ -511,6 +518,7 @@ export class Teams {
       preparation: t.status === 'backlog' ? {stage:t.prep_stage ?? 'request',rank:t.prep_rank ?? 0,since:t.prep_stage_at ?? t.updated_at,
         size:t.prep_size ?? null,review_ref:t.prep_review_ref ?? null,drop_reason:t.prep_drop_reason ?? null,assignee:t.prep_assignee ?? null,migrated:!!t.prep_migrated} : null,
       found_from:t.found_from ?? null, found_ref:t.found_ref ?? null,
+      ...(this.isOperatorDraft(t) ? { operator_draft: true } : {}),
       // Past work recorded as done: nobody reviewed it, so it never counts toward a requirement or as evidence.
       recorded: this.recordedView(t),
       // The fix link, both ways: the done task this one fixes, and the tasks that fix this one.
@@ -623,6 +631,33 @@ export class Teams {
     if (r.changes) this.event(taskId, 'backlog', 'backlog', by, 'task_update', `review cleared: ${what} changed after the review, back to Review`);
   }
 
+  /** Versioned draft edits and explicit readiness leave the task in the backlog. */
+  adminUpdateDraft(teamId: string, taskId: string, a: { version: number; title?: string; description?: string | null; ready?: boolean }, actor: Actor): TaskRow {
+    if (!isAdmin(actor)) throw err('denied', 'Only the operator edits operator drafts.');
+    const { t, team } = this.mustTask(taskId);
+    if (team.id !== teamId) throw err('not_found', 'task not found');
+    if (!this.isOperatorDraft(t) || t.postponed_at) throw err('invalid_state', 'Only an active operator draft can be edited.');
+    if (t.version !== a.version) throw err('conflict', 'The draft changed. Open it again before saving.');
+    const title = a.title === undefined ? t.title : a.title.trim();
+    if (!title || title.length > 200) throw err('invalid_argument', 'Write a task title of at most 200 characters.');
+    const description = a.description === undefined ? t.description : a.description?.trim() ? a.description : null;
+    if ((description?.length ?? 0) > 20000) throw err('invalid_argument', 'Write a brief of at most 20,000 characters.');
+    const stage = t.prep_stage ?? 'request';
+    const edited = title !== t.title || description !== t.description;
+    const next = a.ready !== undefined ? (a.ready ? 'ready' : 'request') : edited ? 'request' : stage;
+    if (!edited && next === stage) return t;
+    const now = Date.now();
+    tx(this.db, () => {
+      const result = this.db.prepare(`UPDATE tasks SET title=?,description=?,prep_stage=?,prep_stage_at=?,
+        prep_review_ref=?,updated_at=?,version=version+1 WHERE id=? AND status='backlog' AND version=?`)
+        .run(title, description, next, next === stage ? t.prep_stage_at ?? now : now,
+          edited || next === 'request' ? null : t.prep_review_ref ?? null, now, t.id, a.version);
+      if (result.changes === 0) throw err('conflict', 'The draft changed. Open it again before saving.');
+      this.event(t.id, 'backlog', 'backlog', actor, 'task_update', next !== stage ? `draft moved to ${next}` : 'operator edited draft');
+      this.audit.event(actor, 'task.operator_draft_update', { kind: 'task', id: t.id }, { team: team.id, from: stage, to: next, edited });
+    });
+    return this.task(t.id)!;
+  }
   adminPreparationRank(teamId:string, taskId:string, version:number, position: { direction: 'up'|'down'|'top' } | { target: string; targetVersion: number }, actor:Actor): TaskRow {
     if (!isAdmin(actor)) throw err('denied','Only the operator orders Ready cards.');
     return tx(this.db, () => {
@@ -665,23 +700,33 @@ export class Teams {
         const task=this.task(selection.id);
         if (!task || task.team_id!==teamId || task.status!=='backlog' || task.prep_stage!=='ready' || task.postponed_at || task.version!==selection.version)
           throw err('conflict','A Ready card changed. Reload Preparation.');
-        const worker=task.prep_assignee ?? null, reviewer=task.reviewer_agent_id;
+        const worker=task.prep_assignee ?? null;
+        let reviewer=task.reviewer_agent_id;
         const role=worker ? this.roleOf(teamId,worker) : null;
         const workerOK=worker && role && ['worker','coordinator'].includes(role) && this.roleActions(team,role,worker).includes('task.start') && !this.dynamics.state(teamId,worker) && !this.isAway(teamId,worker) && !this.delegatedTo(worker);
         const reviewerOK=!reviewer || (worker!==reviewer && this.canReview(team,reviewer) && !this.dynamics.state(teamId,reviewer) && !this.isAway(teamId,reviewer) &&
           !this.delegatedTo(reviewer) && (!task.found_from || task.created_by_agent!==reviewer));
-        const assignee=workerOK && reviewerOK ? worker : null;
-        const note=worker && !workerOK ? (this.keys.agent(worker)?.label ?? 'The suggested assignee')+' is unavailable. The coordinator will assign it.' :
+        let assignee=workerOK && reviewerOK ? worker : null;
+        let note=worker && !workerOK ? (this.keys.agent(worker)?.label ?? 'The suggested assignee')+' is unavailable. The coordinator will assign it.' :
           !reviewerOK ? 'The suggested reviewer is unavailable. The coordinator will assign it.' : null;
+        if (assignee) {
+          try { reviewer = this.reviewRoute(task, team, assignee, reviewer); }
+          catch (error) {
+            if (!(error instanceof KeyError) || error.code !== 'invalid_state') throw error;
+            note = error.message;
+            assignee = null;
+          }
+        }
         const state=assignee?'assigned':'open', now=Date.now();
-        this.db.prepare('UPDATE tasks SET status=?,assignee_agent_id=?,reviewer_agent_id=?,version=version+1,updated_at=? WHERE id=?')
-          .run(state,assignee,reviewerOK?reviewer:null,now,task.id);
+        const operatorBrief = this.isOperatorDraft(task) ? task.description ?? task.title : task.operator_brief ?? null;
+        this.db.prepare('UPDATE tasks SET status=?,assignee_agent_id=?,reviewer_agent_id=?,operator_brief=?,version=version+1,updated_at=? WHERE id=?')
+          .run(state,assignee,reviewerOK?reviewer:null,operatorBrief,now,task.id);
         this.event(task.id,'backlog',state,actor,'admin_accept',note);
         this.audit.event(actor,'task.accept',{kind:'task',id:task.id},{team:teamId,via:'go',assignee,reviewer:reviewerOK?reviewer:null});
         if (assignee) this.turns.handOff(this.task(task.id)!,team,assignee,actor,{now});
         notes.push({task:this.task(task.id)!,note});
       }
-      this.notifyMembers(teamId,'task_accepted',selected.length===1?'A task started from Preparation. Assign it if needed.':selected.length+' tasks started from Preparation. Assign any that need a worker.',['coordinator'],{task:selected[0]!.id,state:'open'});
+      this.notifyMembers(teamId,'task_accepted',selected.length===1?'A task started from Drafts & Backlog. Assign it if needed.':selected.length+' tasks started from Drafts & Backlog. Assign any that need a worker.',['coordinator'],{task:selected[0]!.id,state:'open'});
       return notes;
     });
     this.wake();
@@ -744,6 +789,11 @@ export class Teams {
     return r;
   }
   taskEvents(taskId: string) { return this.db.prepare('SELECT * FROM task_events WHERE task_id=? ORDER BY id').all(taskId); }
+  lastUnblockNote(task: TaskRow): { note: string; at: number } | null {
+    if (!['open', 'assigned', 'in_progress', 'changes_requested', 'in_review', 'approved'].includes(task.status)) return null;
+    const event = this.db.prepare("SELECT note, created_at, tool FROM task_events WHERE task_id=? AND from_status='blocked' AND to_status<>'blocked' ORDER BY id DESC LIMIT 1").get(task.id) as { note: string | null; created_at: number; tool: string } | undefined;
+    return event?.note && ['task_unblock', 'admin_unblock'].includes(event.tool) ? { note: event.note, at: event.created_at } : null;
+  }
 
   // ───── pause awareness for the permission engine ─────
   isPaused = (resource: string, rule: Rule): boolean => {
@@ -1005,6 +1055,33 @@ export class Teams {
   /** Tell the coordinators of a project's live teams (running or paused), and wake them. Returns how many teams were told. */
   /** Tell one team's coordinators, and wake them. */
   notifyTeamCoordinators(teamId: string, kind: string, body: string): void { this.notifyMembers(teamId, kind, body, ['coordinator']); }
+  /** Give a permission refusal to the coordinator using the existing task notice and wake route. */
+  wakeAccessRefused(taskId: string, agentId: string, turn: string, tool?: string): void {
+    const task = this.task(taskId);
+    if (!task?.team_id) return;
+    const team = this.mustTeam(task.team_id);
+    if (team.status !== 'running' || this.turns.current(taskId)?.id !== turn) return;
+    const coordinators = this.members(team.id).filter(m => m.role === 'coordinator' && m.agent_id !== agentId &&
+      !this.isAway(team.id, m.agent_id) && !this.delegatedTo(m.agent_id) && this.keys.agent(m.agent_id)?.status !== 'archived');
+    const coordinator = coordinators.find(m => this.reach?.online(m.agent_id)) ?? coordinators[0];
+    if (!coordinator) return;
+    const review = task.status === 'in_review';
+    const refused = tool ? `refused ${l2(tool)}` : 'refused a step';
+    const recovery = review ? 'Verify another reviewer has the required access before changing the reviewer with task_update.'
+      : 'Verify the required access with team_check_work_access before moving the task. If you have it, take the task with task_assign (agent_id: "me"). Otherwise, assign only a worker whose access you verified.';
+    tx(this.db, () => {
+      // Reassigning changes the turn ID. It does not show progress or earn another recovery wake.
+      const progress = (this.db.prepare("SELECT MAX(id) AS id FROM task_events WHERE task_id=? AND tool='task_submit'")
+        .get(taskId) as { id: number | null }).id ?? 0;
+      const phase = review ? 'review' : 'work';
+      if (this.db.prepare(`SELECT 1 FROM audit_events WHERE action='task.wake_refusal_notified' AND target_id=?
+        AND json_extract(details,'$.progress')=? AND json_extract(details,'$.phase')=? LIMIT 1`).get(taskId, progress, phase)) return;
+      this.audit.event(this.sys, 'task.wake_refusal_notified', { kind: 'task', id: taskId }, { turn, agent: agentId, progress, phase });
+      this.keys.notify(coordinator.agent_id, 'task_access_refused',
+        `The PC of ${l2(this.keys.agent(agentId)?.label ?? agentId)} ${refused} during "${l2(task.title)}" (${taskId}). ${recovery} Check the existing work before repeating any action. If nobody has verified access, leave the assignment in place and ask once for the exact access required.`,
+        { task: taskId, state: task.status }, team.id);
+    });
+  }
   /**
    * Tell one coordinator of a project's live teams, and wake it: the first live team's (oldest) that has one. An operator's message in an idea goes to
    * one agent, so its status (sent, delivered, seen, working, answered) is that agent's. Null when no live team of the project has a coordinator.
@@ -1531,7 +1608,7 @@ export class Teams {
     const review = a.found_from || required.length ? 'required' : this.checkReview(team.id, a.review);
     if (a.reviewer && review === 'none') throw err('invalid_argument', 'A task with review "none" has no reviewer; leave reviewer out, or ask for review "required".');
     if (a.reviewer) {
-      this.checkReviewer(team.id, a.reviewer, null);
+      this.checkNamedReviewer(team.id, a.reviewer, null, a.found_from ? w.agentId : null);
       if (this.dynamics.state(team.id, a.reviewer)) throw this.awayError(team.id, a.reviewer, 'Name another reviewer.');
     }
     const refs = this.checkRefs(team.id, a.refs, true);
@@ -1560,17 +1637,22 @@ export class Teams {
     if (a.claimable && status === 'open') this.notifyMembers(team.id, 'task_open', `A claimable task is open: ${l2(a.title)} (${id}). Workers: use task_claim if you are free.`, ['worker'], { task: id, state: 'open' });
     return { ...this.task(id)!, ...(backlogWhy ? { backlog_reason: backlogWhy } : {}) };
   }
-  /** Open an operator task and optionally hand it straight to its worker in the same transaction. */
+  /** Save a draft for planning, or open an operator task and optionally hand it straight to its worker. */
   createByOperator(actor: Actor, a: {
-    team_id: string; title: string; description?: string; operator_brief?: string; assignee?: string; reviewer?: string;
+    team_id: string; title: string; description?: string; operator_brief?: string; assignee?: string; reviewer?: string; draft?: boolean;
   }): TaskRow {
     const team = this.mustTeam(a.team_id);
     if (team.status === 'draft' || team.status === 'done' || team.status === 'stopped') throw err('invalid_state', `The team is ${team.status}: pick a running or paused team.`);
     const title = a.title?.trim();
     if (!title) throw err('invalid_argument', 'A task needs a title.');
-    const brief = a.operator_brief ?? (a.assignee ? (a.description?.trim() ? a.description : a.title) : null);
+    if (a.draft && !isAdmin(actor)) throw err('denied', 'Only the operator saves operator drafts.');
+    if (a.draft && (a.assignee !== undefined || a.reviewer !== undefined || a.operator_brief !== undefined))
+      throw err('invalid_argument', 'A draft takes a title and description. Assign work after releasing it.');
+    const status = a.draft ? 'backlog' : 'open';
+    const brief = a.draft ? null : a.operator_brief ?? (a.description?.trim() ? a.description : a.title);
     if (brief !== null && (!brief.trim() || brief.length > 20000)) throw err('invalid_argument', 'Write an operator brief of at most 20,000 characters.');
-    const description = a.assignee && a.operator_brief === undefined ? null : a.description?.trim() || null;
+    const description = a.draft ? (a.description?.trim() ? a.description : null)
+      : a.assignee && a.operator_brief === undefined ? null : a.description?.trim() || null;
     const id = newId.task(), now = Date.now();
     tx(this.db, () => {
       const review = this.checkReview(team.id, undefined);
@@ -1581,12 +1663,12 @@ export class Teams {
         this.checkNamedReviewer(team.id, a.reviewer, a.assignee);
       }
       this.db.prepare('INSERT INTO tasks(id,team_id,title,description,operator_brief,short_summary,status,claimable,created_by_agent,created_at,updated_at,plan_refs,pending_refs,review,tags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(id, team.id, title.slice(0, 200), description, brief, normShortSummary(undefined), 'open', 0, null, now, now, '[]', '[]', review, '[]');
-      this.event(id, null, 'open', actor, 'task_create', "opened by the operator's own request");
-      this.audit.event(actor, 'task.operator_create', { kind: 'task', id }, { team: team.id, title: title.slice(0, 200) });
+        .run(id, team.id, title.slice(0, 200), description, brief, normShortSummary(undefined), status, 0, null, now, now, '[]', '[]', review, '[]');
+      this.event(id, null, status, actor, 'task_create', a.draft ? OPERATOR_DRAFT_EVENT : "opened by the operator's own request");
+      this.audit.event(actor, 'task.operator_create', { kind: 'task', id }, { team: team.id, title: title.slice(0, 200), ...(a.draft ? { draft: true } : {}) });
       if (a.assignee) this.moveAssigned(this.task(id)!, team, a.assignee, a.reviewer ?? null, actor, 'task_assign');
     });
-    if (!a.assignee) this.notifyMembers(team.id, 'task_opened', `The administrator opened a task for your team: ${l2(title)} (${id}). Assign it to a worker and name a reviewer.`, ['coordinator'], { task: id, state: 'open' });
+    if (!a.draft && !a.assignee) this.notifyMembers(team.id, 'task_opened', `The administrator opened a task for your team: ${l2(title)} (${id}). Assign it to a worker and name a reviewer.`, ['coordinator'], { task: id, state: 'open' });
     return this.task(id)!;
   }
   /**
@@ -1848,6 +1930,7 @@ export class Teams {
   }
   update_task(w: Who, a: { task_id: string; version: number; title?: string; description?: string; short_summary?: string; refs?: string[]; notes?: string[]; reviewer?: string; review?: TaskReview; reason?: string; tags?: string[]; fixes?: string | null; stage?:PrepStage; size?:'S'|'M'|'L'; review_ref?:string; suggest_drop?:string; suggested_assignee?:string|null }): TaskRow {
     const { t, team } = this.mustTask(a.task_id);
+    if (this.isOperatorDraft(t)) throw err('denied', 'This draft is still with the operator in Drafts & Backlog.');
     if (a.stage !== undefined || a.size !== undefined || a.review_ref !== undefined || a.suggest_drop !== undefined || a.suggested_assignee !== undefined) {
       if ([a.title,a.description,a.short_summary,a.refs,a.notes,a.reviewer,a.review,a.reason,a.tags,a.fixes].some((value) => value !== undefined)) throw err('invalid_argument','Save Preparation fields separately from other task changes.');
       return this.updatePreparation(w,team,t,a);
@@ -1878,8 +1961,7 @@ export class Teams {
     // The reviewer can be named or changed at any point before the task ends, also after it started or while it is in review.
     if (a.reviewer !== undefined) {
       if (t.status === 'approved') throw err('invalid_state', 'The task is already approved; its reviewer cannot change.');
-      this.checkReviewer(team.id, a.reviewer, t.assignee_agent_id);
-      if (a.reviewer !== t.reviewer_agent_id && this.dynamics.state(team.id, a.reviewer)) throw this.awayError(team.id, a.reviewer, 'Name another reviewer.');
+      this.checkNamedReviewer(team.id, a.reviewer, t.assignee_agent_id, t.found_from ? t.created_by_agent : null);
     }
     const fixes = a.fixes === undefined ? t.fixes_task_id ?? null : a.fixes === null || a.fixes === '' ? null : this.checkFixes(team, a.fixes, t.id);
     const reviewer = a.reviewer ?? t.reviewer_agent_id, changed = reviewer !== t.reviewer_agent_id, now = Date.now();
@@ -2151,6 +2233,44 @@ export class Teams {
     const page = rows.slice(0, limit), last = page.at(-1);
     return { tasks: page, next_cursor: rows.length > limit && last ? Buffer.from(`${last.updated_at}|${last.id}`).toString('base64url') : null, total };
   }
+  /** Work a coordinator can recover using the ordinary task actions. The list itself never wakes or changes a task. */
+  coordinatorRecovery(w: Who, teamId?: string, limit = 30) {
+    if (this.delegatedTo(w.agentId)) throw err('denied', NOT_FOUND);
+    const ids = this.teamsOf(w.agentId).filter(t => t.my_role === 'coordinator' && t.status === 'running' && (!teamId || t.id === teamId)).map(t => t.id);
+    if (teamId && !ids.length) throw err('denied', NOT_FOUND);
+    if (!ids.length) return [];
+    const rows = this.db.prepare(`SELECT k.id,k.team_id,k.title,k.status,k.version,k.blocked_reason,k.blocked_by_decision,
+        k.overdue_at,k.approval_requested,u.holder_agent_id AS holder,u.seen_at,u.delivered_at,u.delivery_reason,
+        EXISTS(SELECT 1 FROM wake_runs_by_pc w WHERE w.agent_id=u.holder_agent_id AND w.task_id=k.id
+          AND w.updated_at>=u.opened_at AND w.state='needs_approval') AS access_refused,
+        (SELECT e.tool FROM task_events e WHERE e.task_id=k.id AND e.to_status='blocked' AND e.from_status IS NOT 'blocked'
+          ORDER BY e.id DESC LIMIT 1) AS block_tool
+      FROM tasks k JOIN teams t ON t.id=k.team_id LEFT JOIN task_turns u ON u.task_id=k.id AND u.closed_at IS NULL
+      WHERE k.team_id IN (SELECT value FROM json_each(?))
+        AND (k.status='blocked' OR (k.status='approved' AND k.approval_requested=0)
+          OR (k.status='in_progress' AND k.overdue_at IS NOT NULL)
+          OR (u.closed_at IS NULL AND (u.phase='queued' OR (u.phase='review' AND u.seen_at IS NULL))
+            AND (u.delivery_reason IS NULL OR u.delivery_reason<>'chat_in_use')
+            AND COALESCE(u.seen_at,u.delivered_at,u.opened_at)+t.pickup_minutes*60000<=?))
+      ORDER BY CASE k.status WHEN 'blocked' THEN 0 WHEN 'in_review' THEN 1 WHEN 'approved' THEN 2 ELSE 3 END,k.updated_at,k.id
+      LIMIT ?`).all(JSON.stringify(ids), Date.now(), limit) as unknown as (Pick<TaskRow, 'id' | 'team_id' | 'title' | 'status' | 'version' | 'blocked_reason' | 'blocked_by_decision' | 'overdue_at'> & {
+        holder: string | null; seen_at: number | null; delivered_at: number | null; delivery_reason: string | null; access_refused: 0 | 1; block_tool: string | null;
+      })[];
+    return rows.map(k => {
+      const review = k.status === 'in_review';
+      const reason = k.status === 'blocked' ? 'Task blocked' : k.status === 'approved' ? 'Approved and ready to close'
+        : k.access_refused ? 'The holder’s PC refused a step on this task' : k.overdue_at !== null ? 'Check-in overdue'
+        : k.seen_at !== null ? 'Read, waiting to start' : k.delivered_at !== null ? 'Delivered, unread' : 'Not delivered yet';
+      const next = k.status === 'approved' ? 'Close it with task_complete.'
+        : k.status === 'blocked' ? k.blocked_by_decision ? 'Read the linked decision with team_decisions. Leave the block in place until the decision is resolved.'
+          : k.block_tool === 'admin_block' ? 'The operator set this block. Only they can lift it.'
+          : 'Read the block reason. For PC access verify it with team_check_work_access. When the cause is resolved, use task_unblock.'
+        : review ? 'Read the submission. If access or eligibility prevents review, verify an independent reviewer and change it with task_update.'
+        : 'Check any existing work and access. If the holder can work now, use task_assign with retry and the task version; otherwise assign an eligible member.';
+      return { id: k.id, team_id: k.team_id, title: k.title, status: k.status, version: k.version, holder: k.holder,
+        reason, next, ...(k.blocked_reason ? { blocked_reason: k.blocked_reason } : {}) };
+    });
+  }
   /** task_list's assignee filter: "me", an agent id, a role or a label of a member of these teams. A value that names
       nobody is refused, so an empty list never reads as "nothing assigned". */
   private assigneeIds(teamIds: string[], v: string, me: string): string[] {
@@ -2170,27 +2290,54 @@ export class Teams {
     if (found.length) return found;
     throw err('invalid_argument', `No member of your team(s) matches the assignee "${s.slice(0, 100)}". Use "me", an agent id, a role or a member's name (agent_list or team_info lists them).`);
   }
-  assign(w: Who, a: { task_id: string; agent_id: string; reviewer?: string }): TaskRow {
+  assign(w: Who, a: { task_id: string; agent_id: string; reviewer?: string; retry?: boolean; version?: number }): TaskRow {
     this.tick();
     const { t, team } = this.mustTask(a.task_id);
     this.act(w, team, 'task.assign');
     if (t.status === 'backlog' || t.status === 'discarded') throw err('invalid_state', BACKLOG_HINT(t));
-    const prev = this.checkReassign(t, a.agent_id);
-    this.checkAssignee(team.id, a.agent_id);
-    const reviewer = a.reviewer ?? t.reviewer_agent_id;
-    if (a.reviewer) this.checkNamedReviewer(team.id, a.reviewer, a.agent_id);
-    else if (reviewer) this.checkReviewer(team.id, reviewer, a.agent_id);
-    this.moveAssigned(t, team, a.agent_id, reviewer ?? null, this.ag(w.agentId), 'task_assign');
-    if (prev) this.tellReassigned(t, prev, a.agent_id);
+    const assignee = a.agent_id === 'me' ? w.agentId : a.agent_id;
+    if (a.retry) return this.retryAssignment(w, t, team, assignee, a.version, a.reviewer);
+    const prev = this.checkReassign(t, assignee);
+    this.checkAssignee(team.id, assignee);
+    if (a.reviewer) this.checkNamedReviewer(team.id, a.reviewer, assignee, t.found_from ? t.created_by_agent : null);
+    this.moveAssigned(t, team, assignee, a.reviewer ?? t.reviewer_agent_id, this.ag(w.agentId), 'task_assign');
+    if (prev) this.tellReassigned(t, prev, assignee);
     return this.task(t.id)!;
+  }
+  /** A coordinator may redeliver the held assignment once without replacing its current turn or losing work. */
+  private retryAssignment(w: Who, t: TaskRow, team: TeamRow, assignee: string, version?: number, reviewer?: string): TaskRow {
+    if (reviewer !== undefined) throw err('invalid_argument', 'Retry keeps the existing assignment. Omit reviewer.');
+    if (version === undefined) throw err('invalid_argument', 'Pass the version you read with task_list before retrying.');
+    if (version !== t.version) throw err('conflict', 'This task changed. Read it again before retrying.');
+    const turn = this.turns.current(t.id);
+    if (!turn || turn.holder_agent_id !== assignee || assignee !== t.assignee_agent_id || !REASSIGNABLE.includes(t.status))
+      throw err('invalid_state', 'Retry needs the worker that currently holds this assignment.');
+    this.checkAssignee(team.id, assignee);
+    this.reviewRoute(t, team, assignee);
+    if ((this.reach && !this.reach.online(assignee)) || this.holderUnreachable(team.id, assignee, t.id, turn.delivery_reason ?? null) || turn.delivery_reason === 'chat_in_use')
+      throw err('invalid_state', 'The holder cannot pick this up yet. Check their PC and access, or choose another worker.');
+    const live = this.db.prepare("SELECT 1 FROM wake_runs_by_pc WHERE task_id=? AND agent_id=? AND state IN ('running','waiting') AND updated_at>=?")
+      .get(t.id, assignee, Date.now() - 120_000);
+    if (live) throw err('invalid_state', 'The connector reports that the holder is working on this task.');
+    tx(this.db, () => {
+      if (this.db.prepare("SELECT 1 FROM audit_events WHERE action='task.delivery_retry' AND target_id=? AND json_extract(details,'$.turn')=?").get(t.id, turn.id))
+        throw err('invalid_state', 'This assignment was already retried. Check what happened before assigning it again.');
+      this.audit.event(this.ag(w.agentId), 'task.delivery_retry', { kind: 'task', id: t.id }, { turn: turn.id });
+      this.keys.notify(assignee, 'task_assigned', `The coordinator retried delivery of task ${l2(t.title)} (${t.id}). Check what you already did before continuing.`, { task: t.id, state: t.status }, team.id);
+    });
+    return t;
   }
   private checkAssignee(teamId: string, agentId: string): void {
     const role = this.roleOf(teamId, agentId);
     if (role !== 'worker' && role !== 'coordinator') throw err('invalid_argument', 'Tasks go to a worker (or the coordinator).');
     if (this.isAway(teamId, agentId)) throw this.awayError(teamId, agentId, 'Assign the task to someone else.');
   }
-  private checkNamedReviewer(teamId: string, reviewer: string, assignee: string): void {
+  private checkNamedReviewer(teamId: string, reviewer: string, assignee: string | null, finder: string | null = null): void {
+    if (reviewer === finder) throw err('invalid_argument', 'The agent who filed this finding cannot review the work that resolves it. Name an independent reviewer.');
     this.checkReviewer(teamId, reviewer, assignee);
+    const member = this.members(teamId).find(m => m.agent_id === reviewer);
+    const key = member && this.keys.credential(member.credential_id);
+    if (!key || this.keys.effectiveStatus(key) !== 'active') throw err('invalid_state', 'The named reviewer has no active session key for this team. Name another reviewer or restore their access.');
     if (this.isAway(teamId, reviewer)) throw this.awayError(teamId, reviewer, 'Name another reviewer.');
     const delegate = this.delegatedTo(reviewer);
     if (delegate) throw err('agent_away', `${this.keys.agent(reviewer)?.label ?? reviewer} runs for ${this.ownerLabel(delegate)} (contributor mode) and reviews nothing while delegated. Name another reviewer.`);
@@ -2228,7 +2375,8 @@ export class Teams {
     this.audit.event(actor, 'task.reassign', { kind: 'task', id: t.id }, { team: team.id, from: prev, to: agentId, status: t.status });
     return this.task(t.id)!;
   }
-  private moveAssigned(t: TaskRow, team: TeamRow, assignee: string, reviewer: string | null, actor: Actor, tool: string): void {
+  private moveAssigned(t: TaskRow, team: TeamRow, assignee: string, proposedReviewer: string | null, actor: Actor, tool: string): void {
+    const reviewer = this.reviewRoute(t, team, assignee, proposedReviewer);
     const now = Date.now();
     tx(this.db, () => {
       this.db.prepare("UPDATE tasks SET status='assigned', assignee_agent_id=?, reviewer_agent_id=?, lease_expires_at=NULL, progress_until=NULL, overdue_at=NULL, approval_requested=0, version=version+1, updated_at=? WHERE id=?").run(assignee, reviewer, now, t.id); // queued: the clock starts at task_start
@@ -2250,12 +2398,13 @@ export class Teams {
     if (this.isAway(team.id, w.agentId)) throw err('agent_away', this.dynamics.state(team.id, w.agentId) ? 'You are on standby in this dynamic: do not take new work.' : 'You are being moved to another PC (a checkout): do not take new work here.');
     const forWhom = this.delegatedTo(w.agentId);
     if (forWhom) throw err('denied', `Contributor mode (for ${this.ownerLabel(forWhom)}): a delegated agent takes only tasks assigned to it by name. Ask the coordinator to assign it.`);
+    const reviewer = this.reviewRoute(t, team, w.agentId);
     const now = Date.now();
     const status = a.start ? 'in_progress' : 'assigned';
     tx(this.db, () => {
       // Claimed and queued: no deadline. Claimed and started: the clock starts now.
-      const r = this.db.prepare("UPDATE tasks SET status=?, assignee_agent_id=?, lease_expires_at=?, started_at=CASE WHEN ?=1 THEN ? ELSE started_at END, overdue_at=NULL, version=version+1, updated_at=? WHERE id=? AND status='open' AND version=?")
-        .run(status, w.agentId, a.start ? this.workDue(team, w.agentId, now) : null, a.start ? 1 : 0, now, now, t.id, a.version);
+      const r = this.db.prepare("UPDATE tasks SET status=?, assignee_agent_id=?, reviewer_agent_id=?, lease_expires_at=?, started_at=CASE WHEN ?=1 THEN ? ELSE started_at END, overdue_at=NULL, version=version+1, updated_at=? WHERE id=? AND status='open' AND version=?")
+        .run(status, w.agentId, reviewer, a.start ? this.workDue(team, w.agentId, now) : null, a.start ? 1 : 0, now, now, t.id, a.version);
       if (r.changes === 0) throw err('conflict', 'Someone else claimed or changed this task first. Call task_list for the current state.');
       this.event(t.id, 'open', 'assigned', this.ag(w.agentId), 'task_claim', w.agentId);
       if (a.start) this.event(t.id, 'assigned', 'in_progress', this.ag(w.agentId), 'task_start');
@@ -2274,11 +2423,12 @@ export class Teams {
     const now = Date.now();
     if (this.roleOf(team.id, w.agentId) !== 'worker') throw err('invalid_state', 'Only a worker of this team can take back a task that lapsed; ask the coordinator to assign it.');
     if (t.lapsed_at === null || t.lapsed_at === undefined || now - t.lapsed_at > RECLAIM_MS) throw err('invalid_state', `The ${RECLAIM_MS / 3_600_000}-hour window to take this task back has passed; ask the coordinator to assign it.`);
+    const reviewer = this.reviewRoute(t, team, w.agentId);
     const status = HELD_STATUSES.includes(t.lapsed_status as never) ? t.lapsed_status! : 'assigned';
     const started = status === 'in_progress';
     tx(this.db, () => {
-      const r = this.db.prepare("UPDATE tasks SET status=?, assignee_agent_id=?, lease_expires_at=?, started_at=CASE WHEN ?=1 THEN ? ELSE started_at END, overdue_at=NULL, version=version+1, updated_at=? WHERE id=? AND status='open' AND assignee_agent_id IS NULL AND lapsed_from=? AND version=?")
-        .run(status, w.agentId, started ? this.workDue(team, w.agentId, now) : null, started ? 1 : 0, now, now, t.id, w.agentId, version);
+      const r = this.db.prepare("UPDATE tasks SET status=?, assignee_agent_id=?, reviewer_agent_id=?, lease_expires_at=?, started_at=CASE WHEN ?=1 THEN ? ELSE started_at END, overdue_at=NULL, version=version+1, updated_at=? WHERE id=? AND status='open' AND assignee_agent_id IS NULL AND lapsed_from=? AND version=?")
+        .run(status, w.agentId, reviewer, started ? this.workDue(team, w.agentId, now) : null, started ? 1 : 0, now, now, t.id, w.agentId, version);
       if (r.changes === 0) throw err('conflict', 'The task changed since you saw it. Call task_list for the current state and version.');
       // The same events as a claim, and as a claim with start for a task taken back in progress.
       this.event(t.id, 'open', started ? 'assigned' : status, this.ag(w.agentId), 'task_claim', 'taken back after the lease lapsed');
@@ -2317,11 +2467,12 @@ export class Teams {
     const { t, team } = this.assigneeTask(w, id, ['assigned', 'changes_requested']);
     const now = Date.now();
     if (until !== undefined && until <= now) throw err('invalid_argument', `until must be in the future, in epoch milliseconds (now is ${now}).`);
+    const reviewer = this.reviewRoute(t, team, w.agentId);
     const declared = until !== undefined ? Math.min(until, now + MAX_UNTIL_DAYS * DAY_MS) : null;
     // The task's clock starts here (§8.2): a queued task had none. Keep a declared busy-until time (task_progress until)
     // if it reaches further than a fresh lease.
     tx(this.db, () => {
-      this.db.prepare("UPDATE tasks SET status='in_progress', started_at=?, lease_expires_at=MAX(?, COALESCE(progress_until,0)), progress_until=COALESCE(?, progress_until), overdue_at=NULL, version=version+1, updated_at=? WHERE id=?").run(now, declared ?? this.workDue(team, w.agentId, now), declared, now, t.id);
+      this.db.prepare("UPDATE tasks SET status='in_progress', started_at=?, reviewer_agent_id=?, lease_expires_at=MAX(?, COALESCE(progress_until,0)), progress_until=COALESCE(?, progress_until), overdue_at=NULL, version=version+1, updated_at=? WHERE id=?").run(now, reviewer, declared ?? this.workDue(team, w.agentId, now), declared, now, t.id);
       if (declared !== null) this.db.prepare('UPDATE team_members SET busy_until=MAX(COALESCE(busy_until,0), ?) WHERE team_id=? AND agent_id=? AND removed_at IS NULL').run(declared, team.id, w.agentId);
       this.event(t.id, t.status, 'in_progress', this.ag(w.agentId), 'task_start');
       this.turns.handOff({ ...t, status: 'in_progress' }, team, w.agentId, this.ag(w.agentId), { now, item: false });
@@ -2403,7 +2554,12 @@ export class Teams {
     const add = this.refsToAdd(t, team.id, a.refs);
     a = { ...a, ...this.submittedShare(w, a) };
     this.checkRequiredArtifacts(t, a.share_id, a.share_version);
-    if (t.status === 'in_review') return this.replaceSubmission(w, t, team, a, add);
+    if (t.status === 'in_review') {
+      if (this.reviewRoute(t, team, w.agentId) !== t.reviewer_agent_id) {
+        throw err('invalid_state', 'The current reviewer cannot take this submission. Ask the coordinator to change the reviewer with task_update before replacing it.');
+      }
+      return this.replaceSubmission(w, t, team, a, add);
+    }
     // No review (policy or task): straight to approved, no reviewer and no review request; the summary stays in the history.
     if (this.effectiveReview(t) === 'none') {
       const now = Date.now();
@@ -2416,24 +2572,7 @@ export class Teams {
       });
       return this.task(t.id)!;
     }
-    // The named reviewer stays in force while eligible; otherwise fall back to a reviewer-role member, then to a coordinator
-    // when the team lets coordinators review (never the assignee).
-    // A reviewer that is away (a one-agent checkout, F1) hands over to the next eligible one; with nobody else, the review
-    // waits for it to come back.
-    let reviewer = t.reviewer_agent_id;
-    const named = reviewer && reviewer !== w.agentId && (!t.found_from || reviewer !== t.created_by_agent) && this.canReview(team, reviewer) ? reviewer : null;
-    if (!named || this.isAway(team.id, named) || this.delegatedTo(named)) {
-      const others = this.members(team.id).filter((m) => m.agent_id !== w.agentId && (!t.found_from || m.agent_id !== t.created_by_agent) && !this.awayNow(m) && !this.delegatedTo(m.agent_id));
-      reviewer = others.find((m) => m.role === 'reviewer')?.agent_id ?? others.find((m) => this.canReview(team, m.agent_id))?.agent_id ?? named;
-    }
-    // No agent can review it: the team's approver does, in the console (TeamApprovals).
-    if (!reviewer) {
-      // A reviewer on standby cannot be named, so it does not keep the review from the approver.
-      // In Solo the operator counts as that person, while the team works Solo (docs/team-dynamics.md#solo).
-      const approver = !!this.activeApprovers?.(team.id).length || isSolo(team);
-      if (this.members(team.id).some((m) => m.agent_id !== w.agentId && this.canReview(team, m.agent_id) && !(approver && m.away_reason === 'standby'))) throw err('invalid_state', 'No reviewer is available for this task. Ask the coordinator to name one with task_update (reviewer).');
-      if (!approver) { const a = approvalsOf(this.db); throw err('invalid_state', `This team has no reviewer. Add a reviewer agent${a === OPERATOR_APPROVALS ? '' : ` or ${anA(capFirst(a.noun))}`}.`); }
-    }
+    const reviewer = this.reviewRoute(t, team, w.agentId);
     const now = Date.now();
     tx(this.db, () => {
       this.db.prepare("UPDATE tasks SET status='in_review', summary=?, reviewer_agent_id=?, share_id=?, share_version=?, lease_expires_at=NULL, progress_until=NULL, overdue_at=NULL, version=version+1, submitted_version=version+1, updated_at=? WHERE id=?")
@@ -2446,6 +2585,42 @@ export class Teams {
     });
     if (reviewer && this.dynamics.state(team.id, reviewer)) this.tellStandbyHolds(team.id, t, reviewer, 'in_review');
     return this.task(t.id)!;
+  }
+
+  /** Check that a task can reach independent review before queuing work and again at submission. */
+  private reviewRoute(t: TaskRow, team: TeamRow, assignee: string, reviewer = t.reviewer_agent_id): string | null {
+    if (this.effectiveReview(t) === 'none') return null;
+    const eligible = (id: string) => id !== assignee && (!t.found_from || id !== t.created_by_agent) && this.canReview(team, id);
+    const members = this.members(team.id).filter(m => eligible(m.agent_id));
+    const active = members.filter(m => {
+      const credential = this.keys.credential(m.credential_id);
+      return credential && this.keys.effectiveStatus(credential) === 'active' && !this.delegatedTo(m.agent_id);
+    });
+    const named = active.find(m => m.agent_id === reviewer)?.agent_id ?? null;
+    if (named && !this.isAway(team.id, named)) return named;
+    const ready = active.filter(m => !this.awayNow(m));
+    const selected = (ready.find(m => m.role === 'reviewer') ?? ready[0])?.agent_id ?? named;
+    if (selected) return selected;
+    // Solo uses the operator as its approver. A reviewer on standby does not take that route away.
+    const person = !!this.activeApprovers?.(team.id).length || isSolo(team);
+    if (person && !active.some(m => m.away_reason !== 'standby')) return null;
+    if (reviewer) {
+      const member = this.members(team.id).find(m => m.agent_id === reviewer);
+      const key = member ? this.keys.credential(member.credential_id) : null;
+      const status = key ? this.keys.effectiveStatus(key) : null;
+      const reason = !member ? 'is no longer a member of this team'
+        : reviewer === assignee ? 'cannot review their own submission'
+        : t.found_from && reviewer === t.created_by_agent ? 'created this finding, which requires an independent reviewer'
+        : !this.canReview(team, reviewer) ? 'does not have permission to review on this team'
+        : this.delegatedTo(reviewer) ? 'is delegated to another operator'
+        : status && status !== 'active' ? `has a ${status} session key`
+        : !key ? 'has no session key for this membership' : null;
+      if (reason) throw err('invalid_state', `The named reviewer ${reason}. Restore their review access if applicable, or ask the coordinator to name another eligible reviewer.`);
+    }
+    if (members.length) throw err('invalid_state', 'No reviewer is available for this task. Ask the coordinator to name one with task_update (reviewer).');
+    const approvals = approvalsOf(this.db);
+    const alternate = approvals === OPERATOR_APPROVALS ? '' : ` or ${anA(capFirst(approvals.noun))}`;
+    throw err('invalid_state', `This team has no reviewer. Add a reviewer agent${alternate}. You can also allow the coordinator to review another agent’s work or change the task’s review setting if appropriate.`);
   }
   /**
    * A retried task_submit or task_review (docs/mcp.md): the first result kept under this request id by this agent on this
@@ -2569,6 +2744,7 @@ export class Teams {
     this.act(w, team, 'task.review');
     if (t.assignee_agent_id === w.agentId) throw err('denied', 'A reviewer can never review their own submission.');
     if (t.reviewer_agent_id !== w.agentId) throw err('denied', NOT_FOUND);
+    if (t.found_from && t.created_by_agent === w.agentId) throw err('denied', 'The agent who filed this finding cannot review the work that resolves it. Ask the coordinator to name an independent reviewer.');
     // The request-id handler replays a genuine retry before reaching this point. A separate call may carry new evidence.
     if (t.status === 'approved' || t.status === 'done') {
       const last = this.db.prepare("SELECT actor_id, tool FROM task_events WHERE task_id=? AND from_status='in_review' AND to_status='approved' ORDER BY id DESC LIMIT 1")
@@ -2999,8 +3175,9 @@ export class Teams {
   private operatorMove(teamId: string, taskId: string, from: 'backlog' | 'open', to: 'open' | 'discarded' | 'backlog', note: string | null, actor: Actor): TaskRow {
     if (!isAdmin(actor)) throw err('denied', 'Only the operator moves tasks in and out of the backlog.');
     const { t, team } = this.mustTask(taskId);
-    if (to === 'open' && t.prep_stage && t.prep_stage !== 'ready') throw err('invalid_state','Only a Ready card starts from Preparation.');
     if (team.id !== teamId) throw err('not_found', 'task not found');
+    if (to === 'open' && this.isOperatorDraft(t)) throw err('invalid_state', 'Use Start implementation from Drafts & Backlog.');
+    if (to === 'open' && t.prep_stage && t.prep_stage !== 'ready') throw err('invalid_state','Only a Ready card starts from Preparation.');
     const verb = to === 'open' ? 'accept' : to === 'discarded' ? 'discard' : 'demote';
     if (t.status !== from) throw err('invalid_state', from === 'backlog' ? `Only a backlog task can be ${verb}ed (this one is ${t.status}).` : `Only an open or live task can go back to the backlog (this one is ${t.status}).`);
     const why = note?.trim().slice(0, 1000) || null, now = requestSettlementTime(this.db, to === 'discarded' ? t.request_id : null);
@@ -3084,7 +3261,7 @@ export class Teams {
         .run(to, keeper, reviewer, to === 'approved' ? 1 : 0, leased ? this.workDue(team, keeper!, now) : null, now, t.id);
       if (r.changes === 0) throw err('conflict', 'The task changed first. Call task_list for the current state.');
       if (returned) this.db.prepare('UPDATE tasks SET progress_until=NULL WHERE id=?').run(t.id);
-      this.event(t.id, 'blocked', to, actor, tool, note?.slice(0, 500) ?? null);
+      this.event(t.id, 'blocked', to, actor, tool, note?.slice(0, 2000) ?? null);
       if (reviewer !== t.reviewer_agent_id) this.event(t.id, 'in_review', 'in_review', this.sys, 'reviewer_away', reviewer);
       const back = `Task ${l2(t.title)} (${t.id}) is unblocked and back to ${to.replace('_', ' ')}.`;
       // Whoever the task now waits on gets the turn, its work item and its notice; a blocked task had none open.
@@ -3173,10 +3350,20 @@ export class Teams {
       : this.db.prepare(`SELECT MIN(delivered_at) AS at FROM agent_notices WHERE agent_id IN (${q}) AND kind=? AND created_at>=? AND delivered_at IS NOT NULL AND instr(body, ?)>0`)
           .get(...ids, kind, since, marker)) as { at: number | null };
     const last = (this.db.prepare(`SELECT MAX(last_seen_at) AS at FROM agents WHERE id IN (${q})`).get(...ids) as { at: number | null }).at;
-    if (seen) return { state: now - seen >= STATUS_NO_REPLY_MS ? 'no_reply' : 'seen', seen_at: seen, problem: null, last_seen_at: last, via };
     const t = this.team(teamId);
-    if (t && t.status === 'paused') return { state: 'held', seen_at: null, problem: 'team_paused', last_seen_at: last, via: null };
+    if (t?.status === 'paused' && (kind === 'request' || !seen))
+      return { state: 'held', seen_at: null, problem: 'team_paused', last_seen_at: last, via: null };
     const requestPc = kind === 'request' ? this.keys.teamMemberPc(teamId, ids[0]!, now) : undefined;
+    if (kind === 'request') {
+      // Handed orders may have started before the key moved. Keep their history even after they expire.
+      const handed = this.db.prepare(`SELECT p.machine_id FROM pc_actions p WHERE p.kind='deliver' AND p.agent_id=? AND p.fetched_at IS NOT NULL
+        AND EXISTS (SELECT 1 FROM json_each(p.payload,'$.items') i WHERE json_extract(i.value,'$.request.id')=?
+          AND json_extract(i.value,'$.request.attempt')=(SELECT COALESCE(reopened_at,0) FROM requests WHERE id=?))
+        ORDER BY p.fetched_at DESC, p.rowid DESC LIMIT 1`).get(ids[0]!, marker, marker) as { machine_id: string } | undefined;
+      if (handed && handed.machine_id !== requestPc)
+        return { state: 'not_delivered', seen_at: seen, problem: 'request_pc_changed', last_seen_at: last, via: null };
+    }
+    if (seen) return { state: now - seen >= STATUS_NO_REPLY_MS ? 'no_reply' : 'seen', seen_at: seen, problem: null, last_seen_at: last, via };
     const run = this.db.prepare(`SELECT problem FROM wake_runs_by_pc WHERE agent_id IN (${q}) AND problem IS NOT NULL AND updated_at>=?
       ${kind === 'request' ? 'AND machine_id=?' : ''} ORDER BY updated_at DESC LIMIT 1`)
       .get(...ids, since, ...(kind === 'request' ? [requestPc ?? null] : [])) as { problem: string } | undefined;
@@ -3625,12 +3812,16 @@ export class Teams {
     // Stall warnings are off until an admin switches them on for the team (docs/dashboard-ux.md "Attention words"). A team
     // with them off keeps no memory of alerted members, so switching them back on alerts again for one still stalled.
     const watched = stalls ? this.teams().filter((x) => x.status === 'running' && x.stall_warnings) : [];
-    if (stalls) { const on = new Set(watched.map((t) => t.id)); for (const k of this.stallSeen) if (!on.has(k.slice(0, k.indexOf('|')))) this.stallSeen.delete(k); }
+    if (stalls) {
+      this.audit.settle('stalled_member');
+      const on = new Set(watched.map((t) => t.id));
+      for (const k of this.stallSeen) if (!on.has(k.slice(0, k.indexOf('|')))) this.stallSeen.delete(k);
+    }
     for (const t of watched) {
       for (const m of this.members(t.id)) {
         const s = this.stalled(t, m, now);
         const k = `${t.id}|${m.agent_id}`;
-        if (s && !this.stallSeen.has(k)) { this.stallSeen.add(k); this.audit.alert('warning', 'stalled_member', m.agent_id, { team: t.name, role: m.role }); }
+        if (s && !this.stallSeen.has(k)) { this.stallSeen.add(k); this.audit.alert('warning', 'stalled_member', m.agent_id, { team_id: t.id, team: t.name, role: m.role }, { team: t, dedupeWhileOpen: true }); }
         else if (!s) this.stallSeen.delete(k);
       }
     }
@@ -3735,7 +3926,7 @@ export class Teams {
           const stage = k.seen_at !== null ? `was read by ${holder} but has not started`
             : k.delivered_at !== null ? `was delivered to ${holder} but has not been read`
             : `has not reached ${holder}${why ? ` (${why})` : ''}`;
-          this.notifyMembers(k.team_id, 'task_undelivered', `${review ? 'The review of task' : 'Task'} ${l2(k.title)} (${k.task_id}) ${stage}. ${review ? 'Name another reviewer with task_update (reviewer)' : 'Reassign it with task_assign'} if it should go to someone else; the operator is told if it is still waiting later.`, ['coordinator'], { task: k.task_id, state: k.status });
+          this.notifyMembers(k.team_id, 'task_undelivered', `${review ? 'The review of task' : 'Task'} ${l2(k.title)} (${k.task_id}) ${stage}. ${review ? 'Name another reviewer with task_update (reviewer)' : 'Reassign it with task_assign'} if it should go to someone else. Read task_list with attention:true for recovery actions and check what already ran. Ask the operator only for a specific decision they need to make.`, ['coordinator'], { task: k.task_id, state: k.status });
         }
       }
     } finally { this.upkeeping = false; }
@@ -3763,9 +3954,15 @@ export class Teams {
   /** Stall warnings switched off for a team: forget which of its members were alerted on (the tick also prunes them). */
   forgetStalls(teamId: string): void { for (const k of this.stallSeen) if (k.startsWith(`${teamId}|`)) this.stallSeen.delete(k); }
   stalled(t: TeamRow, m: MemberRow, now = Date.now()): boolean {
-    if (t.status !== 'running' || m.role === 'stakeholder' || (m.away_until ?? 0) > now) return false;
-    // D-15: only an overdue work turn; a queued task has no deadline, so it never stalls its holder.
-    return !!this.db.prepare("SELECT 1 FROM task_turns WHERE team_id=? AND holder_agent_id=? AND phase='work' AND closed_at IS NULL AND overdue_at IS NOT NULL").get(t.id, m.agent_id);
+    return this.stallSince(t, m, now) !== null;
+  }
+
+  stallSince(t: TeamRow, m: MemberRow, now = Date.now()): number | null {
+    if (t.status !== 'running' || m.role === 'stakeholder' || (m.away_until ?? 0) > now) return null;
+    // A queued task has no deadline. Only an overdue work turn stalls its holder.
+    const row = this.db.prepare("SELECT MIN(overdue_at) AS since FROM task_turns WHERE team_id=? AND holder_agent_id=? AND phase='work' AND closed_at IS NULL AND overdue_at IS NOT NULL")
+      .get(t.id, m.agent_id) as { since: number | null };
+    return row.since;
   }
 
   // ───── work queue ─────

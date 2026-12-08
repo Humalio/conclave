@@ -159,7 +159,7 @@ export const QUICK: Record<string, string | { open: string }> = {
   solo_ssh_access: { open: 'Review and retry the connection from the assigned PC' },
   solo_folder_access: { open: 'Review the exact project path and access before approving it for this job' },
   attachments_full: 'raise', setup: { open: 'A setup step has its own screen' }, onboarding: 'approve', checkout: 'review',
-  proposal: { open: 'The change is read before it is applied' }, design: { open: 'A design is read before it is decided' }, unclear: 'clarify', backlog: { open:'Open Preparation' },
+  proposal: { open: 'The change is read before it is applied' }, design: { open: 'A design is read before it is decided' }, unclear: 'clarify', backlog: { open:'Drafts & Backlog' },
   directive: 'review', directive_suggestion: 'adopt', feedback: 'accept', vault_conflict: 'resolve',
   merge_review: { open: 'Both entities and their evidence are read before deciding' },
   folders: { open: 'Each folder is read in full and approved or rejected on its own line' }, connector_version: 'approve',
@@ -170,7 +170,7 @@ export const TIER_NAMES: Record<Tier, string> = { 1: 'Safety and reach', 2: 'Wor
 /** A row kind that waits on one agent (its task, question or message): reach 1, and what the why line says about it. */
 const ONE_AGENT: Record<string, string> = {
   question: 'waits for your answer', relayed_answer: 'waits for you to confirm its answer', design: 'waits for your decision', unblock: "can't go on: its task is blocked",
-  task_question_undelivered: "hasn't received your question", checkpoint: 'waits for your approval', task_review: 'waits for your review', undelivered: "hasn't received its task", overdue: 'is past its check-in time', run_failed: "can't run", run_refused: 'stopped at a refused step',
+  task_question_undelivered: "hasn't received your question", checkpoint: 'waits for your approval', task_review: 'waits for your review', undelivered: 'has a task waiting for pickup', overdue: 'is past its check-in time', run_failed: "can't run", run_refused: 'reported a refused step',
 };
 /** The why of a row that stops no agent, by kind; a kind without one says its tier. */
 const NO_REACH: Record<string, string> = {
@@ -301,12 +301,12 @@ export class NeedsYou {
     // Questions for this approver (open), and relayed answers waiting to be confirmed; a question waiting for the agent's
     // reply (needs_info) is the agent's, not the viewer's.
     type Q = { id: string; team_id: string; agent_id: string; question: string; status: string; relay_state: string | null; escalated_at: number | null; created_at: number; updated_at: number; relayed_at: number | null;
-      context: string | null; options: string; recommended: string | null; refs: string; task_id: string | null; task_title: string | null };
+      context: string | null; options: string; recommended: string | null; refs: string; task_id: string | null; task_title: string | null; team_change: 0 | 1 };
     // A requirement marked unclear is one team question (docs/blueprint.md §2.7): the ask's row is the item's, and answering it clears the mark.
     const unclearOf = new Map<string, Un & { unclear_ask: string }>();
     for (const x of this.db.prepare("SELECT project_id, key, title, body, rev, fields, json_extract(fields,'$.unclear_ask') AS unclear_ask FROM bp_items WHERE kind IN ('fr','nfr') AND deleted_at IS NULL AND json_extract(fields,'$.unclear')=1 AND json_extract(fields,'$.unclear_ask') IS NOT NULL").all() as (Un & { unclear_ask: string })[]) unclearOf.set(x.unclear_ask, x);
-    if (want('question')) for (const q of this.db.prepare("SELECT d.id, d.team_id, d.agent_id, d.question, d.status, d.relay_state, d.escalated_at, d.created_at, d.updated_at, d.relayed_at, d.context, d.options, d.recommended, d.refs, d.task_id, k.title AS task_title FROM decisions d LEFT JOIN tasks k ON k.id=d.task_id WHERE d.status='open' OR d.relay_state='pending'").all() as Q[]) {
-      if (!(routedHere(q.team_id) || (v.isAdmin && q.escalated_at !== null))) continue;
+    if (want('question')) for (const q of this.db.prepare("SELECT d.id, d.team_id, d.agent_id, d.question, d.status, d.relay_state, d.escalated_at, d.created_at, d.updated_at, d.relayed_at, d.context, d.options, d.recommended, d.refs, d.task_id, k.title AS task_title, d.team_change IS NOT NULL AS team_change FROM decisions d LEFT JOIN tasks k ON k.id=d.task_id WHERE d.status='open' OR d.relay_state='pending'").all() as Q[]) {
+      if (q.team_change ? !v.isAdmin : !(routedHere(q.team_id) || (v.isAdmin && q.escalated_at !== null))) continue;
       const relay = q.relay_state === 'pending';
       const un = !relay ? unclearOf.get(q.id) : undefined;
       if (un) {
@@ -505,10 +505,9 @@ export class NeedsYou {
   }
 
   /**
-   * The operator sees work past the team's pickup deadline before delivery, reading or start, and started work past its check-in time
-   * when the team has no other coordinator to notify. That coordinator receives the task_overdue notice, and the work
-   * stays with its holder. Each row says where delivery stands and offers Reassign (POST …/reassign, a sheet in the
-   * console). Running teams only: a paused team's work waits by design.
+   * A stalled assignment stays with the coordinator when the team has one who can act on it. If the task
+   * has no other coordinator, the operator sees where pickup stopped and can open the task to resolve it.
+   * Running teams only: a paused team's work waits by design.
    */
   private deliveryRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }) {
     type W = { id: string; team_id: string; title: string; version: number; status: string; overdue_at: number | null; holder: string; phase: string;
@@ -520,41 +519,38 @@ export class NeedsYou {
       WHERE u.closed_at IS NULL AND t.status='running'
         AND ((k.status='in_progress' AND k.overdue_at IS NOT NULL)
           OR ((u.seen_at IS NULL OR u.phase='queued') AND COALESCE(u.seen_at,u.delivered_at,u.opened_at) + t.pickup_minutes*60000 < ?))`).all(now) as unknown as W[];
-    // The order is the hub (moves work whose holder cannot be reached), then the coordinator (told at the pickup time), then the operator: an
-    // undelivered task of a team with a coordinator reaches the operator one pickup period later, and "chat in use" (or waiting behind another
-    // task) is not stuck, so it waits for twice the lease time (docs/specification.md, Delivery order).
-    const hasCoord = this.db.prepare("SELECT 1 FROM team_members WHERE team_id=? AND role='coordinator' AND removed_at IS NULL AND agent_id IS NOT ? LIMIT 1");
+    const hasCoord = this.db.prepare(`SELECT 1 FROM team_members m JOIN agents a ON a.id=m.agent_id
+      WHERE m.team_id=? AND m.role='coordinator' AND m.removed_at IS NULL AND a.status<>'archived' AND m.agent_id<>? LIMIT 1`);
     const span = (ms: number) => { const m = Math.max(1, Math.round(ms / 60000)); return m < 90 ? `${m} minute${m === 1 ? '' : 's'}` : `${Math.round(m / 6) / 10} hours`; };
     const pickupStart = (k: W) => k.seen_at ?? k.delivered_at ?? k.opened_at;
-    type Item = { k: W; overdue: boolean; who: string; state: string | null; why: ReturnType<typeof deliveryWhy> | null; cat: string; cause: string; canRe: boolean };
+    type Item = { k: W; overdue: boolean; who: string; state: string | null; stage: 'read' | 'delivered' | 'unreached'; why: ReturnType<typeof deliveryWhy> | null; cat: string; cause: string; canRe: boolean };
     const items: Item[] = [];
     for (const k of rows) {
       // A member on standby keeps its held tasks and waiting reviews (docs/team-dynamics.md): no alert for them.
       if (this.d.teams.dynamics.state(k.team_id, k.holder)) continue;
       const overdue = k.status === 'in_progress' && k.overdue_at !== null, who = this.agentName(k.holder);
-      const coord = hasCoord.get(k.team_id, overdue ? k.holder : null);
-      if (overdue && coord) continue;
+      if (hasCoord.get(k.team_id, k.holder)) continue;
       const why = k.delivered_at || k.seen_at ? null : deliveryWhy(this.db, k.holder, k.id, now);
       const busy = !!why?.waiting_behind || k.delivery_reason === 'chat_in_use';
       if (!overdue) {
-        const patience = (coord ? 2 : 1) * k.pickup * 60000, calm = busy ? Math.max(patience, 2 * k.lease * 60000) : patience;
+        const patience = k.pickup * 60000, calm = busy ? Math.max(patience, 2 * k.lease * 60000) : patience;
         if (now < pickupStart(k) + calm) continue;
       }
-      const state = k.seen_at !== null && k.phase === 'queued' ? 'Read, waiting to start'
-        : k.delivered_at !== null ? 'Delivered, unread' : why ? deliveryLine(why, k.delivery_reason) : null;
+      const stage = k.seen_at !== null ? 'read' : k.delivered_at !== null ? 'delivered' : 'unreached';
+      const state = stage === 'read' ? (overdue ? 'Read' : 'Read, waiting to start')
+        : stage === 'delivered' ? 'Delivered, unread' : why ? deliveryLine(why, k.delivery_reason) : null;
       // Why it could not be solved before it reached the operator.
       const gone = this.d.teams.holderUnreachable(k.team_id, k.holder, k.id, k.delivery_reason), team = this.teamName(k.team_id), role = this.d.teams.roleOf(k.team_id, k.holder) ?? 'worker';
       let cat: string, cause: string;
       if (busy && !overdue) { cat = 'busy'; cause = `${who}'s chat has been busy for ${span(now - k.opened_at)}, and the work arrives when the chat is free.`; }
       else if (gone && this.d.teams.autoMoved(k.id)) { cat = 'moved'; cause = 'The hub already moved it once by itself and it did not arrive either.'; }
       else if (gone && !(k.phase === 'review' ? this.d.teams.reviewCandidate(k.team_id, k.holder, k.id) : this.d.teams.autoCandidate(k.team_id, k.holder))) { cat = 'nobody'; cause = `No other ${k.phase === 'review' ? 'reviewer' : role} in ${team} who takes moved tasks is online and free.`; }
-      else if (!coord) { cat = 'nocoord'; cause = `${team} has no ${overdue && role === 'coordinator' ? 'other ' : ''}coordinator to decide.`; }
-      else { cat = 'coord'; cause = `The coordinator hasn't acted for ${span(now - (pickupStart(k) + k.pickup * 60000))}.`; }
-      items.push({ k, overdue, who, state, why, cat, cause, canRe: REASSIGN_FROM.includes(k.status) });
+      else { cat = 'nocoord'; cause = `${team} has no ${role === 'coordinator' ? 'other ' : ''}coordinator to decide.`; }
+      items.push({ k, overdue, who, state, stage, why, cat, cause, canRe: REASSIGN_FROM.includes(k.status) });
     }
     // Rows of the same holder and the same reason fold into one row that reassigns them all.
     const groups = new Map<string, Item[]>();
-    for (const it of items) { const g = `${it.k.team_id}|${it.k.holder}|${it.cat}|${it.overdue}|${it.canRe}`; (groups.get(g) ?? groups.set(g, []).get(g)!).push(it); }
+    for (const it of items) { const g = `${it.k.team_id}|${it.k.holder}|${it.cat}|${it.overdue}|${it.canRe}|${it.stage}`; (groups.get(g) ?? groups.set(g, []).get(g)!).push(it); }
     for (const list of groups.values()) {
       const first = list[0]!, k = first.k, { overdue, who, state, why, cause } = first;
       const doing = k.phase === 'review' ? 'review' : 'work on';
@@ -562,7 +558,7 @@ export class NeedsYou {
       if (list.length > 1) {
         const at = Math.min(...list.map((x) => (x.overdue ? x.k.overdue_at! : pickupStart(x.k) + x.k.pickup * 60000)));
         out.push({
-          id: `delivery-group:${k.team_id}:${k.holder}:${first.cat}:${first.overdue}`, kind: overdue ? 'overdue' : 'undelivered',
+          id: `delivery-group:${k.team_id}:${k.holder}:${first.cat}:${first.overdue}:${first.canRe}:${first.stage}`, kind: overdue ? 'overdue' : 'undelivered',
           source: { kind: 'task', id: k.id, version: list.map((x) => `${x.k.id}:${x.k.version}:${x.k.opened_at}:${x.k.delivered_at ?? ''}:${x.k.seen_at ?? ''}:${x.k.delivery_reason ?? ''}`).join(',') }, scope: scope(k.team_id),
           title: `${list.length} tasks waiting for ${who}`,
           reason: overdue ? `Past their check-in time · ${who} still holds them` : `${state ?? 'Not delivered yet'} · waiting for ${who}`,
@@ -589,18 +585,19 @@ export class NeedsYou {
   }
 
   /**
-   * An operator's question about a task that its agent has not taken after ten minutes (not delivered, not read, not answered): one row per task and agent,
-   * saying why (docs/task-questions.md, "Needs you"). It goes by itself when the question is delivered, read or answered.
+   * An unread, undelivered task question on a running team gets ten minutes to reach the agent, including after a resume.
+   * The warning is one row per task and agent and clears when the question is delivered, read or answered.
    */
   private questionRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }) {
     type Q = { id: string; task_id: string; to_agent_id: string; created_at: number; wake_why: string | null; delivery_reason: string | null; title: string; team_id: string | null };
     const cutoff = Date.now() - UNDELIVERED_WAIT_MS;
     for (const m of this.db.prepare(`SELECT q.id, q.task_id, q.to_agent_id, MIN(q.created_at) AS created_at, q.wake_why, q.delivery_reason, k.title, k.team_id
-        FROM task_questions q JOIN tasks k ON k.id=q.task_id
-        WHERE q.author_kind='operator' AND q.delivered_at IS NULL AND q.created_at < ?
+        FROM task_questions q JOIN tasks k ON k.id=q.task_id JOIN teams t ON t.id=k.team_id
+        WHERE t.status='running' AND q.author_kind='operator' AND q.delivered_at IS NULL AND q.created_at < ?
+          AND NOT EXISTS (SELECT 1 FROM audit_events a WHERE a.target_kind='team' AND a.target_id=t.id AND a.action='team.resume' AND a.created_at>=?)
           AND NOT EXISTS (SELECT 1 FROM task_question_seen s WHERE s.task_id=q.task_id AND s.agent_id=q.to_agent_id AND s.at>=q.created_at)
           AND NOT EXISTS (SELECT 1 FROM task_questions r WHERE r.task_id=q.task_id AND r.author_kind='agent' AND r.author_id=q.to_agent_id AND r.created_at>q.created_at)
-        GROUP BY q.task_id, q.to_agent_id`).all(cutoff) as unknown as Q[]) {
+        GROUP BY q.task_id, q.to_agent_id`).all(cutoff, cutoff) as unknown as Q[]) {
       const who = this.agentName(m.to_agent_id);
       const why = (m.team_id && this.d.teams.dynamics.state(m.team_id, m.to_agent_id) ? QUESTION_WHY['standby'] : null)
         || (m.wake_why && QUESTION_WHY[m.wake_why]) || (m.delivery_reason && QUESTION_WHY[m.delivery_reason]) || "Waiting for the agent's PC to pick it up.";
@@ -633,16 +630,18 @@ export class NeedsYou {
   /**
    * A woken run that ended at a step its PC does not allow (docs/connector.md, "Work folders"): an edit outside the agent's folder and its
    * approved work folders, or a shell command while the agent is set to files only. Only the PC user can allow it, on the connector screen,
-   * so the row offers Open. What was refused comes from the run's audit entry; the row clears when the agent's next run reports.
+   * while the hub can open the affected task when it still has work for this agent. What was refused comes from the run's audit entry.
    */
-  private refusedRunRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }) {
-    type R = { agent_id: string; machine_id: string; updated_at: number; team_id: string | null; details: string | null; pc: string | null };
+  private refusedRunRows(out: AwareRow[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }) {
+    type R = { agent_id: string; machine_id: string; updated_at: number; team_id: string | null; details: string | null; pc: string | null;
+      task_id: string | null; task_status: string | null; assignee: string | null; reviewer: string | null };
     for (const w of this.db.prepare(`SELECT w.agent_id, w.machine_id, w.updated_at, m.name AS pc,
-        COALESCE((SELECT t.team_id FROM tasks t WHERE t.id=w.task_id), (SELECT tm.team_id FROM team_members tm JOIN credentials c ON c.id=tm.credential_id
+        t.id AS task_id, t.status AS task_status, t.assignee_agent_id AS assignee, t.reviewer_agent_id AS reviewer,
+        COALESCE(t.team_id, (SELECT tm.team_id FROM team_members tm JOIN credentials c ON c.id=tm.credential_id
           WHERE tm.agent_id=w.agent_id AND tm.removed_at IS NULL AND c.bound_machine_id=w.machine_id ORDER BY tm.team_id LIMIT 1)) AS team_id,
         (SELECT e.details FROM audit_events e WHERE e.action='connector.wake_needs_approval' AND e.target_kind='agent' AND e.target_id=w.agent_id
           AND json_extract(e.details,'$.pc')=w.machine_id ORDER BY e.id DESC LIMIT 1) AS details
-        FROM wake_runs_by_pc w JOIN agents a ON a.id=w.agent_id LEFT JOIN machines m ON m.id=w.machine_id
+        FROM wake_runs_by_pc w JOIN agents a ON a.id=w.agent_id LEFT JOIN machines m ON m.id=w.machine_id LEFT JOIN tasks t ON t.id=w.task_id
         WHERE w.state='needs_approval' AND a.status<>'archived'`).all() as unknown as R[]) {
       const who = this.agentName(w.agent_id), pc = w.pc ?? 'its PC';
       let denial: { tool?: string; path?: string } = {};
@@ -651,15 +650,30 @@ export class NeedsYou {
       const command = tool === 'Bash';
       // FolderSettings: the connector held the wake itself, because what a run in the folder obeys (hooks, servers, settings) changed or was never allowed; `path` then names what changed.
       const settings = tool === 'FolderSettings';
-      out.push({ id: `runrefused:${w.agent_id}:${w.machine_id}`, kind: 'run_refused', source: { kind: 'agent', id: w.agent_id, version: `needs_approval:${w.updated_at}` }, scope: scope(w.team_id),
-        title: settings ? `${who}'s runs wait for its folder to be allowed again` : `${who}'s run stopped at a step its PC does not allow`,
-        reason: settings ? (path ?? "Its folder's settings need the PC user's allowance") : command ? 'It tried to run a shell command' : path ? `It tried to change ${path}` : tool ? `Its PC refused ${tool}` : 'Its PC refused a step',
-        open: { kind: 'agent', id: w.agent_id, team_id: w.team_id }, by: who, actions: [], at: w.updated_at,
-        summary: settings
-          ? `Its folder's hooks, MCP servers or settings changed since they were allowed or since its last run, and nobody on ${pc} allowed that. Its woken runs wait until the PC's user checks them and allows the folder on ${pc}'s connector screen.`
-          : command
-          ? `Its woken runs edit files only. If it should run commands, set it to Files and commands on ${pc}'s connector screen, under Work folders. Its next run clears this.`
-          : `A woken run edits only its own folder and the work folders approved for it. If it should work there, approve that folder on ${pc}'s connector screen, under Work folders. Its next run clears this.` });
+      const activeTask = w.task_status === 'in_review' ? w.reviewer === w.agent_id
+        : w.assignee === w.agent_id && (w.task_status === 'blocked' || REASSIGN_FROM.includes(w.task_status ?? ''));
+      // An old refusal for a completed or moved task is not a request for operator action.
+      if (w.task_id && !activeTask) continue;
+      const edit = tool === 'Write' || tool === 'Edit' || tool === 'MultiEdit' || tool === 'NotebookEdit';
+      const read = tool === 'Read' || tool === 'Glob' || tool === 'Grep';
+      const reason = settings ? (path ?? "Its folder's settings need the PC user's allowance")
+        : command ? 'It tried to run a shell command'
+        : edit && path ? `It tried to change ${path}`
+        : read ? `It tried to ${tool === 'Read' ? 'read a file' : 'search for files'}${path ? ` at ${path}` : ''}`
+        : tool && path ? `Its PC refused ${tool} for ${path}`
+        : tool ? `Its PC refused ${tool}` : 'The connector did not report which step was refused';
+      const next = settings ? `Check the change on ${pc}'s connector screen before allowing the folder again.`
+        : command ? `If the agent needs shell access, review Files and commands under Work folders on ${pc}'s connector screen.`
+        : edit ? `If the agent needs to edit there, review its approved Work folders on ${pc}'s connector screen.`
+        : read && path ? `If the task needs that location, check the agent's approved Work folders on ${pc}'s connector screen.`
+        : read ? `The connector did not report the location. Check the agent's run on ${pc} to find what it tried to access.`
+        : `Check the connector log on ${pc} for the refused step.`;
+      const id = `runrefused:${w.agent_id}:${w.machine_id}`;
+      out.push({ id, record: id, episode: String(w.updated_at), kind: 'run_refused', scope: scope(w.team_id),
+        title: settings ? `${who}'s runs wait for its folder to be allowed again` : `${who}'s PC refused a step during its run`,
+        reason: `${reason}${/[.!?]$/.test(reason) ? '' : '.'} ${next}`,
+        open: activeTask && w.task_id ? { kind: 'task', id: w.task_id, team_id: w.team_id }
+          : { kind: 'agent', id: w.agent_id, team_id: w.team_id }, at: w.updated_at });
     }
   }
 
@@ -667,7 +681,7 @@ export class NeedsYou {
   private async adminRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }, want: (src: string) => boolean) {
     this.waitingRows(out, want);
     if (want('task')) this.deliveryRows(out, scope);
-    if (want('agent')) { this.failedRunRows(out, scope); this.refusedRunRows(out, scope); }
+    if (want('agent')) this.failedRunRows(out, scope);
     const kit = this.moduleKit(Date.now());
     for (const s of this.contrib.needsSources) {
       if (!want(s.source)) continue;
@@ -680,7 +694,7 @@ export class NeedsYou {
       FROM tasks WHERE status='backlog' AND prep_stage='ready' AND postponed_at IS NULL AND team_id IS NOT NULL GROUP BY team_id`).all() as Ready[]) {
       out.push({ id:'backlog:'+k.team_id,kind:'backlog',source:{kind:'team',id:k.team_id,version:k.n+':'+k.changed},scope:scope(k.team_id),
         // The title names the team: Home lists several teams' rows side by side, and its compact row shows no team.
-        title:'Preparation · '+k.n+' ready in '+this.teamName(k.team_id),reason:this.teamName(k.team_id),open:{kind:'preparation',id:k.team_id,team_id:k.team_id},
+        title:'Drafts & Backlog · '+k.n+' ready in '+this.teamName(k.team_id),reason:this.teamName(k.team_id),open:{kind:'preparation',id:k.team_id,team_id:k.team_id},
         summary:'Cards ready to start',actions:[],at:k.since });
     }
     if (want('onboarding')) for (const q of (this.d.onboarding?.list('submitted') ?? []).filter((x) => x.kind !== 'checkout')) {
@@ -720,10 +734,9 @@ export class NeedsYou {
         // The step's action names only the row it belongs to (leftovers, a ready checkout, a new PC); other rows read Review.
         actions: [{ id: 'review', label: c.step?.action && c.step.action === CO_ACTION[x.kind] ? c.step.action : 'Review', path: `/api/teams/${enc(c.team_id)}/checkout`, input: true }], at: x.at });
     }
-    // A team paused by the operator or by a team limit waits for the operator to resume it (docs/dashboard-ux.md, Pause). A
-    // coordinator's pause ends by itself and is For awareness; a checkout's pause is its checkout steps.
+    // A team limit needs an operator decision. Chosen pauses are shown in For awareness and checkouts have their own steps.
     type Pz = { id: string; name: string; paused_reason: string; paused_until: number | null; paused_note: string | null; paused_at: number | null; updated_at: number };
-    if (want('pause')) for (const t of this.db.prepare("SELECT id, name, paused_reason, paused_until, paused_note, paused_at, updated_at FROM teams WHERE status='paused' AND paused_reason IS NOT NULL AND paused_reason<>'coordinator' AND paused_reason NOT LIKE 'checkout:%'").all() as Pz[]) {
+    if (want('pause')) for (const t of this.db.prepare("SELECT id, name, paused_reason, paused_until, paused_note, paused_at, updated_at FROM teams WHERE status='paused' AND paused_reason LIKE 'limit:%'").all() as Pz[]) {
       out.push({ id: `pause:${t.id}`, kind: 'team_pause', source: { kind: 'team', id: t.id, version: `${t.paused_at ?? t.updated_at}:${t.paused_until ?? ''}` }, scope: scope(t.id),
         title: `${t.name} is paused`, reason: pauseLabel(t), open: { kind: 'team', id: t.id, team_id: t.id },
         actions: [{ id: 'resume', label: 'Resume', path: `/api/teams/${enc(t.id)}/resume`, tone: 'ok' }], at: t.paused_at ?? t.updated_at, until: t.paused_until });
@@ -753,7 +766,7 @@ export class NeedsYou {
     // A team's setup whose next step is the operator's (docs/onboarding.md#setup-progress): Source not asked, Waiting for
     // you, or Returned to the operator. A proposal in review is already the proposal's row. The version is the setup's
     // state, so the row leaves by itself when the state changes; opening it opens the setup details on the team page.
-    if (want('setup') && this.d.onboarding) for (const t of this.db.prepare("SELECT id, name FROM teams WHERE status<>'stopped'").all() as { id: string; name: string }[]) {
+    if (want('setup') && this.d.onboarding) for (const t of this.db.prepare("SELECT id, name FROM teams WHERE status IN ('draft','running','paused')").all() as { id: string; name: string }[]) {
       const s = this.d.onboarding.setupOfTeam(t.id);
       if (!s || !(s.state === 'not_asked' || s.state === 'operator_supplies' || (s.state === 'returned' && s.responsible === 'operator'))) continue;
       const at = (this.db.prepare('SELECT COALESCE(decided_at, updated_at) AS at FROM onboarding_requests WHERE id=?').get(s.request_id) as { at: number } | undefined)?.at ?? 0;
@@ -1000,18 +1013,19 @@ export class NeedsYou {
     for (const t of this.db.prepare("SELECT * FROM teams WHERE stall_warnings=1 AND status='running'").all() as unknown as (TeamRow & { project_id: string | null })[]) {
       if (!v.isAdmin && !(t.project_id && v.can(t.project_id, 'tasks'))) continue;
       for (const m of this.d.teams.members(t.id) as MemberRow[]) {
-        if (!this.d.teams.stalled(t, m, now)) continue;
-        const last = this.d.teams.lastActivity(m);
-        out.push({ id: `stalled:${t.id}:${m.agent_id}`, kind: 'stalled', record: `member:${t.id}:${m.agent_id}`, episode: String(last), scope: { project_id: t.project_id, team_id: t.id },
-          title: `${this.agentName(m.agent_id)} is stalled`, reason: `${t.name} · no news since ${new Date(last).toISOString().slice(0, 16).replace('T', ' ')} UTC`, open: { kind: 'agent', id: m.agent_id, team_id: t.id }, at: last });
+        const since = this.d.teams.stallSince(t, m, now);
+        if (since === null) continue;
+        out.push({ id: `stalled:${t.id}:${m.agent_id}`, kind: 'stalled', record: `member:${t.id}:${m.agent_id}`, episode: String(since), scope: { project_id: t.project_id, team_id: t.id },
+          title: `${this.agentName(m.agent_id)} is stalled`, reason: `${t.name} · check-in overdue since ${new Date(since).toISOString().slice(0, 16).replace('T', ' ')} UTC`, open: { kind: 'agent', id: m.agent_id, team_id: t.id }, at: since });
       }
     }
-    // A team its coordinator paused until a set time: it resumes by itself, so it asks nobody (docs/dashboard-ux.md, Pause).
+    // Show one awareness row for a pause chosen by the operator or coordinator.
     type Pz = { id: string; name: string; project_id: string | null; paused_reason: string; paused_until: number | null; paused_note: string | null; paused_at: number | null; updated_at: number };
-    for (const t of this.db.prepare("SELECT id, name, project_id, paused_reason, paused_until, paused_note, paused_at, updated_at FROM teams WHERE status='paused' AND paused_reason='coordinator'").all() as Pz[]) {
+    for (const t of this.db.prepare("SELECT id, name, project_id, paused_reason, paused_until, paused_note, paused_at, updated_at FROM teams WHERE status='paused' AND paused_reason IN ('admin','coordinator')").all() as Pz[]) {
       if (!v.isAdmin && !(t.project_id && v.can(t.project_id, 'tasks'))) continue;
       const at = t.paused_at ?? t.updated_at;
-      out.push({ id: `paused:${t.id}`, kind: 'team_paused', record: `team:${t.id}`, episode: String(at), scope: { project_id: t.project_id, team_id: t.id },
+      const episode = t.paused_reason === 'coordinator' ? String(at) : `${at}:admin:${t.paused_until ?? ''}`;
+      out.push({ id: `paused:${t.id}`, kind: 'team_paused', record: `team:${t.id}`, episode, scope: { project_id: t.project_id, team_id: t.id },
         title: `${t.name} is paused`, reason: pauseLabel(t), open: { kind: 'team', id: t.id, team_id: t.id }, at, until: t.paused_until });
     }
     // Missed milestones, only in projects that switched them on.
@@ -1133,6 +1147,8 @@ export class NeedsYou {
           title: 'Leak rotation not finished: rotate again or revoke', reason: `${this.agentName(c.agent_id)}'s key is held; its logins are refused${c.pc ? ` · ${c.pc}` : ''}`, open: { kind: 'key', id: c.id }, at: c.created_at });
       }
     }
+    // Only the PC user can act on these notices. Hub-actionable access requests have their own Needs you cards.
+    if (v.isAdmin) this.refusedRunRows(out, (team_id) => ({ team_id, project_id: this.teamProject(team_id) }));
     // The loaded modules' awareness rows (a coordinator's change to an idea), for the admin.
     if (v.isAdmin) {
       const kit = this.moduleKit(now);

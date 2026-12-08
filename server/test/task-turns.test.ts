@@ -77,6 +77,44 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app?.close(); });
 
+describe('observed execution on the console', () => {
+  it('only reports a fresh named wake on the task holder’s current PC and assignment', async () => {
+    const X = await team(), id = await assigned(X), taskPath = `/teams/${X.id}/tasks/${id}`;
+    const pc = app.keys.createMachine('wake-fixture', null, sys).id;
+    app.db.prepare('UPDATE credentials SET bound_machine_id=? WHERE id=?').run(pc, X.w.cred);
+    app.db.prepare('INSERT INTO connector_reports(machine_id,first_check_in_at,last_check_in_at) VALUES (?,?,?)').run(pc, Date.now(), Date.now());
+    const queued = only(id), run = 'fixture-named-wake';
+    const admission = { agent_id: X.w.id, task: id, turn: queued.id, run };
+    const state = async () => (await api('GET', taskPath)).body.task;
+
+    ok(await X.w.call('task_list', { task_id: id }));
+    expect(await state()).toMatchObject({ status: 'assigned', turn: { phase: 'queued', seen_at: expect.any(Number), execution: { state: 'unknown', at: null } } });
+    expect(app.connector.admitWake(pc, admission)).toMatchObject({ state: 'admitted', task_token: true });
+    app.connector.wakeReport(pc, { ...admission, state: 'waiting' });
+    expect((await state()).turn.execution).toMatchObject({ state: 'waiting', at: expect.any(Number) });
+    app.connector.wakeReport(pc, { ...admission, state: 'running' });
+    ok(await X.w.call('task_start', { task_id: id }));
+    expect(only(id).id).not.toBe(queued.id);
+    expect(await state()).toMatchObject({ status: 'in_progress', turn: { phase: 'work', execution: { state: 'running', at: expect.any(Number) } } });
+    const board = (await api('GET', `/teams/${X.id}`)).body.team.board;
+    const list = (await api('GET', `/teams/${X.id}/tasks`)).body.tasks;
+    expect(board.find((k: { id: string }) => k.id === id).turn.execution.state).toBe('running');
+    expect(list.find((k: { id: string }) => k.id === id).turn.execution.state).toBe('running');
+
+    app.db.prepare('UPDATE wake_runs_by_pc SET updated_at=? WHERE agent_id=? AND machine_id=?').run(Date.now() - 180_000, X.w.id, pc);
+    expect((await state()).turn.execution.state).toBe('unknown');
+    app.connector.wakeReport(pc, { ...admission, state: 'running' });
+    app.db.prepare('UPDATE connector_reports SET last_check_in_at=? WHERE machine_id=?').run(Date.now() - 180_000, pc);
+    expect((await state()).turn.execution.state).toBe('unknown');
+    app.db.prepare('UPDATE connector_reports SET last_check_in_at=? WHERE machine_id=?').run(Date.now(), pc);
+    expect((await state()).turn.execution.state).toBe('running');
+
+    ok(await X.c.call('task_assign', { task_id: id, agent_id: X.w2.id }));
+    ok(await X.c.call('task_assign', { task_id: id, agent_id: X.w.id }));
+    expect((await state()).turn.execution.state).toBe('unknown');
+  });
+});
+
 describe('a turn per transition', () => {
   it('assign opens a queued turn for the assignee: no deadline, not seen, opened by the coordinator', async () => {
     const X = await team();

@@ -1,6 +1,5 @@
 /**
- * New task (docs/teams.md): the operator opens a task for a running team at once, as their own request, with no creating agent. The
- * coordinators are woken and the audit records it; a draft team is refused; the console shows the button to the operator only.
+ * Operator-created tasks may open immediately for a team or stay in its backlog until an explicit start.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
@@ -63,24 +62,111 @@ describe('operator New task', () => {
     expect((await api('POST', `/teams/${D.id}/tasks`, { title: 'x' })).status).toBe(409);
   });
 
-  it('the console offers Ask to the operator only, on a team and on Home; New task has no entry point left', () => {
-    const js = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'), html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  it('rejects direct assignment before the wake when nobody can review, then assigns after review is available', async () => {
+    const X = team('NT Review Readiness', true);
+    const path = `/teams/${X.id}/tasks`;
+    const brief = 'Keep `at` and `amount`.\r\n\r\n  Build <exactly> this.';
+    const assignment = { title: 'Build the export', assignee: X.w.id, operator_brief: brief, description: 'Implementation notes.' };
+    const before = app.teams.tasks(X.id).length;
+    const blocked = await api('POST', path, assignment);
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.message).toMatch(/has no reviewer/);
+    expect(app.teams.tasks(X.id)).toHaveLength(before);
+
+    expect((await api('PATCH', `/teams/${X.id}`, { coordinator_reviews: true })).status).toBe(200);
+    const ready = await api('POST', path, assignment);
+    expect(ready.status).toBe(200);
+    const k = ready.body.task;
+    expect(k).toMatchObject({ status: 'assigned', assignee: X.w.id, description: 'Implementation notes.' });
+    expect(k).not.toHaveProperty('operator_brief');
+    expect((await api('GET', `${path}/${k.id}`)).body.task).toMatchObject({
+      operator_brief: brief, description: 'Implementation notes.',
+    });
+    const board = (await api('GET', `/teams/${X.id}`)).body.team.board;
+    expect(board.find((task: { id: string }) => task.id === k.id)).not.toHaveProperty('operator_brief');
+  });
+
+  it('keeps an operator draft in the backlog until its current Ready version is explicitly started', async () => {
+    const X = team('NT Planning', true), Other = team('NT Other Planner', true);
+    const teamPath = '/teams/' + X.id;
+    const created = await api('POST', teamPath + '/tasks', { title: 'Build export', description: 'Outline', draft: true });
+    expect(created.status).toBe(200);
+    let task = created.body.task;
+    const path = teamPath + '/tasks/' + task.id;
+    const edit = teamPath + '/preparation/' + task.id;
+    const launch = () => api('POST', teamPath + '/preparation/go', { cards: [{ id: task.id, version: task.version }] });
+    const countNotices = () => app.db.prepare('SELECT COUNT(*) AS n FROM agent_notices WHERE ref_task_id=?').get(task.id);
+    const countTurns = () => app.db.prepare('SELECT COUNT(*) AS n FROM task_turns WHERE task_id=?').get(task.id);
+    const expectDraft = (stage: string) => {
+      expect(task).toMatchObject({ status: 'backlog', assignee: null, reviewer: null, operator_draft: true, preparation: { stage } });
+      expect(countNotices()).toMatchObject({ n: 0 });
+      expect(countTurns()).toMatchObject({ n: 0 });
+    };
+    expectDraft('request');
+    const who = { agentId: X.c.id, credId: X.c.cred } as Parameters<typeof app.teams.update_task>[0];
+    expect(() => app.teams.update_task(who, { task_id: task.id, version: task.version, stage: 'design' })).toThrow('This draft is still with the operator');
+    const backlog = (await api('GET', '/tasks/backlog?team=' + X.id)).body.tasks;
+    expect(backlog.find((row: { id: string }) => row.id === task.id)).toMatchObject({ operator_draft: true, preparation: { stage: 'request' } });
+    expect((await api('POST', teamPath + '/tasks', { title: 'Unsafe', draft: true, assignee: X.w.id })).status).toBe(400);
+    expect((await api('PATCH', '/teams/' + Other.id + '/preparation/' + task.id, { version: task.version, ready: true })).status).toBe(404);
+    expect((await launch()).status).toBe(409);
+
+    const initial = task.version;
+    const brief = '  Keep at and amount.\r\n\r\n  Build <exactly> this.  ';
+    const changed = await api('PATCH', edit, { version: initial, title: 'Build the export', description: brief });
+    expect(changed.status).toBe(200);
+    task = changed.body.task;
+    expectDraft('request');
+    expect(task).toMatchObject({ title: 'Build the export', description: brief });
+    expect((await api('PATCH', edit, { version: initial, ready: true })).status).toBe(409);
+
+    const ready = await api('PATCH', edit, { version: task.version, ready: true });
+    expect(ready.status).toBe(200);
+    task = ready.body.task;
+    expectDraft('ready');
+    expect((await api('POST', path + '/accept', {})).status).toBe(409);
+    const opened = await launch();
+    expect(opened.status).toBe(200);
+    expect(opened.body.cards[0].task).toMatchObject({ status: 'open', assignee: null });
+    expect(opened.body.cards[0].task).not.toHaveProperty('operator_draft');
+    expect((await api('GET', path)).body.task).toMatchObject({ operator_brief: brief });
+    expect(notices(X.c.id, 'task_accepted', task.id)).toHaveLength(1);
+    expect(audits('task.operator_draft_update', task.id)).toHaveLength(2);
+    expect((await launch()).status).toBe(409);
+
+    const demoted = await api('POST', path + '/demote', {});
+    expect(demoted.status).toBe(200);
+    expect(demoted.body.task).not.toHaveProperty('operator_draft');
+    expect((await api('PATCH', edit, { version: demoted.body.task.version, description: 'Overwrite a released brief' })).status).toBe(409);
+    expect((await api('GET', path)).body.task).toMatchObject({ operator_brief: brief });
+  });
+
+  it('handles a parked draft and returns an edited Ready card to drafts', async () => {
+    const X = team('NT Parking', true);
+    const teamPath = '/teams/' + X.id;
+    const created = await api('POST', teamPath + '/tasks', { title: 'Draft a plan', draft: true });
+    let task = created.body.task;
+    const path = teamPath + '/tasks/' + task.id;
+    const edit = teamPath + '/preparation/' + task.id;
+    task = (await api('PATCH', edit, { version: task.version, ready: true })).body.task;
+    const edited = await api('PATCH', edit, { version: task.version, title: 'Revise the plan' });
+    expect(edited.body.task).toMatchObject({ preparation: { stage: 'request' } });
+    expect((await api('GET', path)).body.task).toMatchObject({ title: 'Revise the plan' });
+
+    const parked = await api('POST', path + '/postpone', { version: edited.body.task.version });
+    expect(parked.status).toBe(200);
+    expect(parked.body.task).toMatchObject({ operator_draft: true, postponed_at: expect.any(Number) });
+    expect((await api('PATCH', edit, { version: parked.body.task.version, ready: true })).status).toBe(409);
+    const restored = await api('POST', path + '/restore', { version: parked.body.task.version });
+    expect(restored.status).toBe(200);
+    expect(restored.body.task).toMatchObject({ operator_draft: true, postponed_at: null, preparation: { stage: 'request' } });
+  });
+
+  it('keeps team Ask and creates planned tasks through the shared menu', () => {
+    const js = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
     expect(js).toContain("S.me?.role === 'admin' && ['running', 'paused'].includes(t0.status)");
-    // Home's button is in the Work bar, not in the Needs you card, so it stays when that card is hidden.
-    const bar = html.slice(html.indexOf('id="agentsBar"'), html.indexOf('id="securityBar"'));
-    expect(bar).toMatch(/<button type="button" class="btn sm ws-grant" id="homeNew" hidden><svg class="i"><use href="#i-chat"\/><\/svg>Ask<\/button>/);
-    expect(js).not.toContain('newTaskSheet');
-    expect(js).not.toContain('homeNewTask');
-    expect(html).not.toContain('blNew');
-    expect(js).toContain("function renderHomeNew() { const b = $('#homeNew'); if (b) b.hidden = S.me?.role !== 'admin' || !NT_TEAMS().length; }");
-    expect(js).toContain('if (ov) { renderKpis(); renderHomeNew(); for (const c of HOME_CARDS) c.render?.(); }');
-    expect(js).toContain("e.target.closest?.('#homeNew'); if (b) homeAsk(b);");
-    // Only Home shows it; on a phone it moves to the app bar's overflow, on Home only.
-    const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
-    expect(css).toContain('#agentsBar:has(~#overview[hidden])>#homeNew{display:none}');
-    expect(css).toContain('.section-bar>.ws-grant{display:none}');
-    expect(js).toContain("askHome = me.role === 'admin' && !$('#overview').hidden && NT_TEAMS().length;");
-    expect(js).toContain("askHome ? item('ask', 'chat', 'Ask')");
     expect(js).toContain("else if (t === 'ask') homeAsk(null);");
+    expect(js).toContain("['New task', available ? 'Plan work for an existing team.'");
+    expect(js).toContain("{title, description, draft:true}");
   });
 });

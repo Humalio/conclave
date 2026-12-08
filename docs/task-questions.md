@@ -32,7 +32,7 @@ An agent on [standby](team-dynamics.md#standby) in the task's team cannot answer
 
 ## Needs you
 
-A question with no Delivered, not read and not answered after 10 minutes raises a tier 2 row, "Your question on <task> hasn't reached <agent>" (`task_question_undelivered`, one per task and agent), with the reason. It opens the task. It clears when the question is delivered, read or answered, or the task is gone.
+A question that is still undelivered, unread and unanswered after 10 minutes raises "Your question on <task> hasn't reached <agent>" (`task_question_undelivered`, one per task and agent). It opens the task. The warning appears only while the team is running. On resume, delivery gets another 10 minutes. Delivery, reading or answering clears the warning.
 
 ## Data
 

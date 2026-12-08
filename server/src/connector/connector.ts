@@ -78,6 +78,7 @@ export const pcProfileOf = (a: { profile?: unknown; profile_hidden?: unknown } |
 /** At most this many versions wait for approval because PCs reported them. */
 export const MAX_PENDING_REPORTED = 5;
 export const ACTION_KINDS = ['check', 'restore', 'update', 'open_console'] as const;
+export type OrderResultRejection = 'invalid_envelope' | 'invalid_result' | 'contains_key' | 'result_conflict' | 'order_unavailable';
 /**
  * Notices that need a turn of their agent: only these make a delivery order. Everything else is shown at the next turn and
  * starts none: a directive change, a pause, a question asked or answered that the coordinator only hears about
@@ -238,6 +239,9 @@ interface ActionRow {
   fetched_at: number | null; finished_at: number | null; expires_at: number; receipt_key_id: string | null; receipt_verifier: string | null; ended_at: number | null;
 }
 export interface UsageRow { agent_id: string; client: string; model: string; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; sessions: number; turns?: number | null }
+/** Older clients could report an empty result as a turn without measuring any tokens. */
+const measuredUsage = (r: Pick<UsageRow, 'model' | 'input_tokens' | 'output_tokens' | 'cache_read_tokens' | 'cache_write_tokens'>) =>
+  r.model !== 'unknown' || !!(r.input_tokens || r.output_tokens || r.cache_read_tokens || r.cache_write_tokens);
 
 const bool = (v: number | null) => (v === null ? null : v === 1);
 const toInt = (v: boolean | null | undefined) => (v === undefined || v === null ? null : v ? 1 : 0);
@@ -463,22 +467,24 @@ export class Connector {
   }
   /**
    * Spend and context per agent over the last N days, for Telemetry (operator only): "not shared" while the agent's PC has usage reports
-   * off or no PC holds its key, else tokens by kind from connector_usage (this PC's rows only), the cache read share, the average context fill
+   * off or no PC holds its key, else recorded usage across its PCs, the cache read share, the current PC's average context fill
    * and compactions from the history, and the resets asked. Never a number for an agent that is not shared, not even a zero.
    */
   insightsOf(agentIds: string[], days: number) {
-    const now = this.now(), since = now - days * 86_400_000, day = new Date(since).toISOString().slice(0, 10);
+    const now = this.now(), since = now - days * 86_400_000;
+    const measured = new Map(this.usageOf(agentIds, days, 'agent').by.map((row) => ['agent_id' in row ? row.agent_id : undefined, row]));
     return Object.fromEntries([...new Set(agentIds)].map((id) => {
       const pc = this.pcOfAgent(id);
       if (!pc) return [id, { shared: false as const, why: 'no_pc' as const }];
       if (this.status(pc).usage_opt_in !== true) return [id, { shared: false as const, why: 'not_shared' as const }];
-      const u = this.db.prepare('SELECT COALESCE(SUM(input_tokens),0) i, COALESCE(SUM(output_tokens),0) o, COALESCE(SUM(cache_read_tokens),0) r, COALESCE(SUM(cache_write_tokens),0) w FROM connector_usage WHERE agent_id=? AND machine_id=? AND day>=?').get(id, pc, day) as { i: number; o: number; r: number; w: number };
+      const report = measured.get(id);
+      const { input_tokens: i = 0, output_tokens: o = 0, cache_read_tokens: r = 0, cache_write_tokens: w = 0 } = report ?? {};
       const h = this.db.prepare('SELECT COUNT(*) n, AVG(CASE WHEN window_tokens>0 THEN 100.0*context_tokens/window_tokens END) fill, MIN(compacts) c0, MAX(compacts) c1 FROM agent_context_history WHERE agent_id=? AND machine_id=? AND reported_at>=?').get(id, pc, since) as { n: number; fill: number | null; c0: number | null; c1: number | null };
       const d1 = this.db.prepare('SELECT COUNT(*) n, MIN(compacts) c0, MAX(compacts) c1 FROM agent_context_history WHERE agent_id=? AND machine_id=? AND reported_at>=?').get(id, pc, now - 86_400_000) as { n: number; c0: number | null; c1: number | null };
       const resets = (this.db.prepare("SELECT COUNT(*) n FROM pc_actions WHERE kind='deliver' AND agent_id=? AND order_reason='reset' AND created_at>=?").get(id, since) as { n: number }).n;
-      const input = u.i + u.r + u.w;
-      return [id, { shared: true as const, input_tokens: u.i, output_tokens: u.o, cache_read_tokens: u.r, cache_write_tokens: u.w, total_tokens: u.i + u.o + u.r + u.w,
-        cache_read_pct: input ? Math.round((u.r / input) * 100) : null, readings: h.n, fill_pct: h.fill === null ? null : Math.round(h.fill), compacts: h.n ? Math.max(0, (h.c1 ?? 0) - (h.c0 ?? 0)) : null, compacts_24h: d1.n ? Math.max(0, (d1.c1 ?? 0) - (d1.c0 ?? 0)) : null, resets }];
+      const input = i + r + w;
+      return [id, { shared: true as const, reported: !!report, input_tokens: i, output_tokens: o, cache_read_tokens: r, cache_write_tokens: w, total_tokens: input + o,
+        cache_read_pct: input ? Math.round((r / input) * 100) : null, readings: h.n, fill_pct: h.fill === null ? null : Math.round(h.fill), compacts: h.n ? Math.max(0, (h.c1 ?? 0) - (h.c0 ?? 0)) : null, compacts_24h: d1.n ? Math.max(0, (d1.c1 ?? 0) - (d1.c0 ?? 0)) : null, resets }];
     }));
   }
   contextHistoryOfMany(agentIds: string[], days: number) { return Object.fromEntries([...new Set(agentIds)].slice(0, 200).map((id) => [id, this.contextHistoryOf(id, days)])); }
@@ -683,7 +689,8 @@ export class Connector {
 
   // ───── the wake (docs/connector.md, "The wake") ─────
   /** Set in app.ts: the task turns the hub keeps (who each task waits on), read-only, for the completion check. */
-  turns: { held(agentId: string): { task_id: string; phase: string }[]; open(taskId: string): boolean; paused?(agentId: string, machineId: string): boolean; delivered?(taskId: string, agentId: string): boolean } | null = null;
+  turns: { held(agentId: string): { task_id: string; phase: string }[]; open(taskId: string): boolean; paused?(agentId: string, machineId: string): boolean; delivered?(taskId: string, agentId: string): boolean;
+    refused?(taskId: string, agentId: string, turn: string, tool?: string): void } | null = null;
   /** Set in app.ts: whether standby holds an agent's wakes (teams/dynamics.ts). A reset and a stop still go. */
   wakeHold: ((agentId: string) => 'stopping' | 'standby' | null) | null = null;
   /** Set in app.ts: whether a checkout or transfer of the agent, or of its team, is open. */
@@ -795,6 +802,18 @@ export class Connector {
     if ((WAKE_LIVE.includes(r.state) && fresh) || (r.state !== 'running' && was?.state !== r.state)) this.audit.event({ kind: 'system', id: null }, `connector.wake_${r.state}`, { kind: 'agent', id: r.agent_id }, {
       ...ref(task, session), ...(r.state === 'needs_approval' && r.denial ? { denial: r.denial } : {}),
     });
+    if (r.state === 'needs_approval' && live && same && task && this.taskPc(task, r.agent_id) === machineId &&
+        (r.route_epoch ?? 0) === this.taskRouteEpoch(this.taskTeam(task), r.agent_id)) {
+      const current = this.heldTurn(task, r.agent_id);
+      // Older reports omit the turn on exit. Recover the assignment open when the same run started.
+      const start = !r.turn && was.started_at !== null ? this.db.prepare(`SELECT id FROM task_turns
+        WHERE task_id=? AND holder_agent_id=? AND opened_at<=? AND (closed_at IS NULL OR closed_at>?)
+        ORDER BY opened_at DESC LIMIT 1`).get(task, r.agent_id, was.started_at, was.started_at) as { id: string } | undefined : undefined;
+      const attempt = r.turn ?? start?.id;
+      if (current && attempt && this.sameAssignment(task, r.agent_id, attempt, current)) {
+        this.turns?.refused?.(task, r.agent_id, current.id, r.denial?.tool);
+      }
+    }
     return { ok: true };
   }
   private heldTurn(task: string, agentId: string) {
@@ -832,7 +851,7 @@ export class Connector {
     if (this.wakeHold?.(agent)) return { state: 'held', reason: 'wake_held' } as const;
     if (this.pauseHold?.(agent, task)) return { state: 'held', reason: 'team_paused' } as const;
     const taskRow = this.db.prepare('SELECT operator_brief FROM tasks WHERE id=?').get(task) as { operator_brief: string | null } | undefined;
-    return { state: 'ready', turn: current.id, ...(currentEpoch ? { route_epoch: currentEpoch } : {}),
+    return { state: 'ready', turn: current.id, ...(team ? { team_id: team } : {}), ...(currentEpoch ? { route_epoch: currentEpoch } : {}),
       ...(taskRow?.operator_brief ? { operator_brief: taskRow.operator_brief } : {}) } as const;
   }
 
@@ -1428,7 +1447,30 @@ export class Connector {
     return a ? this.view(a) : null;
   }
   actions(machineId: string) {
-    return (this.db.prepare(`SELECT * FROM pc_actions WHERE machine_id=? AND COALESCE(json_extract(payload,'$.operation'),'')<>'work_access' ORDER BY created_at DESC, rowid DESC LIMIT 50`).all(machineId) as unknown as ActionRow[]).map((a) => this.view(a));
+    const rows = this.db.prepare(`SELECT a.*,
+      CASE WHEN a.state IN ('queued','fetched','expired') THEN (SELECT json_extract(e.details,'$.reason') FROM audit_events e
+        WHERE e.target_kind='pc' AND e.target_id=a.machine_id AND e.action='pc.action_result_rejected'
+        AND json_extract(e.details,'$.action')=a.id ORDER BY e.id DESC LIMIT 1) END AS receipt_problem
+      FROM pc_actions a WHERE a.machine_id=? AND COALESCE(json_extract(a.payload,'$.operation'),'')<>'work_access'
+      ORDER BY a.created_at DESC, a.rowid DESC LIMIT 50`).all(machineId) as unknown as (ActionRow & { receipt_problem: string | null })[];
+    return rows.map(({ receipt_problem, ...a }) => ({ ...this.view(a), ...(receipt_problem ? { receipt_problem } : {}) }));
+  }
+  /** Only report a retry problem against an existing order of this PC. Late or duplicate results are expected. */
+  recordOrderResultRejection(machineId: string, id: string, reason: OrderResultRejection) {
+    const a = this.db.prepare('SELECT kind, payload, state FROM pc_actions WHERE id=? AND machine_id=?')
+      .get(id, machineId) as { kind: string; payload: string; state: string } | undefined;
+    if (!a) return { reason: reason === 'order_unavailable' ? 'order_not_found' : reason, expected: reason === 'order_unavailable', recorded: false };
+    const order_kind = pcActionKind(a.kind, parse(a.payload, {} as { operation?: string }).operation);
+    const open = a.state === 'queued' || a.state === 'fetched';
+    if (!open) return { reason: 'order_closed', expected: true, order_kind, recorded: false };
+    const failure = reason === 'order_unavailable' ? 'order_not_fetched' : reason;
+    const prior = this.db.prepare(`SELECT json_extract(details,'$.reason') reason FROM audit_events
+      WHERE target_kind='pc' AND target_id=? AND action='pc.action_result_rejected' AND json_extract(details,'$.action')=?
+      ORDER BY id DESC LIMIT 1`).get(machineId, id) as { reason: string } | undefined;
+    const recorded = prior?.reason !== failure;
+    if (recorded) this.audit.event({ kind: 'system', id: null }, 'pc.action_result_rejected', { kind: 'pc', id: machineId },
+      { action: id, kind: order_kind, reason: failure });
+    return { reason: failure, expected: false, order_kind, recorded };
   }
   createAction(machineId: string, b: { kind: (typeof ACTION_KINDS)[number]; checkout_id?: string; destination_id?: string; version?: string }, actor: Actor) {
     const pc = this.keys.machine(machineId);
@@ -1817,8 +1859,7 @@ export class Connector {
 
     const normalized = windows ? win32.normalize(folder).replace(/\\/g, '/').toLowerCase() : posix.normalize(folder);
     const payload = JSON.stringify({ operation: 'work_access', agent_id: agentId, folder_digest: sha256Hex(normalized.replace(/\/+$/, '')),
-      ...(cmpVersion(status.version, '1.0.18') >= 0 ? { team_id: teamId } : {}),
-      ...(cmpVersion(status.version, '1.0.19') >= 0 ? { detailed_reasons: true } : {}) });
+      ...(cmpVersion(status.version, '1.0.18') >= 0 ? { team_id: teamId } : {}) });
     const now = this.now(), expires = now + WORK_ACCESS_WAIT_MS;
     const pending = this.db.prepare("SELECT id, payload FROM pc_actions WHERE machine_id=? AND kind='check' AND json_extract(payload,'$.operation')='work_access' AND state IN ('queued','fetched') AND expires_at>?")
       .all(pc, now) as { id: string; payload: string }[];
@@ -2068,6 +2109,16 @@ export class Connector {
    * fetched; only its own PC may report, and only while it is open. The latest line replaces the one before.
    */
   progressOrder(machineId: string, id: string, p: { note: string; start_lines?: string[] }) {
+    const now = this.now();
+    if (this.isLocked(machineId) && this.db.prepare(`SELECT 1 FROM pc_actions WHERE id=? AND machine_id=? AND kind='check'
+      AND state='fetched' AND json_extract(payload,'$.operation')='solo_start'`).get(id, machineId))
+      throw fail('lockdown', 'Files jobs wait for this PC to be released from lockdown.');
+    const activeJob = this.db.prepare(`UPDATE pc_actions SET fetched_at=?, expires_at=MAX(expires_at,?) WHERE id=? AND machine_id=? AND kind='check'
+      AND state='fetched' AND fetched_at>? AND json_extract(payload,'$.operation')='solo_start'
+      AND EXISTS (SELECT 1 FROM solo_jobs j WHERE j.order_id=pc_actions.id AND j.machine_id=pc_actions.machine_id
+        AND j.state='running' AND j.work_kind='files' AND COALESCE(j.coding_client,j.client)='codex')`)
+      .run(now, now + FETCHED_TTL_MS, id, machineId, now - FETCHED_TTL_MS);
+    if (activeJob.changes) return { ok: true };
     const a = this.db.prepare("SELECT * FROM pc_actions WHERE id=? AND machine_id=? AND kind='restore' AND state='fetched'").get(id, machineId) as unknown as ActionRow | undefined;
     if (!a) throw fail('not_found', 'Order not found');
     const clean = this.pcText(machineId, p);
@@ -2495,16 +2546,17 @@ export class Connector {
       if (!pc) return [id, { shared: false as const, why: 'no_pc' as const }];
       if (this.status(pc).usage_opt_in !== true) return [id, { shared: false as const, why: 'not_shared' as const }];
       const rows = this.db.prepare('SELECT model, SUM(input_tokens) input_tokens, SUM(output_tokens) output_tokens, SUM(cache_read_tokens) cache_read_tokens, SUM(cache_write_tokens) cache_write_tokens FROM connector_usage WHERE agent_id=? AND day>=? GROUP BY model').all(id, day) as { model: string; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number }[];
+      const measured = rows.filter(measuredUsage);
       let usd = 0, unpriced = false;
-      for (const r of rows) {
+      for (const r of measured) {
         const p = priceOf(r.model, this.prices);
         if (!p) { unpriced = true; continue; }
         usd += (r.input_tokens * p.input + r.output_tokens * p.output + r.cache_read_tokens * (p.cache_read ?? p.input) + r.cache_write_tokens * (p.cache_write ?? p.input)) / 1e6;
       }
-      const sum = (k: 'input_tokens' | 'output_tokens' | 'cache_read_tokens' | 'cache_write_tokens') => rows.reduce((n, r) => n + r[k], 0);
+      const sum = (k: 'input_tokens' | 'output_tokens' | 'cache_read_tokens' | 'cache_write_tokens') => measured.reduce((n, r) => n + r[k], 0);
       const tokens = { input: sum('input_tokens'), output: sum('output_tokens'), cache_read: sum('cache_read_tokens'), cache_write: sum('cache_write_tokens'), total: 0 };
       tokens.total = tokens.input + tokens.output + tokens.cache_read + tokens.cache_write;
-      return [id, { shared: true as const, eur: Math.round(usd * EUR_PER_USD * 100) / 100, unpriced, reported: rows.length > 0, tokens }];
+      return [id, { shared: true as const, eur: Math.round(usd * EUR_PER_USD * 100) / 100, unpriced, reported: measured.length > 0, tokens }];
     }));
   }
   /** Since when a window of `days` days runs, today included. */
@@ -2525,8 +2577,10 @@ export class Connector {
   }
   usage(machineId: string, days: number) {
     const rows = this.db.prepare('SELECT * FROM connector_usage WHERE machine_id=? AND day>=? ORDER BY day DESC, agent_id, model').all(machineId, this.since(days)) as unknown as (UsageRow & { day: string })[];
-    const p = this.priced(rows);
-    return { opted_in: this.status(machineId).usage_opt_in, reported: rows.length > 0, days: p.rows, total: p.total, priced_at: 'API list prices' };
+    const p = this.priced(rows.filter(measuredUsage));
+    const unmeasured_entries = rows.reduce((n, row) => n + (measuredUsage(row) ? 0 : row.turns ?? row.sessions), 0);
+    return { opted_in: this.status(machineId).usage_opt_in, reported: p.rows.length > 0, days: p.rows, total: p.total,
+      ...(unmeasured_entries ? { unmeasured_entries } : {}), priced_at: 'API list prices' };
   }
   /**
    * Usage of a set of agents across every PC that reported it (the agent and team views): the total and one line per PC
@@ -2535,8 +2589,9 @@ export class Connector {
    */
   usageOf(agentIds: string[], days: number, by: 'pc' | 'agent') {
     const ids = [...new Set(agentIds)];
-    const rows = ids.length ? this.db.prepare(`SELECT u.*, m.name AS pc_name FROM connector_usage u JOIN machines m ON m.id=u.machine_id
+    const stored = ids.length ? this.db.prepare(`SELECT u.*, m.name AS pc_name FROM connector_usage u JOIN machines m ON m.id=u.machine_id
       WHERE u.agent_id IN (${ids.map(() => '?').join(',')}) AND u.day>=? ORDER BY u.day DESC, u.agent_id, u.model`).all(...ids, this.since(days)) as unknown as (UsageRow & { day: string; machine_id: string; pc_name: string })[] : [];
+    const rows = stored.filter(measuredUsage);
     const p = this.priced(rows);
     const groups = new Map<string, { key: string; name: string | null; rows: typeof p.rows }>();
     p.rows.forEach((r, i) => {
@@ -2546,7 +2601,7 @@ export class Connector {
     });
     return {
       reported: rows.length > 0, total: p.total, priced_at: 'API list prices',
-      by: [...groups.values()].map((g) => ({ [by === 'pc' ? 'pc_id' : 'agent_id']: g.key, ...(by === 'pc' ? { pc_name: g.name } : {}), ...this.totalOf(g.rows) }))
+      by: [...groups.values()].map((g) => ({ ...(by === 'pc' ? { pc_id: g.key, pc_name: g.name } : { agent_id: g.key }), ...this.totalOf(g.rows) }))
         .sort((a, b) => b.input_tokens + b.output_tokens - (a.input_tokens + a.output_tokens)),
     };
   }

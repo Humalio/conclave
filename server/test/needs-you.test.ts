@@ -51,6 +51,23 @@ const team = (project: string, name: string, members: A[]) => {
   app.db.prepare('UPDATE teams SET project_id=? WHERE id=?').run(project, t.id);
   return t.id;
 };
+const expireCheckIn = (id: string) => {
+  app.db.prepare('UPDATE tasks SET lease_expires_at=? WHERE id=?').run(Date.now() - 60_000, id);
+  app.teams.tick(true);
+};
+const overdueTask = (teamId = one, lead = coord) => {
+  const task = app.teams.create_task(who(lead), { team_id: teamId, title: 'Overdue check-in', operator_request: { source: 'test', start_now: true } });
+  app.teams.assign(who(lead), { task_id: task.id, agent_id: worker.id });
+  app.teams.start_task(who(worker), task.id);
+  expireCheckIn(task.id);
+  return task.id;
+};
+const setStallWarnings = async (teamId: string, enabled: boolean) => {
+  expect((await call(admin, 'PUT', `/teams/${teamId}/attention`, { stall_warnings: enabled })).status).toBe(200);
+};
+const setMissedWarnings = async (enabled: boolean) => {
+  expect((await call(admin, 'PUT', `/projects/${cnv}/attention`, { missed_warnings: enabled })).status).toBe(200);
+};
 const blockedTask = (teamId: string, title: string) => {
   const t = app.teams.create_task(who(teamId === one ? coord : coord2), { operator_request: { source: 'Fixture request', start_now: true }, team_id: teamId, title, description: 'd' });
   app.db.prepare("UPDATE tasks SET status='blocked', blocked_from='open', blocked_reason='waits for a call', version=version+1 WHERE id=?").run(t.id);
@@ -70,6 +87,8 @@ beforeAll(async () => {
   brz = (await call(admin, 'POST', '/projects', { key: 'BRZ', name: 'Echo' })).body.project.id;
   coord = mk('cnv-coord'); worker = mk('cnv-worker'); coord2 = mk('cnv2-coord');
   one = team(cnv, 'CNV One', [coord, worker]); two = team(cnv, 'CNV Two', [coord2]); other = team(brz, 'BRZ One', [mk('brz-coord')]);
+  const reviewer = mk('cnv-reviewer');
+  app.teams.addMember(one, { agent_id: reviewer.id, role: 'reviewer', credential_id: reviewer.cred }, sys);
   expect((await call(admin, 'POST', `/projects/${cnv}/ops`, { version: ver(cnv), ops: [
     { op: 'upsert', kind: 'module', key: 'ONE', title: 'Team one module', team_id: one },
     { op: 'upsert', kind: 'fr', key: 'FR-ONE-01', parent_key: 'ONE', title: 'First requirement' },
@@ -323,11 +342,7 @@ describe('For awareness and dismissal', () => {
     const res = await call(admin, 'POST', `/projects/${cnv}/ops`, { version: ver(cnv), ops: [{ op: 'upsert', kind: 'milestone', key: 'M1', status: 'missed' }] });
     expect(res.status).toBe(200);
     // One delivery model: a member stalls only while it holds started work past its check-in time.
-    const k = app.teams.create_task(who(coord), { team_id: one, title: 'Stalls', operator_request: { source: 'test', start_now: true } });
-    app.teams.assign(who(coord), { task_id: k.id, agent_id: worker.id });
-    app.teams.start_task(who(worker), k.id);
-    app.db.prepare('UPDATE tasks SET lease_expires_at=? WHERE id=?').run(Date.now() - 60_000, k.id);
-    app.db.prepare('UPDATE task_turns SET due_at=? WHERE task_id=? AND closed_at IS NULL').run(Date.now() - 60_000, k.id);
+    const task = overdueTask();
     const kinds = async (s: S) => (await needs(s)).awareness.items.map((i: any) => i.kind);
     expect(await kinds(admin)).not.toContain('missed_milestone');
     expect(await kinds(admin)).not.toContain('stalled');
@@ -345,11 +360,16 @@ describe('For awareness and dismissal', () => {
     expect(stallAlerts()).toBe(1);
     for (const s of HAS_ACCOUNT_PROVIDER ? [admin, dana] : [admin]) expect(await kinds(s)).toEqual(expect.arrayContaining(['missed_milestone', 'stalled']));
     if (HAS_ACCOUNT_PROVIDER) expect(await kinds(eve)).toContain('missed_milestone');
-    // Echo is outside Eve's grant: nothing from it reaches her.
+    // Echo is outside Eve's grant.
     if (HAS_ACCOUNT_PROVIDER) expect((await needs(eve)).awareness.items.every((i: any) => i.scope.project_id === cnv)).toBe(true);
+    await setMissedWarnings(false);
+    await setStallWarnings(one, false);
+    expect((await call(admin, 'POST', `/teams/${one}/tasks/${task}/cancel`, {})).status).toBe(200);
   });
 
   it.runIf(HAS_ACCOUNT_PROVIDER)('every item a member\'s For awareness row opens is one that member may read', async () => {
+    await missedFixture('M61', 'FR-ONE-61');
+    await setMissedWarnings(true);
     for (const s of [dana, eve]) {
       const rows = (await needs(s)).awareness.items.filter((i: any) => i.open?.kind === 'item');
       expect(rows.length).toBeGreaterThan(0);
@@ -358,11 +378,16 @@ describe('For awareness and dismissal', () => {
         expect((await call(s, 'GET', `/projects/${r.open.project_id}/items/${encodeURIComponent(r.open.id)}`)).status).toBe(200);
       }
     }
+    await setMissedWarnings(false);
   });
 
   it('a dismissal hides one row for one viewer and one episode; a new episode shows it again', async () => {
-    const row = (await needs(dana)).awareness.items.find((i: any) => i.kind === 'missed_milestone');
-    expect(row).toMatchObject({ record: `milestone:${cnv}:M1`, episode: `missed:${Date.parse('2026-03-03')}` });
+    const key = 'M60';
+    await missedFixture(key, 'FR-ONE-60');
+    await setMissedWarnings(true);
+    const record = `milestone:${cnv}:${key}`;
+    const row = (await needs(dana)).awareness.items.find((i: any) => i.record === record);
+    expect(row).toMatchObject({ record, episode: `missed:${Date.parse('2026-03-03')}` });
     expect((await call(dana, 'POST', '/needs-you/dismiss', { record: row.record, episode: 'missed:1' })).status).toBe(409);
     expect((await call(dana, 'POST', '/needs-you/dismiss', { record: 'milestone:nope:M9', episode: 'x' })).status).toBe(404);
     expect((await call(dana, 'POST', '/needs-you/dismiss', { record: row.record, episode: row.episode })).status).toBe(200);
@@ -370,16 +395,28 @@ describe('For awareness and dismissal', () => {
     expect([await has(dana), await has(dana2)]).toEqual([false, false]);
     if (HAS_ACCOUNT_PROVIDER) expect([await has(admin), await has(eve)]).toEqual([true, true]);
     // Nothing else changed: the milestone is still missed.
-    expect(app.blueprint.item(cnv, 'M1')!.status).toBe('missed');
+    expect(app.blueprint.item(cnv, key)!.status).toBe('missed');
     // Re-dated and missed again: a new episode, so the row is back.
-    expect((await call(admin, 'POST', `/projects/${cnv}/ops`, { version: ver(cnv), ops: [{ op: 'upsert', kind: 'milestone', key: 'M1', fields: { target_at: Date.parse('2026-04-01') } }] })).status).toBe(200);
+    expect((await call(admin, 'POST', `/projects/${cnv}/ops`, { version: ver(cnv), ops: [{ op: 'upsert', kind: 'milestone', key, fields: { target_at: Date.parse('2026-04-01') } }] })).status).toBe(200);
     expect(await has(dana)).toBe(true);
-    // A stalled member who gives news leaves; stalled again later is a new episode.
-    const stall = (await needs(dana)).awareness.items.find((i: any) => i.kind === 'stalled');
+    // A poll leaves the same episode in place. A real check-in clears it.
+    const task = overdueTask();
+    await setStallWarnings(one, true);
+    const stallRecord = `member:${one}:${worker.id}`;
+    const currentStall = async () => (await needs(dana)).awareness.items.find((i: any) => i.record === stallRecord);
+    const stall = await currentStall();
     expect((await call(dana, 'POST', '/needs-you/dismiss', { record: stall.record, episode: stall.episode })).status).toBe(200);
-    expect((await needs(dana)).awareness.items.some((i: any) => i.kind === 'stalled')).toBe(false);
-    app.db.prepare('UPDATE team_members SET last_work_next_at=? WHERE team_id=? AND agent_id=?').run(Date.now() + 1000, one, worker.id); // news, but the work is still overdue
-    expect((await needs(dana)).awareness.items.find((i: any) => i.kind === 'stalled')).toMatchObject({ record: stall.record });
+    app.db.prepare('UPDATE team_members SET last_work_next_at=? WHERE team_id=? AND agent_id=?').run(Date.now(), one, worker.id);
+    expect(await currentStall()).toBeUndefined();
+    app.teams.progress(who(worker), { task_id: task, note: 'Checked in' });
+    expect(await currentStall()).toBeUndefined();
+    expireCheckIn(task);
+    const nextStall = await currentStall();
+    expect(nextStall).toMatchObject({ record: stallRecord });
+    expect(nextStall.episode).not.toBe(stall.episode);
+    await setMissedWarnings(false);
+    await setStallWarnings(one, false);
+    expect((await call(admin, 'POST', `/teams/${one}/tasks/${task}/cancel`, {})).status).toBe(200);
   });
 });
 
@@ -387,22 +424,34 @@ describe('Needs you follow-ups (review of slice 4a)', () => {
   it('stall warnings switched off: no Stalled flag on the team, and its open stalled-member alerts close', async () => {
     const flag = async () => (await call(admin, 'GET', `/teams/${one}`)).body.team.members.find((m: any) => m.agent_id === worker.id).stalled;
     const count = async () => (await call(admin, 'GET', '/teams')).body.teams.find((t: any) => t.id === one).stalled;
-    const alert = () => (app.db.prepare("SELECT status FROM security_alerts WHERE type='stalled_member' AND subject=? ORDER BY created_at DESC").get(worker.id) as { status: string } | undefined)?.status;
-    app.db.prepare('UPDATE team_members SET last_work_next_at=? WHERE team_id=? AND agent_id=?').run(Date.now() - 3 * 3600_000, one, worker.id);
-    app.teams.tick(true);
+    const alert = (teamId = one) => (app.db.prepare("SELECT status FROM security_alerts WHERE type='stalled_member' AND subject=? AND json_extract(details,'$.team_id')=? ORDER BY created_at DESC").get(worker.id, teamId) as { status: string } | undefined)?.status;
+    const reviewer = mk('cnv2-reviewer');
+    app.teams.addMember(two, { agent_id: worker.id, role: 'worker', credential_id: worker.cred }, sys);
+    app.teams.addMember(two, { agent_id: reviewer.id, role: 'reviewer', credential_id: reviewer.cred }, sys);
+    await setStallWarnings(one, true);
+    await setStallWarnings(two, true);
+    const firstTask = overdueTask();
+    const secondTask = overdueTask(two, coord2);
+    expect(alert(two)).toBe('open');
     expect([await flag(), await count(), alert()]).toEqual([true, 1, 'open']);
     expect((await call(admin, 'PUT', `/teams/${one}/attention`, { stall_warnings: false })).status).toBe(200);
-    expect([await flag(), await count(), alert()]).toEqual([false, 0, 'closed']);
+    expect([await flag(), await count(), alert(), alert(two)]).toEqual([false, 0, 'closed', 'open']);
     app.teams.tick(true);
     expect(alert()).toBe('closed'); // and the tick raises no new one
     // Switched back on, the member still stalled is alerted on again: the team check forgot it while the switch was off.
-    const open = () => app.db.prepare("SELECT 1 FROM security_alerts WHERE type='stalled_member' AND subject=? AND status='open'").all(worker.id).length;
+    const open = () => app.db.prepare("SELECT 1 FROM security_alerts WHERE type='stalled_member' AND subject=? AND json_extract(details,'$.team_id')=? AND status='open'").all(worker.id, one).length;
     expect((await call(admin, 'PUT', `/teams/${one}/attention`, { stall_warnings: true })).status).toBe(200);
     app.teams.tick(true);
     expect([await flag(), open()]).toEqual([true, 1]);
     app.teams.tick(true);
     expect(open()).toBe(1); // once per stall, not once per tick
-    expect((await call(admin, 'PUT', `/teams/${one}/attention`, { stall_warnings: false })).status).toBe(200);
+    app.teams.progress(who(worker), { task_id: firstTask, note: 'Checked in' });
+    app.teams.tick(true);
+    expect([await flag(), open(), alert(two)]).toEqual([false, 0, 'open']);
+    await setStallWarnings(one, false);
+    await setStallWarnings(two, false);
+    expect((await call(admin, 'POST', `/teams/${one}/tasks/${firstTask}/cancel`, {})).status).toBe(200);
+    expect((await call(admin, 'POST', `/teams/${two}/tasks/${secondTask}/cancel`, {})).status).toBe(200);
   });
 
   it('a claim episode only moves forward: weak, unsupported, then weak again shows the row again', async () => {
@@ -467,7 +516,7 @@ describe('Needs you follow-ups (review of slice 4a)', () => {
     expect(visible[0]).toMatchObject({id:'backlog:'+two,open:{kind:'preparation',team_id:two},actions:[]});
     // Home lists several teams' rows side by side and its compact row shows no team, so the title names it.
     const name=(app.db.prepare('SELECT name FROM teams WHERE id=?').get(two) as {name:string}).name;
-    expect(visible[0].title).toBe(`Preparation · 2 ready in ${name}`);
+    expect(visible[0].title).toBe(`Drafts & Backlog · 2 ready in ${name}`);
     expect((await call(admin,'POST','/needs-you/act',{id:'backlog:x',version:'1',action:'accept',filter:{bogus:1}})).status).toBe(400);
   });
 
@@ -824,15 +873,27 @@ describe('checkpoint wording', () => {
 describe('every option a row shows works', () => {
   it('Later works on every row of the list, including an undelivered task', async () => {
     const task = app.teams.create_task(who(coord), { team_id: one, title: 'Undelivered task for Later', operator_request: { source: 'test', start_now: true } });
-    app.teams.assign(who(coord), { task_id: task.id, agent_id: worker.id });
+    const restoreReview = !!app.teams.team(one)!.coordinator_reviews;
+    app.teams.update(one, { coordinator_reviews: true }, sys);
+    try {
+      app.teams.assign(who(coord), { task_id: task.id, agent_id: worker.id });
+    } finally {
+      app.teams.update(one, { coordinator_reviews: restoreReview }, sys);
+    }
     const { pickup_minutes, lease_minutes } = app.teams.team(one)!;
     const openedAt = Date.now() - (2 * Math.max(pickup_minutes, lease_minutes) + 1) * 60_000;
     app.db.prepare('UPDATE task_turns SET opened_at=?, seen_at=NULL, delivered_at=NULL WHERE task_id=? AND closed_at IS NULL').run(openedAt, task.id);
-    const rows = (await needs(admin)).items as any[];
-    expect(rows.some((r) => r.kind === 'undelivered' && (r.open.id === task.id || r.group?.some((entry: { id: string }) => entry.id === task.id)))).toBe(true);
-    for (const r of rows) {
-      const x = await call(admin, 'POST', '/needs-you/dismiss', { record: r.id, episode: r.source.version, kind: 'later', until: Date.now() + 3600_000 });
-      expect([r.id, x.status, x.body?.message]).toEqual([r.id, 200, undefined]);
+    const setCoordinator = app.db.prepare('UPDATE team_members SET removed_at=? WHERE team_id=? AND agent_id=?');
+    setCoordinator.run(Date.now(), one, coord.id);
+    try {
+      const rows = (await needs(admin)).items as any[];
+      expect(rows.some((r) => r.kind === 'undelivered' && (r.open.id === task.id || r.group?.some((entry: { id: string }) => entry.id === task.id)))).toBe(true);
+      for (const r of rows) {
+        const x = await call(admin, 'POST', '/needs-you/dismiss', { record: r.id, episode: r.source.version, kind: 'later', until: Date.now() + 3600_000 });
+        expect([r.id, x.status, x.body?.message]).toEqual([r.id, 200, undefined]);
+      }
+    } finally {
+      setCoordinator.run(null, one, coord.id);
     }
   });
   it('a dismissal accepts a long episode (the blocking rows list every blocker in theirs) and refuses a wrong one with a plain conflict, not a validation error', async () => {
@@ -840,4 +901,12 @@ describe('every option a row shows works', () => {
     const row = (await needs(admin)).awareness.items.find((i: any) => i.kind === 'missed_milestone');
     expect((await call(admin, 'POST', '/needs-you/dismiss', { record: row.record, episode: 'x'.repeat(500) })).status).toBe(409);
   });
+});
+
+it('audit links an old task alert to its current team by task ID', async () => {
+  const task = blockedTask(one, 'Check the release evidence');
+  app.audit.alert('warning', 'task_blocked', task, { team: 'Old name', task: 'Check the release evidence', reason: 'Waiting for the result' });
+  const result = await call(admin, 'GET', '/alerts');
+  expect(result.status).toBe(200);
+  expect(result.body.alerts.find((alert: { subject: string }) => alert.subject === task)).toMatchObject({ task_team_id: one });
 });

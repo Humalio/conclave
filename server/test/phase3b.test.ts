@@ -635,7 +635,8 @@ describe('workflow options from the ECHO trial', () => {
     expect(await kinds(X.C)).not.toContain('task_approved');
     // the coordinator cannot review a task assigned to itself
     const own = (await X.C('task_create', { team_id: X.tid, title: 'mine', reviewer: X.c.id })).structuredContent.task;
-    expect((await X.C('task_assign', { task_id: own.id, agent_id: X.c.id })).structuredContent.error).toBe('invalid_argument');
+    expect((await X.C('task_assign', { task_id: own.id, agent_id: 'me', reviewer: X.c.id })).structuredContent.error).toBe('invalid_argument');
+    expect((await X.C('task_assign', { task_id: own.id, agent_id: 'me' })).structuredContent.task.reviewer).toBe(X.r.id);
     // an independent reviewer still works, and also closes on approval
     const t2 = await runToReview(X, X.r.id);
     expect((await X.R('task_review', { task_id: t2.id, decision: 'approve', comments: 'ok', version: 1000 })).structuredContent.task.status).toBe('done');
@@ -646,11 +647,11 @@ describe('workflow options from the ECHO trial', () => {
 
   it('a started task without a reviewer: submit falls back to a reviewing coordinator, and the coordinator can name a reviewer after start', async () => {
     const X = await team();
-    // no reviewer-role member left, coordinator review off: submit is refused and says how to fix it
-    expect((await api('DELETE', `/teams/${X.tid}/members/${X.r.id}`)).status).toBe(200);
     const t = await mkTask(X, { reviewer: undefined });
     await X.C('task_assign', { task_id: t.id, agent_id: X.w1.id });
     await X.W1('task_start', { task_id: t.id });
+    // The reviewer leaves after work starts. Submission checks the current review route and says how to fix it.
+    expect((await api('DELETE', `/teams/${X.tid}/members/${X.r.id}`)).status).toBe(200);
     const no = (await X.W1('task_submit', { task_id: t.id, summary: 'done' })).structuredContent;
     expect(no.error).toBe('invalid_state');
     // Core alone names only a reviewer agent; an account provider adds the people who approve (" or a Decider" with Users).
@@ -1160,6 +1161,66 @@ describe('code review fixes, second batch (11 Nov)', () => {
     app.db.prepare('UPDATE session_tokens SET expires_at=1, revoked_at=1 WHERE session_credential_id=?').run(a.cred.id);
     app.maintenance.prune(Date.now());
     expect(rows().map((r) => r.token_hash)).toEqual([all.at(-1)!.token_hash]);
+  });
+});
+
+describe('team setting proposals', () => {
+  it('lets only the coordinator propose a goal and applies it only when the operator approves in Needs you', async () => {
+    const X = await team({}, true);
+    const current = app.teams.team(X.tid)!.goal;
+    const input = { team_id: X.tid, team_change: { kind: 'goal', goal: 'Confirm the dataset and document the proof.' }, context: 'The first pass exposed a missing dataset.' };
+    expect((await X.W1('team_ask', input)).structuredContent.error).toBe('denied');
+    const proposed = (await X.C('team_ask', input)).structuredContent;
+    expect(proposed).toMatchObject({ status: 'open', question: 'Change the team goal?', team_change: true });
+    expect(app.teams.team(X.tid)!.goal).toBe(current);
+    await expect(app.decisions.answer(proposed.decision_id, { option: 'approve' }, { kind: 'admin', role: 'member', id: 'member' })).rejects.toMatchObject({ code: 'denied' });
+    expect((await X.W1('team_decisions', { team_id: X.tid })).structuredContent.decisions).toEqual([]);
+    expect((await X.C('team_ask_update', { decision_id: proposed.decision_id, relayed_answer: 'Approved', chosen: 'approve', source: 'chat' })).isError).toBeTruthy();
+    expect((await X.C('team_ask_update', { decision_id: proposed.decision_id, options: [] })).isError).toBeTruthy();
+    const row = (await api('GET', '/needs-you?team=' + X.tid)).body.items.find((item: any) => item.source.id === proposed.decision_id);
+    expect(row.detail.context).toContain(current);
+    expect(row.detail.context).toContain(input.team_change.goal);
+    expect(row.detail.options.map((o: any) => o.key)).toEqual(['approve', 'reject']);
+    const answerPath = row.actions[0].path.replace(/^\/api/, '');
+    expect((await api('POST', answerPath, { option: 'approve', options_version: proposed.options_version })).status).toBe(200);
+    expect(app.teams.team(X.tid)!.goal).toBe(input.team_change.goal);
+    expect((await api('POST', answerPath, { option: 'approve' })).status).toBe(409);
+  });
+
+  it('adds and edits a role playbook without changing team membership or access', async () => {
+    const X = await team({}, true);
+    const members = app.teams.members(X.tid);
+    const role = 'evidence_reader';
+    const plan = (playbook: string) => ({ team_id: X.tid, team_change: { kind: 'role', role, playbook } });
+    const read = () => app.db.prepare('SELECT playbook FROM team_roles WHERE team_id=? AND role=?').get(X.tid, role);
+    const created = (await X.C('team_ask', plan('Read the evidence and summarize it.'))).structuredContent;
+    expect(read()).toBeUndefined();
+    expect((await api('POST', '/decisions/' + created.decision_id + '/answer', { option: 'approve' })).status).toBe(200);
+    expect(read()).toMatchObject({ playbook: 'Read the evidence and summarize it.' });
+    const edited = (await X.C('team_ask', plan('Record uncertainties before summarizing.'))).structuredContent;
+    expect((await api('POST', '/decisions/' + edited.decision_id + '/answer', { option: 'approve' })).status).toBe(200);
+    expect(read()).toMatchObject({ playbook: 'Record uncertainties before summarizing.' });
+    expect(app.teams.members(X.tid)).toEqual(members);
+  });
+
+  it('rejects a stale proposal and lets the operator dismiss it without overwriting newer work', async () => {
+    const X = await team({}, true);
+    const d = (await X.C('team_ask', { team_id: X.tid, team_change: { kind: 'goal', goal: 'Proposed goal' } })).structuredContent;
+    expect((await api('PATCH', '/teams/' + X.tid, { goal: 'Newer operator goal' })).status).toBe(200);
+    const path = '/decisions/' + d.decision_id + '/answer';
+    expect((await api('POST', path, { option: 'approve' })).status).toBe(409);
+    expect((await api('GET', '/decisions/' + d.decision_id)).body.decision.status).toBe('open');
+    expect((await api('POST', path, { option: 'reject' })).status).toBe(200);
+    expect(app.teams.team(X.tid)!.goal).toBe('Newer operator goal');
+  });
+
+  it('refuses approval after the proposing coordinator leaves the team', async () => {
+    const X = await team({}, true);
+    const goal = app.teams.team(X.tid)!.goal;
+    const d = (await X.C('team_ask', { team_id: X.tid, team_change: { kind: 'goal', goal: 'Proposed goal' } })).structuredContent;
+    app.teams.removeMember(X.tid, X.c.id, sys);
+    expect((await api('POST', '/decisions/' + d.decision_id + '/answer', { option: 'approve' })).status).toBe(409);
+    expect(app.teams.team(X.tid)!.goal).toBe(goal);
   });
 });
 

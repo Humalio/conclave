@@ -29,6 +29,8 @@ Changing a task holder's team binding makes earlier fetched task orders stale. T
 
 A pause applies to that team's work. The hub checks the session key used by the turn. Other teams can keep working through separate keys. A key shared by paused and running teams can keep its turn for running teams, with the paused team's work held.
 
+A pause chosen by the operator or coordinator appears once under **For awareness**. The team page keeps **Resume** available to the operator. A pause caused by a team limit appears under **Needs you**.
+
 The console says this where each is written (the assign step, New task, the room composer, the question and update boxes, an agent's message box), with **Resume team** beside it for an administrator. After sending, the toast ends with "Waiting: team paused", and the task page and its row say the same. A team paused for a move (a checkout) is resumed by the move, so the note has no button there.
 
 ## Requests
@@ -49,7 +51,7 @@ Close settles the old instructions, and Reopen sends the new attempt's instructi
 
 Waiting requests explain a missing PC or recipient, a blocked connector wake, a team budget hold, or an unanswered request. **Retry request** asks again in the existing thread. **Reassign request** can give the same brief to the current coordinator after its recipient becomes unavailable. Both preserve the earlier items and start a new delivery attempt. Wakes for different teams stay separate even if those teams share one coordinator. If the brief mentions SSH, **Open SSH job** copies it into the temporary job form so the operator can choose an authorized PC and alias.
 
-A linked task keeps the original operator text as its acceptance brief. The coordinator adds implementation notes in the task description. Assignee and reviewer wakes carry the original text verbatim, so both can check the same requirements.
+A linked task keeps the original operator text as its acceptance brief. The coordinator adds implementation notes in the task description. Assignee and reviewer wakes carry the original text verbatim, so both can check the same requirements. The operator’s task detail shows the two texts separately. A Decider can read the original brief in the review sheet while the task awaits their review.
 
 **How an agent answers.** With the real thing, carrying `request_id`:
 
@@ -67,7 +69,7 @@ A linked task keeps the original operator text as its acceptance brief. The coor
 1. **Done**: the operator closed it, or the request has an answer and its linked work and decisions allow it to finish. A final reply cannot finish work that is open, blocked, cancelled without a replacement, or waiting on a decision.
 2. **Needs you**: a linked question waits on the operator. They answer it where they answer any question.
 3. **Working**: a linked task is open.
-4. **Waiting**: the team is paused, the recipient's wake failed, a linked task is blocked or overdue, or the team needs to answer a follow-up or reconcile a corrected decision. The reason says which.
+4. **Waiting**: the team is paused or has ended, the recipient's wake failed, a linked task is blocked or overdue, or the team needs to answer a follow-up or reconcile a corrected decision. The reason says which. If a team ends with unfinished work, its Ask keeps the linked history and offers **Copy request** so the operator can ask another team.
 5. **Seen**: the wake reached the agent, or something already came back.
 6. **Sent**: not yet.
 
@@ -90,13 +92,19 @@ A linked question is answered with `POST /api/decisions/:id/answer`. Each needs-
 
 ## On-demand jobs
 
-On Home, choose **New job** (in the app bar's More menu on phones). Type `agent` or `team` in **Run as** and enter the brief. **Ask** sends work to an existing team. **Recruit** adds a member to a team that already exists.
+Choose **New → New on-demand task** and enter the brief. **Run settings** shows where the task runs, which agent type it uses, and what it delivers. It opens when a choice is needed. Change any setting there before starting. Type `team` in **Run as** to use a temporary team. The dialog remembers the last successful PC destination and agent type in the current browser session. For Hermes file work, select a reported model or use the PC default. Hermes can use a model server on another PC when its configuration points there. **Ask** sends work to an existing team. **Recruit** adds a member to a team that already exists.
+
+On the worker PC, enable **Let jobs decide within PC permissions** for an approved destination and its paired hub. Give the job the outcome you want. The temporary team's coordinator chooses whether workers can use standing folder and SSH permissions. In a single-agent job, the agent makes those choices as it works. A worker can request an exact previously approved folder when it needs it and keep working in the same turn. The connector checks permission again on every read. If something falls outside the standing permission, the agent tries another route and explains any remaining blocker. Applying a change to an existing project still uses the approved patch workflow.
+
+This setting gives Codex file jobs native coding tools and a longer time allowance. Use it on a trusted PC account. The workspace sandbox limits writes to the job and asks Codex to disable direct networking. Windows requires the MXC sandbox. Offline checks work there, while HTTP checks can require an independent runner even for a loopback server. Native commands can read files available to the OS account. The job archive appears in **Active jobs** as `project.tar.gz`.
+
+Each working role can submit as soon as its deliverables are saved and its checks pass. A live native job can renew its hub order as it works. For local work, a restarted connector opens the saved project on the same order and skips roles that already submitted. When an essential folder read or SSH alias needs approval, the agent can request the exact access and keep the saved project for the retry. Existing-team Claude runs can also resume their same task after a matching PC-local shell or folder approval. The connector handles temporary files when you clean up the job.
 
 Choose **Text answer** for a single tool-free turn or **Files and tools** for work involving a project folder or file outputs. A brief that names a path suggests Files unless you picked a deliverable yourself. A tool-free turn that asks for tools or clarification lets you continue from the same job. Continuing in Files on the same PC requires a compatible destination and client. If the PC cannot take Files, open the Files setup with the original brief and choose an eligible PC. A draft stays in this browser tab when you close the sheet. Temporary teams and SSH jobs produce files. The picker offers PC destinations and coding clients that support the selected work. **Why PCs are unavailable** explains what needs to change. `team` plans two or three temporary roles and runs them in the same workspace. Add review to the brief if you want a reviewer. **Active jobs** appears while jobs exist. Open a ready job to copy its answer or choose which files to keep, then select **Accept and clean up**.
 
 The admin API is `POST /api/solo-jobs` with `machine_id`, `destination_id`, the reported `approval`, `client` (`codex`, `claude`, or `hermes`), the exact `brief`, a fresh `start_key`, `run_as` (`agent` or `team`), and `work_kind` (`answer` by default, or `files`). Hermes requires Files. Claude Code and Hermes file jobs require the corresponding capability from the connector. Set `ssh_target` to an approved alias on a connector that supports SSH jobs. A submitted start key belongs to one job across all PCs. A retry with the same key and different input returns a conflict. With `recover_existing: true`, it returns the original job and `replayed: true`. The console uses this to recover a timed-out submission, even if you changed the selected PC. Check the original job in **Active jobs** before starting new work. The PC must be online at setup and allow remote cleanup. A replaced destination needs a new approval. If a Text job waits for tools and its approval changed, **Set up a Files job** carries the original brief into a new placement.
 
-`GET /api/solo-jobs` lists work from setup through cleanup. Save the answer from a ready job before calling `POST /api/solo-jobs/:id/accept`. For file jobs, accept with the `keep` array of selected names. The connector copies those files to `<job-id>-kept` under the approved destination before removing originals. Acceptance clears the live hub's brief and answer and queues PC cleanup. If the PC also allows approved patches, you can select **Apply the patch** during review. If the source changed after review or a requested check could not pass, keep the patch instead. The job drops out of the list after the connector confirms removal. An offline PC leaves the job pending. If cleanup reports a problem, another acceptance call retries it. A disconnected PC or expired order shows the job folder and PC in the result. Inspect the folder locally, keep anything you need, and choose **Confirm local cleanup** after you finish.
+`GET /api/solo-jobs` lists work from setup through cleanup. Copy an answer before confirming **Accept and clean up** if you need it later. The answer remains available while PC cleanup is pending, including when the PC is offline or cleanup fails. For file jobs, accept with the `keep` array of selected names. The connector copies those files to `<job-id>-kept` under the approved destination before removing originals. Acceptance clears the live hub's brief and queues PC cleanup. If the PC also allows approved patches, you can select **Apply the patch** during review. If the source changed after review or a requested check could not pass, keep the patch instead. Confirmed cleanup clears the answer and removes the job from the list. If cleanup reports a problem, another acceptance call retries it. A disconnected PC or expired order shows the job folder and PC in the result. Inspect the folder locally, keep anything you need, and choose **Confirm local cleanup** after you finish.
 
 Open a queued or running job and choose **Abandon job** to stop further delivery. A job that was never handed out can disappear immediately. If any attempt went to the PC, the operator must check the folder before confirming local cleanup. Abandoning a job cannot stop a command already running on the PC or a remote server. The API endpoint is `POST /api/solo-jobs/:id/abandon`.
 
@@ -133,7 +141,7 @@ Workers and coordinators may create shares, upload to them and close them (`shar
 
 ## Task lifecycle
 
-Through the admin API, an operator who already knows the worker can create and assign a task in one call. The assignment goes straight to that worker and the normal review checks still apply. The selected reviewer is woken after the worker submits. On a paused team the assignment waits for resume. The operator's original brief goes into both wakes verbatim, separate from editable task notes. See [New task in the tool reference](mcp.md#how-work-reaches-a-member).
+Through the admin API, an operator who already knows the worker can create and assign a task in one call. If the task requires review, Conclave checks for an eligible reviewer or the team's usual human review route before waking the worker. Conclave checks again when work starts and when it is submitted, since availability can change. If the review route is missing, the coordinator can name another reviewer or resolve the team's review settings. After submission, Conclave wakes the selected agent reviewer. On a paused team the assignment waits for resume. The operator's original brief goes into both wakes verbatim, separate from editable task notes. See [New task in the tool reference](mcp.md#how-work-reaches-a-member).
 
 A team task moves through these statuses. The requirements behind them are `FR-TEAM-*` in the Blueprint; the [MCP guide](mcp.md#team-modes) has the agent's side.
 
@@ -174,7 +182,7 @@ Before assigning work outside an agent’s folder, use `team_check_work_access`.
 
 ### Task turns and deadlines
 
-When a Claude Code run stops at a permission prompt, the hub audit records the refused tool and, when available, the file path. Check which permission the run needs before assigning more work to the same folder.
+When a worker or reviewer on a running team reports a permission refusal for the task they still hold, Conclave wakes its coordinator. The coordinator can check the team's existing access, take the assignment on its own PC, or hand it to another eligible member. It should ask the operator for access only if those routes cannot complete the work. The original task and its review policy stay in effect. The hub audit records the refused tool and, when available, the path.
 
 A turn records whose action is next. Assignment or requested changes queues work for the assignee. Starting opens a work turn, and submission opens a review turn for the reviewer. A transition closes the previous turn. A turn is **seen** only when its holder reads that task in full or acts on it: a successful `task_list {task_id}` for that task, a `work_next` item that delivers it, or a successful task call by the holder on that task while the turn is open (`task_start`, `task_progress`, `task_submit`, `task_withdraw`, `task_review`). A list fetch, any other call and a refused attempt leave it unseen. Seen, started and reviewed stay separate: seen is the turn's `seen_at`, started is the task's `started_at`, reviewed is the review event.
 
@@ -210,11 +218,15 @@ See the linked guides for details on each workflow.
 
 ### Delivery order
 
+A coordinator can read stalled work with `task_list {attention:true}`. It points to the existing action for each blocked assignment, delayed pickup, review or approval. When the current worker can pick up an assignment again, `task_assign {retry:true, version:...}` sends the same turn once. The worker keeps the task and its progress. A new review route is checked when work is assigned, claimed or started, and again when it is submitted. The task records the selected independent reviewer before dispatch.
+
 Work that does not reach its holder is handled in this order: the hub, then the team's coordinator, then the operator.
 
 - **The hub** moves a task by itself once the team's pickup time has passed with the task still unseen and undelivered, when the holder cannot be reached: its PC is offline, the agent is unknown, removed or archived, or waking is off for it. The new holder is another member of the same team and role with **Takes tasks moved from others** on, whose PC is online and who has no task in progress. The operator sets it per member on the team's Members screen. It starts on for reviewers, for developers (a job name with `developer` or `reviewer` in it) and for a worker with no job name of its own, and off for every other job (a record keeper, a release manager), for coordinators and for stakeholders. With no such member free, nothing moves. The hub uses the operator's reassign path (the old holder gets `task_released`), audits `task.auto_reassign` with the reason and tells the coordinator in one line (`task_auto_reassigned`). A task in review moves the same way to another member who may review it (the task lifecycle, "A review is not picked up"). The hub moves a task at most once, its work and its review counted together; a second bounce falls to the coordinator.
 - **The coordinator** gets one `task_undelivered` notice when the pickup time passes and the hub could not move it. Started work that passes its check-in time stays with its holder and sends the coordinator a `task_overdue` notice. If the team has no current coordinator, the overdue work appears in the operator's Needs you list.
-- **The operator** sees it in Needs you only one more pickup period later (at once when the team has no coordinator). "Chat in use" and waiting behind another task are not stuck: the work arrives when the chat is free, so the row waits for twice the lease time and says how long the chat has been busy. Each row says why it could not be solved (no other worker, or reviewer, who takes moved tasks is online and free, already moved once, the coordinator has not acted), and rows of one holder and one reason fold into one row with **Reassign all**.
+- **The operator** sees stalled pickup in Needs you when there is no other current coordinator to handle it. A coordinator who needs the operator to act sends a specific question. A busy chat or a task waiting behind another task is given twice the lease time before a row appears for a team without a coordinator. The row says whether the task has reached its holder, been read, or is waiting to start. Rows for the same holder and delivery state can be reassigned together.
+
+**Execution on the console.** Task progress records the workflow. The board and task details separately show a recent connector report when it matches the current task, assignment, and PC. A queued task also shows whether its assignee read it. An in-progress task without a matching report says **Last execution unknown**. This changes neither the task nor its check-in time.
 
 ### Team dynamics
 
@@ -244,7 +256,7 @@ Work that does not reach its holder is handled in this order: the hub, then the 
 ### Operator attention and backlog
 
 - <a id="spec-attention-01"></a>**SPEC-ATTENTION-01 · Notice destinations and dismissal.** A notice opens the record or workflow it concerns. For example, a notice about moving a team opens the relevant team or move workflow. The operator can dismiss informational notices that no longer need attention. Dismissal is per viewer.
-- <a id="spec-attention-02"></a>**SPEC-ATTENTION-02 · Stalled-member notices.** The operator can enable or disable stalled-member warnings per team, with the default set to off.
+- <a id="spec-attention-02"></a>**SPEC-ATTENTION-02 · Stalled-member notices.** Stall warnings are off by default. When enabled for a team, a missed work check-in can raise a warning for that team. Dismissing it hides that missed check-in for the viewer. A later missed check-in can raise a new warning. Turning warnings off closes that team's open stall alerts.
 - <a id="spec-attention-03"></a>**SPEC-ATTENTION-03 · Missed-milestone notices.** Missed-milestone notifications default to off and are set per project. When one is shown for awareness, the operator can dismiss it.
 - <a id="spec-attention-04"></a>**SPEC-ATTENTION-04 · Actionable review queue.** **Needs you → Review** opens the entries represented by the count. Each entry explains what needs attention and provides the actions available to the operator. A resolved entry leaves both the queue and its count.
 - <a id="spec-attention-06"></a>**SPEC-ATTENTION-06 · Unclear requirements.** A team marks a requirement unclear by asking the operator one question that names it. Needs you shows that question once, to the person it is routed to, and answering it with **Clarify** also clears the mark. A requirement marked unclear with no question is the administrator's, who can ask the team what is unclear, edit it or drop it.
@@ -320,10 +332,18 @@ The Blueprint groups the requirements by module. Each module links to the guide 
 
 See [dashboard UX](design-guidelines.md#screen-guidance) for the console.
 
-### Preparation and Delivery
+### New
 
-Preparation uses the backlog status with Request, Design, Review and Ready stages. The operator releases Ready work. A coordinator marks a finding’s source. Feedback, messages and shares wait in Request. Eligible team findings can open up to the project’s unstarted limit and always need independent review. Relayed requests start at Request unless the operator explicitly asked to start now.
+The app bar has one New menu for creation, connecting PCs and invitations. **Quick project & team** creates a project and a draft team with one name and goal. **New project** creates the project on its own. **New team** opens the team builder with roles and project selection. **New idea** saves a thought in the Ideas module when enabled. **New task** saves work for planning. **New on-demand task** starts temporary work on an approved PC.
 
-**Ready in Needs you.** Needs you (Decide) holds one row per team with Ready cards, never one per card, and none for Request, Design or Review. The row names its team, "Preparation · 3 ready in Console Studio", because Home's list shows rows from several teams side by side; **Open** goes to that team's Preparation board.
+### Drafts & Backlog
+
+Choose **New → New task**, pick a team and save a title and brief. The task opens in **Drafts & Backlog**. You can also open the board directly from Work or a team. Saving and **Mark ready** leave the task in planning. Only **Start** moves a Ready task into implementation. Use the row menu to edit a draft or return it to drafts. Editing a Ready draft returns it to planning for another readiness decision.
+
+Planning uses the backlog status with Request, Design, Review and Ready stages. A coordinator marks a finding’s source. Feedback, messages and shares wait in Request. Eligible team findings can open up to the project’s unstarted limit and always need independent review. Relayed requests start at Request unless the operator explicitly asked to start now.
+
+**In implementation** lists active work and offers a project filter based on that work. **Parked** lists set-aside planning cards with its own count. Switching views clears the Parked filter. Releasing or reordering cards returns the list to its first page so you can see what comes next. The action to open earlier Ready findings respects the board’s current filters.
+
+**Ready in Needs you.** Needs you (Decide) holds one row per team with Ready cards, never one per card, and none for Request, Design or Review. The row names its team and ready count. **Drafts & Backlog** opens the board filtered to that team.
 
 **The review floor.** A card moves to Review only with a named reviewer who is not the task's creator, and only that reviewer links the review (`review_ref`); the creator is refused even when named. A change to the card's content after its review (title, description, summary, Blueprint refs, reviewer, or the brief's files) clears the linked review and returns a Review or Ready card to Review, so the operator never releases a card whose content its reviewer did not see. The task's history records why.

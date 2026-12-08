@@ -15,7 +15,7 @@ import { testConfig, adminLogin } from './hub.js';
 const sys = { kind: 'system' as const, id: null };
 type Res = { isError?: boolean; structuredContent?: any; content?: { text: string }[] };
 type Call = (name: string, args?: Record<string, unknown>) => Promise<Res>;
-let app: App, dir = '', adminId = '', base = '', appKey = '', pcId = '';
+let app: App, dir = '', adminId = '', base = '', appKey = '', pcId = '', operatorCookie = '';
 let coordA = '', workerA = '', teamA = '', teamB = '', P = '';
 let CA: Call, WA: Call, WG: Call, CB: Call;
 const opr = () => ({ kind: 'operator' as const, id: adminId });
@@ -42,6 +42,7 @@ beforeAll(async () => {
   await app.fastify.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(app.fastify.server.address() as { port: number }).port}`;
   const { cookie, csrf } = await adminLogin(base);
+  operatorCookie = cookie;
   adminId = (app.db.prepare('SELECT id FROM admin_users LIMIT 1').get() as { id: string }).id;
   const pc = pcId = ((await (await fetch(`${base}/api/pcs`, { method: 'POST', headers: { 'content-type': 'application/json', cookie, 'x-csrf-token': csrf }, body: JSON.stringify({ name: 'pc' }) })).json()) as any).pc.id as string;
   appKey = app.keys.createAppKey({ machineId: pc, appName: 'claude-code', maxLiveSessions: 20 }, sys).secret;
@@ -490,4 +491,47 @@ describe('writing for the operator (docs/blueprint.md §2.7)', () => {
     expect(rules).toContain('Cite sources as [[note]] links to vault files.');
     expect(rules).toContain('end one in * for the next number');
   });
+});
+
+it('lets the owning coordinator accept a worker’s proposed decision', async () => {
+  const item = { op: 'upsert', kind: 'decision', key: 'ADR-940', title: 'Record the release decision', team_id: teamA,
+    status: 'proposed', fields: { context: 'Release evidence was reviewed.' } };
+  const proposal = ok(await WA('bp_write', { team_id: teamA, version: v(), ops: [item] }));
+  expect(proposal.status).toBe('proposed');
+  expect(proposal.ops).toMatchObject([{ to: 'your team coordinator' }]);
+  expect(app.db.prepare("SELECT 1 FROM bp_items WHERE project_id=? AND key=?").get(P, item.key)).toBeUndefined();
+  const visibleToOperator = async () => {
+    const r = await app.fastify.inject({ url: '/api/needs-you?limit=200', headers: { cookie: operatorCookie } });
+    expect(r.statusCode).toBe(200);
+    return (r.json().items as { id: string }[]).some((row) => row.id === 'proposal:' + proposal.proposal_id);
+  };
+  expect(await visibleToOperator()).toBe(false);
+  const setStatus = app.db.prepare('UPDATE agents SET status=? WHERE id=?');
+  const oldStatus = (app.db.prepare('SELECT status FROM agents WHERE id=?').get(coordA) as { status: string }).status;
+  setStatus.run('archived', coordA);
+  try {
+    expect(await visibleToOperator()).toBe(true);
+  } finally {
+    setStatus.run(oldStatus, coordA);
+  }
+  const input = { action: 'accept_decision', proposal_id: proposal.proposal_id };
+  expect(errCode(await WA('bp_proposals', { ...input, team_id: teamA }))).toBe('denied');
+  expect(errCode(await CB('bp_proposals', { ...input, team_id: teamB }))).toBe('denied');
+  expect(ok(await CA('bp_proposals', { action: 'review_decisions', team_id: teamA })).proposals).toMatchObject([{ id: proposal.proposal_id, ops: [item] }]);
+  expect(ok(await CA('bp_proposals', { ...input, team_id: teamA }))).toMatchObject({ status: 'applied', key: item.key });
+  const accepted = app.blueprint.items(P, { kinds: ['decision'] }).find((r) => r.key === item.key);
+  expect(accepted).toMatchObject({ team_id: teamA, status: 'accepted', created_by_id: workerA, fields: { decided_by: 'coordinator' } });
+  expect(app.blueprint.proposal(proposal.proposal_id)).toMatchObject({ status: 'applied', decided_by: coordA, ops: [item] });
+  expect(errCode(await CA('bp_proposals', { ...input, team_id: teamA }))).toBe('denied');
+  expect(errCode(await WA('bp_write', { team_id: teamA, version: v(), ops: [{ ...item, status: 'accepted' }] }))).toBe('denied');
+});
+
+it('leaves mixed proposals for their ordinary approval route', async () => {
+  const draft = { op: 'upsert', kind: 'decision', key: 'ADR-941', title: 'Mixed decision', team_id: teamA, status: 'proposed' };
+  const risk = { op: 'upsert', kind: 'risk', key: 'RK-941', title: 'Unrelated risk', team_id: teamA };
+  const r = ok(await WA('bp_write', { team_id: teamA, version: v(), ops: [draft, risk] }));
+  expect(r.status).toBe('proposed');
+  expect(errCode(await CA('bp_proposals', { action: 'accept_decision', proposal_id: r.proposal_id, team_id: teamA }))).toBe('denied');
+  expect(app.blueprint.proposal(r.proposal_id)?.status).toBe('open');
+  app.blueprint.rejectProposal(r.proposal_id, opr());
 });

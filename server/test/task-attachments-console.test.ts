@@ -16,7 +16,7 @@ import { testConfig, adminLogin } from './hub.js';
 const sys = { kind: 'system' as const, id: null };
 let app: App, base = '';
 type S = { cookie: string; csrf: string };
-let admin: S, lena: S;
+let admin: S, lena: S, lenaId: string;
 const PW = 'attachments console password 1234';
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const HTML = Buffer.from('<!doctype html><html><body><p>Rename team</p></body></html>').toString('base64');
@@ -30,7 +30,7 @@ let team = '', task = '', worker = { id: '', cred: '' }, coord: Who;
 beforeAll(async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ah-attach-console-'));
   mkdirSync(join(dir, 'vault'), { recursive: true });
-  app = await buildApp(testConfig(dir));
+  app = await buildApp(testConfig(dir, { modulesUnsafeDev: HAS_ACCOUNT_PROVIDER }));
   await app.store.ready;
   await app.fastify.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(app.fastify.server.address() as { port: number }).port}`;
@@ -52,6 +52,8 @@ beforeAll(async () => {
   app.db.prepare("UPDATE tasks SET status='in_progress', assignee_agent_id=? WHERE id=?").run(worker.id, task);
   if (HAS_ACCOUNT_PROVIDER) {
     const u = await call(admin, 'POST', '/users', { username: 'lena' });
+    expect(u.status, u.body?.message).toBe(200);
+    lenaId = u.body.user.id;
     const first = await adminLogin(base, 'lena', u.body.password);
     expect((await call(first, 'POST', '/me/password', { current: u.body.password, new: PW })).status).toBe(200);
     expect((await call(admin, 'PUT', `/users/${u.body.user.id}/grants`, { grants: [{ project_id: project, components: ['tasks'] }] })).status).toBe(200);
@@ -123,6 +125,36 @@ describe('the operator attaches to the brief', () => {
 });
 
 describe('review rounds', () => {
+  it.runIf(HAS_ACCOUNT_PROVIDER)('gives the exact brief only to an active Decider while the task awaits their review', async () => {
+    const brief = 'Keep `at` and `amount`.\r\n\r\n  This is the original.';
+    const t = app.teams.createByOperator(sys, {
+      team_id: team, title: 'Review the acceptance brief', description: 'Implementation notes.', operator_brief: brief,
+    });
+    const detail = `/teams/${team}/tasks/${t.id}`, review = detail + '/review-files';
+    expect(await call(lena, 'GET', review)).toMatchObject({ status: 404 });
+    expect((await call(admin, 'PUT', `/teams/${team}/deciders`, { user_ids: [lenaId] })).status).toBe(200);
+    const retired = app.keys.createAgent('Former reviewer', null, sys);
+    const key = app.keys.createSessionKey({ agentId: retired.id, label: 'Review team key' }, sys).credential;
+    app.teams.addMember(team, { agent_id: retired.id, role: 'reviewer', credential_id: key.id }, sys);
+    app.keys.setStatus(key.id, 'revoked', 'Fixture', sys);
+    try {
+      expect(await call(lena, 'GET', review)).toMatchObject({ status: 404 });
+      app.teams.adminReassign(team, t.id, worker.id, sys);
+      const assignee: Who = { agentId: worker.id, credId: worker.cred, tokenHash: 'fixture-assignee', rules: app.keys.rulesFor(worker.cred), cap: [] };
+      app.teams.start_task(assignee, t.id);
+      expect(app.teams.submit(assignee, { task_id: t.id, summary: 'Ready to review' })).toMatchObject({ status: 'in_review', reviewer_agent_id: null });
+      expect(await call(lena, 'GET', review)).toMatchObject({ status: 200, body: { operator_brief: brief } });
+      expect((await call(lena, 'GET', detail)).body.task).not.toHaveProperty('operator_brief');
+      app.db.prepare('UPDATE tasks SET reviewer_agent_id=? WHERE id=?').run(coord.agentId, t.id);
+      expect(await call(lena, 'GET', review)).toMatchObject({ status: 404 });
+      app.db.prepare("UPDATE tasks SET status='approved', reviewer_agent_id=NULL WHERE id=?").run(t.id);
+      expect(await call(lena, 'GET', review)).toMatchObject({ status: 404 });
+    } finally {
+      app.teams.removeMember(team, retired.id, sys);
+      await call(admin, 'PUT', `/teams/${team}/deciders`, { user_ids: [] });
+    }
+  });
+
   it('lists every submission version, oldest first, with who handed it in', async () => {
     await submitRound([{ path: 'before-settings.png', content: PNG }, { path: 'after-settings.png', content: PNG }]);
     await submitRound([{ path: 'after-settings.png', content: PNG }, { path: 'diagram.svg', content: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64') }]);

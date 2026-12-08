@@ -92,6 +92,33 @@ it('pages Ready by rank, rejects an outdated top selection, and finds delivery a
   expect(delivery.found_total).toBe(1);
   expect(delivery.total).toBe(1);
   expect(delivery.tasks.map((task: {id:string}) => task.id)).toEqual([first.id]);
+  expect(delivery.projects).toEqual([expect.objectContaining({ id: X.project, n: 1 })]);
+  expect((await api('POST', go, {top:true,cards:[{id:second.id,version:second.version}]})).status).toBe(200);
+  const active = (await api('GET', '/tasks/backlog?team='+X.id)).body;
+  expect(active.projects).not.toContainEqual(expect.objectContaining({ id: X.project }));
+  const otherProject = (await api('GET', '/tasks/backlog?list=delivery&team='+X.id+'&project=fixture-missing')).body;
+  expect(otherProject.total).toBe(0);
+  expect(otherProject.projects).toEqual([expect.objectContaining({ id: X.project, n: 2 })]);
+});
+
+it('counts and lists only migrated Ready findings in the selected project, team and search', async () => {
+  const A = await team('First migration fixture'), B = await team('Second migration fixture');
+  const visible = await create(A, { title: 'Earlier visible' });
+  const parked = await create(A, { title: 'Earlier parked' });
+  const redesign = await create(A, { title: 'Earlier in design' });
+  const plain = await create(A, { title: 'Earlier without a finding' });
+  const other = await create(B, { title: 'Earlier elsewhere' });
+  app.db.prepare("UPDATE tasks SET prep_migrated=1,prep_stage='ready' WHERE id IN (?,?,?,?,?)").run(visible.id, parked.id, redesign.id, plain.id, other.id);
+  app.db.prepare('UPDATE tasks SET postponed_at=? WHERE id=?').run(Date.now(), parked.id);
+  app.db.prepare("UPDATE tasks SET prep_stage='design' WHERE id=?").run(redesign.id);
+  app.db.prepare('UPDATE tasks SET found_from=NULL WHERE id=?').run(plain.id);
+  const scope = 'project='+A.project+'&team='+A.id+'&q=Earlier';
+  const plainList = (await api('GET', '/tasks/backlog?'+scope)).body;
+  expect(plainList.migrated).toEqual({ n: 2, found: 1 });
+  const found = (await api('GET', '/tasks/backlog?stage=ready&migrated=1&'+scope)).body;
+  expect(found.tasks.map((task: { id: string }) => task.id)).toEqual([visible.id]);
+  expect(found.total).toBe(1);
+  expect((await api('GET', '/tasks/backlog?migrated=1&stage=design&'+scope)).status).toBe(400);
 });
 
 describe('Wait for me intake', () => {

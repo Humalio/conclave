@@ -315,6 +315,39 @@ describe('task_update keeps a started task where it is (fb_ue42pdolrkbw6)', () =
 });
 
 describe('the reviewer hears about a submission', () => {
+  it('explains why an explicitly named coordinator cannot review, and keeps the submission possible after the key returns', async () => {
+    const X = await team();
+    expect((await api('PATCH', `/teams/${X.tid}`, { coordinator_reviews: true })).status).toBe(200);
+    const t = await started(X, { reviewer: X.c.id });
+    const key = (agentId: string) => app.teams.members(X.tid).find((m) => m.agent_id === agentId)!.credential_id;
+    for (const agent of [X.c, X.r, X.r2]) app.keys.setStatus(key(agent.id), 'suspended', 'fixture', sys);
+    const unavailable = await X.W1('task_submit', { task_id: t.id, summary: 'ready for an independent read' });
+    expect(code(unavailable)).toBe('invalid_state');
+    expect(unavailable.content[0]!.text).toContain('The named reviewer has a suspended session key');
+    expect(app.teams.task(t.id)!.status).toBe('in_progress');
+    app.keys.setStatus(key(X.c.id), 'active', 'fixture', sys);
+    const submitted = await X.W1('task_submit', { task_id: t.id, summary: 'ready for an independent read' });
+    expect(submitted.structuredContent.task).toMatchObject({ status: 'in_review', reviewer: X.c.id });
+  });
+
+  it('lets a woken assignee read the latest unblock note together with the current task description', async () => {
+    const X = await team();
+    const t = await started(X);
+    expect(code(await X.W1('task_block', { task_id: t.id, reason: 'original files unavailable' }))).toBe('ok');
+    const held = await X.W1('task_list', { task_id: t.id });
+    expect(held.structuredContent.tasks[0]).not.toHaveProperty('unblock_note');
+    expect(code(await X.C('task_update', { task_id: t.id, version: app.teams.task(t.id)!.version, description: 'Updated brief' }))).toBe('ok');
+    const note = 'Refer to the replacement files. '.repeat(24).trim();
+    expect(code(await X.C('task_unblock', { task_id: t.id, note }))).toBe('ok');
+    const after = await X.W1('task_list', { task_id: t.id });
+    expect(after.structuredContent.tasks[0]).toMatchObject({ description: 'Updated brief', unblock_note: { note, at: expect.any(Number) } });
+    expect(after.content[0]!.text).toContain('Latest unblock note: L2 data');
+    expect(after.content[0]!.text).not.toContain('original files unavailable');
+    expect((await X.W1('task_list', { detail: 'full', team_id: X.tid })).structuredContent.tasks[0]).not.toHaveProperty('unblock_note');
+    expect(code(await X.W1('task_block', { task_id: t.id, reason: 'a different block' }))).toBe('ok');
+    expect(code(await X.C('task_unblock', { task_id: t.id }))).toBe('ok');
+    expect((await X.W1('task_list', { task_id: t.id })).structuredContent.tasks[0]).not.toHaveProperty('unblock_note');
+  });
   const notices = (id: string) => app.db.prepare("SELECT body FROM agent_notices WHERE agent_id=? AND kind='review_requested'").all(id) as { body: string }[];
   const items = (id: string, task: string) => (app.db.prepare("SELECT COUNT(*) n FROM work_items WHERE agent_id=? AND kind='review_requested' AND ref_id=? AND acked_at IS NULL").get(id, task) as { n: number }).n;
   const reviewTurns = (task: string) => app.db.prepare("SELECT holder_agent_id, seen_at FROM task_turns WHERE task_id=? AND phase='review' AND closed_at IS NULL").all(task).map((x) => ({ ...x }));
@@ -374,7 +407,7 @@ describe('team_check_work_access', () => {
     expect((await files).structuredContent).toMatchObject({ write: true, commands: null, reason: 'files_allowed' });
 
     // From 1.0.20 the connector says whether commands are on: files_allowed then means they are off.
-    app.connector.checkIn(pc, { version: '1.0.20' });
+    app.connector.checkIn(pc, { version: '1.0.23' });
     const answer = async (code: string) => {
       const pending = X.C('team_check_work_access', args);
       let o: typeof order;
@@ -382,6 +415,7 @@ describe('team_check_work_access', () => {
         o = app.connector.fetchOrders(pc).find(x => x.payload.operation === 'work_access');
         if (!o) await delay(25);
       }
+      expect(o?.payload).toEqual({ operation: 'work_access', team_id: X.tid, agent_id: X.w1.id, folder_digest: createHash('sha256').update('c:/work/build').digest('hex') });
       app.connector.reportOrder(pc, o!.id, 'done', { code });
       return (await pending).structuredContent;
     };

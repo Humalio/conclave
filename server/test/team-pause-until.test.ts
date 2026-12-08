@@ -42,8 +42,10 @@ const silence = (teamId: string, agentId: string, ms: number) => {
     .run(at, at, at, ms, teamId, agentId);
 };
 async function team() {
-  const [c, w] = ['coord', 'work'].map((l) => mk(`${l}${++n}`)) as ReturnType<typeof mk>[];
-  const res = await api('POST', '/teams', { name: `pause${n}`, goal: 'ship it', members: [{ agent_id: c!.id, role: 'coordinator' }, { agent_id: w!.id, role: 'worker' }] });
+  const [c, w, reviewer] = ['coord', 'work', 'review'].map((l) => mk(`${l}${++n}`)) as ReturnType<typeof mk>[];
+  const res = await api('POST', '/teams', { name: `pause${n}`, goal: 'ship it', members: [
+    { agent_id: c!.id, role: 'coordinator' }, { agent_id: w!.id, role: 'worker' }, { agent_id: reviewer!.id, role: 'reviewer' },
+  ] });
   expect(res.status).toBe(201);
   const tid = res.body.team.id as string;
   expect((await api('POST', `/teams/${tid}/start`)).status).toBe(200);
@@ -187,7 +189,7 @@ describe('a pause with an end time', () => {
     expect((await api('POST', `/teams/${X.tid}/pause`, { until: Date.now() - 5 })).status).toBe(400);
   });
 
-  it('a coordinator\'s pause is For awareness; an operator\'s or a limit\'s is Needs you with Resume', async () => {
+  it('shows chosen pauses in For awareness and makes a team limit actionable in Needs you', async () => {
     const X = await team();
     const until = Date.now() + HOUR;
     await X.C('team_pause', { team_id: X.tid, reason: 'usage limit', until });
@@ -197,16 +199,24 @@ describe('a pause with an end time', () => {
 
     await api('POST', `/teams/${X.tid}/pause`, { until, reason: 'maintenance' });
     ny = (await api('GET', `/needs-you?team=${X.tid}`)).body;
-    expect(ny.awareness.items.filter((r: any) => r.kind === 'team_paused')).toHaveLength(0);
-    const row = ny.items.find((r: any) => r.kind === 'team_pause');
-    expect(row).toMatchObject({ until, reason: 'maintenance, by the operator', actions: [{ id: 'resume' }] });
+    expect(ny.items.filter((r: any) => r.kind === 'team_pause')).toHaveLength(0);
+    expect(ny.awareness.items.filter((r: any) => r.kind === 'team_paused')).toEqual([
+      expect.objectContaining({ until, reason: 'maintenance, by the operator', open: { kind: 'team', id: X.tid, team_id: X.tid } }),
+    ]);
+    await api('POST', `/teams/${X.tid}/pause`, {});
+    ny = (await api('GET', `/needs-you?team=${X.tid}`)).body;
+    expect(ny.items.filter((r: any) => r.kind === 'team_pause')).toHaveLength(0);
+    expect(ny.awareness.items.find((r: any) => r.kind === 'team_paused')).toMatchObject({ until: null });
+    expect((await api('POST', `/teams/${X.tid}/resume`, {})).status).toBe(200);
+    expect((await api('GET', `/needs-you?team=${X.tid}`)).body.awareness.items.filter((r: any) => r.kind === 'team_paused')).toHaveLength(0);
+
+    app.teams.pause(X.tid, 'limit:tasks', sys);
+    const row = (await api('GET', `/needs-you?team=${X.tid}`)).body.items.find((r: any) => r.kind === 'team_pause');
+    expect(row).toMatchObject({ reason: 'team limit: tasks', actions: [{ id: 'resume' }] });
     const act = await api('POST', '/needs-you/act', { id: row.id, version: row.source.version, action: 'resume', filter: { team: X.tid } });
     expect(act.status).toBe(200);
     expect(app.teams.team(X.tid)!.status).toBe('running');
 
-    app.teams.pause(X.tid, 'limit:tasks', sys);
-    expect((await api('GET', `/needs-you?team=${X.tid}`)).body.items.find((r: any) => r.kind === 'team_pause')).toMatchObject({ reason: 'team limit: tasks' });
-    app.db.prepare("UPDATE teams SET status='running', paused_reason=NULL, paused_at=NULL WHERE id=?").run(X.tid);
     app.teams.pause(X.tid, 'checkout:co_x', sys);
     expect((await api('GET', `/needs-you?team=${X.tid}`)).body.items.filter((r: any) => r.kind === 'team_pause')).toHaveLength(0);
   });

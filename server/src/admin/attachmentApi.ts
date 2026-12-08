@@ -39,20 +39,20 @@ export function registerAttachmentApi(api: FastifyInstance, d: AttachmentApiDeps
     return d.approvals.act(actor(req), req.member, t.team_id);
   };
 
-  // Both sets as the review shows them. A member gets no name of the share a version was copied from: it is not theirs to read.
+  // The original brief and files appear together in this task's review. A member gets no name of the share a version was copied from.
   api.get('/api/teams/:id/tasks/:taskId/review-files', async (req: FastifyRequest) => {
     const { id, taskId } = req.params as { id: string; taskId: string };
     const t = d.teams.task(taskId);
     if (!t || t.team_id !== id) throw NO_TASK();
     const by = reader(req, t.id, NO_TASK);
-    const view = d.attachments.consoleView(t.id);
-    if (!by) return { attachments: view };
+    const view = d.attachments.consoleView(t.id), operator_brief = t.operator_brief ?? null;
+    if (!by) return { attachments: view, operator_brief };
     for (const [role, versions] of [['brief', view.brief ? [view.brief] : []], ['submission', view.rounds]] as const) {
       const share = d.attachments.setOf(t.id, role);
       if (share && versions.length) d.audit.event(by, 'share.read', { kind: 'share', id: share.id }, { task: t.id, role, versions: versions.map((v) => v.version) });
     }
     const own = <V extends { copied_from: unknown }>(v: V) => ({ ...v, copied_from: null });
-    return { attachments: { brief: view.brief && own(view.brief), rounds: view.rounds.map(own) } };
+    return { attachments: { brief: view.brief && own(view.brief), rounds: view.rounds.map(own) }, operator_brief };
   });
 
   api.get('/api/tasks/:id/attachments/:role/file', async (req: FastifyRequest, reply) => {

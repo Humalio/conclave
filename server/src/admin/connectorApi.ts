@@ -10,6 +10,7 @@ import { PRICES_DATE, EUR_PER_USD } from '../connector/prices.js';
 import { configSchema } from '../connector/wakeBudget.js';
 import { jobId, soloFolderGrant, soloOutputName, soloRunAs, soloSshTarget, soloWorkKind } from '../connector/soloJobs.js';
 import { workDestination } from '../connector/workDestination.js';
+import { validModel } from '../checkout/fields.js';
 import type { HubReleases, HubReleaseInfo } from '../connector/hubReleases.js';
 import type { MachineWork } from '../teams/machineWork.js';
 
@@ -21,9 +22,13 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
   const idOf = (req: FastifyRequest) => (req.params as { id: string }).id;
   const pc = (req: FastifyRequest) => { const id = idOf(req); if (!keys.machine(id)) throw new KeyError('not_found', 'PC not found'); return id; };
   const soloOrder = z.string().regex(/^pca_[A-Za-z0-9_-]{1,80}$/);
-  const validateSoloPlacement = (b: z.infer<typeof workDestination> & { work_kind: 'files' | 'answer'; ssh_target?: string }) => {
+  const validateSoloPlacement = (b: z.infer<typeof workDestination> & { work_kind: 'files' | 'answer'; ssh_target?: string; model?: string }) => {
     cn.validateWorkDestination(b);
     const status = cn.status(b.machine_id);
+    if (b.model && (b.client !== 'hermes' || b.work_kind !== 'files'))
+      throw new KeyError('invalid_argument', 'Choose Hermes with Files to select a model.');
+    if (b.model && !status.hermes_models.some(model => model === b.model))
+      throw new KeyError('invalid_state', 'Choose a model reported by Hermes on the selected PC.');
     if (b.ssh_target && (b.work_kind !== 'files' || !status.solo_ssh_jobs)) throw new KeyError('invalid_state', 'Choose Files and a connector that supports SSH jobs.');
     if (b.work_kind === 'answer' && b.client === 'hermes') throw new KeyError('invalid_state', 'Hermes is available for file jobs.');
     if (b.work_kind === 'files' && (!status.solo_file_jobs || (b.client === 'claude' && !status.solo_claude_jobs) ||
@@ -37,7 +42,7 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
   });
   api.post('/api/solo-jobs', async (req) => {
     const b = workDestination.extend({ work_kind: soloWorkKind.default('answer'), run_as: soloRunAs.default('agent'), brief: z.string().max(4000).refine(s => s.trim().length > 0),
-      ssh_target: soloSshTarget.optional(), start_key: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/),
+      ssh_target: soloSshTarget.optional(), model: z.string().refine(validModel).optional(), start_key: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/),
       recover_existing: z.literal(true).optional() }).parse(req.body ?? {});
     return cn.soloJobs.start(b, actor(req), () => {
       if (b.run_as === 'team' && b.work_kind !== 'files') throw new KeyError('invalid_argument', 'Choose Files for a temporary team.');

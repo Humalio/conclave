@@ -9,6 +9,7 @@ import type { Keys } from '../keys/keys.js';
 import type { Audit, Actor } from '../audit/audit.js';
 import type { Teams, Who, DeliveryVia } from './teams.js';
 import { STATUS_NO_REPLY_MS } from './teams.js';
+import type { DecisionOption } from './decisions.js';
 import { tx } from '../db/db.js';
 import { randomToken } from '../util/crypto.js';
 import { KeyError } from '../keys/keys.js';
@@ -22,11 +23,13 @@ export interface RequestView {
   text: string; author: 'operator'; created_at: number; updated_at: number; closed_at: number | null; closed_by: string | null; reopened_at: number | null;
   /** The operator took it out of the list (migration 0242); a flag, never a delete. */
   dismissed_at: number | null;
+  team_ended?: true;
   state: RequestState; reason: string | null; done_by: 'final_reply' | 'closed' | 'tasks_done' | null; done_at: number | null; last_item_at: number;
   /** Where its wake went on the agent's PC, while nothing else has happened yet (Teams.requestReach): the console's "where it went" line. */
   via: DeliveryVia | null;
   recovery: { action: 'retry' | 'reassign'; recipient_id?: string; recipient_label?: string | null } | null;
-  needs_you: { decision_id: string; question: string; options: { key: string; label: string }[]; recommended: string | null; status: string; options_version: number; allows_text: boolean;
+  waiting_task_id?: string;
+  needs_you: { decision_id: string; question: string; context: string | null; options: DecisionOption[]; recommended: string | null; status: string; options_version: number; allows_text: boolean;
     /** A relayed question (status relayed): what the coordinator recorded as the operator's answer, for Confirm or Overturn. */
     relayed: { option: string | null; option_label: string | null; text: string | null; source: string | null; by: string | null; by_label: string | null; at: number | null } | null }[];
 }
@@ -37,6 +40,7 @@ export interface RequestItem {
 }
 interface RequestRow { id: string; project_id: string | null; team_id: string; agent_id: string; author: string; text: string; created_at: number; updated_at: number; closed_at: number | null; closed_by: string | null; reopened_at: number | null; dismissed_at?: number | null; dismissed_by?: string | null; dismissed_closed?: number }
 interface RequestActivity extends Pick<RequestRow, 'id' | 'team_id' | 'agent_id' | 'created_at' | 'updated_at' | 'closed_at' | 'reopened_at'> {
+  team_status: string | null;
   last_item_at: number | null;
   last_created_at: number | null;
   open_task: number | null;
@@ -58,6 +62,7 @@ const MAX_TEXT = 4000;
 /** Items per request in the list (the latest); the request itself carries all of them. */
 const LIST_ITEMS = 12;
 const fail = (code: string, msg: string) => new KeyError(code as never, msg);
+const teamEnded = (status: string | null | undefined) => status === 'stopped' || status === 'done';
 const day = (t: number) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
 
 /** A settlement must cover answers already recorded, including replies ahead of the wall clock. */
@@ -213,6 +218,7 @@ export class Requests {
     if (current.state !== 'done') return current;
     if (expectedDoneAt !== undefined && current.done_at !== expectedDoneAt)
       throw fail('conflict', 'This request finished again since you last saw it. Refresh before reopening it.');
+    if (current.team_ended) throw fail('invalid_state', 'This team has ended. Copy the request to ask another team.');
     const now = Math.max(this.now(), current.last_item_at + 1);
     return tx(this.db, () => {
       this.db.prepare('UPDATE requests SET closed_at=NULL, closed_by=NULL, dismissed_at=NULL, dismissed_by=NULL, dismissed_closed=0, reopened_at=?, updated_at=? WHERE id=?').run(now, now, id);
@@ -275,7 +281,11 @@ export class Requests {
       this.db.prepare('UPDATE requests SET dismissed_at=NULL, dismissed_by=NULL, dismissed_closed=0, updated_at=? WHERE id=?')
         .run(Math.max(this.now(), r.updated_at + 1), id);
       this.audit.event(actor, 'request.restore', { kind: 'request', id }, { reopen: !!o.reopen });
-      return o.reopen ? this.reopen(id, actor) : this.view(this.must(id));
+      if (!o.reopen) return this.view(this.must(id));
+      if (!teamEnded(this.teams.team(r.team_id)?.status)) return this.reopen(id, actor);
+      // Undo the close from Dismiss without launching another attempt for a team that has ended.
+      if (r.dismissed_closed) this.db.prepare('UPDATE requests SET closed_at=NULL, closed_by=NULL WHERE id=?').run(id);
+      return this.view(this.must(id));
     });
   }
 
@@ -358,10 +368,10 @@ export class Requests {
         MAX(CASE WHEN kind='reply' AND status='final' AND created_at>=COALESCE(reopened_at,0) THEN created_at END) final_reply_at
       FROM items GROUP BY id
     )
-    SELECT m.*, a.last_item_at, a.last_created_at, a.open_task, a.blocked_task, a.oldest_task_overdue_at, a.open_question,
+    SELECT m.*, t.status team_status, a.last_item_at, a.last_created_at, a.open_task, a.blocked_task, a.oldest_task_overdue_at, a.open_question,
       a.question_needs_info, a.last_cancellation_at, a.last_correction_at, a.last_decision_at, a.done_task_at,
       a.recent_done_task_at, a.recent_answer_at, a.final_reply_at
-    FROM matching m LEFT JOIN activity a ON a.id=m.id`).all(...args) as unknown as RequestActivity[];
+    FROM matching m LEFT JOIN activity a ON a.id=m.id LEFT JOIN teams t ON t.id=m.team_id`).all(...args) as unknown as RequestActivity[];
   }
 
   private items(r: RequestRow): RequestItem[] {
@@ -378,23 +388,32 @@ export class Requests {
 
   private view(r: RequestRow, status = this.status(this.activities('id=?', [r.id])[0]!, this.now())): RequestView {
     const team = this.teams.team(r.team_id);
-    const qs = this.db.prepare("SELECT id, question, options, recommended, status, relay_state, relayed_by, relayed_source, relayed_option, relayed_text, relayed_at FROM decisions WHERE request_id=? AND (status='open' OR relay_state='pending') ORDER BY created_at").all(r.id) as { id: string; question: string; options: string; recommended: string | null; status: string; relay_state: string | null; relayed_by: string | null; relayed_source: string | null; relayed_option: string | null; relayed_text: string | null; relayed_at: number | null }[];
-    const needs_you = qs.map((q) => ({ decision_id: q.id, question: q.question, options: (JSON.parse(q.options) as { key: string; label: string }[]).map((o) => ({ key: o.key, label: o.label })), recommended: q.recommended, status: q.relay_state === 'pending' ? 'relayed' : q.status,
-      // The answer route's stale check (options_version) and whether words may go with the answer (always: with an option, or alone).
-      options_version: (this.db.prepare('SELECT MAX(version) v FROM decision_versions WHERE decision_id=?').get(q.id) as { v: number | null }).v ?? 1, allows_text: true,
-      relayed: q.relay_state === 'pending' ? { option: q.relayed_option, option_label: q.relayed_option ? (JSON.parse(q.options) as { key: string; label: string }[]).find((o) => o.key === q.relayed_option)?.label ?? null : null,
-        text: q.relayed_text, source: q.relayed_source, by: q.relayed_by, by_label: q.relayed_by ? this.label(q.relayed_by) : null, at: q.relayed_at } : null }));
+    const qs = this.db.prepare("SELECT id, question, context, options, recommended, status, relay_state, relayed_by, relayed_source, relayed_option, relayed_text, relayed_at FROM decisions WHERE request_id=? AND (status='open' OR relay_state='pending') ORDER BY created_at").all(r.id) as { id: string; question: string; context: string | null; options: string; recommended: string | null; status: string; relay_state: string | null; relayed_by: string | null; relayed_source: string | null; relayed_option: string | null; relayed_text: string | null; relayed_at: number | null }[];
+    const ended = teamEnded(team?.status);
+    const needs_you = (ended ? [] : qs).map((q) => {
+      const options = (JSON.parse(q.options) as DecisionOption[]).map(({ key, label, effect }) => ({ key, label, ...(effect ? { effect } : {}) }));
+      return { decision_id: q.id, question: q.question, context: q.context, options, recommended: q.recommended, status: q.relay_state === 'pending' ? 'relayed' : q.status,
+        // The answer route's stale check (options_version) and whether words may go with the answer (always: with an option, or alone).
+        options_version: (this.db.prepare('SELECT MAX(version) v FROM decision_versions WHERE decision_id=?').get(q.id) as { v: number | null }).v ?? 1, allows_text: true,
+        relayed: q.relay_state === 'pending' ? { option: q.relayed_option, option_label: q.relayed_option ? options.find((o) => o.key === q.relayed_option)?.label ?? null : null,
+          text: q.relayed_text, source: q.relayed_source, by: q.relayed_by, by_label: q.relayed_by ? this.label(q.relayed_by) : null, at: q.relayed_at } : null };
+    });
+    const waitingTask = status.reason === 'task_blocked'
+      ? this.db.prepare("SELECT id FROM tasks WHERE request_id=? AND team_id=? AND status='blocked' ORDER BY updated_at DESC,id LIMIT 1").get(r.id, r.team_id)
+      : status.reason === 'task_overdue'
+        ? this.db.prepare("SELECT id FROM tasks WHERE request_id=? AND team_id=? AND status NOT IN ('done','cancelled','discarded') AND overdue_at<=? ORDER BY overdue_at,id LIMIT 1").get(r.id, r.team_id, this.now())
+        : undefined;
     return {
       id: r.id, team_id: r.team_id, team_name: team?.name ?? null, project_id: r.project_id, agent_id: r.agent_id, agent_label: this.label(r.agent_id),
       text: r.text, author: 'operator', created_at: r.created_at, updated_at: r.updated_at, closed_at: r.closed_at, closed_by: r.closed_by ? 'operator' : null, reopened_at: r.reopened_at, dismissed_at: r.dismissed_at ?? null,
-      ...status, needs_you, recovery: this.recovery(r, status),
+      ...status, ...(ended ? { team_ended: true } : {}), ...(waitingTask ? { waiting_task_id: String(waitingTask.id) } : {}), needs_you, recovery: this.recovery(r, status),
     };
   }
 
   private recovery(r: RequestRow, status: RequestStatus): RequestView['recovery'] {
     if (status.state !== 'waiting' || !status.reason) return null;
     if (['decision_needs_info', 'decision_corrected', 'task_blocked', 'task_overdue', 'team_paused', 'team_inactive',
-      'usage_disabled', 'input_budget', 'launch_budget'].includes(status.reason)) return null;
+      'team_ended', 'usage_disabled', 'input_budget', 'launch_budget'].includes(status.reason)) return null;
     if (status.reason === 'recipient_unavailable') {
       const current = this.teams.members(r.team_id).find((m) => {
         const key = this.keys.credential(m.credential_id);
@@ -419,7 +438,9 @@ export class Requests {
     // Cancelling obsolete work requires a fresh answer but preserves successful replacement work.
     const completed = r.recent_done_task_at !== null && r.recent_done_task_at > (r.last_correction_at ?? 0);
     const final = r.final_reply_at !== null && r.final_reply_at > answerAfter;
+    const ended = teamEnded(r.team_status);
     if (r.closed_at) { state = 'done'; done_by = 'closed'; done_at = r.closed_at; }
+    else if (ended && (r.open_task || r.open_question || r.question_needs_info)) { state = 'waiting'; reason = 'team_ended'; }
     else if (r.open_question) state = 'needs_you';
     else if (r.question_needs_info) { state = 'waiting'; reason = 'decision_needs_info'; }
     else if (r.blocked_task) { state = 'waiting'; reason = 'task_blocked'; }
@@ -431,7 +452,8 @@ export class Requests {
     // After a reopen, only tasks and answers made since count toward done.
     else if (completed && r.recent_answer_at !== null && r.recent_answer_at > answerAfter) {
       state = 'done'; done_by = 'tasks_done'; done_at = Math.max(r.recent_done_task_at!, r.recent_answer_at);
-    } else if (after) {
+    } else if (ended) { state = 'waiting'; reason = 'team_ended'; }
+    else if (after) {
       state = 'waiting'; reason = after === r.last_correction_at ? 'decision_corrected' : 'task_cancelled';
     }
     else {
@@ -442,7 +464,8 @@ export class Requests {
       const member = this.teams.members(r.team_id).find((m) => m.agent_id === r.agent_id);
       const key = member && this.keys.credential(member.credential_id);
       const recipient = member && key && this.keys.effectiveStatus(key, now) === 'active' && this.keys.agent(r.agent_id)?.status === 'active';
-      const issue = !reach.seen_at && !anyAnswer ? this.wakeIssue?.(r.team_id, r.agent_id, r.id, since) : null;
+      const issue = reach.problem === 'request_pc_changed' ? reach.problem
+        : !reach.seen_at && !anyAnswer ? this.wakeIssue?.(r.team_id, r.agent_id, r.id, since) : null;
       if (team?.status === 'paused') { state = 'waiting'; reason = 'team_paused'; }
       else if (team?.status !== 'running') { state = 'waiting'; reason = 'team_inactive'; }
       else if (!recipient) { state = 'waiting'; reason = 'recipient_unavailable'; }
@@ -480,6 +503,10 @@ export class Requests {
     const r = this.row(a.request_id);
     if (!r || r.agent_id !== w.agentId || !this.teams.roleOf(r.team_id, w.agentId) || !this.canActFrom(w, r.team_id))
       throw fail('not_found', 'No request with this id was sent to you: request_list lists yours.');
+    const status = this.teams.team(r.team_id)?.status;
+    if (status === 'paused') throw fail('paused', 'The team is paused. Wait for it to resume before replying.');
+    // A team that completed normally can still send the result of its final task.
+    if (status !== 'running' && status !== 'done') throw fail('invalid_state', 'This team cannot reply to the request.');
     const current = this.view(r);
     if (current.state === 'done') throw fail('invalid_state', 'This request is done: the operator reopens it if they need more.');
     if (r.reopened_at !== null && a.final && a.reopened_at !== r.reopened_at)
@@ -554,7 +581,7 @@ export class Requests {
       const request = this.view(row);
       if (this.teams.wakePaused(agentId, undefined, request.team_id)) return [];
       if (request.state === 'sent' || (row.completion_pending && request.state === 'seen')) return [request];
-      return request.state === 'waiting' && !['decision_needs_info', 'decision_corrected', 'task_cancelled', 'task_blocked', 'task_overdue'].includes(request.reason ?? '') ? [request] : [];
+      return request.state === 'waiting' && !['decision_needs_info', 'decision_corrected', 'task_cancelled', 'task_blocked', 'task_overdue', 'request_pc_changed'].includes(request.reason ?? '') ? [request] : [];
     });
   }
 }

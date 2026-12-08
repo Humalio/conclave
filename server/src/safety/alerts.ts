@@ -114,9 +114,11 @@ export class Alerts {
     });
   }
 
-  /** Forget old counters (called by the scheduler). */
+  /** Forget old counters and settle former login or run overlaps (called by the scheduler). */
   cleanup(now = Date.now()): void {
     this.db.prepare("DELETE FROM usage_counters WHERE metric LIKE 'alert\\_%' ESCAPE '\\' AND window_start<?").run(now - 48 * HOUR);
+    this.audit.settle('concurrent_use');
+    this.audit.settle('agent_two_live_bindings');
   }
 
   /** The active session keys an alert points at (credential, agent or task subject). */

@@ -186,7 +186,9 @@ function upsertRight(op: Extract<Op, { op: 'upsert' }>, c: RightCtx): OpRight {
       return r(PAPER_OPEN.includes(parent?.status ?? '') ? A : P, `${parentKey} is ${parent?.status}; its claims need the operator`);
     }
     case 'decision':
-      if (member) return r(D, 'decisions are added by the coordinator');
+      if (member) return !cur && own && to === 'proposed'
+        ? r(P, 'a new decision in your part can be proposed for approval')
+        : r(D, 'members may propose a new decision in their part; changes to existing decisions are the coordinator’s and operator’s');
       if (act || was !== 'proposed') return r(P, `accepting, rejecting or changing a settled decision (${k}) is the operator's`);
       if (c.othersLead && !own) return r(P, `${k} is not in your team's part; the shared decisions are the lead team's`);
       return r(A, '');

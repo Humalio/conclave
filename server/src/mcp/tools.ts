@@ -433,7 +433,8 @@ Known: ${known.id} – operator guidance (L0): ${known.guidance}`; extra = { ...
         const compact = a.compact === true || compactHeader;
         const r = keys.login(app, String(a.session_key), { compact });
         audit.auth({ subject: 'session_key', credentialId: r.credential.id, keyId, outcome: 'success', source });
-        if (r.concurrent) audit.alert('info', 'concurrent_use', r.credential.id, { app: app.id, note: 'the same session key logged in while another login was live' });
+        if (r.concurrent) audit.alert('info', 'concurrent_use', r.credential.id,
+          { app: app.id, note: 'the same session key logged in while another login was live' }, { dedupeWhileOpen: true });
         const agent = keys.agent(r.credential.agent_id!)!;
         const grants = keys.rulesFor(r.credential.id).map(describeRule);
         const notices = deliver(sha256Hex(r.token), r.credential.id, keys.pendingNotices(sha256Hex(r.token), agent.id));

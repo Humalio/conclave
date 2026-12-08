@@ -430,6 +430,7 @@ const NEVER = list(`
   POST /api/teams/:id/stop
   POST /api/teams/:id/tasks
   POST /api/teams/:id/preparation/go
+  PATCH /api/teams/:id/preparation/:taskId
   POST /api/teams/:id/preparation/:taskId/rank
   POST /api/teams/:id/tasks/:taskId/accept
   POST /api/teams/:id/tasks/:taskId/approve

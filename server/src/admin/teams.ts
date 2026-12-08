@@ -16,7 +16,7 @@ import { Keywords } from '../teams/keywords.js';
 import { Audit } from '../audit/audit.js';
 import { deliveryWhy, wakeBlock } from '../connector/deliveryWhy.js';
 import { sniff, type TaskAttachments } from '../shares/taskAttachments.js';
-import type { Connector } from '../connector/connector.js';
+import { ONLINE_MS, type Connector } from '../connector/connector.js';
 import type { TeamStart } from '../teams/teamStart.js';
 import { registerDynamics } from './dynamicsApi.js';
 
@@ -111,12 +111,35 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
    */
   const turnsOf = (ids: string[]) => {
     const v = teams.turns.views(ids), rounds = new Map<string, number>();
+    type Run = { task_id: string; agent_id: string; machine_id: string; turn_id: string; route_epoch: number; state: 'running' | 'waiting'; updated_at: number };
+    const now = Date.now(), running = new Map<string, { state: Run['state']; at: number }>();
+    if (v.size && d.connector) {
+      // Bind fresh connector reports to a named launch, then reuse the check that accepts the current assignment.
+      const observed = d.db.prepare(`SELECT w.task_id, w.agent_id, w.machine_id, l.turn_id, l.route_epoch, w.state, w.updated_at
+        FROM task_turns u JOIN teams t ON t.id=u.team_id AND t.status='running'
+        JOIN wake_runs_by_pc w ON w.task_id=u.task_id AND w.agent_id=u.holder_agent_id
+        JOIN connector_reports r ON r.machine_id=w.machine_id
+        JOIN machines m ON m.id=w.machine_id AND m.status='active'
+        JOIN task_wake_launches l ON l.id=w.run_id AND l.task_id=u.task_id AND l.agent_id=w.agent_id
+          AND l.team_id=u.team_id AND l.machine_id=w.machine_id AND l.ended_at IS NULL
+        WHERE u.closed_at IS NULL AND u.task_id IN (SELECT value FROM json_each(?))
+          AND w.state IN ('running','waiting') AND w.updated_at>? AND r.last_check_in_at>?`)
+        .all(JSON.stringify([...v.keys()]), now - ONLINE_MS, now - ONLINE_MS) as unknown as Run[];
+      for (const w of observed) {
+        if (!d.connector.disconnected(w.machine_id) && d.connector.wakeValidate(w.machine_id, {
+          agent_id: w.agent_id, task: w.task_id, turn: w.turn_id, route_epoch: w.route_epoch,
+        }).state === 'ready') {
+          running.set(w.task_id, { state: w.state, at: w.updated_at });
+        }
+      }
+    }
     const reviews = ids.filter((id) => v.get(id)?.turn.phase === 'review');
     if (reviews.length) for (const r of d.db.prepare(`SELECT task_id, COUNT(*) n FROM task_events WHERE tool='task_submit' AND task_id IN (${reviews.map(() => '?').join(',')}) GROUP BY task_id`).all(...reviews) as { task_id: string; n: number }[]) rounds.set(r.task_id, r.n);
     return (id: string) => {
       const x = v.get(id)?.turn;
       return x ? { phase: x.phase, holder: x.holder, holder_label: d.keys.agent(x.holder)?.label ?? x.holder, since: x.since, seen_at: x.seen_at, due_at: x.due_at,
         delivered_at: x.delivered_at, delivery_reason: x.delivery_reason,
+        execution: running.get(id) ?? { state: 'unknown', at: null },
         ...(x.delivered_at || x.seen_at ? { pc_offline_since: null, waiting_behind: null } : deliveryWhy(d.db, x.holder, id)),
         // A turn its holder has not seen while the holder's wakes fail (Claude Code signed out on its PC) says so, even when delivered.
         wake_block: x.seen_at === null ? wakeBlock(d.db, x.holder) : null,
@@ -289,7 +312,7 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     // A member gets the count only here; an approver reads the files through the review's routes while the task waits for them.
     const count = d.attachments?.count(t.id) ?? 0;
     if (req.member) return { task: { ...teams.taskView(t), attachments_count: count }, events: events.map((e) => (e.actor_kind === 'admin' ? { ...e, actor_id: null } : e)) };
-    return { task: { ...teams.taskView(t), attachments_count: count, attachments: d.attachments?.consoleView(t.id) ?? { brief: null, rounds: [] }, turn: turnsOf([t.id])(t.id), module_panels:teams.taskPanel?.(t.id) ?? [] }, events };
+    return { task: { ...teams.taskView(t), operator_brief: t.operator_brief ?? null, attachments_count: count, attachments: d.attachments?.consoleView(t.id) ?? { brief: null, rounds: [] }, turn: turnsOf([t.id])(t.id), module_panels:teams.taskPanel?.(t.id) ?? [] }, events };
   });
   // Questions about a task (docs/task-questions.md): the thread for whoever sees the task; asking is the operator's (it wakes an agent).
   const taskOf = (req: FastifyRequest) => {
@@ -349,6 +372,11 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     const b=body(z.object({ cards:z.array(prepSelection).min(1).max(200), top:z.boolean().optional() }).strict(),req);
     return { cards:teams.adminPreparationGo(p(req).id,b.cards,actor(req),b.top).map((card)=>({ task:teams.taskView(card.task),note:card.note })) };
   });
+  const draftEdit = z.object({ version: z.number().int().min(1), title: z.string().trim().min(1).max(200).optional(),
+    description: z.string().max(20000).nullable().optional(), ready: z.boolean().optional() }).strict();
+  api.patch('/api/teams/:id/preparation/:taskId', async (req) => ({
+    task: teams.taskView(teams.adminUpdateDraft(p(req).id, p(req).taskId!, body(draftEdit, req), actor(req))),
+  }));
   api.post('/api/teams/:id/preparation/:taskId/rank', async (req) => {
     const version = z.number().int().min(1);
     const { version: current, ...position } = body(z.union([
@@ -384,6 +412,7 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     operator_brief: z.string().max(20000).refine(brief => brief.trim().length > 0).optional(),
     assignee: taskMember,
     reviewer: taskMember,
+    draft: z.boolean().optional(),
   }).strict();
   api.post('/api/teams/:id/tasks', async (req) => ({ task: teams.taskView(teams.createByOperator(actor(req), { team_id: p(req).id, ...body(newTaskBody, req) })) }));
   // Postpone a backlog task and return it to active: it stays backlog (postponed_at), versioned and audited, no notice.
@@ -404,7 +433,7 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
   const hasTag = "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(k.tags) THEN k.tags ELSE '[]' END) j WHERE j.value=?)";
   const blQuery = z.object({
     list: z.enum(['active', 'postponed', 'delivery']).optional(), project: z.string().max(100).optional(), team: z.string().max(100).optional(), tag: z.string().max(64).optional(),
-    stage: z.enum(['ready', 'request', 'design', 'review']).optional(), found: z.enum(['1']).optional(),
+    stage: z.enum(['ready', 'request', 'design', 'review']).optional(), found: z.enum(['1']).optional(), migrated: z.enum(['1']).optional(),
     q: z.string().max(200).optional(), prep:z.enum(['1']).optional(), limit: z.coerce.number().int().min(1).max(200).optional(), cursor: z.string().max(100).optional(),
   });
   // The cursor is the last row's (created_at, rowid), opaque to the console, and names its list.
@@ -422,7 +451,8 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     const q = blQuery.parse(req.query ?? {}), list = q.list ?? 'active', tag = tagFilter(q.tag) ?? null, project = q.project || null, team = q.team || null, limit = q.limit ?? 50;
     // The search: words in the title or the brief, as typed (LIKE, its wildcards escaped), with the other filters.
     const text = (q.q || '').trim(), like = text ? '%' + text.replace(/[\\%_]/g, (c) => '\\' + c) + '%' : '';
-    const cursorList = q.stage ? `${list}-${q.stage}` : q.found ? `${list}-found` : list;
+    if (q.migrated && (list !== 'active' || q.stage !== 'ready')) throw new KeyError('invalid_argument', 'Migrated findings belong to the Ready stage.');
+    const cursorList = q.stage ? `${list}-${q.stage}${q.migrated ? '-migrated' : ''}` : q.found ? `${list}-found` : list;
     const after = blCursorIn(cursorList, q.cursor);
     // One WHERE for the filters, so each list, count and page names the same tasks. k is the task, t its team.
     const filt = (o: { tag?: boolean; project?: boolean } = {}) => {
@@ -443,7 +473,7 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
       if (q.stage && list !== 'active') throw new KeyError('invalid_argument', 'Preparation stages belong to the active list.');
       const rank = q.stage === 'ready' ? 'COALESCE(k.prep_rank,0)' : 'k.created_at';
       const stage = q.stage === 'request' ? "COALESCE(k.prep_stage,'request')" : 'k.prep_stage';
-      const base = q.stage ? inList(list) + ` AND ${stage}=?` : "k.status NOT IN ('backlog','discarded','cancelled','done')";
+      const base = q.stage ? inList(list) + ` AND ${stage}=?` + (q.migrated ? ' AND k.prep_migrated=1 AND k.found_from IS NOT NULL' : '') : "k.status NOT IN ('backlog','discarded','cancelled','done')";
       const from = ' FROM tasks k JOIN teams t ON t.id=k.team_id WHERE ' + base + F.w;
       const args = q.stage ? [q.stage, ...F.a] : F.a;
       const recent = " AND k.found_from IS NOT NULL AND k.found_from<>'hub' AND k.created_at>=?";
@@ -459,7 +489,12 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
         (TaskRow & {team_name:string;rid:number;page_order:number})[];
       const shown = rows.slice(0, limit), last = shown.at(-1);
       const total = (d.db.prepare('SELECT COUNT(*) n' + query).get(...values) as {n:number}).n;
+      const P = filt({ project: false });
+      const projects = list === 'delivery' ? d.db.prepare(`SELECT p.id, p.name, COUNT(*) AS n FROM tasks k
+        JOIN teams t ON t.id=k.team_id JOIN projects p ON p.id=t.project_id
+        WHERE ${base}${P.w}${q.found ? recent : ''} GROUP BY p.id ORDER BY p.name, p.id`).all(...P.a, ...(q.found ? [since] : [])) : undefined;
       return { tasks:shown.map(view), total, found_total:foundTotal,
+        ...(projects ? { projects } : {}),
         next_cursor: rows.length > limit && last ? blCursor(cursorList, last.page_order, last.rid) : null };
     }
     const page = after ? ' AND (k.created_at>? OR (k.created_at=? AND k.rowid>?))' : '', pa = after ? [after[0], after[0], after[1]] : [];
@@ -483,7 +518,8 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     const projectRows = d.db.prepare(`SELECT p.id, p.name, COUNT(*) AS n FROM tasks k JOIN teams t ON t.id=k.team_id JOIN projects p ON p.id=t.project_id
       WHERE ((${inList(list)}) OR (${relayedWhere}))${P.w} GROUP BY p.id ORDER BY p.name, p.id`).all(since, ...P.a) as { id: string; name: string; n: number }[];
     const readyTotal = (d.db.prepare("SELECT COUNT(*) n FROM tasks k JOIN teams t ON t.id=k.team_id WHERE k.status='backlog' AND k.prep_stage='ready' AND k.postponed_at IS NULL"+F.w).get(...F.a) as {n:number}).n;
-    const migrated = d.db.prepare("SELECT COUNT(*) n, SUM(found_from IS NOT NULL) found FROM tasks WHERE status='backlog' AND prep_migrated=1").get();
+    const migrated = d.db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(k.found_from IS NOT NULL),0) found FROM tasks k
+      JOIN teams t ON t.id=k.team_id WHERE ${inList('active')} AND k.prep_stage='ready' AND k.prep_migrated=1${F.w}`).get(...F.a);
     return {
       migrated, ready_total:readyTotal, list, tasks: shown.map(view), total: list === 'postponed' ? postponedTotal : activeTotal, active_total: activeTotal, postponed_total: postponedTotal, all_total: allTotal,
       next_cursor: more && last ? blCursor(list, last.created_at, last.rid) : null,
@@ -502,7 +538,8 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     const counts = new Map<string, number>();
     for (const k of L) for (const g of parseTags(k.tags)) counts.set(g, (counts.get(g) ?? 0) + 1);
     const out = tag ? L.filter((k) => parseTags(k.tags).includes(tag)) : L;
-    return { tasks: out.map((k) => teams.taskView(k)), total: out.length, tag: tag ?? null,
+    const turn = req.member ? null : turnsOf(out.map((k) => k.id));
+    return { tasks: out.map((k) => ({ ...teams.taskView(k), ...(turn ? { turn: turn(k.id) } : {}) })), total: out.length, tag: tag ?? null,
       tags: named([...counts].map(([g, n]) => ({ tag: g, n })).sort((a, b) => b.n - a.n || a.tag.localeCompare(b.tag))) };
   });
   // The operator files a task: replace its tags (1 or 2 from the project list, else at most 2; [] clears them), on a task in any status. Audited.

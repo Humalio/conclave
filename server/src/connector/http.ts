@@ -12,12 +12,12 @@ import type { Db } from '../db/db.js';
 import type { ConnectorCall, ConnectorRoute } from '../modules/contributions.js';
 import { LONG_POLL_MAX_S } from './stream.js';
 import { counterSchema } from './wakeBudget.js';
-import { jobId, soloResult } from './soloJobs.js';
+import { jobId, soloResult, soloSshTarget } from './soloJobs.js';
 import { approvalId } from './workDestination.js';
 import { SUSPENDED_PC_LINE } from './identity.js';
 import type { TransferPacks } from '../checkout/packs.js';
 import { PACK_CHUNK_MAX, PACK_CHUNKS_MAX, PACK_MEMBER_MAX, PACK_ERRORS } from '../checkout/packs.js';
-import { Connector, CLIENTS, WAKE_PROBLEMS, DELIVER_REASONS, DELIVER_VIA, WORK_ACCESS_CODES, WAKE_STATES, ISOLATION, LEFTOVER_KIND_WORDS, KEY_STORES, DESTINATION_RE, PC_REPORTED, RESET_RESULT_CODES, VERSION_RE, MODULE_SWITCH_RE } from './connector.js';
+import { Connector, CLIENTS, WAKE_PROBLEMS, DELIVER_REASONS, DELIVER_VIA, WORK_ACCESS_CODES, WAKE_STATES, ISOLATION, LEFTOVER_KIND_WORDS, KEY_STORES, DESTINATION_RE, PC_REPORTED, RESET_RESULT_CODES, VERSION_RE, MODULE_SWITCH_RE, type OrderResultRejection } from './connector.js';
 
 const STATUS: Record<string, number> = { invalid_argument: 400, contains_key: 400, forbidden: 403, not_found: 404, conflict: 409, invalid_state: 409, too_large: 413, lockdown: 423 };
 const version = z.string().max(40).regex(VERSION_RE);
@@ -164,7 +164,7 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     const { body, switches } = takeSwitches(req.body ?? {});
     return { ...connector.checkIn(pc, { ...CheckInBody.parse(body), switches }, cred), token_wake_budget: true, stop_only_orders: true,
       ...(switches.solo_job_opt_in ? { solo_jobs: true } : {}), ...(switches.solo_files_opt_in ? { solo_files: true, solo_folder_access: true, solo_folder_preflight: true, solo_additional_source: true, solo_project_edits: true, solo_teams: true, solo_apply: true } : {}),
-      ...(switches.solo_claude_opt_in ? { solo_claude: true } : {}), ...(switches.solo_hermes_opt_in ? { solo_hermes: true } : {}),
+      ...(switches.solo_claude_opt_in ? { solo_claude: true } : {}), ...(switches.solo_hermes_opt_in ? { solo_hermes: true, solo_hermes_job_model: true } : {}),
       ...(switches.solo_files_opt_in && switches.solo_ssh_evidence_opt_in ? { solo_ssh: true, solo_ssh_evidence: true } : {}) };
   }, true));
   // Key handovers waiting for this app key (docs/connector.md, "Receiving a rotated key or a recruit"): descriptions and public key ids, no secret.
@@ -222,15 +222,29 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   });
   f.post('/connector/v1/solo-job/plan', withPc((pc, req) => {
     if (connector.isLocked(pc)) throw new KeyError('lockdown', 'This PC is locked down.');
-    const b = z.object({ job_id: jobId, order: z.string().regex(/^pca_[A-Za-z0-9_-]{1,80}$/), file_jobs: z.boolean().optional(), folder_jobs: z.boolean().optional(), folder_preflight: z.boolean().optional(), additional_source: z.boolean().optional(), ssh_jobs: z.boolean().optional(), ssh_evidence: z.boolean().optional(), project_edits: z.boolean().optional(), claude_jobs: z.boolean().optional(), hermes_jobs: z.boolean().optional(), team_jobs: z.boolean().optional(), apply_jobs: z.boolean().optional() }).strict().parse(req.body ?? {});
+    const b = z.object({ job_id: jobId, order: z.string().regex(/^pca_[A-Za-z0-9_-]{1,80}$/), file_jobs: z.boolean().optional(), folder_jobs: z.boolean().optional(), folder_preflight: z.boolean().optional(), additional_source: z.boolean().optional(), ssh_jobs: z.boolean().optional(), ssh_evidence: z.boolean().optional(), project_edits: z.boolean().optional(), claude_jobs: z.boolean().optional(), hermes_jobs: z.boolean().optional(), hermes_job_model: z.boolean().optional(), team_jobs: z.boolean().optional(), apply_jobs: z.boolean().optional() }).strict().parse(req.body ?? {});
     return connector.soloJobs.plan(pc, b.order, b.job_id, { files: b.file_jobs === true, folders: b.folder_jobs === true, preflight: b.folder_preflight === true,
       additionalSource: b.additional_source === true,
       ssh: b.ssh_jobs === true && b.ssh_evidence === true && connector.status(pc).solo_ssh_jobs,
-      edits: b.project_edits === true, claude: b.claude_jobs === true, hermes: b.hermes_jobs === true, teams: b.team_jobs === true, apply: b.apply_jobs === true });
+      edits: b.project_edits === true, claude: b.claude_jobs === true, hermes: b.hermes_jobs === true, hermesModel: b.hermes_job_model === true, teams: b.team_jobs === true, apply: b.apply_jobs === true });
   }));
-  f.post('/connector/v1/orders/:id/result', withPc(async (pc, req) => {
-    const b = z.object({ state: z.enum(['done', 'failed']), result: z.unknown().optional() }).strict().parse(req.body ?? {});
-    const id = (req.params as { id: string }).id;
+  f.post('/connector/v1/solo-job/ssh-target', withPc((pc, req) => {
+    if (connector.isLocked(pc)) throw new KeyError('lockdown', 'This PC is locked down.');
+    if (connector.measureOnly(pc) || !connector.status(pc).solo_ssh_jobs)
+      throw new KeyError('forbidden', 'This PC cannot run SSH jobs.');
+    const b = z.object({ job_id: jobId, order: z.string().regex(/^pca_[A-Za-z0-9_-]{1,80}$/), alias: soloSshTarget }).strict().parse(req.body ?? {});
+    return connector.soloJobs.registerSshTarget(pc, b.order, b.job_id, b.alias);
+  }));
+  const orderResultRoute = '/connector/v1/orders/:id/result';
+  // Log the route pattern only. The unmatched URL, parser error, schema paths and request body can include private data.
+  f.addHook('onResponse', async (req, reply) => {
+    if (req.method !== 'POST' || !req.is404 || reply.statusCode !== 404) return;
+    const path = req.url.split('?', 1)[0]!;
+    if (path.startsWith('/connector/v1/orders/') && path.replace(/\/$/, '').endsWith('/result'))
+      req.log.info({ event: 'connector.order_result_rejected', route: orderResultRoute, status: 404, reason: 'route_not_found', expected: false }, 'Connector result route was not found');
+  });
+  const OrderResultBody = z.object({ state: z.enum(['done', 'failed']), result: z.unknown().optional() }).strict();
+  const receiveOrderResult = async (pc: string, id: string, b: z.infer<typeof OrderResultBody>) => {
     const kind = connector.orderKind(pc, id);
     if (kind === null) throw new KeyError('not_found', 'Order not found');
     if (kind === 'solo_start' || kind === 'solo_cleanup') return connector.reportOrder(pc, id, b.state, soloResult.parse(b.result ?? null));
@@ -252,6 +266,40 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     const spec = connector.contrib.orderKinds.get(kind);
     const result = spec ? spec.result(b.state, b.result) : kind === 'check' && b.state === 'done' ? CheckResult.parse(b.result) : kind === 'restore' ? RestoreResult.parse(b.result ?? {}) : kind === 'deliver' ? DeliverResult.parse(b.result ?? {}) : kind === 'release' ? ReleaseResult.parse(b.result ?? {}) : z.object({ reason: line.optional() }).strict().optional().parse(b.result);
     return connector.reportOrder(pc, id, b.state, result ?? null);
+  };
+  f.post(orderResultRoute, { onError: async (req, _reply, error) => {
+    const status = error.statusCode;
+    const reason = status === 413 ? 'body_too_large' : status === 415 ? 'unsupported_content_type'
+      : status === 400 && !(error instanceof z.ZodError) && !(error instanceof KeyError) ? 'invalid_request_body' : null;
+    if (reason) req.log.warn({ event: 'connector.order_result_rejected', route: orderResultRoute, status, reason, expected: false }, 'Connector result could not be read');
+  } }, withPc(async (pc, req) => {
+    const id = (req.params as { id: string }).id;
+    const parsed = OrderResultBody.safeParse(req.body ?? {});
+    try {
+      if (!parsed.success) throw parsed.error;
+      return await receiveOrderResult(pc, id, parsed.data);
+    } catch (error) {
+      let reason: OrderResultRejection | undefined;
+      if (error instanceof z.ZodError) reason = parsed.success ? 'invalid_result' : 'invalid_envelope';
+      else if (error instanceof KeyError) {
+        if (error.code === 'not_found') reason = 'order_unavailable';
+        else if (error.code === 'contains_key') reason = 'contains_key';
+        else if (error.code === 'conflict' || error.code === 'invalid_state') reason = 'result_conflict';
+        else if (error.code === 'invalid_argument') reason = 'invalid_result';
+      }
+      if (reason) {
+        const status = error instanceof KeyError ? STATUS[error.code] ?? 400 : 400;
+        const diagnostic = { event: 'connector.order_result_rejected', route: orderResultRoute, status, reason };
+        try {
+          const { recorded, ...detail } = connector.recordOrderResultRejection(pc, id, reason);
+          if (recorded) req.log.warn({ ...diagnostic, ...detail }, 'Connector result rejected');
+          else req.log.info({ ...diagnostic, ...detail }, 'Connector result rejected');
+        } catch {
+          req.log.warn(diagnostic, 'Connector result rejected; action diagnostic could not be saved');
+        }
+      }
+      throw error;
+    }
   }));
   // Soul and data (docs/checkout.md §2.2): the member's PC uploads its sealed chunks while its pack order is open; the target
   // reads them while the pack is staged. Raw ciphertext, at most 4 MiB and 16 bytes a chunk, never readable on the hub.
@@ -288,7 +336,16 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     const b = z.object({ session_key: z.string().min(10).max(200), run: z.string().regex(/^[A-Za-z0-9_.:-]{1,80}$/), task_launch: z.uuid().optional() }).strict().parse(req.body ?? {});
     return connector.issueTurn(pc, b.session_key, b.run, b.task_launch);
   }, false, true)); // a suspended PC hears so (423 suspended), so its chats can say it rather than blame the key
-  f.post('/connector/v1/turn-tokens/renew', withPc((pc, req) => connector.renewTurn(pc, z.object({ token: z.string().max(100) }).strict().parse(req.body ?? {}).token)));
+  const renewRoute = '/connector/v1/turn-tokens/renew';
+  f.post(renewRoute, withPc((pc, req) => {
+    const { token } = z.object({ token: z.string().max(100) }).strict().parse(req.body ?? {});
+    try { return connector.renewTurn(pc, token); }
+    catch (error) {
+      if (error instanceof KeyError && error.code === 'paused')
+        req.log.info({ event: 'connector.turn_renewal_refused', route: renewRoute, status: 409, reason: 'team_paused', expected: true }, 'Connector turn ended because the team is paused');
+      throw error;
+    }
+  }));
   f.post('/connector/v1/turn-tokens/revoke', withPc((pc, req) => {
     const b = z.object({ token: z.string().max(100), reason: z.enum(['turn_ended', 'leak_found']).optional() }).strict().parse(req.body ?? {});
     return connector.revokeTurn(pc, b.token, b.reason);

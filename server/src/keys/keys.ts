@@ -1019,6 +1019,7 @@ export class Keys {
     const live = (this.db.prepare('SELECT COUNT(*) n FROM session_tokens WHERE app_credential_id=? AND revoked_at IS NULL AND suspended_at IS NULL AND expires_at>?').get(app.id, now) as { n: number }).n;
     if (live >= app.max_live_sessions) throw new KeyError('rate_limited', `this app already has ${live} live sessions (limit ${app.max_live_sessions})`);
     const others = (this.db.prepare('SELECT COUNT(*) n FROM session_tokens WHERE session_credential_id=? AND revoked_at IS NULL AND suspended_at IS NULL AND expires_at>?').get(ses.id, now) as { n: number }).n;
+    if (!opts.turn && others < 2) this.audit.settle('concurrent_use', ses.id);
     const token = `ah_tok_${randomToken(25).slice(0, 40)}`, hash = sha256Hex(token);
     // A new login continues where the agent left off: notices after the last one it confirmed (so a directive sent
     // while it was logged out still arrives), and room read positions from its earlier logins (so history is not replayed).

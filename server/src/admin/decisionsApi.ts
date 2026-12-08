@@ -45,6 +45,10 @@ export function registerDecisionsApi(api: FastifyInstance, d: DecisionsApiDeps, 
   const approver = (req: FastifyRequest): Actor & { kind: 'admin' } => {
     if (!d.approvals) return admin(req);
     const q = decisions.get(idOf(req));
+    if (q.team_change) {
+      if (req.member) throw new KeyError('not_found', 'decision not found');
+      return admin(req);
+    }
     return d.approvals.act(req.member ? actor(req) : admin(req), req.member, q.team_id, 'decision not found') as Actor & { kind: 'admin' };
   };
 
@@ -55,13 +59,13 @@ export function registerDecisionsApi(api: FastifyInstance, d: DecisionsApiDeps, 
   });
   /** For the Work badge and the team list: open questions in all, and per team. */
   api.get('/api/decisions/counts', async (req) => {
-    const all = decisions.openCounts(), vis = req.member ? new Set(seen(req)) : null;
+    const all = decisions.openCounts(!!req.member), vis = req.member ? new Set(seen(req)) : null;
     const by = vis ? Object.fromEntries(Object.entries(all).filter(([t]) => vis.has(t))) : all;
     return { open: Object.values(by).reduce((a, b) => a + b, 0), by_team: by };
   });
   api.get('/api/decisions/:id', async (req) => {
     const d = decisions.get(idOf(req));
-    if (req.member && !seen(req).includes(d.team_id)) throw new KeyError('not_found', 'decision not found');
+    if (req.member && (d.team_change || !seen(req).includes(d.team_id))) throw new KeyError('not_found', 'decision not found');
     return { decision: out(req, d) };
   });
   /**
@@ -70,7 +74,7 @@ export function registerDecisionsApi(api: FastifyInstance, d: DecisionsApiDeps, 
    */
   const designOf = (req: FastifyRequest) => {
     const q = decisions.get(idOf(req));
-    if (req.member && !seen(req).includes(q.team_id)) throw new KeyError('not_found', 'decision not found');
+    if (req.member && (q.team_change || !seen(req).includes(q.team_id))) throw new KeyError('not_found', 'decision not found');
     const des = d.blueprint?.designOf(q.team_id, q.refs);
     if (!des) throw new KeyError('not_found', 'This question names no design.');
     return { q, des };

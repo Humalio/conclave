@@ -15,7 +15,7 @@ const sshProblem = (problem: string | null) => SSH_JOB_PROBLEMS.some(code => cod
 const NEEDS_LOCAL_CLEANUP = new Set(['pc_disconnected', 'order_expired', 'job_abandoned', 'folder_approval_expired', 'ssh_approval_expired']);
 const CAN_CONFIRM_LOCAL_CLEANUP = new Set(['cleanup_off', 'workspace_changed', 'workspace_not_empty', 'filesystem', 'outputs_changed', 'export_failed', 'apply_unavailable', 'project_changed', 'requires_patch_apply', 'requires_file_jobs']);
 export const CLIENT_SETUP = 'client_setup_required';
-const SETUP_PROBLEMS = ['requires_team_jobs', 'requires_file_jobs', 'requires_ssh_jobs', 'requires_claude_jobs', 'requires_hermes_jobs', 'requires_project_access', 'requires_patch_apply', CLIENT_SETUP] as const;
+const SETUP_PROBLEMS = ['requires_team_jobs', 'requires_file_jobs', 'requires_ssh_jobs', 'requires_claude_jobs', 'requires_hermes_jobs', 'requires_hermes_job_model', 'requires_project_access', 'requires_patch_apply', CLIENT_SETUP] as const;
 type SetupProblem = typeof SETUP_PROBLEMS[number];
 const setupProblem = (problem: string | null) => SETUP_PROBLEMS.some(code => code === problem);
 const isTextContinuation = (problem: string | null) => problem === 'needs_tools' || problem === 'needs_clarification';
@@ -37,7 +37,7 @@ type FolderRequest = z.infer<typeof soloFolder>;
 type FolderGrant = z.infer<typeof soloFolderGrant>;
 const approvedFolder = z.object({ folder: soloFolder, grant: soloFolderGrant }).strict();
 const folderPathKey = (path: string) => /^[A-Za-z]:[\\/]|^\\\\/.test(path) ? path.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase() : path.replace(/\/$/, '');
-export const soloProblem = z.enum(['destination_changed', 'client_missing', CLIENT_SETUP, 'interrupted', 'no_answer', 'cleanup_off', 'workspace_changed', 'workspace_not_empty', 'filesystem', 'file_run_failed', 'outputs_changed', 'export_failed', 'folder_denied', 'source_unavailable', 'model_credentials', 'apply_unavailable', 'project_changed', 'pc_disconnected', 'order_expired', 'needs_tools', 'needs_clarification', 'ssh_verification_required', 'ssh_verification_failed', 'ssh_outcome_unknown', ...SSH_JOB_PROBLEMS]);
+export const soloProblem = z.enum(['destination_changed', 'client_missing', CLIENT_SETUP, 'interrupted', 'no_answer', 'cleanup_off', 'workspace_changed', 'workspace_not_empty', 'filesystem', 'file_run_failed', 'outputs_changed', 'export_failed', 'folder_denied', 'source_unavailable', 'model_credentials', 'model_unavailable', 'apply_unavailable', 'project_changed', 'pc_disconnected', 'order_expired', 'needs_tools', 'needs_clarification', 'ssh_verification_required', 'ssh_verification_failed', 'ssh_outcome_unknown', ...SSH_JOB_PROBLEMS]);
 const projectReview = z.object({ preview: z.string().max(20000), truncated: z.boolean(), can_apply: z.boolean().optional(), changed_files: z.number().int().min(1).max(12),
   checks: z.array(z.object({ file: z.string().max(500), operation: z.enum(['syntax', 'node_test']), passed: z.boolean(), unavailable: z.literal(true).optional() }).strict()).max(13) }).strict();
 const sshEvidence = z.object({
@@ -51,10 +51,10 @@ export const soloResult = z.object({ answer: z.string().trim().min(1).max(4000),
 
 type State = 'queued' | 'running' | 'ready' | 'failed' | 'cleanup_pending' | 'removed';
 type Job = { id: string; machine_id: string; start_key: string; fingerprint: string; destination: string; approval: string;
-  client: z.infer<typeof soloClient>; coding_client: 'hermes' | null; state: State; order_id: string; brief: string | null; answer: string | null; problem: string | null; created_at: number;
+  client: z.infer<typeof soloClient>; coding_client: 'hermes' | null; model: string | null; state: State; order_id: string; brief: string | null; answer: string | null; problem: string | null; created_at: number;
   work_kind: z.infer<typeof soloWorkKind>; outputs: string | null; keep_outputs: string | null; folder_request: string | null; folder_grant: string | null; project_review: string | null; team_receipt: string | null; apply_project: number; ssh_target: string | null; run_as: z.infer<typeof soloRunAs>;
   folder_wait_deadline: number | null; clarification: string | null; ssh_evidence: string | null; continued_text: number; prior_folder: string | null };
-type Start = { machine_id: string; destination_id: string; approval: string; client: z.infer<typeof workClient>; brief: string; start_key: string; work_kind: Job['work_kind']; run_as: Job['run_as']; ssh_target?: string };
+type Start = { machine_id: string; destination_id: string; approval: string; client: z.infer<typeof workClient>; brief: string; start_key: string; work_kind: Job['work_kind']; run_as: Job['run_as']; ssh_target?: string; model?: string };
 type Operation = 'solo_start' | 'solo_cleanup';
 
 export class SoloJobs {
@@ -73,11 +73,14 @@ export class SoloJobs {
       state: waitingForFolder ? 'waiting_for_folder'
         : waitingForSsh ? 'waiting_for_ssh' : row.state,
       ...(row.ssh_target ? { ssh_target: row.ssh_target } : {}),
+      ...(row.model ? { model: row.model } : {}),
       ...(waitingForSsh ? { retry_order: row.order_id, retry_expires_at: this.orderDeadline(row) } : {}),
       folder_request: waitingForFolder
         ? { ...soloFolder.parse(JSON.parse(row.folder_request!)), order: row.order_id, expires_at: this.folderDeadline(row),
           ...(prior ? { prior_path: prior.folder.path, prior_destination: prior.grant.destination_id } : {}) } : null,
-      brief: row.brief, answer: row.state === 'ready' ? row.answer : null, problem: row.problem, created_at: row.created_at,
+      brief: row.brief,
+      answer: row.state === 'ready' || (row.state === 'cleanup_pending' && row.work_kind === 'answer') ? row.answer : null,
+      problem: row.problem, created_at: row.created_at,
       ...(row.state === 'failed' && isTextContinuation(row.problem) ? { continue_order: row.order_id,
         continue_placement_current: this.placementCurrent(row.machine_id, row.destination, row.approval),
         ...(row.answer ? { question: row.answer } : {}) } : {}),
@@ -119,7 +122,7 @@ export class SoloJobs {
 
   private remove(row: Job): void {
     this.db.prepare(`UPDATE solo_jobs SET state='removed',destination='',approval='',keep_outputs=NULL,outputs=NULL,
-      apply_project=0,problem=NULL,client='codex',coding_client=NULL,work_kind='answer',run_as='agent',order_id='',
+      apply_project=0,problem=NULL,client='codex',coding_client=NULL,model=NULL,work_kind='answer',run_as='agent',order_id='',
       brief=NULL,answer=NULL,fingerprint='',project_review=NULL,team_receipt=NULL,folder_request=NULL,folder_grant=NULL,ssh_target=NULL,
       folder_wait_deadline=NULL,clarification=NULL,ssh_evidence=NULL,continued_text=0,prior_folder=NULL WHERE id=?`).run(row.id);
     this.db.prepare(`DELETE FROM pc_actions WHERE machine_id=? AND kind='check' AND json_valid(payload)
@@ -137,7 +140,8 @@ export class SoloJobs {
         WHERE j.state='queued' AND a.state='expired' AND a.fetched_at IS NULL`).all() as unknown as Job[];
       for (const row of unsent) if (!this.mayHaveStarted(row)) this.remove(row);
       this.db.prepare(`UPDATE solo_jobs SET state=CASE WHEN state IN ('queued','running') THEN 'failed' ELSE state END,
-        problem='order_expired',brief=NULL,answer=NULL,clarification=NULL,folder_request=NULL,folder_grant=NULL,folder_wait_deadline=NULL,prior_folder=NULL,
+        problem='order_expired',brief=NULL,answer=CASE WHEN state='cleanup_pending' AND work_kind='answer' THEN answer ELSE NULL END,
+        clarification=NULL,folder_request=NULL,folder_grant=NULL,folder_wait_deadline=NULL,prior_folder=NULL,
         ssh_evidence=CASE WHEN state='running' AND ssh_target IS NOT NULL THEN COALESCE(ssh_evidence,?) ELSE ssh_evidence END
         WHERE state IN ('queued','running','cleanup_pending') AND problem IS NOT 'pc_disconnected'
         AND EXISTS (SELECT 1 FROM pc_actions a WHERE a.id=solo_jobs.order_id AND a.state='expired')`).run(noSshReceipt);
@@ -174,7 +178,7 @@ export class SoloJobs {
   }
 
   start(input: Start, actor: Actor, validateDestination: () => void, recoverExisting = false) {
-    const fingerprint = sha256Hex(JSON.stringify([input.destination_id, input.approval, input.client, input.brief, ...(input.work_kind === 'files' ? ['files'] : []), ...(input.run_as === 'team' ? ['team'] : []), ...(input.ssh_target ? ['ssh', input.ssh_target] : [])]));
+    const fingerprint = sha256Hex(JSON.stringify([input.destination_id, input.approval, input.client, input.brief, ...(input.work_kind === 'files' ? ['files'] : []), ...(input.run_as === 'team' ? ['team'] : []), ...(input.ssh_target ? ['ssh', input.ssh_target] : []), ...(input.model ? ['model', input.model] : [])]));
     const startKey = sha256Hex(input.start_key);
     const { row, replayed } = tx(this.db, () => {
       const saved = this.db.prepare('SELECT * FROM solo_jobs WHERE start_key=? ORDER BY created_at,rowid LIMIT 1').get(startKey) as Job | undefined;
@@ -186,9 +190,9 @@ export class SoloJobs {
       validateDestination();
       const id = `job_${randomToken(12)}`;
       const order = this.queue(input.machine_id, id, 'solo_start', actor);
-      this.db.prepare("INSERT INTO solo_jobs(id,machine_id,start_key,fingerprint,destination,approval,client,state,order_id,brief,created_at,work_kind,coding_client,run_as,ssh_target) VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)")
+      this.db.prepare("INSERT INTO solo_jobs(id,machine_id,start_key,fingerprint,destination,approval,client,state,order_id,brief,created_at,work_kind,coding_client,run_as,ssh_target,model) VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?)")
         .run(id, input.machine_id, startKey, fingerprint, input.destination_id, input.approval, input.client === 'hermes' ? 'codex' : input.client, order, input.brief, this.now(), input.work_kind,
-          input.client === 'hermes' ? 'hermes' : null, input.run_as, input.ssh_target ?? null);
+          input.client === 'hermes' ? 'hermes' : null, input.run_as, input.ssh_target ?? null, input.model ?? null);
       return { row: this.get(id)!, replayed: false };
     });
     if (row.state === 'queued') this.signal(row.machine_id);
@@ -329,14 +333,18 @@ export class SoloJobs {
       }
       if (!['ready', 'failed', 'cleanup_pending'].includes(job.state)) throw new KeyError('invalid_state', 'The job is still running.');
       const order = this.queue(job.machine_id, job.id, 'solo_cleanup', actor);
-      this.db.prepare("UPDATE solo_jobs SET state='cleanup_pending',brief=NULL,answer=NULL,clarification=NULL,fingerprint='',problem=NULL,project_review=NULL,team_receipt=NULL,keep_outputs=?,apply_project=?,order_id=?,folder_request=NULL,folder_grant=NULL,folder_wait_deadline=NULL,ssh_target=NULL,prior_folder=NULL WHERE id=?").run(selection, applyProject ? 1 : 0, order, id);
+      this.db.prepare(`UPDATE solo_jobs SET state='cleanup_pending',brief=NULL,
+        answer=CASE WHEN work_kind='answer' AND state IN ('ready','cleanup_pending') THEN answer ELSE NULL END,
+        clarification=NULL,fingerprint='',problem=NULL,project_review=NULL,team_receipt=NULL,keep_outputs=?,apply_project=?,order_id=?,
+        folder_request=NULL,folder_grant=NULL,folder_wait_deadline=NULL,ssh_target=NULL,prior_folder=NULL WHERE id=?`)
+        .run(selection, applyProject ? 1 : 0, order, id);
       return this.get(id)!;
     });
     if (row.state === 'cleanup_pending') this.signal(row.machine_id);
     return this.view(row);
   }
 
-  plan(machine: string, order: string, id: string, features: { files?: boolean; folders?: boolean; preflight?: boolean; additionalSource?: boolean; ssh?: boolean; edits?: boolean; claude?: boolean; hermes?: boolean; teams?: boolean; apply?: boolean } = {}) {
+  plan(machine: string, order: string, id: string, features: { files?: boolean; folders?: boolean; preflight?: boolean; additionalSource?: boolean; ssh?: boolean; edits?: boolean; claude?: boolean; hermes?: boolean; hermesModel?: boolean; teams?: boolean; apply?: boolean } = {}) {
     const job = this.get(id);
     const fetched = this.db.prepare("SELECT result FROM pc_actions WHERE id=? AND machine_id=? AND state='fetched'").get(order, machine) as { result: string | null } | undefined;
     if (!job || job.machine_id !== machine || job.order_id !== order || !fetched)
@@ -366,6 +374,8 @@ export class SoloJobs {
     if (job.ssh_target && !features.ssh) unsupported('requires_ssh_jobs', 'This order requires a connector that supports SSH verification.');
     const client = job.coding_client ?? job.client;
     if (client === 'hermes' && !features.hermes) unsupported('requires_hermes_jobs', 'This order requires support for Hermes file jobs.');
+    if (job.model && !features.hermesModel)
+      unsupported('requires_hermes_job_model', 'Update this PC’s connector to use a selected Hermes model.');
     if (job.work_kind === 'files' && client === 'claude' && !features.claude)
       unsupported('requires_claude_jobs', 'This order requires support for Claude file jobs.');
     const source = job.folder_grant ? soloFolderGrant.parse(JSON.parse(job.folder_grant)) : null;
@@ -374,19 +384,41 @@ export class SoloJobs {
     if (source && (!features.folders || ((prior?.grant ?? source).mode === 'edit' && !features.edits)))
       unsupported('requires_project_access', 'This order requires project access support.');
     if (prior && !additionalSource) unsupported('requires_project_access', 'This job requires a connector that supports a second folder.');
-    if (source && additionalSource && !prior) this.db.prepare('UPDATE pc_actions SET result=? WHERE id=?')
-      .run(JSON.stringify({ plan_issued: true, additional_source: true }), order);
+    const registerSsh = job.work_kind === 'files' && features.ssh && !job.ssh_target;
+    if ((source && additionalSource && !prior) || registerSsh) this.db.prepare("UPDATE pc_actions SET result=json_patch(COALESCE(result,'{}'),?) WHERE id=?")
+      .run(JSON.stringify({ plan_issued: true, ...(source && additionalSource && !prior ? { additional_source: true } : {}),
+        ...(registerSsh ? { register_ssh_target: true } : {}) }), order);
     const clientRetry = job.folder_request && (this.db.prepare(`SELECT id FROM pc_actions WHERE machine_id=? AND kind='check'
       AND state='failed' AND json_extract(payload,'$.operation')='solo_start' AND json_extract(payload,'$.job_id')=?
       AND json_extract(result,'$.problem')=? ORDER BY finished_at DESC,rowid DESC LIMIT 1`).get(machine, id, CLIENT_SETUP) as { id: string } | undefined);
     this.db.prepare("UPDATE solo_jobs SET state='running' WHERE id=? AND state='queued'").run(id);
     return { job_id: id, operation: 'solo_start', destination_id: job.destination, approval: job.approval, client, brief: job.brief, work_kind: job.work_kind, run_as: job.run_as,
+      ...(job.model ? { model: job.model } : {}),
+      ...(job.work_kind === 'files' && client === 'codex' ? { renewable: true as const } : {}),
       ...(job.clarification ? { clarification: job.clarification } : {}), ...(job.continued_text ? { continued_text: true } : {}),
       ...(job.work_kind === 'answer' ? { text_actions: true as const } : { folder_diagnostics: true as const }),
       ...(additionalSource ? { additional_source: true as const, ...(prior ? { sources: [prior] } : {}) } : {}),
       ...(source ? { client_setup_retry: true as const, ...(clientRetry ? { retry_client_from: clientRetry.id } : {}) } : {}),
       ...(source ? { source } : {}), ...(job.ssh_target ? { ssh_target: job.ssh_target, ssh_evidence: true } : {}),
+      ...(registerSsh ? { register_ssh_target: true as const } : {}),
       ...(job.work_kind === 'files' && features.folders && features.preflight && !job.folder_request && !source ? { folder_preflight: true } : {}) };
+  }
+
+  /** Record the target of an active Files job before approval or remote work can continue. */
+  registerSshTarget(machine: string, order: string, id: string, alias: string) {
+    return tx(this.db, () => {
+      const job = this.get(id);
+      const fetched = this.db.prepare(`SELECT 1 FROM pc_actions WHERE id=? AND machine_id=? AND kind='check'
+        AND state='fetched' AND expires_at>? AND json_extract(payload,'$.operation')='solo_start'
+        AND json_extract(payload,'$.job_id')=? AND json_extract(result,'$.register_ssh_target')=1`)
+        .get(order, machine, this.now(), id);
+      if (!job || job.machine_id !== machine || job.order_id !== order || job.state !== 'running' ||
+          job.work_kind !== 'files' || (job.folder_request && !job.folder_grant) || !fetched)
+        throw new KeyError('not_found', 'Active SSH job order not found.');
+      if (job.ssh_target && job.ssh_target !== alias) throw new KeyError('conflict', 'This job already has an SSH target.');
+      if (!job.ssh_target) this.db.prepare('UPDATE solo_jobs SET ssh_target=? WHERE id=?').run(alias, id);
+      return { ok: true as const };
+    });
   }
 
   receive(machine: string, order: string, state: 'done' | 'failed', result: z.infer<typeof soloResult>) {

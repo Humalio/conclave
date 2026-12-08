@@ -15,6 +15,7 @@ import { pendingResults, queueResult } from '../../deploy/client/connector/outbo
 import { readJson, sha256 } from '../../deploy/client/connector/paths.mjs';
 import { putHub } from '../../deploy/client/connector/keyfile.mjs';
 import { runWorker } from '../../deploy/client/connector/worker.mjs';
+import { CONNECTOR_VERSION } from '../../deploy/client/connector/version.mjs';
 import { beginJobSshAttempt, finishJobSshAttempt } from '../../deploy/client/connector/jobSsh.mjs';
 import { testCa } from './test-ca.mjs';
 import { intakeOpen } from './intake.js';
@@ -62,7 +63,142 @@ async function setup() {
   return { hub, home, dest, pc, key, admin, connector, checkIn, input, next, report };
 }
 
+describe('Hermes model selection in on-demand jobs', () => {
+  const model = 'local/available-model';
+
+  async function hermesFixture() {
+    const f = await setup();
+    const check = await f.connector('POST', '/check-in', { version: '1.0.22', solo_job_opt_in: true, solo_files_opt_in: true,
+      solo_hermes_opt_in: true, remote_cleanup: true, clients: [{ client: 'hermes', version: '1.0.0' }, { client: 'codex', version: '1.0.0' }],
+      hermes_models: [model], destinations: reportDestinations(f.home, true) });
+    expect(check.json()).toMatchObject({ solo_hermes: true, solo_hermes_job_model: true });
+    const input = { ...f.input, client: 'hermes', work_kind: 'files', model };
+    const start = () => f.admin('POST', '/solo-jobs', input);
+    return { ...f, input, start };
+  }
+
+  it('pins a reported PC model to the plan and job, and forgets it on cleanup', async () => {
+    const f = await hermesFixture();
+    expect((await f.admin('POST', '/solo-jobs', { ...f.input, client: 'codex' })).statusCode).toBe(400);
+    expect((await f.admin('POST', '/solo-jobs', { ...f.input, work_kind: 'answer' })).statusCode).toBe(400);
+    expect((await f.admin('POST', '/solo-jobs', { ...f.input, model: '../invalid model' })).statusCode).toBe(400);
+    expect((await f.admin('POST', '/solo-jobs', { ...f.input, model: 'not-reported' })).statusCode).toBe(409);
+    const started = await f.start();
+    expect(started.statusCode, started.body).toBe(200);
+    const job = started.json().job;
+    expect(job).toMatchObject({ model, client: 'hermes' });
+    expect((await f.admin('POST', '/solo-jobs', { ...f.input, model: undefined })).statusCode).toBe(409);
+    expect((await f.start()).json()).toMatchObject({ replayed: true, job: { id: job.id, model } });
+    const [order] = (await f.connector('GET', '/orders')).json().orders;
+    const planned = await f.connector('POST', '/solo-job/plan', { job_id: job.id, order: order.id, file_jobs: true,
+      hermes_jobs: true, hermes_job_model: true });
+    expect(planned.statusCode, planned.body).toBe(200);
+    const outcome = await runSoloJob({ home: f.home, hubKey: 'fixture', orderId: order.id, plan: planned.json(),
+      program: () => true, fileAgent: async ({ model: chosen, workspace }) => {
+        expect(chosen).toBe(model);
+        writeFileSync(join(workspace, 'result.txt'), 'done');
+        return true;
+      } });
+    expect(outcome).toMatchObject({ state: 'done' });
+    await f.report(order.id, outcome);
+    const accepted = await f.admin('POST', '/solo-jobs/' + job.id + '/accept', { keep: [] });
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    const { order: cleanup, plan } = await f.next();
+    expect(plan).not.toHaveProperty('model');
+    const cleaned = await runSoloJob({ home: f.home, hubKey: 'fixture', orderId: cleanup.id, plan, allowCleanup: () => true });
+    expect(cleaned).toMatchObject({ state: 'done' });
+    await f.report(cleanup.id, cleaned);
+    expect(f.hub.db.prepare('SELECT model FROM solo_jobs WHERE id=?').get(job.id)).toMatchObject({ model: null });
+  });
+
+  it('rejects explicit model selection on older connectors and keeps default Hermes jobs compatible', async () => {
+    const f = await hermesFixture();
+    const job = (await f.start()).json().job;
+    const [order] = (await f.connector('GET', '/orders')).json().orders;
+    const old = { file_jobs: true, hermes_jobs: true };
+    const refused = await f.connector('POST', '/solo-job/plan', { job_id: job.id, order: order.id, ...old });
+    expect(refused.statusCode).toBe(409);
+    expect((await f.admin('GET', '/solo-jobs')).json().jobs[0]).toMatchObject({ state: 'failed', problem: 'requires_hermes_job_model' });
+    const fallback = (await f.admin('POST', '/solo-jobs', { ...f.input, model: undefined, start_key: 'hermes-default-fixture' })).json().job;
+    const [next] = (await f.connector('GET', '/orders')).json().orders;
+    const nextPlan = await f.connector('POST', '/solo-job/plan', { job_id: fallback.id, order: next.id, ...old });
+    expect(nextPlan.statusCode, nextPlan.body).toBe(200);
+    expect(nextPlan.json()).not.toHaveProperty('model');
+  });
+});
+
 describe('disposable Solo text jobs', () => {
+  it('renews only the fetched Codex Files job on its own PC and keeps it alive beyond the original deadline', async () => {
+    const f = await setup();
+    const job = (await f.admin('POST', '/solo-jobs', { ...f.input, work_kind: 'files' })).json().job;
+    const { order, plan } = await f.next();
+    expect(plan.renewable).toBe(true);
+    const old = Date.now() - 23 * 60 * 60_000;
+    f.hub.db.prepare('UPDATE pc_actions SET fetched_at=? WHERE id=?').run(old, order.id);
+    const locked = f.hub.connector.locked;
+    f.hub.connector.locked = pc => pc === f.pc;
+    expect((await f.connector('POST', `/orders/${order.id}/progress`, { note: 'Still running.' })).statusCode).toBe(423);
+    expect(f.hub.db.prepare('SELECT fetched_at FROM pc_actions WHERE id=?').get(order.id)).toMatchObject({ fetched_at: old });
+    f.hub.connector.locked = locked;
+    const progress = await f.connector('POST', `/orders/${order.id}/progress`, { note: 'Still running.' });
+    expect(progress.statusCode).toBe(200);
+    expect(f.hub.db.prepare('SELECT fetched_at FROM pc_actions WHERE id=?').get(order.id)).toMatchObject({ fetched_at: expect.any(Number) });
+    expect((f.hub.db.prepare('SELECT fetched_at FROM pc_actions WHERE id=?').get(order.id) as { fetched_at: number }).fetched_at).toBeGreaterThan(old);
+    expect((await f.admin('GET', '/solo-jobs')).json().jobs.find((j: { id: string }) => j.id === job.id).state).toBe('running');
+    f.hub.db.prepare('UPDATE pc_actions SET fetched_at=? WHERE id=?').run(Date.now() - 25 * 60 * 60_000, order.id);
+    expect((await f.connector('POST', `/orders/${order.id}/progress`, { note: 'Too late.' })).statusCode).toBe(404);
+  });
+
+  it('records one discovered SSH target on the negotiated order and then requires verification', async () => {
+    const f = await setup();
+    await f.checkIn(true);
+    const started = (await f.admin('POST', '/solo-jobs', { ...f.input, work_kind: 'files' })).json().job;
+    const [order] = (await f.connector('GET', '/orders')).json().orders;
+    const target = { job_id: started.id, order: order.id, alias: 'fixture-server' };
+    const register = (data = target) => f.connector('POST', '/solo-job/ssh-target', data);
+    expect((await register()).statusCode).toBe(404);
+    const fetchSshPlan = () => f.connector('POST', '/solo-job/plan', {
+      job_id: started.id, order: order.id, file_jobs: true, ssh_jobs: true, ssh_evidence: true,
+    });
+    expect((await fetchSshPlan()).json()).toMatchObject({ register_ssh_target: true });
+
+    const wrongPc = f.hub.keys.createMachine('different-fixture-pc', null, sys).id;
+    const wrongKey = f.hub.keys.createAppKey({ machineId: wrongPc, appName: 'connector' }, sys).secret;
+    const other = (path: string, payload: object) => f.hub.fastify.inject({ method: 'POST', url: `/connector/v1${path}`,
+      headers: { authorization: `Bearer ${wrongKey}` }, payload });
+    expect((await other('/check-in', { version: '1.0.23', solo_job_opt_in: true, solo_files_opt_in: true,
+      solo_ssh_opt_in: true, solo_ssh_evidence_opt_in: true, remote_cleanup: true })).statusCode).toBe(200);
+    expect((await other('/solo-job/ssh-target', target)).statusCode).toBe(404);
+    expect((await register({ ...target, order: 'pca_wrong' })).statusCode).toBe(404);
+    expect((await register({ ...target, alias: '-flag' })).statusCode).toBe(400);
+    expect((await register()).json()).toEqual({ ok: true });
+    expect((await register()).json()).toEqual({ ok: true });
+    expect((await register({ ...target, alias: 'different-server' })).statusCode).toBe(409);
+    expect((await fetchSshPlan()).json()).toMatchObject({ ssh_target: target.alias, ssh_evidence: true });
+
+    await f.report(order.id, { state: 'done', result: { answer: 'Premature success.', outputs: [{ name: 'result.txt', bytes: 42 }] } });
+    expect((await f.admin('GET', '/solo-jobs')).json().jobs[0]).toMatchObject({
+      state: 'failed', problem: 'ssh_verification_required', ssh_target: target.alias,
+    });
+    expect((await register()).statusCode).toBe(404);
+  });
+
+  it('refuses to register SSH on an expired order or a plan that did not offer SSH', async () => {
+    const f = await setup();
+    await f.checkIn(true);
+    const started = (await f.admin('POST', '/solo-jobs', { ...f.input, work_kind: 'files' })).json().job;
+    const plain = await f.next();
+    const register = () => f.connector('POST', '/solo-job/ssh-target', { job_id: started.id, order: plain.order.id, alias: 'fixture-server' });
+    expect(plain.plan.register_ssh_target).toBeUndefined();
+    expect((await register()).statusCode).toBe(404);
+    const negotiated = await f.connector('POST', '/solo-job/plan', {
+      job_id: started.id, order: plain.order.id, file_jobs: true, ssh_jobs: true, ssh_evidence: true,
+    });
+    expect(negotiated.json().register_ssh_target).toBe(true);
+    f.hub.db.prepare('UPDATE pc_actions SET expires_at=? WHERE id=?').run(Date.now() - 1, plain.order.id);
+    expect((await register()).statusCode).toBe(404);
+  });
+
   it('recovers the original SSH job after placement changes and keeps its receipt after cleanup', async () => {
     const f = await setup();
     await f.checkIn(true);
@@ -224,9 +360,11 @@ describe('disposable Solo text jobs', () => {
         updateTo: async () => { installs++; return { ok: true, source: 'hub' }; },
       } });
       await expect.poll(() => launches, { timeout: 5000 }).toBe(2);
-      expect((await f.admin('POST', '/connector/versions', { version: '1.0.23' })).statusCode).toBe(200);
-      expect((await f.admin('POST', '/connector/versions/1.0.23/approve')).statusCode).toBe(200);
-      const ordered = await f.admin('POST', `/pcs/${f.pc}/actions`, { kind: 'update', version: '1.0.23' });
+      const [major, minor, patch] = CONNECTOR_VERSION.split('.').map(Number);
+      const nextVersion = `${major}.${minor}.${patch + 1}`;
+      expect((await f.admin('POST', '/connector/versions', { version: nextVersion })).statusCode).toBe(200);
+      expect((await f.admin('POST', `/connector/versions/${nextVersion}/approve`)).statusCode).toBe(200);
+      const ordered = await f.admin('POST', `/pcs/${f.pc}/actions`, { kind: 'update', version: nextVersion });
       expect(ordered.statusCode, ordered.body).toBe(200);
       const updateId = ordered.json().action.id;
       const updateAction = async () => (await f.admin('GET', `/pcs/${f.pc}/actions`)).json().actions.find((a: { id: string }) => a.id === updateId);
@@ -239,7 +377,7 @@ describe('disposable Solo text jobs', () => {
       expect(replayed).toBe(true);
       expect(installs).toBe(1);
       expect(await updateAction()).toMatchObject({ state: 'fetched', result: { phase: 'awaiting_check_in' } });
-      await f.connector('POST', '/check-in', { version: '1.0.23' });
+      await f.connector('POST', '/check-in', { version: nextVersion });
       expect(await updateAction()).toMatchObject({ state: 'done' });
       expect((await f.admin('POST', `/solo-jobs/${id}/accept`, { keep: ['result.txt'] })).statusCode).toBe(200);
       const cleanup = await f.next(true, true);
@@ -620,7 +758,7 @@ describe('disposable Solo text jobs', () => {
     const accept = () => f.admin('POST', `/solo-jobs/${id}/accept`, {});
     await accept();
     await accept();
-    expect((await f.admin('GET', '/solo-jobs')).json().jobs).toMatchObject([{ state: 'cleanup_pending', brief: null, answer: null }]);
+    expect((await f.admin('GET', '/solo-jobs')).json().jobs).toMatchObject([{ state: 'cleanup_pending', brief: null, answer: '7' }]);
     const work = join(f.dest, id);
     expect(existsSync(work)).toBe(true);
     const cleanup = await f.next();
@@ -629,7 +767,7 @@ describe('disposable Solo text jobs', () => {
     expect(blocked.result).toEqual({ problem: 'workspace_not_empty' });
     expect(existsSync(join(work, 'unexpected.txt'))).toBe(true);
     await f.report(cleanup.order.id, blocked);
-    expect((await f.admin('GET', '/solo-jobs')).json().jobs).toMatchObject([{ state: 'cleanup_pending', problem: 'workspace_not_empty' }]);
+    expect((await f.admin('GET', '/solo-jobs')).json().jobs).toMatchObject([{ state: 'cleanup_pending', problem: 'workspace_not_empty', answer: '7' }]);
     renameSync(join(work, 'unexpected.txt'), join(f.dest, 'kept.txt'));
     await accept();
     const retry = await f.next();
@@ -639,6 +777,7 @@ describe('disposable Solo text jobs', () => {
     expect(existsSync(work)).toBe(false);
     expect(pendingResults(f.home, 'fixture')).toEqual([]);
     expect((await f.admin('GET', '/solo-jobs')).json().jobs).toEqual([]);
+    expect((f.hub.db.prepare('SELECT answer FROM solo_jobs WHERE id=?').get(id) as { answer: string | null }).answer).toBeNull();
     expect((await start()).json().job.state).toBe('removed');
     expect(f.hub.db.prepare('SELECT id FROM pc_actions WHERE id=?').get(order.id)).toBeUndefined();
     expect(existsSync(model)).toBe(true);
@@ -661,6 +800,21 @@ describe('disposable Solo text jobs', () => {
     expect(retry).toEqual({ state: 'done', result: null });
     await f.report(cleanup.order.id, retry);
     expect((await f.admin('GET', '/solo-jobs')).json().jobs).toEqual([]);
+  });
+
+  it('keeps the answer after cleanup expires and clears it after local confirmation', async () => {
+    const f = await setup();
+    const id = (await f.admin('POST', '/solo-jobs', f.input)).json().job.id as string;
+    const { order } = await f.next();
+    await f.report(order.id, { state: 'done', result: { answer: '7' } });
+    const accept = (data: object) => f.admin('POST', `/solo-jobs/${id}/accept`, data);
+    expect((await accept({})).json().job).toMatchObject({ state: 'cleanup_pending', answer: '7' });
+    f.hub.db.prepare("UPDATE pc_actions SET state='expired' WHERE json_extract(payload,'$.job_id')=? AND json_extract(payload,'$.operation')='solo_cleanup'").run(id);
+    f.hub.connector.soloJobs.orderExpired();
+    expect((await f.admin('GET', '/solo-jobs')).json().jobs).toMatchObject([
+      { id, state: 'cleanup_pending', problem: 'order_expired', local_cleanup: true, answer: '7' },
+    ]);
+    expect((await accept({ local_cleanup: true })).json().job).toMatchObject({ state: 'removed', answer: null });
   });
 
   it('keeps only selected files and waits for the PC to return before removing the active job', async () => {

@@ -864,7 +864,10 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     });
     api.get('/api/alerts', async (req) => {
       const { credential: c, status } = req.query as { credential?: string; status?: string };
-      const rows = db.prepare('SELECT * FROM security_alerts WHERE (? IS NULL OR subject=?) AND (? IS NULL OR status=?) ORDER BY created_at DESC LIMIT ?').all(c ?? null, c ?? null, status ?? null, status ?? null, limit(req));
+      const rows = db.prepare(`SELECT a.*, t.team_id AS task_team_id FROM security_alerts a
+        LEFT JOIN tasks t ON t.id=a.subject AND a.type IN ('task_blocked','task_overdue','task_withdrawn','checkpoint')
+        WHERE (? IS NULL OR a.subject=?) AND (? IS NULL OR a.status=?) ORDER BY a.created_at DESC LIMIT ?`)
+        .all(c ?? null, c ?? null, status ?? null, status ?? null, limit(req));
       return { alerts: rows };
     });
     // Last: a folder module's routes, after every route of core's.

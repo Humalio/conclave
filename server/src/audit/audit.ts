@@ -71,10 +71,23 @@ export const SETTLES: Record<string, string> = {
     AND EXISTS (SELECT 1 ${waitingTurns('a.subject')})`,
   // A restoring checkout past due, until the operator finishes or cancels it.
   checkout_overdue: "SELECT 1 FROM checkouts WHERE id=a.subject AND status='restoring' AND overdue_at IS NOT NULL",
-  // A stalled member, only while one of its running teams has stall warnings on (off by default, migration 0123).
-  stalled_member: "SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id WHERE m.agent_id=a.subject AND m.removed_at IS NULL AND t.status='running' AND t.stall_warnings=1",
+  // A stalled member, only while the reported team still has an overdue work turn and warnings enabled.
+  stalled_member: `SELECT 1 FROM team_members m JOIN teams t ON t.id=m.team_id
+    WHERE m.agent_id=a.subject AND m.removed_at IS NULL AND m.role<>'stakeholder'
+      AND COALESCE(m.away_until,0)<=unixepoch('subsec')*1000 AND t.status='running' AND t.stall_warnings=1
+      AND COALESCE(json_extract(a.details,'$.team_id')=t.id, json_extract(a.details,'$.team')=t.name, 1)
+      AND EXISTS (SELECT 1 FROM task_turns u WHERE u.team_id=t.id AND u.holder_agent_id=m.agent_id
+        AND u.phase='work' AND u.closed_at IS NULL AND u.overdue_at IS NOT NULL)`,
   // A PC that refused a connector update because a file did not match its signature, until its next update goes through.
   connector_update_refused: "SELECT 1 FROM connector_update_results u WHERE u.machine_id=a.subject AND u.ok=0",
+  // An overlap can stop on logout, revocation or idle expiry. Keep the report in history once the live overlap ends.
+  concurrent_use: `SELECT 1 FROM session_tokens s WHERE s.session_credential_id=a.subject
+    AND s.revoked_at IS NULL AND s.suspended_at IS NULL AND s.expires_at>unixepoch('subsec')*1000
+    LIMIT 1 OFFSET 1`,
+  agent_two_live_bindings: `SELECT DISTINCT s.run_ref FROM session_tokens s JOIN credentials c ON c.id=s.session_credential_id
+    WHERE c.agent_id=a.subject AND s.scope='turn' AND s.revoked_at IS NULL AND s.suspended_at IS NULL
+      AND s.expires_at>unixepoch('subsec')*1000
+    LIMIT 1 OFFSET 1`,
 };
 
 export class Audit {
@@ -125,16 +138,21 @@ export class Audit {
 
   /**
    * Raise an alert. A repeat of the same type and subject while one is still open or acknowledged
-   * (and last seen within an hour) bumps that alert's repeat count instead of adding a row.
+   * bumps its repeat count within an hour, or for the whole episode when a live condition settles the alert.
    */
-  alert(severity: 'info' | 'warning' | 'critical', type: string, subject: string | null, details?: unknown): { id: string; repeated: boolean } {
+  alert(severity: 'info' | 'warning' | 'critical', type: string, subject: string | null, details?: unknown, opts: { dedupeWhileOpen?: boolean; team?: { id: string; name: string } } = {}): { id: string; repeated: boolean } {
     const now = Date.now();
-    const prev = this.db.prepare("SELECT id, details FROM security_alerts WHERE type=? AND subject IS ? AND status IN ('open','acknowledged') AND updated_at>? ORDER BY updated_at DESC LIMIT 1")
-      .get(type, subject, now - ALERT_DEDUPE_MS) as { id: string; details: string | null } | undefined;
+    const scope = opts.team;
+    const prev = this.db.prepare(`SELECT id, details FROM security_alerts WHERE type=? AND subject IS ?
+      AND status IN ('open','acknowledged') AND updated_at>?
+      AND (? IS NULL OR COALESCE(json_extract(details,'$.team_id')=?, json_extract(details,'$.team')=?))
+      ORDER BY updated_at DESC LIMIT 1`)
+      .get(type, subject, opts.dedupeWhileOpen ? 0 : now - ALERT_DEDUPE_MS, scope?.id ?? null, scope?.id ?? null, scope?.name ?? null) as { id: string; details: string | null } | undefined;
     if (prev) {
       const d = prev.details ? JSON.parse(prev.details) as Record<string, unknown> : {};
       d.repeats = (typeof d.repeats === 'number' ? d.repeats : 1) + 1;
       d.last_seen_at = now;
+      if (scope) { d.team_id = scope.id; d.team = scope.name; }
       this.db.prepare('UPDATE security_alerts SET details=?, updated_at=? WHERE id=?').run(JSON.stringify(d), now, prev.id);
       return { id: prev.id, repeated: true };
     }

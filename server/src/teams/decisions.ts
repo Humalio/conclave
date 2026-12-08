@@ -10,7 +10,7 @@ import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
 import type { Keys } from '../keys/keys.js';
 import { KeyError } from '../keys/keys.js';
-import type { Audit, Actor } from '../audit/audit.js';
+import { isAdmin, type Audit, type Actor } from '../audit/audit.js';
 import type { Teams, Who } from './teams.js';
 import type { VaultStore } from '../vault/store.js';
 import type { Vault } from '../vault/vault.js';
@@ -22,6 +22,8 @@ import { requestSettlementTime } from './requests.js';
 export type DecisionStatus = 'open' | 'needs_info' | 'answered' | 'declined' | 'withdrawn';
 /** A relayed answer: recorded by the coordinator (L1) until the operator confirms it (L0) or overturns it. */
 export type RelayState = 'pending' | 'confirmed' | 'overturned';
+export type TeamChange = { kind: 'goal'; goal: string } | { kind: 'role'; role: string; playbook: string };
+type TeamChangeProposal = { change: TeamChange; before: string | null };
 export interface DecisionOption { key: string; label: string; effect?: string | null }
 /** A question a Blueprint write opens for a requirement it marks unclear (Decisions.askForItem, docs/blueprint.md §2.7). */
 export interface ItemAsk { id: string; team_id: string; agent_id: string; key: string; question: string; options?: DecisionOption[]; recommended?: string; context?: string | null; dry: boolean; capped: boolean }
@@ -32,13 +34,15 @@ export interface DecisionRow {
   answered_by: string | null; answered_at: number | null; log_revision: string | null; created_at: number; updated_at: number;
   make_decision: number; bp_key: string | null;
   request_id?: string | null;
+  team_change?: string | null;
   relayed_by: string | null; relayed_source: string | null; relayed_option: string | null; relayed_text: string | null; relayed_at: number | null;
   relay_state: RelayState | null; relay_settled_at: number | null;
   /** Migration 0153: when the answer reached the asker's session (the connector reports it); NULL again on every new answer. */
   delivered_at?: number | null;
 }
-export interface DecisionView extends Omit<DecisionRow, 'options' | 'refs' | 'blocks_task' | 'make_decision'> {
+export interface DecisionView extends Omit<DecisionRow, 'options' | 'refs' | 'blocks_task' | 'make_decision' | 'team_change'> {
   options: DecisionOption[]; refs: string[]; blocks_task: boolean; make_decision: boolean; answer_label: string | null;
+  team_change?: true;
   agent_label: string | null; team_name: string | null; task_title: string | null; answered_by_name: string | null;
   /** L1 while the answer is relayed and not yet confirmed by the operator; L0 otherwise. */
   trust: 'L0' | 'L1'; relayed_by_label: string | null; relayed_label: string | null;
@@ -80,8 +84,9 @@ export class Decisions {
   view(d: DecisionRow): DecisionView {
     const options = JSON.parse(d.options) as DecisionOption[];
     const admin = d.answered_by ? (this.db.prepare('SELECT username FROM admin_users WHERE id=?').get(d.answered_by) as { username: string } | undefined)?.username ?? null : null;
+    const { team_change, ...visible } = d;
     return {
-      ...d, options, refs: JSON.parse(d.refs) as string[], blocks_task: !!d.blocks_task, make_decision: !!d.make_decision,
+      ...visible, ...(team_change ? { team_change: true as const } : {}), options, refs: JSON.parse(d.refs) as string[], blocks_task: !!d.blocks_task, make_decision: !!d.make_decision,
       answer_label: d.answer_option ? options.find((o) => o.key === d.answer_option)?.label ?? d.answer_option : null,
       agent_label: this.keys.agent(d.agent_id)?.label ?? null, team_name: this.teams.team(d.team_id)?.name ?? null,
       task_title: d.task_id ? this.teams.task(d.task_id)?.title ?? null : null, answered_by_name: admin,
@@ -104,7 +109,7 @@ export class Decisions {
     const where: string[] = [], args: (string | number)[] = [];
     if (f.team) { where.push('team_id=?'); args.push(f.team); }
     // Only these teams (a member's view): an empty list means none.
-    if (f.teams) { where.push(f.teams.length ? `team_id IN (${f.teams.map(() => '?').join(',')})` : '0'); args.push(...f.teams); }
+    if (f.teams) { where.push('team_change IS NULL'); where.push(f.teams.length ? `team_id IN (${f.teams.map(() => '?').join(',')})` : '0'); args.push(...f.teams); }
     if (f.status === 'open') where.push("status IN ('open','needs_info')");
     if (f.status === 'closed') where.push("status IN ('answered','declined','withdrawn')");
     const rows = this.db.prepare(`SELECT * FROM decisions ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
@@ -122,8 +127,8 @@ export class Decisions {
     };
   }
   /** Open questions per team, for the team list and the Work badge. */
-  openCounts(): Record<string, number> {
-    return Object.fromEntries((this.db.prepare("SELECT team_id, COUNT(*) n FROM decisions WHERE status IN ('open','needs_info') GROUP BY team_id").all() as { team_id: string; n: number }[]).map((r) => [r.team_id, r.n]));
+  openCounts(hideTeamChanges = false): Record<string, number> {
+    return Object.fromEntries((this.db.prepare("SELECT team_id, COUNT(*) n FROM decisions WHERE status IN ('open','needs_info') AND (?=0 OR team_change IS NULL) GROUP BY team_id").all(hideTeamChanges ? 1 : 0) as { team_id: string; n: number }[]).map((r) => [r.team_id, r.n]));
   }
   /** The open question that blocks each task, for the board cards. */
   openByTask(teamId: string): Record<string, string> {
@@ -188,6 +193,52 @@ export class Decisions {
     this.announce(id, team, w.agentId, a.task_id ?? null);
     return this.get(id);
   }
+  /** Propose a team setting without changing it. The operator reviews the full old and new values in the Decisions flow. */
+  proposeTeamChange(w: Who, teamId: string, change: TeamChange, reason?: string): DecisionView {
+    const team = this.teams.checkAsk(w, teamId);
+    if (this.teams.roleOf(teamId, w.agentId) !== 'coordinator') throw err('denied', 'Only this team’s coordinator can propose team changes.');
+    this.checkOpenCap(w.agentId);
+    const goal = change.kind === 'goal';
+    if (!goal && !/^[a-z][a-z0-9_]{0,29}$/.test(change.role)) throw err('invalid_argument', 'Use a role name of up to 30 lowercase letters, digits or underscores, starting with a letter.');
+    const value = (goal ? change.goal : change.playbook).trim();
+    if (!value || value.length > (goal ? 4000 : 8000)) throw err('invalid_argument', goal ? 'A team goal must be 1 to 4000 characters.' : 'A role playbook must be 1 to 8000 characters.');
+    const before = goal ? team.goal : this.rolePlaybook(teamId, change.role);
+    if (value === before) throw err('invalid_argument', 'This proposal would not change the setting.');
+    const setting = goal ? 'team goal' : ('role ' + change.role);
+    const { question, options } = this.checkQuestion({
+      question: goal ? 'Change the team goal?' : ((before === null ? 'Add ' : 'Change ') + setting + '?'),
+      options: [{ key: 'approve', label: 'Approve change' }, { key: 'reject', label: 'Keep current settings' }],
+    });
+    const quote = (text: string) => {
+      const boundary = '~'.repeat(Math.max(2, ...(text.match(/~+/g) ?? []).map((run) => run.length)) + 1);
+      return [boundary, text, boundary].join('\n');
+    };
+    const context = ['**Current ' + setting + '**', before === null ? 'No playbook exists for this role.' : quote(before), '**Proposed ' + setting + '**', quote(value),
+      ...(reason?.trim() ? ['**Why the coordinator proposes this**', quote(reason.trim())] : [])].join('\n\n');
+    const id = 'dec_' + randomToken(10);
+    const proposal: TeamChangeProposal = { change: goal ? { kind: 'goal', goal: value } : { kind: 'role', role: change.role, playbook: value }, before };
+    this.insert(id, team, w.agentId, w.credId, { question, options, context, refs: [], project_id: team.project_id ?? null, team_change: proposal });
+    this.audit.event({ kind: 'agent', id: w.agentId }, 'decision.ask', { kind: 'decision', id }, { team: team.name, setting });
+    return this.get(id);
+  }
+
+  private rolePlaybook(teamId: string, role: string): string | null {
+    return (this.db.prepare('SELECT playbook FROM team_roles WHERE team_id=? AND role=?').get(teamId, role) as { playbook: string } | undefined)?.playbook ?? null;
+  }
+
+  private applyTeamChange(d: DecisionRow, actor: Actor): void {
+    const { change, before } = JSON.parse(d.team_change!) as TeamChangeProposal;
+    const team = this.teams.mustTeam(d.team_id);
+    const author = this.teams.members(team.id).find((m) => m.agent_id === d.agent_id);
+    if (team.status === 'done' || team.status === 'stopped' || author?.role !== 'coordinator' || author.credential_id !== d.credential_id || this.keys.agent(d.agent_id)?.status === 'archived') {
+      throw err('conflict', 'The team or coordinator changed. Keep current settings and ask the team for a fresh proposal.');
+    }
+    const current = change.kind === 'goal' ? team.goal : this.rolePlaybook(team.id, change.role);
+    if (current !== before) throw err('conflict', 'The setting changed after this proposal. Keep current settings and ask for a fresh proposal.');
+    if (change.kind === 'goal') this.teams.update(team.id, { goal: change.goal }, actor);
+    else this.teams.setPlaybook(team.id, change.role, change.playbook, actor);
+  }
+
   /**
    * A question a Blueprint write opens for the requirement it marks unclear (`unclear_ask` with the question's text,
    * docs/blueprint.md §2.7): the writing agent's, naming the requirement, inside the write's transaction (the item exists by
@@ -220,11 +271,11 @@ export class Decisions {
     const open = (this.db.prepare("SELECT COUNT(*) n FROM decisions WHERE agent_id=? AND status IN ('open','needs_info')").get(agentId) as { n: number }).n;
     if (open >= MAX_OPEN_PER_AGENT) throw err('rate_limited', `You already have ${open} questions waiting for the operator. Wait for answers, or withdraw one with team_ask_update.`);
   }
-  private insert(id: string, team: { id: string }, agentId: string, credId: string | null, a: { question: string; options: { key: string; label: string; effect: string | null }[]; refs: string[]; project_id: string | null; context?: string; recommended?: string; task_id?: string; needed_by?: number; decision?: boolean }): void {
+  private insert(id: string, team: { id: string }, agentId: string, credId: string | null, a: { question: string; options: { key: string; label: string; effect: string | null }[]; refs: string[]; project_id: string | null; context?: string; recommended?: string; task_id?: string; needed_by?: number; decision?: boolean; team_change?: TeamChangeProposal }): void {
     const now = Date.now();
-    this.db.prepare(`INSERT INTO decisions(id,team_id,task_id,blocks_task,agent_id,credential_id,question,context,options,recommended,refs,needed_by,status,created_at,updated_at,make_decision,project_id)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?)`).run(id, team.id, a.task_id ?? null, a.task_id ? 1 : 0, agentId, credId, a.question, a.context?.trim() || null,
-      JSON.stringify(a.options), a.recommended ?? null, JSON.stringify(a.refs), a.needed_by ?? null, now, now, a.decision ? 1 : 0, a.project_id);
+    this.db.prepare(`INSERT INTO decisions(id,team_id,task_id,blocks_task,agent_id,credential_id,question,context,options,recommended,refs,needed_by,status,created_at,updated_at,make_decision,project_id,team_change)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?)`).run(id, team.id, a.task_id ?? null, a.task_id ? 1 : 0, agentId, credId, a.question, a.context?.trim() || null,
+      JSON.stringify(a.options), a.recommended ?? null, JSON.stringify(a.refs), a.needed_by ?? null, now, now, a.decision ? 1 : 0, a.project_id, a.team_change ? JSON.stringify(a.team_change) : null);
   }
   private announce(id: string, team: { id: string; name: string }, agentId: string, taskId: string | null): void {
     const who = this.keys.agent(agentId)?.label ?? agentId;
@@ -239,6 +290,12 @@ export class Decisions {
    */
   update(w: Who, a: { decision_id: string; context?: string; withdraw?: boolean; reason?: string; relayed_answer?: string; chosen?: string; source?: string; options?: DecisionOption[]; recommended?: string }): DecisionView {
     const d = this.must(a.decision_id);
+    if (d.team_change) {
+      if (this.teams.roleOf(d.team_id, w.agentId) !== 'coordinator') throw err('not_found', NOT_ALLOWED);
+      if ([a.relayed_answer, a.chosen, a.source, a.options, a.recommended].some((value) => value !== undefined)) {
+        throw err('invalid_argument', 'Only the operator can decide a team change. Withdraw and propose again to change it.');
+      }
+    }
     if (a.relayed_answer !== undefined || a.chosen !== undefined || a.source !== undefined) return this.relay(w, d, a);
     if (a.options !== undefined || a.recommended !== undefined) return this.correct(w, d, a);
     const asker = d.agent_id === w.agentId;
@@ -358,14 +415,15 @@ export class Decisions {
 
   /** Decisions of the caller's team, for agents: the log, or only open ones. */
   forAgent(w: Who, teamId: string, status: 'open' | 'closed' | 'all' = 'all', limit = 50, decisionId?: string): DecisionView[] {
-    if (!this.teams.roleOf(teamId, w.agentId)) throw err('denied', NOT_ALLOWED);
+    const role = this.teams.roleOf(teamId, w.agentId);
+    if (!role) throw err('denied', NOT_ALLOWED);
     if (decisionId) {
       // One question, whatever its status; only one of this team's.
       const d = this.db.prepare('SELECT * FROM decisions WHERE id=? AND team_id=?').get(decisionId, teamId) as unknown as DecisionRow | undefined;
-      if (!d) throw err('not_found', NOT_ALLOWED);
+      if (!d || (d.team_change && role !== 'coordinator')) throw err('not_found', NOT_ALLOWED);
       return [this.view(d)];
     }
-    return this.list({ team: teamId, status, limit });
+    return this.list({ team: teamId, ...(role === 'coordinator' ? {} : { teams: [teamId] }), status, limit });
   }
 
   // ───── the operator side ─────
@@ -376,6 +434,8 @@ export class Decisions {
     if (a.options_version != null && a.options_version !== this.optionHistory(d.id).options_version) throw err('conflict', 'The options of this question changed while you had it open. Read them again before you answer.');
     const options = JSON.parse(d.options) as DecisionOption[], text = a.text?.trim() || null, option = a.option || null;
     if (option && !options.some((o) => o.key === option)) throw err('invalid_argument', 'Unknown option.');
+    if (d.team_change && !isAdmin(actor)) throw err('denied', 'Only the operator can decide a team change.');
+    if (d.team_change && option !== 'approve' && option !== 'reject') throw err('invalid_argument', 'Choose Approve change or Keep current settings.');
     if (!option && !text) throw err('invalid_argument', 'Choose an option or write an answer.');
     // Reject (a design the operator turns down): no option, a reason, and a proposed decision item the question names.
     if (a.reject && (option || !text)) throw err('invalid_argument', 'Reject a design with a reason and no option.');
@@ -384,12 +444,13 @@ export class Decisions {
     const answerLine = a.reject ? `Rejected: ${text}` : [label, text].filter(Boolean).join(' — ');
     let cleared: string | null = null;
     tx(this.db, () => {
+      if (d.team_change && option === 'approve') this.applyTeamChange(d, actor);
       // An unclear requirement's question: the answer clears the mark in the same step, by the answerer (the item's revision records who).
       cleared = this.clarified(d, text, actor, a.item_rev ?? null);
       this.db.prepare("UPDATE decisions SET status='answered', answer_option=?, answer_text=?, answered_by=?, answered_at=?, delivered_at=NULL, blocks_task=0, updated_at=? WHERE id=?").run(option, text, actor.id, now, now, d.id);
       if (d.task_id && d.blocks_task) this.teams.unblockAfterDecision(d.task_id, d.id, `answered: ${answerLine}`, actor);
     });
-    const adr = this.recordInBlueprint(d.id, actor, a.reject ? { reason: text! } : undefined);
+    const adr = d.team_change ? null : this.recordInBlueprint(d.id, actor, a.reject ? { reason: text! } : undefined);
     const task = d.task_id ? this.teams.task(d.task_id) : null;
     const mine = task?.assignee_agent_id === d.agent_id, holder = task?.assignee_agent_id ? this.keys.agent(task.assignee_agent_id)?.label ?? task.assignee_agent_id : null;
     // The task went back to the status it was blocked from, not always to assigned.

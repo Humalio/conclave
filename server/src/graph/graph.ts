@@ -626,6 +626,7 @@ export class Graph {
     this.sweepLeases(now);
     this.ext.maybeRefresh(now);
     for (const held of this.db.prepare("SELECT * FROM kg_jobs WHERE state='leased' AND leased_by=? AND batch_of IS NULL ORDER BY created_at").all(w.agentId) as unknown as JobRow[]) {
+      if (this.ext.retireObsoleteMerge(held, now)) continue;
       if (this.readableJob(held, w)) return this.deliver(held, teamId, true, w);
       this.release(held, now, false);
       this.db.prepare("UPDATE kg_jobs SET batch_of=NULL WHERE batch_of=? AND state='leased'").run(held.id);

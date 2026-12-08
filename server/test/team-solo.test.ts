@@ -169,12 +169,13 @@ describe('Solo: one agent works as the whole team', () => {
     await ok200('POST', `/teams/${id}/tasks/${t}/verdict`, { decision: 'approve', comments: '', version: row(t).version });
     expect(['approved', 'done']).toContain(row(t).status);
   });
-  it('outside Solo, a team with nobody to review still gets "This team has no reviewer"', async () => {
+  it('outside Solo, a team with nobody to review refuses assignment before work starts', async () => {
     const keeper = await agent('Keeper');
     const id = await team([{ a: keeper, role: 'coordinator' }], 'required');
-    const t = await ownTask(keeper, id, 'Wind the clock');
-    expect(refused(await submit(keeper, t))).toMatch(/This team has no reviewer/);
-    expect(row(t).status).toBe('in_progress');
+    const t = ok(await keeper.call('task_create', { team_id: id, title: 'Wind the clock',
+      operator_request: { source: 'chat with operator', start_now: true } })).task;
+    expect(refused(await keeper.call('task_assign', { task_id: t.id, version: t.version, agent_id: keeper.id }))).toMatch(/This team has no reviewer/);
+    expect(row(t.id).status).toBe('open');
   });
 });
 

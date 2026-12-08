@@ -40,7 +40,7 @@ describe('the QUICK table', () => {
       if (typeof v === 'string') expect(v, k).toMatch(/^[a-z_]+$/);
       else expect(v.open.length, k).toBeGreaterThan(10);
     }
-    expect(QUICK).toMatchObject({ connector_old: 'update', backlog: { open: 'Open Preparation' }, question: 'answer', unblock: 'unblock', access_request: 'approve', paired: 'keep' });
+    expect(QUICK).toMatchObject({ connector_old: 'update', backlog: { open: 'Drafts & Backlog' }, question: 'answer', unblock: 'unblock', access_request: 'approve', paired: 'keep' });
   });
   it('names every action it points at in the rows the hub builds', () => {
     // Core builds its rows in needsYou.ts, and a module in its own contribution file.

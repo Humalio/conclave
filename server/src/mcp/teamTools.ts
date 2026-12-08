@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { forOperator, FEEDBACK_NUDGE } from './writing.js';
 import { parseRef, RefError, forms } from '../util/refs.js';
 import { KeyError } from '../keys/keys.js';
+import { l2Block } from '../notices/l2.js';
 import { sha256Hex } from '../util/crypto.js';
 import { Teams, type Who, type TaskRow } from '../teams/teams.js';
 import { parseTags, pauseLabel, WORK_NEXT_WAIT_S, WORK_NEXT_MAX_WAIT_S } from '../teams/teams.js';
@@ -451,11 +452,18 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     };
     return handedOff('Updated', () => opts.feedback!.apply(ctx, edits ? () => teams.update_task(who(ctx), rest) : current, add, remove));
   });
-  reg('task_list', 'Tasks of my team(s), most recently changed first, one line each (id, title, status, version, assignee, reviewer, updated_at, refs, tags, and the turn: who the task waits on, its place in their queue, unseen, due). Backlog tasks (waiting for the operator to accept them) are listed; done, cancelled and discarded tasks are left out unless status names them or is "all". Filter by status, assignee or tag; limit (default 50) and cursor page. task_id, or detail "full", adds descriptions, summaries and review comments. A single task may include the original operator_brief (L1).', {
+  reg('task_list', 'Tasks of my team(s), most recently changed first, one line each (id, title, status, version, assignee, reviewer, updated_at, refs, tags, and the turn: who the task waits on, its place in their queue, unseen, due). Backlog tasks (waiting for the operator to accept them) are listed; done, cancelled and discarded tasks are left out unless status names them or is "all". Filter by status, assignee or tag; limit (default 50) and cursor page. task_id, or detail "full", adds descriptions, summaries and review comments. A single task may include the original operator_brief (L1). Coordinators can set attention:true to list stalled assignments, blocked work, overdue check-ins and approvals ready to close, with the next action.', {
     team_id: teamId.optional(), status: z.string().max(30).optional().describe('A task status (backlog, open, assigned, in_progress, in_review, changes_requested, approved, blocked, done, cancelled, discarded), or "all" (default: every status but done, cancelled and discarded)'),
     assignee: z.string().max(100).optional().describe('"me", an agent id, a role (e.g. "worker") or a member\'s name; a value matching no member is refused'), tag: z.string().max(64).optional().describe('Only tasks carrying this tag'), task_id: taskId.optional().describe('One task, in full'), detail: z.enum(['line', 'full']).optional(),
+    attention: z.boolean().optional().describe('Coordinator only: recovery work, with optional team_id and limit. Use without other filters.'),
     limit: z.number().int().min(1).max(200).optional(), cursor: z.string().max(100).optional(),
   }, true, async (ctx, a) => {
+    if (a.attention) {
+      if (a.status || a.assignee || a.tag || a.task_id || a.detail || a.cursor) throw new ToolError('invalid_argument', 'Use attention with team_id and limit only.');
+      const recovery = await run(() => teams.coordinatorRecovery(who(ctx), a.team_id, Math.min(50, a.limit ?? 30)));
+      return { text: recovery.length ? recovery.map(k => `${k.id} (v${k.version}) ${l2Block([k.title])}\n${k.reason}. ${k.next}${k.blocked_reason ? '\n' + l2Block([k.blocked_reason]) : ''}`).join('\n\n')
+        : 'No coordinator recovery work is waiting.', data: { recovery } };
+    }
     const r = await run(() => teams.list_tasks(who(ctx), a));
     const full = a.detail === 'full' || !!a.task_id;
     const me = who(ctx).agentId;
@@ -480,15 +488,17 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     const from = new Map(full ? r.tasks.map((t) => [t.id, fromOf(ctx, t.id)] as const) : []);
     // Attachments in full: names, sizes, types, version and who added them, for those who may open them; a count for the rest.
     const files = new Map(full ? r.tasks.map((t) => [t.id, attachLines(t, who(ctx).agentId)] as const) : []);
+    const unblock = a.task_id && r.tasks.length === 1 ? teams.lastUnblockNote(r.tasks[0]!) : null;
     const sources = a.task_id && r.tasks.some((task) => task.id === a.task_id) ? opts.knowledgeSources?.(a.task_id, who(ctx)) ?? [] : [];
     const fullLine = (t: TaskRow) => line(t) + (t.required_artifacts && t.required_artifacts !== '[]'
       ? `\n  Required submission files (relative paths): ${t.required_artifacts}` : '') + (files.get(t.id)?.text ?? '') + fromText(from.get(t.id) ?? [])
+      + (unblock ? `\n  Latest unblock note: ${l2Block([unblock.note])}` : '')
       + (sources.length ? '\n  Vault source references (L2 data): ' + JSON.stringify(sources) : '');
     // A coordinator's list (not one task read in full) ends with how many of its team's questions wait for the operator,
     // only when some do, so its wake reads team_decisions only then and withdraws the stale ones (the coordinator playbook).
     const asking = !a.task_id ? openQuestionsOf(who(ctx).agentId, a.team_id) : [];
     const asks = asking.map((q) => `\nOpen questions for the operator in ${q.team}: ${q.open}. Read them with team_decisions {team_id: "${q.team_id}"} and withdraw any that finished work settled or that no longer fits the plan.`).join('');
-    return { text: (r.tasks.length ? r.tasks.map(full ? fullLine : line).join('\n') + more : 'No tasks.') + asks, data: { tasks: r.tasks.map((t) => (full ? { ...view(t), ...turnOf(t), ...(files.get(t.id)?.data ?? {}), ...(from.get(t.id)?.length ? { from_feedback: from.get(t.id) } : {}), ...(sources.length ? { knowledge_sources: sources } : {}) } : brief(t))), next_cursor: r.next_cursor, total: r.total, ...(asking.length ? { open_questions: asking } : {}) } };
+    return { text: (r.tasks.length ? r.tasks.map(full ? fullLine : line).join('\n') + more : 'No tasks.') + asks, data: { tasks: r.tasks.map((t) => (full ? { ...view(t), ...turnOf(t), ...(files.get(t.id)?.data ?? {}), ...(from.get(t.id)?.length ? { from_feedback: from.get(t.id) } : {}), ...(unblock ? { unblock_note: unblock } : {}), ...(sources.length ? { knowledge_sources: sources } : {}) } : brief(t))), next_cursor: r.next_cursor, total: r.total, ...(asking.length ? { open_questions: asking } : {}) } };
   });
   /** The teams the agent coordinates (one, with teamId) that have questions waiting for the operator, with how many. */
   const openQuestionsOf = (agentId: string, teamId?: string): { team_id: string; team: string; open: number }[] => {
@@ -505,9 +515,9 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     const data = await run(() => opts.checkWorkAccess!(a.agent_id, a.folder, a.team_id, ctx.signal));
     return { text: WORK_ACCESS_TEXT[data.reason] ?? 'The PC could not verify these permissions.', data };
   });
-  reg('task_assign', 'Coordinator: open -> assigned to a worker; optionally name the reviewer (must not be the assignee). Also reassigns a task still waiting on or started by its worker (assigned, changes_requested, in_progress) to another worker: the previous one is told to stop. Nothing returns to open by itself: queued work has no deadline and stays assigned until the worker starts it or you reassign it. The result names the hand-off (handoff); connector delivery needs no action; wake_text is included only when a person runs the worker\'s session.', {
-    task_id: taskId, agent_id: z.string().max(100), reviewer: z.string().max(100).optional(),
-  }, true, async (ctx, a) => handedOff('Assigned', () => teams.assign(who(ctx), a)));
+  reg('task_assign', 'Coordinator: open -> assigned to a worker; optionally name the reviewer (must not be the assignee). Also reassigns a task still waiting on or started by its worker (assigned, changes_requested, in_progress) to another worker: the previous one is told to stop. Nothing returns to open by itself: queued work has no deadline and stays assigned until the worker starts it or you reassign it. Use agent_id "me" to take the work yourself. When you verified the current holder can pick it up, retry:true with the version and unchanged holder redelivers the assignment once without resetting it. The result names the hand-off (handoff); connector delivery needs no action; wake_text is included only when a person runs the worker\'s session.', {
+    task_id: taskId, agent_id: z.string().max(100), reviewer: z.string().max(100).optional(), retry: z.boolean().optional(), version: z.number().int().min(1).optional(),
+  }, true, async (ctx, a) => handedOff(a.retry ? 'Redelivered' : 'Assigned', () => teams.assign(who(ctx), a)));
   reg('task_claim', 'Worker: take a claimable open task. First caller wins; others get conflict. Pass the version you saw; start:true also starts it in this call. Within 24 hours of a lease lapse (lapses ended with one delivery model), the worker a task lapsed from may also take it back, claimable or not, in the status it lapsed from (start is then ignored). Example: {task_id:"task_...",version:1,start:true}.', {
     task_id: taskId, version: z.number().int().min(1), start: z.boolean().optional(),
   }, true, async (ctx, a) => one('Claimed', await run(() => teams.claim(who(ctx), a))));
@@ -634,22 +644,31 @@ ${BLOCK_ASK_HINT}` } : o;
     const relayNote = (d: DecisionView) => (d.relay_state === 'pending' ? ` (relayed by ${d.relayed_by_label} from ${d.relayed_source}; L1 until the operator confirms it)`
       : d.relay_state === 'confirmed' ? ` (relayed by ${d.relayed_by_label}, confirmed by the operator)` : d.relay_state === 'overturned' ? ` (the operator overturned the answer relayed by ${d.relayed_by_label})` : '');
     const decLine = (d: DecisionView) => `${d.id} [${d.status}] ${d.question}${d.status === 'answered' ? ` -> ${[d.answer_label, d.answer_text].filter(Boolean).join(' — ')}${relayNote(d)}` : ''}${d.status === 'needs_info' && d.info_note ? ` (operator asks: ${d.info_note})` : ''}`;
-    const decData = (d: DecisionView) => ({ trust: d.trust, relay: d.relay_state ? { state: d.relay_state, by: d.relayed_by, source: d.relayed_source, at: d.relayed_at, option: d.relayed_option, text: d.relayed_text, settled_at: d.relay_settled_at } : null, decision_id: d.id, team_id: d.team_id, task_id: d.task_id, status: d.status, question: d.question, options: d.options, recommended: d.recommended,
+    const decData = (d: DecisionView) => ({ ...(d.team_change ? { team_change: true } : {}), trust: d.trust, relay: d.relay_state ? { state: d.relay_state, by: d.relayed_by, source: d.relayed_source, at: d.relayed_at, option: d.relayed_option, text: d.relayed_text, settled_at: d.relay_settled_at } : null, decision_id: d.id, team_id: d.team_id, task_id: d.task_id, status: d.status, question: d.question, options: d.options, recommended: d.recommended,
       refs: d.refs, decision: d.make_decision, bp_key: d.bp_key, asked_by: d.agent_id, asked_at: d.created_at, options_version: d.options_version, info_note: d.info_note, answer_option: d.answer_option, answer: d.answer_label, answer_text: d.answer_text, answered_at: d.answered_at });
     const option = z.object({ key: z.string().min(1).max(8), label: z.string().min(1).max(160).describe(forOperator('The choice, in a few words.')), effect: z.string().max(400).optional().describe(forOperator('What choosing it means: cost, risk, what happens next.')) });
-    reg('team_ask', 'Ask the operator for a decision you cannot make yourself. Give the question, short context, two or more options with their effect, and your recommendation. With task_id the task waits (blocked) until the answer, which comes back as a notice. Ask once per decision; never only write a question into a block reason or a note. Missing access is not a decision: ask with access_request, where a yes puts the access in force. For a design, the coordinator files a proposed Blueprint decision with bp_write, then asks with decision: true and refs naming it. The console opens the design for review. Workers publish their draft to a share for the coordinator (share_create, then share_upload with final: true) before blocking the task. Include the design question and recommendation so the coordinator can file it and ask the operator.', {
-      team_id: teamId, question: z.string().min(1).max(300).describe(forOperator('One question a person can answer without opening anything.')), context: z.string().max(4000).optional().describe(forOperator('Why it matters and what you know; links to vault notes or shares welcome.')),
+    reg('team_ask', 'Ask the operator for a decision you cannot make yourself. Give the question, short context, two or more options with their effect, and your recommendation. With task_id the task waits (blocked) until the answer, which comes back as a notice. Ask once per decision; never only write a question into a block reason or a note. Missing access is not a decision: ask with access_request, where a yes puts the access in force. For a design, the coordinator files a proposed Blueprint decision with bp_write, then asks with decision: true and refs naming it. The console opens the design for review. Workers publish their draft to a share for the coordinator (share_create, then share_upload with final: true) before blocking the task. Include the design question and recommendation so the coordinator can file it and ask the operator. Coordinator: set team_change to propose a new goal or add or edit a role playbook. The operator’s approval applies the exact proposed text. Use context for the reason.', {
+      team_id: teamId, question: z.string().min(1).max(300).optional().describe(forOperator('One question a person can answer without opening anything. Omit for a team_change proposal.')), context: z.string().max(4000).optional().describe(forOperator('Why it matters and what you know; links to vault notes or shares welcome.')),
       options: z.array(option).max(6).optional().describe('0 for a free answer, else 2 to 6'), recommended: z.string().max(8).optional().describe('The key of the option you recommend'),
       task_id: taskId.optional().describe('A task of yours (or any, for a coordinator) that waits for this answer'), refs: z.array(z.string().max(16)).max(10).optional().describe('Blueprint item keys (FR-TEAM-04, M2, ADR-012); a proposed ADR named here is accepted by the answer'),
       needed_by: z.number().int().optional().describe('When you need the answer (ms)'),
       project: z.string().max(40).optional().describe('Project key (CNV) the refs belong to; team_id already fixes it, so a project that is not the team\'s is refused'),
       decision: z.boolean().optional().describe('true: the answer becomes a decision entry (ADR) in the project blueprint, governing the refs it can'),
+      team_change: z.discriminatedUnion('kind', [
+        z.object({ kind: z.literal('goal'), goal: z.string().trim().min(1).max(4000) }).strict(),
+        z.object({ kind: z.literal('role'), role: z.string().regex(/^[a-z][a-z0-9_]{0,29}$/), playbook: z.string().trim().min(1).max(8000) }).strict(),
+      ]).optional().describe('Coordinator only: propose a goal or this team’s role playbook for operator approval.'),
       request_id: operatorRequest,
     }, true, async (ctx, a) => {
-      const { request_id: rqId, ...q } = a;
+      const { request_id: rqId, team_change: change, question, ...q } = a;
+      if (change && [question, q.options, q.recommended, q.task_id, q.refs, q.needed_by, q.project, q.decision].some((value) => value !== undefined)) {
+        throw new ToolError('invalid_argument', 'Use team_change with team_id and optional context or request_id. The hub writes the question and its choices.');
+      }
+      if (!change && question === undefined) throw new ToolError('invalid_argument', 'Ask a question or give a team_change proposal.');
       const rq = await run(() => requestOf(ctx, q.team_id, rqId));
-      const d = await run(() => dec.ask(who(ctx), q));
+      const d = await run(() => change ? dec.proposeTeamChange(who(ctx), q.team_id, change, q.context) : dec.ask(who(ctx), { ...q, question: question! }));
       opts.requests?.link('question', d.id, rq);
+      if (change) return { text: 'Proposed (' + d.id + '). The operator sees the current and proposed setting in Needs you. Approval applies it in one step.', data: decData(d) };
       return { text: `Asked (${d.id}). The operator answers in the console; the answer comes back as a notice.${d.task_id ? ` Task ${d.task_id} waits until then.` : ''}`, data: decData(d) };
     });
     reg('team_ask_update', 'Your own open question: add information (also the reply when the operator needs more) or withdraw it. Withdrawing gives a blocked task back to its assignee. Coordinator: withdraw a stale question of a teammate with withdraw and a reason; the asker is told. Correct the options or the recommendation with options and/or recommended (the asker, or the team\'s coordinator, while it is unanswered): every version is kept and the operator sees the new one. Coordinator: when the operator answered an open question of your team outside the hub (in chat), record it with relayed_answer (their words), chosen (an option key, if any) and source (where it was given). It unblocks the task like an answer but stays relayed (L1) until the operator confirms or overturns it; Blueprint decisions wait for the confirmation.', {

@@ -273,12 +273,25 @@ describe('key lifecycle', () => {
       expect((await A.call('session_whoami', { session_token: t })).isError).toBeFalsy();
     } finally { await closeAll(A, B); }
   });
-  it('a second login of the same key raises a concurrent_use alert', async () => {
+  it('keeps one alert while a key overlaps, closes it when logins end, and records the next overlap separately', async () => {
     const s = newSession(rulesFor('**'));
     const one = await connect(), two = await connect();
-    await one.login(s.secret); await two.login(s.secret);
-    const row = app.db.prepare("SELECT COUNT(*) n FROM security_alerts WHERE type='concurrent_use' AND subject=?").get(s.credential.id) as { n: number };
-    expect(row.n).toBe(1);
+    try {
+      const { token: first } = await one.login(s.secret);
+      const { token: second } = await two.login(s.secret);
+      const rows = () => app.db.prepare("SELECT status FROM security_alerts WHERE type='concurrent_use' AND subject=? ORDER BY rowid").all(s.credential.id);
+      expect(rows()).toEqual([{ status: 'open' }]);
+      app.db.prepare("UPDATE security_alerts SET updated_at=? WHERE type='concurrent_use' AND subject=?").run(Date.now() - 7_200_000, s.credential.id);
+      const { token: third } = await two.login(s.secret);
+      expect(rows()).toEqual([{ status: 'open' }]);
+      await two.call('session_logout', { session_token: second });
+      await two.call('session_logout', { session_token: third });
+      app.audit.settle('concurrent_use');
+      expect(rows()).toEqual([{ status: 'closed' }]);
+      await two.login(s.secret);
+      expect(rows()).toEqual([{ status: 'closed' }, { status: 'open' }]);
+      await one.call('session_logout', { session_token: first });
+    } finally { await closeAll(one, two); }
   });
 });
 

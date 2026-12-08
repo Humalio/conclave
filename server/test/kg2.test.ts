@@ -375,6 +375,14 @@ describe('K4: contradictions, verify_sample, reputation, entity_merge', () => {
     expect(redelivered.structuredContent.item.job_id).toBe(job.job_id);
     expect(redelivered.structuredContent.item.input.instructions).toContain(newEnding);
     expect(redelivered.content.map((part) => part.text).join('\n')).not.toContain(oldEnding);
+    expect(job.input.entities.map((e: { choice: string }) => e.choice)).toEqual(['first', 'second']);
+    const [first, second] = job.input.entities;
+    const mistyped = second.id.slice(0, -1) + (second.id.endsWith('a') ? 'b' : 'a');
+    const wrong = await KV.call('graph_job_submit', { job_id: job.job_id, payload: { decision: 'merge', keep: mistyped, reason: 'same company' } });
+    expect(wrong.structuredContent).toMatchObject({ verdict: 'rejected', job_state: 'leased', rejected: [
+      { item: 'keep', error: `No offered entity matches keep. Use first (${first.id}) or second (${second.id}).` },
+    ] });
+    expect(app.db.prepare('SELECT leased_by FROM kg_jobs WHERE id=?').get(job.job_id)).toMatchObject({ leased_by: KV.id });
     const keep = job.input.entities.find((e: any) => e.name === 'Globex').id;
     const s = await KV.call('graph_job_submit', { job_id: job.job_id, payload: { decision: 'merge', keep, reason: 'same company' } });
     expect(s.structuredContent.verdict).toBe('accepted');
@@ -394,7 +402,8 @@ describe('K4: contradictions, verify_sample, reputation, entity_merge', () => {
     expect(job2.job_type).toBe('entity_merge');
     const keep2 = job2.input.entities.find((e: any) => e.name === 'Hooli').id;
     const drop2 = job2.input.entities.find((e: any) => e.name === 'Hooli Inc').id;
-    await KV.call('graph_job_submit', { job_id: job2.job_id, payload: { decision: 'merge', keep: keep2, reason: 'same company' } });
+    const option = job2.input.entities.find((e: any) => e.id === keep2).choice;
+    await KV.call('graph_job_submit', { job_id: job2.job_id, payload: { decision: 'merge', keep: option, reason: 'same company' } });
     await KV.call('work_ack', { item_id: job2.item_id });
     const prop = app.db.prepare("SELECT * FROM kg_merge_proposals WHERE state='pending'").get() as any;
     expect(prop).toBeTruthy();

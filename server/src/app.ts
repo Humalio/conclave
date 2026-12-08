@@ -197,7 +197,9 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
       ? db.prepare('SELECT r.id, COALESCE(r.reopened_at,0) attempt FROM requests r JOIN tasks t ON t.request_id=r.id WHERE t.id=?')
         .get(ref.id) as { id: string; attempt: number } | undefined
       : undefined;
-    connector.deliver(agentId, { notice: completion ? 'request' : kind, task, team, request });
+    // A recovery notice uses the existing planning wake so deployed connectors can deliver it.
+    const recovery = kind === 'task_access_refused' || kind === 'task_undelivered' || kind === 'task_overdue';
+    connector.deliver(agentId, { notice: completion ? 'request' : recovery ? 'plan_request' : kind, task, team, request });
   };
   keys.onAccessEnded = (e) => { if (e.machine) connector.accessEnded(e.machine); if (e.credential) connector.streams.closeCredential(e.credential); };
   const messaging = new Messaging(db, keys, links);
@@ -239,7 +241,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
     }
   };
   connector.turns = { held: (a) => teams.turns.held(a).map((h) => ({ task_id: h.task_id, phase: h.turn.phase })), open: (t) => teams.turns.current(t) !== null,
-    delivered: (t, a) => teams.turns.delivered(t, a) };
+    delivered: (t, a) => teams.turns.delivered(t, a), refused: (t, a, turn, tool) => teams.wakeAccessRefused(t, a, turn, tool) };
   // Notices follow the owner, and an owner whose account ends tells their agents at once (docs/authorization.md#owner-enforcement).
   keys.noticeFilter = (agentId, ref) => ownerScope.maySeeNotice(agentId, ref);
   users.onOwnerAccess = (userId, why) => {
@@ -374,6 +376,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   // Directive reach follows live team memberships and their projects: each change tells the agents it moved (docs/directives.md#project-reach).
   teams.reachGuard = (ids, fn) => directives.refresh(ids, fn);
   blueprint.deps.reach = (ids, fn) => directives.refresh(ids, fn);
+  blueprint.deps.stopTeam = (id, actor) => { teams.stop(id, actor); };
   // While owner enforcement is on, an owner's grant decides which memberships count: grant, owner and enforcement changes refresh too.
   users.reachGuard = (ids, fn) => directives.refresh(ids, fn);
   keys.reachGuard = (ids, fn) => directives.refresh(ids, fn);

@@ -18,6 +18,7 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const sys = { kind: 'system' as const, id: null };
 let app: App, base: string, cookie = '', csrf = '';
+const receiptLogs: object[] = [];
 
 const api = async (method: string, path: string, body?: unknown) => {
   const r = await fetch(`${base}/api${path}`, { method, headers: { 'content-type': 'application/json', cookie, 'x-csrf-token': csrf }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -41,6 +42,14 @@ beforeAll(async () => {
   mkdirSync(join(dir, 'vault'), { recursive: true });
   const config: Config = testConfig(dir, { maintenanceSeconds: undefined, connectorPrices: { 'model-a': { input: 3, output: 15 } } });
   app = await buildApp(config);
+  app.fastify.addHook('onRequest', (req, _reply, done) => {
+    const log = Object.create(req.log);
+    log.info = log.warn = (fields: object | string) => {
+      if (typeof fields === 'object' && 'event' in fields && fields.event === 'connector.order_result_rejected') receiptLogs.push(fields);
+    };
+    req.log = log;
+    done();
+  });
   await app.store.ready;
   await app.fastify.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(app.fastify.server.address() as { port: number }).port}`;
@@ -241,6 +250,52 @@ describe('PC actions', () => {
     expect((await cn('GET', '/orders', pc.key)).body.orders).not.toContainEqual(expect.objectContaining({ id: late.id }));
     app.connector.tick();
     expect((await api('GET', endpoint)).body.actions).toContainEqual(expect.objectContaining({ id: late.id, kind: 'open_console', state: 'expired' }));
+  });
+  it('shows a sanitized rejection on the PC action, and clears it when a corrected reply arrives', async () => {
+    const pc = await newPc('conn-receipt-diagnostic'), other = await newPc('conn-other-receipt');
+    const endpoint = `/pcs/${pc.id}/actions`;
+    const { action } = (await api('POST', endpoint, { kind: 'check' })).body;
+    const route = `/orders/${action.id}/result`;
+    const auditRows = () => app.db.prepare("SELECT details FROM audit_events WHERE action='pc.action_result_rejected' AND target_id=?").all(pc.id) as { details: string }[];
+    const currentAction = async () => (await api('GET', endpoint)).body.actions.find((a: { id: string }) => a.id === action.id);
+    await cn('GET', '/orders', pc.key);
+    const at = receiptLogs.length, marker = 'private-fixture-extra-value';
+    expect((await cn('POST', route, pc.key, { state: marker })).status).toBe(400);
+    expect(await currentAction()).toMatchObject({ state: 'fetched', receipt_problem: 'invalid_envelope' });
+    for (let n = 0; n < 2; n++) expect((await cn('POST', route, pc.key, { state: 'done', result: { checks: marker } })).status).toBe(400);
+    expect(await currentAction()).toMatchObject({ state: 'fetched', receipt_problem: 'invalid_result' });
+    expect((await cn('POST', route, other.key, { state: 'done' })).status).toBe(404);
+    expect(auditRows().map(r => JSON.parse(r.details))).toEqual([
+      { action: action.id, kind: 'check', reason: 'invalid_envelope' },
+      { action: action.id, kind: 'check', reason: 'invalid_result' },
+    ]);
+    expect((await cn('POST', route, pc.key, { state: 'done', result: { checks: [] } })).status).toBe(200);
+    expect(await currentAction()).toMatchObject({ state: 'done' });
+    expect(await currentAction()).not.toHaveProperty('receipt_problem');
+    expect((await cn('POST', route, pc.key, { state: 'done', result: { checks: [] } })).status).toBe(404);
+    expect(auditRows()).toHaveLength(2);
+    expect(receiptLogs.slice(at)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: 400, reason: 'invalid_envelope', expected: false, order_kind: 'check' }),
+      expect.objectContaining({ status: 400, reason: 'invalid_result', expected: false, order_kind: 'check' }),
+      expect.objectContaining({ status: 404, reason: 'order_not_found', expected: true }),
+      expect.objectContaining({ status: 404, reason: 'order_closed', expected: true, order_kind: 'check' }),
+    ]));
+    const logged = JSON.stringify(receiptLogs.slice(at));
+    for (const secret of [marker, pc.key, pc.id, action.id]) expect(logged).not.toContain(secret);
+  });
+  it('categorizes malformed HTTP bodies and unmatched order result routes without logging input', async () => {
+    const pc = await newPc('conn-receipt-transport');
+    const at = receiptLogs.length, marker = 'private-fixture-path-marker';
+    const headers = { 'content-type': 'application/json', authorization: `Bearer ${pc.key}` };
+    const badBody = await fetch(`${base}/connector/v1/orders/${marker}/result`, { method: 'POST', headers, body: `{${marker}` });
+    expect(badBody.status).toBe(400);
+    const unmatched = await cn('POST', `/orders/${marker}/unexpected/result?value=${marker}`, pc.key, {});
+    expect(unmatched.status).toBe(404);
+    await vi.waitFor(() => expect(receiptLogs.slice(at)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ route: '/connector/v1/orders/:id/result', status: 400, reason: 'invalid_request_body' }),
+      expect.objectContaining({ route: '/connector/v1/orders/:id/result', status: 404, reason: 'route_not_found' }),
+    ])));
+    expect(JSON.stringify(receiptLogs.slice(at))).not.toContain(marker);
   });
   it('Check this PC is stored, fetched once on the poll, and its bounded result is kept', async () => {
     const pc = await newPc('conn-check');
@@ -559,6 +614,26 @@ describe('usage', () => {
     expect(u.total).toEqual({ input_tokens: 1_000_000, output_tokens: 100_000, cache_read_tokens: 0, cache_write_tokens: 0, turns: null, cost_usd: 4.5 }); // no turns reported: Unknown
     await cn('POST', '/usage', pc.key, { day, rows: [...rows, { ...rows[0], model: 'model-unpriced' }] });
     expect((await api('GET', `/pcs/${pc.id}/usage`)).body.total.cost_usd).toBeNull();
+  });
+  it('excludes historic empty unknown-model results without losing measured cache usage', async () => {
+    const pc = await newPc('conn-usage-empty-result');
+    const agent = app.keys.createAgent('fixture usage reporter', null, sys);
+    app.keys.createSessionKey({ agentId: agent.id, label: 'k', machineId: pc.id }, sys);
+    await cn('POST', '/check-in', pc.key, { ...report, usage_opt_in: true });
+    const day = new Date().toISOString().slice(0, 10);
+    const empty = { agent_id: agent.id, client: 'claude_code', model: 'unknown', input_tokens: 0,
+      output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, sessions: 1, turns: 3 };
+    await cn('POST', '/usage', pc.key, { day, rows: [empty] });
+    expect((await api('GET', `/pcs/${pc.id}/usage`)).body).toMatchObject({ reported: false, unmeasured_entries: 3, days: [] });
+    expect((await api('GET', `/agents/${agent.id}/usage`)).body).toMatchObject({ reported: false, by: [] });
+    const valid = { ...empty, model: 'model-a', input_tokens: 7, output_tokens: 8, cache_read_tokens: 100, cache_write_tokens: 30, turns: 1 };
+    await cn('POST', '/usage', pc.key, { day, rows: [empty, valid] });
+    const result = (await api('GET', `/pcs/${pc.id}/usage`)).body;
+    expect(result).toMatchObject({ reported: true, unmeasured_entries: 3,
+      total: { input_tokens: 7, output_tokens: 8, cache_read_tokens: 100, cache_write_tokens: 30, turns: 1 } });
+    expect(result.days).toHaveLength(1);
+    expect(result.total.cost_usd).not.toBeNull();
+    expect((await api('GET', `/agents/${agent.id}/usage`)).body.total.turns).toBe(1);
   });
   it('counts turns, and shows an agent across its PCs and a team across its current members', async () => {
     const pc1 = await newPc('conn-usage-v1'), pc2 = await newPc('conn-usage-v2');

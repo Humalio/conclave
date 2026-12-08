@@ -32,7 +32,7 @@ async function mk(label: string, rules: Rules, modelLabel?: string) {
   await c.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${appKey}` } } }));
   const token = ((await c.callTool({ name: 'session_login', arguments: { session_key: k.secret } })) as any).structuredContent.session_token as string;
   const call: Call = async (name, args = {}) => (await c.callTool({ name, arguments: { session_token: token, ...args } })) as never;
-  return { id: agent.id, call };
+  return { id: agent.id, cred: k.credential.id, call };
 }
 type S = Awaited<ReturnType<typeof mk>>;
 let W: S, K: S, harbor = '', quarry = '', H = '', Q = '';
@@ -40,8 +40,8 @@ const write = async (path: string, content: string) => {
   const r = await W.call('file_create', { path, content });
   if (r.isError) throw new Error(JSON.stringify(r.structuredContent));
 };
-const upsert = async (path: string, entity: string, predicate: string, value: string, quote: string, anchor: string) => {
-  const r = await K.call('graph_upsert', { path, payload: { entities: [{ name: entity }], claims: [{ subject: entity, predicate, object_text: value, text: `${entity} ${predicate} ${value}.`, anchor, quote, confidence: 0.9 }] } });
+const upsert = async (path: string, entity: string, predicate: string, value: string, quote: string, anchor: string, type?: string) => {
+  const r = await K.call('graph_upsert', { path, payload: { entities: [{ name: entity, ...(type ? { type } : {}) }], claims: [{ subject: entity, predicate, object_text: value, text: `${entity} ${predicate} ${value}.`, anchor, quote, confidence: 0.9 }] } });
   if (r.isError) throw new Error(JSON.stringify(r.structuredContent));
   expect(r.structuredContent.accepted_claims, JSON.stringify(r.structuredContent.rejected)).toBe(1);
 };
@@ -119,6 +119,27 @@ describe('duplicate checks stay inside one project', () => {
     expect(claimStatus(`${H}/Review.md`)).toEqual(['disputed']);
     expect(claimStatus(`${H}/Status.md`)).toEqual(['disputed']);
     expect(claimStatus(`${Q}/Status.md`)).toEqual(['accepted']);
+  });
+
+  it('skips short action codes in separate unregistered lists, including old queued jobs', async () => {
+    app.db.prepare('DELETE FROM kg_jobs').run();
+    const one = '/vault/Unfiled/Actions.md', two = '/vault/Archive/Actions.md';
+    await write(one, '# Actions\n\nAction A-006 sets up the tent.\n');
+    await write(two, '# Actions\n\nA-006 books the ferry.\n');
+    await upsert(one, 'Action A-006', 'work', 'tent', 'sets up the tent', 'actions', 'action');
+    await upsert(two, 'A-006', 'work', 'ferry', 'books the ferry', 'actions', 'action');
+    expect(mergeJobs()).toEqual([]);
+    // The pair is a valid alias candidate when both names are actually in the same list.
+    await upsert(one, 'Action Item A-006', 'work', 'tent', 'sets up the tent', 'actions', 'action');
+    expect(mergeJobs()).toEqual(['Action A-006 + Action Item A-006']);
+    const [a, b] = [entity('Action A-006'), entity('A-006')].sort();
+    const now = Date.now();
+    app.db.prepare('DELETE FROM kg_jobs').run();
+    app.db.prepare("INSERT INTO kg_jobs(id,type,priority,tier,scope_ref,dedupe_key,state,created_at,updated_at,not_before) VALUES ('kj_old_action','entity_merge',3,'light',?,'old-action','queued',?,?,?)").run(`${a}|${b}`, now, now, now);
+    app.db.prepare("INSERT INTO kg_jobs(id,type,priority,tier,scope_ref,dedupe_key,state,leased_by,lease_until,created_at,updated_at,not_before) VALUES ('kj_leased_action','entity_merge',3,'light',?,'leased-action','leased',?,?,?,?,?)").run(`${a}|${b}`, K.id, now + 60_000, now, now, now);
+    const item = app.teams.jobSource!({ agentId: K.id, credId: K.cred, tokenHash: 'fixture', rules: RO, cap: [] });
+    expect(item?.job_id).not.toBe('kj_old_action');
+    expect(app.db.prepare("SELECT state FROM kg_jobs WHERE id IN ('kj_old_action','kj_leased_action')").all()).toEqual([{ state: 'done' }, { state: 'done' }]);
   });
 
   it('never marks two projects\' notes as near duplicates, and still does inside one project', async () => {

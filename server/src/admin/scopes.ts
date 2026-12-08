@@ -415,6 +415,7 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'POST /api/teams/:id/tasks': 'admin',
   'POST /api/teams/:id/tasks/record': 'admin',
   'POST /api/teams/:id/preparation/go': 'admin',
+  'PATCH /api/teams/:id/preparation/:taskId': 'admin',
   'POST /api/teams/:id/preparation/:taskId/rank': 'admin',
   'POST /api/teams/:id/tasks/:taskId/accept': 'admin',
   'POST /api/teams/:id/tasks/:taskId/approve': 'routed',

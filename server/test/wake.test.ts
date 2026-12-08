@@ -156,32 +156,48 @@ describe('a run the connector started', () => {
     const event = app.db.prepare("SELECT details FROM audit_events WHERE target_id=? AND action='connector.wake_needs_approval'").get(a) as { details: string };
     expect(JSON.parse(event.details)).toMatchObject({ task: run.task, session: run.session_id, denial: denied.denial });
   });
-  it('a refused step shows on Needs you with what was refused and where it is allowed, until the next run reports', async () => {
+  it('a refused step shows under For awareness with what was refused and where it is allowed, until the next run reports', async () => {
     const w = await world('wake-refused-pc'), a = w.agent('refused worker');
-    const rows = async () => ((await api('GET', '/needs-you?limit=200')).body.items as any[]).filter((r) => r.kind === 'run_refused' && r.source.id === a);
+    const rows = async () => {
+      const { body } = await api('GET', '/needs-you?limit=200');
+      expect(body.items.some((r: any) => r.kind === 'run_refused')).toBe(false);
+      return (body.awareness.items as any[]).filter((r) => r.kind === 'run_refused' && r.open.id === a);
+    };
     await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_r', session_id: 's-r' });
     expect(await rows()).toEqual([]);
     await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'needs_approval', task: 'task_r', session_id: 's-r', denial: { tool: 'Write', path: 'C:/Elsewhere/notes.md' } });
     const [row] = await rows();
-    expect(row).toMatchObject({ kind: 'run_refused', reason: 'It tried to change C:/Elsewhere/notes.md', open: { kind: 'agent', id: a } });
-    expect(row.summary).toContain("wake-refused-pc's connector screen, under Work folders");
+    expect(row).toMatchObject({ kind: 'run_refused', open: { kind: 'agent', id: a } });
+    expect(row.reason).toContain('It tried to change C:/Elsewhere/notes.md.');
+    expect(row.reason).toContain("Work folders on wake-refused-pc's connector screen");
     // A shell command says so, and points at Files and commands.
     await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_r', session_id: 's-r' });
     expect(await rows()).toEqual([]);
     await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'needs_approval', task: 'task_r', session_id: 's-r', denial: { tool: 'Bash' } });
     const [cmd] = await rows();
-    expect(cmd.reason).toBe('It tried to run a shell command');
-    expect(cmd.summary).toContain('Files and commands');
+    expect(cmd.reason).toContain('It tried to run a shell command.');
+    expect(cmd.reason).toContain('Files and commands');
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_r', session_id: 's-r' });
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'needs_approval', task: 'task_r', session_id: 's-r', denial: { tool: 'Glob', path: 'C:/Fixture' } });
+    const [search] = await rows();
+    expect(search.reason).toContain('It tried to search for files at C:/Fixture.');
+    expect(search.reason).toContain('approved Work folders');
+    expect(search.reason).not.toContain('Files and commands');
     await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'ended', task: 'task_r', session_id: 's-r' });
     expect(await rows()).toEqual([]);
     // A wake the connector held because the folder's settings changed (no run, no task): it names what changed and where to allow it.
     const changed = 'a hook on `SessionStart` in .claude/settings.json was added since you allowed this folder.';
     expect((await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'needs_approval', denial: { tool: 'FolderSettings', path: changed } })).status).toBe(200);
     const [held] = await rows();
-    expect(held).toMatchObject({ title: "refused worker's runs wait for its folder to be allowed again", reason: changed });
-    expect(held.summary).toContain("wake-refused-pc's connector screen");
+    expect(held).toMatchObject({ title: "refused worker's runs wait for its folder to be allowed again" });
+    expect(held.reason).toContain(changed);
+    expect(held.reason).toContain("wake-refused-pc's connector screen");
     await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_r2', session_id: 's-r2' });
     expect(await rows()).toEqual([]);
+    await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'needs_approval', task: 'task_r2', session_id: 's-r2' });
+    const [unknown] = await rows();
+    expect(unknown.reason).toContain('The connector did not report which step was refused.');
+    expect(unknown.reason).not.toContain('approved Work folders');
   });
   it('keeps a run problem (Hermes: credentials, rate limit) in fixed words until a report without one clears it', async () => {
     const w = await world('wake-problem'), a = w.agent('hermes agent');
@@ -196,6 +212,57 @@ describe('a run the connector started', () => {
     await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_p', last_activity: Date.now() });
     expect(app.connector.status(w.pc).run_problems).toEqual([]);
     expect(app.connector.wakeRuns(w.pc)[0]!.problem).toBeNull();
+  });
+
+  it('wakes the coordinator once after a refusal and lets it finish the same task', async () => {
+    const w = await world('task-refusal-pc');
+    const coordinator = app.keys.createAgent('Fixture coordinator', null, sys).id;
+    const backup = w.agent('Fixture second coordinator');
+    const cred = app.keys.createSessionKey({ agentId: coordinator, label: 'Fixture coordinator', machineId: w.pc }, sys).credential;
+    const worker = app.keys.createAgent('Fixture worker', null, sys).id;
+    const reviewer = app.keys.createAgent('Fixture reviewer', null, sys).id;
+    const workerKey = app.keys.createSessionKey({ agentId: worker, label: 'Fixture worker', machineId: w.pc }, sys).credential;
+    const reviewKey = app.keys.createSessionKey({ agentId: reviewer, label: 'Fixture reviewer', machineId: w.pc }, sys).credential;
+    const team = app.teams.create({ name: 'Refusal task fixture', goal: 'Check the alert destination', members: [
+      { agent_id: coordinator, role: 'coordinator', credential_id: cred.id },
+      { agent_id: backup, role: 'coordinator' },
+      { agent_id: worker, role: 'worker', credential_id: workerKey.id }, { agent_id: reviewer, role: 'reviewer', credential_id: reviewKey.id },
+    ] }, sys).id;
+    app.teams.start(team, sys);
+    const who = { agentId: coordinator, credId: cred.id, tokenHash: 'fixture', rules: app.keys.rulesFor(cred.id), cap: [] };
+    const task = app.teams.create_task(who, { team_id: team, title: 'Fixture task',
+      operator_request: { source: 'Fixture request', start_now: true } });
+    app.teams.assign(who, { task_id: task.id, agent_id: worker });
+    const run = { agent_id: worker, task: task.id, session_id: 'fixture-run', run: 'fixture-refused-run', turn: app.teams.turns.current(task.id)!.id };
+    expect((await cn('POST', '/wake/report', w.appKey, { ...run, state: 'running' })).status).toBe(200);
+    app.teams.start_task({ agentId: worker, credId: workerKey.id, tokenHash: 'fixture-worker', rules: app.keys.rulesFor(workerKey.id), cap: [] }, task.id);
+    const denial = { ...run, state: 'needs_approval', denial: { tool: 'Bash' } };
+    expect((await cn('POST', '/wake/report', w.appKey, denial)).status).toBe(200);
+    expect((await cn('POST', '/wake/report', w.appKey, denial)).status).toBe(200);
+    const notices = app.db.prepare("SELECT body FROM agent_notices WHERE agent_id=? AND ref_id=? AND kind='task_access_refused'")
+      .all(coordinator, task.id) as { body: string }[];
+    expect(notices).toHaveLength(1);
+    expect(notices[0].body).toContain('task_assign (agent_id: "me")');
+    expect(app.db.prepare("SELECT 1 FROM agent_notices WHERE agent_id=? AND ref_id=? AND kind='task_access_refused'")
+      .get(backup, task.id)).toBeUndefined();
+    expect(app.db.prepare(`SELECT 1 FROM pc_actions p, json_each(p.payload,'$.items') i WHERE p.machine_id=? AND p.agent_id=?
+      AND json_extract(i.value,'$.task')=? AND json_extract(i.value,'$.notice')='plan_request'`).get(w.pc, coordinator, task.id)).toBeTruthy();
+    const row = async () => ((await api('GET', '/needs-you?limit=200')).body.awareness.items as any[])
+      .find(r => r.kind === 'run_refused' && r.record === `runrefused:${worker}:${w.pc}`);
+    expect(await row()).toMatchObject({ open: { kind: 'task', id: task.id, team_id: team } });
+    app.teams.assign(who, { task_id: task.id, agent_id: coordinator });
+    expect(await row()).toBeUndefined();
+    expect(app.teams.start_task(who, task.id)).toMatchObject({ status: 'in_progress', assignee_agent_id: coordinator });
+    const takeover = { agent_id: coordinator, task: task.id, run: 'fixture-takeover-run', turn: app.teams.turns.current(task.id)!.id };
+    expect((await cn('POST', '/wake/report', w.appKey, { ...takeover, state: 'running' })).status).toBe(200);
+    expect((await cn('POST', '/wake/report', w.appKey, { ...takeover, state: 'needs_approval', denial: { tool: 'Bash' } })).status).toBe(200);
+    expect(audits(task.id, 'task.wake_refusal_notified')).toBe(1);
+    const submission = app.teams.submit(who, { task_id: task.id, summary: 'Recovered work' });
+    expect(submission).toMatchObject({ status: 'in_review', reviewer_agent_id: reviewer, summary: 'Recovered work' });
+    const review = app.teams.review({ agentId: reviewer, credId: reviewKey.id, tokenHash: 'fixture-reviewer', rules: app.keys.rulesFor(reviewKey.id), cap: [] },
+      { task_id: task.id, version: submission.version, decision: 'approve', comments: 'Verified the recovered result.' });
+    if (review.status === 'approved') app.teams.complete(who, { task_id: task.id });
+    expect(app.teams.task(task.id)?.status).toBe('done');
   });
   it('raises one alert per PC while Claude Code is not signed in there, and closes it once no run of that PC says so', async () => {
     const w = await world('wake-signin'), a = w.agent('claude one'), b = w.agent('claude two');

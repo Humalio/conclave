@@ -25,6 +25,12 @@ Rules:
 - **The answer:** it arrives as a notice with the agent's next hub call. It is the operator's word (L0), and the coordinator gets a copy.
 - **Waking agents:** the hub cannot wake an idle session. An on-demand agent sees the answer the next time it is woken.
 
+## Proposing a team setting
+
+A coordinator can propose a goal or role playbook for their own team using `team_ask {team_id, team_change: {kind: "goal", goal}, context?}` or `team_ask {team_id, team_change: {kind: "role", role, playbook}, context?}`. Give the reason in `context`. A role proposal creates or edits the named playbook. It leaves team membership and permissions alone.
+
+The operator sees both values in **Needs you** and chooses **Approve change** or **Keep current settings**. Approval applies the proposal in the same step. If the setting or proposing coordinator changed in the meantime, the operator can keep the current settings and ask for a new proposal.
+
 ## Correcting the options
 
 An agent may notice a wrong option or recommendation after asking. It corrects them with `team_ask_update {decision_id, options?, recommended?}`:

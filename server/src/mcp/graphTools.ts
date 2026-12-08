@@ -97,13 +97,14 @@ export function registerGraphTools(reg: Reg, d: GraphToolDeps): void {
   });
 
   const Payload = z.record(z.string(), z.unknown()).describe('entities, claims, relations, section_summaries, note_summary - see the job input payload_format');
-  reg('graph_job_submit', 'Curator: submit the result of a knowledge job. Every claim needs entity names, the section anchor and an exact quote from that section; invalid items are rejected one by one with the reason. Returns the validation report. For a partially accepted index job that is still leased, submit only the corrected items to the same job.', {
+  reg('graph_job_submit', 'Curator: submit the result of a knowledge job. Every claim needs entity names, the section anchor and an exact quote from that section; invalid items are rejected one by one with the reason. For a merge, keep accepts first, second or an exact offered entity id. If the job stays leased, correct the rejected items and submit to the same job.', {
     job_id: z.string().max(100), payload: Payload,
   }, true, async (ctx, a) => {
     if (!can(ctx, 'graph.write') && !graph.ext.offeredTo(ctx.session.agent.id, a.job_id)) gate(ctx, 'graph.write');       // an opted-in editor may submit the impact check offered to it
     teams.guardWrite(ctx.session.agent.id);
     const r = await run(() => graph.submit(ctx.session.agent.id, a.job_id, a.payload));
-    return out(`Job ${a.job_id}: ${r.verdict} (${r.report.accepted_claims} accepted, ${r.report.rejected.length} rejected). ${r.job_state === 'done' ? 'Now work_ack the item.' : 'Fix the rejected items and submit again.'}${r.report.rejected.length ? `\n${r.report.rejected.map((x) => `- ${x.item}: ${x.error}`).join('\n')}` : ''}`,
+    const next = r.job_state === 'leased' ? 'Fix the rejected items and submit again.' : 'Call work_next for more work.';
+    return out(`Job ${a.job_id}: ${r.verdict} (${r.report.accepted_claims} accepted, ${r.report.rejected.length} rejected). ${next}${r.report.rejected.length ? `\n${r.report.rejected.map((x) => `- ${x.item}: ${x.error}`).join('\n')}` : ''}`,
       { verdict: r.verdict, job_state: r.job_state, ...r.report });
   });
 

@@ -157,11 +157,11 @@ export class BpRouting {
   private view(p: Proposal, route: string | null): RoutedProposal {
     return { id: p.id, project_id: p.project_id, team_id: p.team_id, route, agent_id: p.agent_id, ops: p.ops.length, reason: p.reason, created_at: p.created_at };
   }
-  /** Needs you: a member's routed proposals; for the admin, those no approver may decide (no team, or no active approver). */
+  /** Needs you lists proposals assigned to people. Team coordinators get their own proposal queue and wake. */
   needsYou(userId: string, isAdmin: boolean): RoutedProposal[] {
-    if (!isAdmin) return this.routedFor(userId).map(({ p, t }) => this.view(p, t));
+    if (!isAdmin) return this.routedFor(userId).filter(({ p }) => !this.bp.coordinatorDecisionReview(p)).map(({ p, t }) => this.view(p, t));
     const active = new Map<string, boolean>();
     const decided = (t: string) => active.get(t) ?? active.set(t, this.approvals.activeApprovers(t).length > 0).get(t)!;
-    return this.routed(this.bp.openProposals()).filter(({ t }) => !t || !decided(t)).map(({ p, t }) => this.view(p, t));
+    return this.routed(this.bp.openProposals()).filter(({ p, t }) => !this.bp.coordinatorDecisionReview(p) && (!t || !decided(t))).map(({ p, t }) => this.view(p, t));
   }
 }

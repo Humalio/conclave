@@ -269,11 +269,33 @@ ${extra}` : '') + contrib;
   };
 
   const propLine = (x: Proposal) => `${x.id} [${x.status}] ${x.type === 'replan' ? `re-plan ${x.replan_id}` : `${x.ops.length} op${x.ops.length === 1 ? '' : 's'}`} on v${x.base_version}, filed ${new Date(x.created_at).toISOString().slice(0, 16)}${x.note ? ` — ${x.note}` : ''}`;
-  reg('bp_proposals', 'Your blueprint proposals and their state (open, applied, rejected with the operator\'s note, withdrawn, stale: re-read and propose anew). withdraw takes back one of your open proposals. Coordinator, during a re-plan of your part: action submit_replan submits it once; the operator reviews the before/after as a whole (submitting again replaces the pending submission; sent back, the re-plan stays open: revise and submit again).', {
+  reg('bp_proposals', 'Your blueprint proposals and their state (open, applied, rejected with the operator\'s note, withdrawn, stale: re-read and propose anew). withdraw takes back one of your open proposals. Coordinator: review_decisions lists new decisions from your own team that you can accept. Read the proposal, then accept_decision with its proposal_id if you agree. During a re-plan of your part: action submit_replan submits it once; the operator reviews the before/after as a whole (submitting again replaces the pending submission; sent back, the re-plan stays open: revise and submit again).', {
     ...scope, status: z.enum(['open', 'applied', 'rejected', 'withdrawn', 'stale']).optional(), withdraw: z.string().max(100).optional(),
-    action: z.enum(['submit_replan']).optional(), reason: z.string().max(2000).optional().describe(forOperator('With submit_replan: what changed and why.')),
+    action: z.enum(['submit_replan', 'review_decisions', 'accept_decision']).optional(), proposal_id: z.string().max(100).optional(),
+    reason: z.string().max(2000).optional().describe(forOperator('With submit_replan: what changed and why. With accept_decision: your decision note.')),
   }, true, async (ctx, a) => {
     const w = who(ctx);
+    if (a.action === 'review_decisions' || a.action === 'accept_decision') {
+      const accepting = a.action === 'accept_decision';
+      if (a.withdraw || (accepting ? !a.proposal_id : !!a.proposal_id)) throw new ToolError('invalid_argument', accepting ? 'Give the proposal_id to accept.' : 'Use review_decisions to list the proposals.');
+      if (accepting) {
+        const locked = d.lockdown?.blocks('bp_write', w.agentId, ctx.app?.machine_id ?? null);
+        if (locked) throw new ToolError('lockdown', locked);
+      }
+      const { p, teamId } = await gated(ctx, a, true, accepting);
+      if (accepting) {
+        const r = await run(() => bp.acceptCoordinatorDecision(a.proposal_id, p.id, teamId!, w.agentId, a.reason));
+        if (r.stale) return { text: `Decision proposal ${r.proposal.id} is stale: ${r.stale}`, data: { status: 'stale', proposal_id: r.proposal.id } };
+        const key = r.result?.added[0] ?? null;
+        return { text: `Accepted ${key ?? r.proposal.id} in ${p.key}.`, data: { status: 'applied', proposal_id: r.proposal.id, key, version: r.result?.version } };
+      }
+      const proposals = await run(() => bp.coordinatorDecisions(p.id, teamId!, w.agentId));
+      return { text: proposals.length ? proposals.map((x) => {
+        const op = x.ops[0] as Extract<Op, { op: 'upsert' }>;
+        return [propLine(x), op.title, op.body, x.reason, op.fields && JSON.stringify(op.fields)].filter(Boolean).join('\n');
+      }).join('\n\n') : 'No decisions to review.',
+        data: { project: p.key, proposals: proposals.map((x) => ({ id: x.id, ops: x.ops, reason: x.reason })) } };
+    }
     if (a.action === 'submit_replan') {
       // bp_proposals is a read tool for lockdown, so the tool layer's lockdown is applied here as for bp_write.
       const locked = d.lockdown?.blocks('bp_write', w.agentId, ctx.app?.machine_id ?? null);
@@ -309,8 +331,11 @@ ${extra}` : '') + contrib;
     await run(() => teams.mayReport(w, teamId!));
     const rq = d.requests ? await run(() => d.requests!.resolve(w, teamId!, rqId)) : null;
     // Charged and posted inside the filing: a spent budget or a failed post files nothing, so a retry is not held by the 24 h rule.
-    const r = await run(() => bp.fileReport(teamId!, w.agentId, a, (x) => { d.messageBudget?.(ctx.session.cred.id); teams.announceReport(w, teamId!, x.key, x.short); }));
-    d.requests?.link('report', r.key, rq, bp.projectOfTeam(teamId!)?.id ?? null);
+    const r = await run(() => bp.fileReport(teamId!, w.agentId, a, (x) => {
+      d.messageBudget?.(ctx.session.cred.id);
+      teams.announceReport(w, teamId!, x.key, x.short);
+      d.requests?.link('report', x.key, rq, bp.projectOfTeam(teamId!)?.id ?? null);
+    }, rq));
     const f = r.facts;
     const facts = [f.tasks_done.length ? `tasks done ${f.tasks_done.join(', ')}` : '', f.moved.length ? `moved ${f.moved.join(', ')}` : '', f.claims.length ? `claims ${f.claims.join(', ')}` : '', f.open_team_asks.length ? `open team asks ${f.open_team_asks.join(', ')}` : '', f.blocking ? `${f.blocking} ${f.blocking === 1 ? 'item blocks' : 'items block'} work` : '', coverageLine(f.coverage)].filter(Boolean);
     return { text: `Filed ${r.key} (version ${r.version})${r.requested ? ', answering the operator\'s request' : ''}. Posted to the team room.${facts.length ? ` Hub facts: ${facts.join('; ')}.` : ''}`, data: { key: r.key, version: r.version, requested: r.requested, facts: { ...f, support: undefined } } };

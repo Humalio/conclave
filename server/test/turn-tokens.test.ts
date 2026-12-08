@@ -298,6 +298,23 @@ describe('two live bindings for one agent', () => {
     expect((await renew(w, t)).status).toBe(200);
     expect(alert(a.id)).toHaveLength(0);
   });
+  it('settles an ended overlap and keeps a different live overlap open', async () => {
+    const w = await world('turn-settle'), a = w.agent('settled agent');
+    const t1 = (await issue(w, a.key, 'r-1')).body.token as string;
+    const t2 = (await issue(w, a.key, 'r-2')).body.token as string;
+    age(a.cred.id, 'r-1');
+    await renew(w, t2);
+    const rows = () => app.db.prepare("SELECT status FROM security_alerts WHERE type='agent_two_live_bindings' AND subject=? ORDER BY rowid").all(a.id);
+    app.audit.settle('agent_two_live_bindings', a.id);
+    expect(rows()).toEqual([{ status: 'open' }]);
+    await cn('POST', '/turn-tokens/revoke', w.appKey, { token: t1 });
+    app.audit.settle('agent_two_live_bindings', a.id);
+    expect(rows()).toEqual([{ status: 'closed' }]);
+    const t3 = (await issue(w, a.key, 'r-3')).body.token as string;
+    age(a.cred.id, 'r-2');
+    await renew(w, t3);
+    expect(rows()).toEqual([{ status: 'closed' }, { status: 'open' }]);
+  });
 });
 
 describe('the isolation level shows on the PC', () => {

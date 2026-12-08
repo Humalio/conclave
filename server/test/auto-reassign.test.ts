@@ -58,7 +58,7 @@ const turn = (task: string) => ({ ...(app.db.prepare('SELECT phase, holder_agent
   { phase: string; holder_agent_id: string; opened_at: number; seen_at: number | null; delivered_at: number | null; delivery_reason: string | null };
 /** As if the turn had opened `ms` ago (past the team's pickup time when ms is large enough). */
 const age = (task: string, ms: number) => app.db.prepare('UPDATE task_turns SET opened_at=opened_at-? WHERE task_id=? AND closed_at IS NULL').run(ms, task);
-/** Old enough for the operator to hear of it: twice the pickup time (the coordinator comes first), and twice the lease time for a busy chat. */
+/** Well past pickup, including the longer wait for a busy chat. */
 const late = (X: { id: string }) => (2 * Math.max(app.teams.team(X.id)!.pickup_minutes, app.teams.team(X.id)!.lease_minutes) + 1) * 60_000;
 const rowsFor = async (task: string) => ((await api('GET', '/needs-you')).body.items as any[]).filter((i) => i.id === `delivery:${task}`);
 const released = (agentId: string) => app.db.prepare("SELECT body FROM agent_notices WHERE agent_id=? AND kind='task_released'").all(agentId) as { body: string }[];
@@ -172,7 +172,9 @@ describe('the hub moves work whose holder cannot be reached', () => {
   });
 });
 
-describe('the coordinator hears first, the operator later', () => {
+const removeCoordinator = (X: T) => app.db.prepare('UPDATE team_members SET removed_at=? WHERE team_id=? AND agent_id=?').run(Date.now(), X.id, X.c.id);
+
+describe('the coordinator owns stalled pickup', () => {
   it('escalates delivered work after the pickup deadline, distinguishing unread from read but not started', async () => {
     for (const read of [false, true]) {
       const X = await team();
@@ -189,12 +191,15 @@ describe('the coordinator hears first, the operator later', () => {
       expect(messages[0]!.body).toContain(read ? 'but has not started' : 'but has not been read');
       expect(await rowsFor(id)).toHaveLength(0);
       agePickup();
+      expect(await rowsFor(id)).toHaveLength(0);
+      removeCoordinator(X);
       const rows = await rowsFor(id);
       expect(rows).toHaveLength(1);
       expect(rows[0].reason).toContain(read ? 'Read, waiting to start' : 'Delivered, unread');
+      expect(rows[0].actions).toMatchObject([{ id: 'reassign' }]);
     }
   });
-  it('tells the coordinator once at the pickup time, and the operator sees nothing until one more pickup period has passed', async () => {
+  it('tells the coordinator once at the pickup time and never hands off because time elapsed', async () => {
     const X = await team();
     const id = await assigned(X);
     age(id, pickup(X));
@@ -202,14 +207,14 @@ describe('the coordinator hears first, the operator later', () => {
     expect(notices(X.c.id, 'task_undelivered').filter((m) => m.body.includes(id))).toHaveLength(1);
     expect(await rowsFor(id)).toHaveLength(0);
     age(id, pickup(X));
-    const rows = await rowsFor(id);
-    expect(rows).toHaveLength(1);
-    expect(rows[0].summary).toContain("The coordinator hasn't acted for");
+    expect(await rowsFor(id)).toHaveLength(0);
+    expect(notices(X.c.id, 'task_undelivered').filter((m) => m.body.includes(id))).toHaveLength(1);
   });
   it('a busy chat raises no operator row before twice the lease time, then says how long it has been busy', async () => {
     const X = await team();
     const id = await assigned(X);
     app.teams.turns.undelivered(id, X.w.id, 'chat_in_use');
+    removeCoordinator(X);
     const lease = app.teams.team(X.id)!.lease_minutes * 60_000;
     age(id, 2 * lease - 60_000);
     expect(await rowsFor(id)).toHaveLength(0);
@@ -223,11 +228,55 @@ describe('the coordinator hears first, the operator later', () => {
     pcFor(X, X.w, 2 * 3600_000);
     const id = await assigned(X);
     age(id, late(X));
+    removeCoordinator(X);
     const rows = await rowsFor(id);
     expect(rows[0].summary).toContain(`No other worker in ${app.teams.team(X.id)!.name} who takes moved tasks is online and free.`);
   });
 });
 
+describe('a coordinator recovers a stalled assignment', () => {
+  it('finds the stalled work, rejects stale or repeated retries, then lets the worker finish and the coordinator close', async () => {
+    const X = await team();
+    pcFor(X, X.c, 1000); pcFor(X, X.w, 1000); pcFor(X, X.r, 1000);
+    const id = await assigned(X);
+    age(id, pickup(X));
+    app.teams.tick();
+    const items = ok(await X.c.call('task_list', { attention: true, team_id: X.id })).recovery;
+    expect(items).toMatchObject([{ id, reason: 'Not delivered yet', holder: X.w.id }]);
+    expect((await X.w.call('task_list', { attention: true, team_id: X.id })).isError).toBe(true);
+    const order = app.db.prepare(`SELECT 1 FROM pc_actions p, json_each(p.payload,'$.items') i WHERE p.agent_id=?
+      AND json_extract(i.value,'$.task')=? AND json_extract(i.value,'$.notice')='plan_request'`).get(X.c.id, id);
+    expect(order).toBeTruthy();
+    expect(await rowsFor(id)).toHaveLength(0);
+    const version = items[0]!.version;
+    const retry = { task_id: id, agent_id: X.w.id, version, retry: true };
+    expect((await X.c.call('task_assign', { ...retry, version: version - 1 })).isError).toBe(true);
+    const before = app.teams.turns.current(id)!.id;
+    ok(await X.c.call('task_assign', retry));
+    expect(app.teams.turns.current(id)!.id).toBe(before);
+    expect((await X.c.call('task_assign', retry)).isError).toBe(true);
+    ok(await X.w.call('task_start', { task_id: id }));
+    const submission = ok(await X.w.call('task_submit', { task_id: id, summary: 'Completed after retry.' })).task;
+    expect(submission.reviewer).toBe(X.r.id);
+    ok(await X.r.call('task_review', { task_id: id, version: submission.version, decision: 'approve', comments: 'Verified.' }));
+    expect(ok(await X.c.call('task_list', { attention: true, team_id: X.id })).recovery).toMatchObject([{ id, reason: 'Approved and ready to close' }]);
+    ok(await X.c.call('task_complete', { task_id: id }));
+    expect(ok(await X.c.call('task_list', { attention: true, team_id: X.id })).recovery).toEqual([]);
+  });
+
+  it('rejects the finding author as reviewer before dispatch and records an independent route', async () => {
+    const X = await team();
+    app.teams.update(X.id, { coordinator_reviews: true }, sys);
+    const made = ok(await X.c.call('task_create', { team_id: X.id, title: 'Independent finding', description: 'Verify the correction.', found_from: 'team' })).task;
+    const denied = await X.c.call('task_assign', { task_id: made.id, agent_id: X.w.id, reviewer: X.c.id });
+    expect(denied.isError).toBe(true);
+    expect(text(denied)).toContain('filed this finding');
+    expect(app.teams.turns.current(made.id)).toBeNull();
+    const assigned = ok(await X.c.call('task_assign', { task_id: made.id, agent_id: X.w.id })).task;
+    expect(assigned.reviewer).toBe(X.r.id);
+    expect(assigned.status).toBe('assigned');
+  });
+});
 describe('only a member who takes moved tasks gets one', () => {
   const job = (who: { id: string }, role: string) => app.db.prepare('UPDATE agents SET role=? WHERE id=?').run(role, who.id);
   const shown = (X: T, who: { id: string }) => app.teams.view(app.teams.team(X.id)!).members.find((m) => m.agent_id === who.id)!.takes_moved;
@@ -319,7 +368,7 @@ describe('a review that is not picked up moves to another reviewer', () => {
     expect(app.teams.task(id)!.reviewer_agent_id).toBe(r2.id);
   });
 
-  it('with nobody eligible tells the coordinator once, naming the review, and later says so to the operator', async () => {
+  it('with nobody eligible gives recovery of the queued review to the coordinator', async () => {
     const X = await team();
     const id = await submitted(X);
     pcFor(X, X.r, 2 * 3600_000); pcFor(X, X.c, 1000); // coordinators do not review in this team
@@ -330,7 +379,7 @@ describe('a review that is not picked up moves to another reviewer', () => {
     expect(told).toHaveLength(1);
     expect(told[0]!.body).toMatch(/^The review of task .*Name another reviewer with task_update \(reviewer\)/);
     age(id, late(X));
-    expect((await rowsFor(id))[0].summary).toContain(`No other reviewer in ${app.teams.team(X.id)!.name} who takes moved tasks is online and free.`);
+    expect(await rowsFor(id)).toHaveLength(0);
   });
 
   it('goes to a coordinator who reviews only once the operator lets it take moved work, and never to the assignee', async () => {
@@ -366,6 +415,7 @@ describe('several tasks of one holder fold into one row', () => {
   it('shows one row with a count and Reassign all', async () => {
     const X = await team();
     const ids = [await assigned(X), await assigned(X), await assigned(X)];
+    removeCoordinator(X);
     for (const id of ids) age(id, late(X));
     const items = ((await api('GET', '/needs-you')).body.items as any[]).filter((i) => ids.some((id) => i.id === `delivery:${id}`) || (i.id.startsWith('delivery-group:') && i.id.includes(X.id)));
     expect(items).toHaveLength(1);

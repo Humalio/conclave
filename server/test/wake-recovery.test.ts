@@ -163,7 +163,9 @@ it('allows a retry after the same worker started its queued task, without allowi
     const current = app.teams.turns.current(task.id)!;
     expect(current).toMatchObject({ phase: 'work' });
     const body = { agent_id: target.agent_id, task: task.id, turn: initialTurn };
-    expect((await cn('POST', '/wake/validate', body)).json).toEqual({ state: 'ready', turn: current.id });
+    expect((await cn('POST', '/wake/validate', body)).json).toEqual({
+      state: 'ready', turn: current.id, team_id: team.id, operator_brief: 'Build a tracker',
+    });
     expect((await cn('POST', '/wake/validate', { ...body, order: order.id })).json).toEqual({ state: 'stale' });
   });
 });

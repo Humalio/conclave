@@ -142,6 +142,31 @@ describe('a team made inside a project', () => {
     }
   });
 
+  it('stops only the teams of a project when it closes and preserves their history on reopen', async () => {
+    const p = await project('Closing project');
+    const member = (name: string) => [{ agent_id: agent(name, 'fixture'), role: 'coordinator' }];
+    const running = await newTeam('Running team', { project_id: p.id, members: member('Running lead') });
+    const paused = await newTeam('Paused team', { project_id: p.id, members: member('Paused lead') });
+    const draft = await newTeam('Draft team', { project_id: p.id });
+    const outside = await newTeam('Other project team', { members: member('Other lead') });
+    await ok('POST', `/teams/${running.id}/start`, {});
+    await ok('POST', `/teams/${paused.id}/start`, {});
+    await ok('POST', `/teams/${paused.id}/pause`, {});
+    await ok('POST', `/teams/${outside.id}/start`, {});
+    await ok('PATCH', `/projects/${p.id}`, { lead_team_id: running.id });
+    await ok('POST', '/asks', { team_id: running.id, text: 'Prepare the records.' });
+    expect((await ok('PATCH', `/projects/${p.id}`, { status: 'closed' })).project)
+      .toMatchObject({ status: 'closed', lead_team_id: null });
+    expect([running, paused, draft, outside].map((t) => teamRow(t.id).status))
+      .toEqual(['stopped', 'stopped', 'stopped', 'running']);
+    expect((await api('POST', '/asks', { team_id: running.id, text: 'Prepare more records.' })).status).toBeGreaterThanOrEqual(400);
+    expect((await ok('GET', `/asks?team=${running.id}`)).requests).toEqual([
+      expect.objectContaining({ text: 'Prepare the records.', state: 'waiting', reason: 'team_ended' }),
+    ]);
+    await ok('PATCH', `/projects/${p.id}`, { status: 'active' });
+    expect(teamRow(running.id).status).toBe('stopped');
+  });
+
   it('is refused by a closed project, an ecosystem and a single-team project with a team, and nothing is created', async () => {
     const closed = await project('Closed work');
     await ok('PATCH', `/projects/${closed.id}`, { status: 'closed' });

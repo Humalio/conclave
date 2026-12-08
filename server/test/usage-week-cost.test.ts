@@ -125,7 +125,8 @@ return { wcH, wcTip, wcHtml };`)(kTok, esc);
   });
   it('the Teams popup ends with this week\'s tokens, a button to the 30 days once they are read', () => {
     expect(js).toContain('use: tmSwUse(WC?.teams[id], tUse)');
-    const i = js.indexOf('const tmSwUse = '), body = js.slice(i, js.indexOf('};\n', i) + 2);
+    const source = js.replace(/\r\n/g, '\n');
+    const i = source.indexOf('const tmSwUse = '), body = source.slice(i, source.indexOf('};\n', i) + 2);
     const use = new Function('wcHtml', 'ic', 'info', 'wcInfo', `${body}return tmSwUse;`)((c?: { line: string }) => c?.line ?? '', () => '›', (t: string) => `(${t})`, () => 'how') as (c?: { line: string }, u?: { reported: boolean } | null) => string;
     expect(use({ line: '5 tokens this week' }, { reported: true })).toBe('<button type="button" class="tsw-use" data-tm-row data-tmuse="open">5 tokens this week · Details›</button>(how)');
     // Nothing this week, or the week not read: the 30 days stay reachable.

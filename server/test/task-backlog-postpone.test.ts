@@ -242,17 +242,18 @@ describe('the backlog list: list, project and tag together, before paging and co
 describe('backlog links keep the Needs you scope', () => {
   const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
   const line = (name: string) => { const i = js.indexOf(`\nconst ${name} = `) + 1; return js.slice(i, js.indexOf('\n', i) + 1); };
-  const pi = js.indexOf(' backlog: { parent: ') + 1, parent = js.slice(pi, js.indexOf("label: () => 'Backlog' },", pi) + "label: () => 'Backlog' },".length);
+  const pi = js.indexOf(' prep: { parent: ') + 1, parent = js.slice(pi, js.indexOf("label: () => 'Drafts & Backlog' },", pi) + "label: () => 'Drafts & Backlog' },".length);
   const ctx: Record<string, any> = { URLSearchParams };
   vm.createContext(ctx);
-  vm.runInContext(`${line('blArgOf')}${line('blArg')}${line('blQs')}const homeUp = () => ['home', ''];\nthis.f = { blArgOf, blArg, blQs }; this.nav = { ${parent} };`, ctx);
-  const { blArgOf, blArg, blQs } = ctx.f, up = ctx.nav.backlog.parent;
+  vm.runInContext(`${line('blArg')}${line('blQs')}const homeUp = () => ['home', ''];\nthis.f = { blArg, blQs }; this.nav = { ${parent} };`, ctx);
+  const { blArg, blQs } = ctx.f, up = ctx.nav.prep.parent;
+  const parse = (arg: string) => Object.fromEntries(new URLSearchParams(arg));
 
   it('a team entrance opens that team\'s backlog, and switching to Postponed keeps the scope and the way back', () => {
-    const f = blArgOf('team=team_a&from=needs');
+    const f = parse('team=team_a&from=needs');
     expect(blQs(f)).toBe('?team=team_a');
     expect(blArg({ ...f, l: 'postponed' })).toBe('l=postponed&team=team_a&from=needs');
-    expect(blQs(blArgOf('l=postponed&p=prj_b&from=needs'))).toBe('?list=postponed&project=prj_b');
+    expect(blQs(parse('l=postponed&p=prj_b&from=needs'))).toBe('?list=postponed&project=prj_b');
   });
 
   it('Back returns to the entrance\'s Needs you; opened any other way it stays under Home', () => {

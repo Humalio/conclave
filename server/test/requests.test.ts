@@ -55,7 +55,7 @@ async function team(o: { teamRulesOnly?: boolean } = {}) {
 }
 /** Every delivery order of the agent, with its items. */
 const orders = (agent: string) => (app.db.prepare("SELECT payload FROM pc_actions WHERE kind='deliver' AND agent_id=? ORDER BY created_at, rowid").all(agent) as { payload: string }[])
-  .map((o) => JSON.parse(o.payload).items as { notice: string; task?: string }[]);
+  .map((o) => JSON.parse(o.payload).items as { notice: string; task?: string; request?: { id: string; attempt: number } }[]);
 /** Put the keys on a PC (where delivery orders go) that reported this connector version. */
 const bindAll = (creds: string[], version = '1.0.10') => {
   const pc = `pc-rq-${++n}`;
@@ -83,7 +83,7 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${(app.fastify.server.address() as { port: number }).port}`;
   ({ cookie, csrf } = await adminLogin(base, 'admin', 'admin-password-long'));
   const pc = (await api('POST', '/pcs', { name: 'pc' })).body.pc.id as string;
-  appKey = app.keys.createAppKey({ machineId: pc, appName: 'claude-code', maxLiveSessions: 100 }, sys).secret;
+  appKey = app.keys.createAppKey({ machineId: pc, appName: 'claude-code', maxLiveSessions: 120 }, sys).secret;
   connPc = (await api('POST', '/pcs', { name: 'connector-pc' })).body.pc.id as string;
   connKey = app.keys.createAppKey({ machineId: connPc, appName: 'conclave-connector', maxLiveSessions: 80 }, sys).secret;
 });
@@ -164,9 +164,39 @@ describe('request retries and changes of attempt', () => {
     move(otherPc);
     expect(app.connector.admitWake(connPc, { agent_id: agent.id, order: old[0]!.id, run: randomUUID() })).toEqual({ state: 'stale' });
     expect(fetchFor(otherPc)).toEqual([]);
-    expect(await get(queued.id)).toMatchObject({ state: 'waiting', reason: 'request_not_queued' });
+    expect(await get(queued.id)).toMatchObject({ state: 'waiting', reason: 'request_pc_changed' });
     expect((await api('POST', `/asks/${queued.id}/retry`, { reopened_at: null })).body.request).toMatchObject({ state: 'sent' });
     expect(fetchFor(otherPc)).toHaveLength(1);
+  });
+
+  it('lets the operator immediately retry a seen Ask on the new PC without an automatic duplicate', async () => {
+    const X = await team();
+    app.connector.checkIn(connPc, { version: '1.0.22' });
+    const request = await ask(X.id, 'Check the fixture status.');
+    const fetchFor = (pc: string) => app.connector.fetchOrders(pc).filter(row => row.payload.agent_id === X.c.id);
+    const handed = fetchFor(connPc);
+    expect(handed).toHaveLength(1);
+    const oldTurn = await X.turn();
+    expect(ok(await oldTurn('request_list')).requests.map((r: { id: string }) => r.id)).toEqual([request.id]);
+    const reply = { request_id: request.id, text: 'Fixture is green.', final: true };
+    expect(ok(await oldTurn('request_reply', { ...reply, final: false })).state).toBe('seen');
+
+    const newPc = bindAll([X.c.cred], '1.0.22');
+    expect(await get(request.id)).toMatchObject({ state: 'waiting', reason: 'request_pc_changed', recovery: { action: 'retry' } });
+    app.db.prepare('UPDATE pc_actions SET handed_at=? WHERE id=?').run(Date.now() - 3 * 60_000, handed[0]!.id);
+    expect(fetchFor(connPc)).toEqual([]);
+    expect(await get(request.id)).toMatchObject({ state: 'waiting', reason: 'request_pc_changed', recovery: { action: 'retry' } });
+    expect((await oldTurn('request_reply', reply)).isError).toBe(true);
+    app.teams.pause(X.id, 'admin', sys);
+    app.teams.resume(X.id, sys);
+    expect(app.requests.awaitingWake(X.c.id)).toEqual([]);
+    expect(fetchFor(newPc).flatMap(row => row.payload.items)).not.toContainEqual({ notice: 'request' });
+
+    const retried = await api('POST', `/asks/${request.id}/retry`, { reopened_at: null });
+    expect(retried.status).toBe(200);
+    expect(retried.body.request).toMatchObject({ state: 'sent', reopened_at: expect.any(Number) });
+    expect(fetchFor(newPc).map(row => row.payload.items)).toEqual([[{ notice: 'request' }]]);
+    expect(orders(X.c.id).at(-1)).toEqual([{ notice: 'request', request: { id: request.id, attempt: retried.body.request.reopened_at } }]);
   });
 
   it('keeps two asks to one coordinator in different team orders and explains a real budget denial on its own request', async () => {
@@ -592,6 +622,26 @@ describe('request retries and changes of attempt', () => {
     } finally { frozen.mockRestore(); }
   });
 
+  it('shows a stopped team as waiting even with a linked task, and keeps unfinished work available as history', async () => {
+    const X = await team();
+    const finished = await ask(X.id, 'Report the invoice total.');
+    ok(await X.c.call('request_reply', { request_id: finished.id, text: '42 units.', final: true }));
+    const request = await ask(X.id, 'Prepare the invoice export.');
+    const { task } = ok(await X.c.call('task_create', { team_id: X.id, request_id: request.id, title: 'Build export' }));
+    expect(await get(request.id)).toMatchObject({ state: 'working' });
+    expect((await api('POST', `/teams/${X.id}/stop`, {})).status).toBe(200);
+    expect(await get(finished.id)).toMatchObject({ state: 'done', team_ended: true });
+    const waiting = await get(request.id);
+    expect(waiting).toMatchObject({ state: 'waiting', reason: 'team_ended', team_ended: true, recovery: null, needs_you: [] });
+    expect(waiting.items).toContainEqual(expect.objectContaining({ type: 'task', id: task.id }));
+    expect((await X.c.call('request_reply', { request_id: request.id, text: 'Ready.', final: true })).isError).toBe(true);
+    expect((await api('POST', `/asks/${request.id}/dismiss`, {})).status).toBe(200);
+    expect((await api('POST', `/asks/${request.id}/restore`, { reopen: true })).body.request)
+      .toMatchObject({ state: 'waiting', reason: 'team_ended', reopened_at: null });
+    expect((await api('POST', `/asks/${request.id}/close`, {})).body.request.state).toBe('done');
+    expect((await api('POST', `/asks/${request.id}/reopen`, {})).status).toBeGreaterThanOrEqual(400);
+  });
+
   it('keeps cancelled work from completing a request with an earlier final reply', async () => {
     const X = await team();
     const r = await ask(X.id, 'Prepare a spreadsheet.');
@@ -741,6 +791,48 @@ describe('requests', () => {
     expect((await get(r.id)).state).toBe('sent');
   });
 
+  it('holds progress and final replies from an already open manual session until the team resumes', async () => {
+    const X = await team();
+    const request = await ask(X.id, 'Check the fixture status.');
+    expect(ok(await X.c.call('request_list')).requests.map((r: { id: string }) => r.id)).toEqual([request.id]);
+    const reply = { request_id: request.id, text: 'Fixture is green.' };
+    app.teams.pause(X.id, 'admin', sys);
+    for (const final of [false, true]) {
+      const refused = await X.c.call('request_reply', { ...reply, final });
+      expect(refused.isError).toBe(true);
+      expect(text(refused)).toContain('The team is paused.');
+    }
+    expect(await get(request.id)).toMatchObject({ state: 'waiting', reason: 'team_paused', items: [] });
+    app.teams.resume(X.id, sys);
+    expect(ok(await X.c.call('request_reply', { ...reply, final: true })).state).toBe('done');
+  });
+
+  it('answers a new operator request with a status report even when another was filed today', async () => {
+    const X = await team();
+    bindAll(X.all.map((m) => m.cred));
+    ok(await X.c.call('bp_report', { team_id: X.id, health: 'on_track', done: ['Initial status.'] }));
+    expect(text(await X.c.call('bp_report', { team_id: X.id, health: 'on_track', done: ['Duplicate update.'] }))).toMatch(/one status report per 24 h/i);
+    const r = await ask(X.id, 'What is the current status?');
+    const report = ok(await X.c.call('bp_report', { team_id: X.id, health: 'on_track', answer: 'The checks are complete.', request_id: r.id }));
+    expect(report.requested).toBe(true);
+    expect((await get(r.id)).items).toContainEqual(expect.objectContaining({ type: 'report', id: report.key }));
+    expect(text(await X.c.call('bp_report', { team_id: X.id, health: 'on_track', request_id: r.id }))).toMatch(/already|done|one status report/i);
+  });
+
+  it('identifies the exact linked task holding a request', async () => {
+    const X = await team();
+    bindAll(X.all.map((m) => m.cred));
+    const r = await ask(X.id, 'Investigate the alert.');
+    const make = async (title: string) => ok(await X.c.call('task_create', { team_id: X.id, title, reviewer: X.r.id, request_id: r.id })).task.id as string;
+    const overdue = await make('Take an overdue reading');
+    const blocked = await make('Read the blocked report');
+    app.db.prepare('UPDATE tasks SET overdue_at=? WHERE id=?').run(Date.now() - 10_000, overdue);
+    app.db.prepare("UPDATE tasks SET status='blocked' WHERE id=?").run(blocked);
+    expect(await get(r.id)).toMatchObject({ state: 'waiting', reason: 'task_blocked', waiting_task_id: blocked });
+    app.db.prepare("UPDATE tasks SET status='cancelled' WHERE id=?").run(blocked);
+    expect(await get(r.id)).toMatchObject({ state: 'waiting', reason: 'task_overdue', waiting_task_id: overdue });
+  });
+
   it('links a task, a question and a report given request_id; the state follows: working, needs you, done', async () => {
     const X = await team();
     bindAll(X.all.map((m) => m.cred));
@@ -748,11 +840,11 @@ describe('requests', () => {
     const task = ok(await X.c.call('task_create', { team_id: X.id, title: 'Export', reviewer: X.r.id, request_id: r.id })).task.id as string;
     expect(linked('tasks', task)).toBe(r.id);
     expect((await get(r.id)).state).toBe('working');
-    const q = ok(await X.c.call('team_ask', { team_id: X.id, question: 'CSV or JSON?', options: [{ key: 'a', label: 'CSV' }, { key: 'b', label: 'JSON' }], recommended: 'a', request_id: r.id }));
+    const q = ok(await X.c.call('team_ask', { team_id: X.id, question: 'CSV or JSON?', context: '**Both** are supported.', options: [{ key: 'a', label: 'CSV', effect: 'Easy to open in a **spreadsheet**.' }, { key: 'b', label: 'JSON' }], recommended: 'a', request_id: r.id }));
     expect(linked('decisions', q.decision_id)).toBe(r.id);
     const v = await get(r.id);
     expect(v.state).toBe('needs_you');
-    expect(v.needs_you).toEqual([expect.objectContaining({ decision_id: q.decision_id, options: [{ key: 'a', label: 'CSV' }, { key: 'b', label: 'JSON' }], recommended: 'a', options_version: 1, allows_text: true })]);
+    expect(v.needs_you).toEqual([expect.objectContaining({ decision_id: q.decision_id, context: '**Both** are supported.', options: [{ key: 'a', label: 'CSV', effect: 'Easy to open in a **spreadsheet**.' }, { key: 'b', label: 'JSON' }], recommended: 'a', options_version: 1, allows_text: true })]);
     // The operator answers the linked question through the existing answer route.
     expect((await api('POST', `/decisions/${q.decision_id}/answer`, { option: 'a' })).status).toBe(200);
     expect((await get(r.id)).state).toBe('working');
@@ -846,7 +938,7 @@ describe('requests', () => {
     ok(await X.c.call('task_assign', { task_id: task.id, agent_id: X.w.id }));
     const workerTurn = app.teams.turns.current(task.id)!.id;
     expect(app.connector.wakeValidate(pc, { agent_id: X.w.id, task: task.id, turn: workerTurn }))
-      .toEqual({ state: 'ready', turn: workerTurn, operator_brief: original });
+      .toEqual({ state: 'ready', turn: workerTurn, team_id: X.id, operator_brief: original });
     expect(app.connector.wakeValidate(connPc, { agent_id: X.w.id, task: task.id, turn: workerTurn })).toEqual({ state: 'stale' });
     expect(app.connector.wakeValidate(pc, { agent_id: X.r.id, task: task.id })).toEqual({ state: 'stale' });
     const detail = ok(await X.w.call('task_list', { task_id: task.id })).tasks[0];
@@ -857,7 +949,7 @@ describe('requests', () => {
     ok(await X.w.call('task_submit', { task_id: task.id, summary: 'Ready to review' }));
     const reviewTurn = app.teams.turns.current(task.id)!.id;
     expect(app.connector.wakeValidate(pc, { agent_id: X.r.id, task: task.id, turn: reviewTurn }))
-      .toEqual({ state: 'ready', turn: reviewTurn, operator_brief: original });
+      .toEqual({ state: 'ready', turn: reviewTurn, team_id: X.id, operator_brief: original });
     expect(app.connector.wakeValidate(pc, { agent_id: X.w.id, task: task.id, turn: workerTurn })).toEqual({ state: 'stale' });
   });
 

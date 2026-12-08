@@ -61,6 +61,24 @@ describe('telemetry spend and context', () => {
     expect(ub).toEqual({ agent_id: b.id, label: 'ts-b', shared: false, why: 'not_shared', tasks_done: 0 });
   });
 
+  it('reconciles every reporting PC and excludes empty events and earlier UTC days from the selected day', async () => {
+    const current = await newPc('ts-current', true), previous = await newPc('ts-previous', true);
+    const a = agentOn(current, 'fixture moved worker'), noUsage = agentOn(current, 'fixture worker without measurements');
+    const t = db(), now = Date.now(), today = new Date(now).toISOString().slice(0, 10), yesterday = new Date(now - 86_400_000).toISOString().slice(0, 10);
+    t.prepare("INSERT INTO teams(id,name,goal,status,created_at,updated_at) VALUES ('tm_cross_pc','Fixture team','g','running',?,?)").run(now, now);
+    for (const worker of [a, noUsage]) t.prepare("INSERT INTO team_members(team_id,agent_id,credential_id,role,joined_at) VALUES ('tm_cross_pc',?,?,'worker',?)").run(worker.id, worker.cred, now);
+    const use = t.prepare("INSERT INTO connector_usage(machine_id,day,agent_id,client,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,sessions,reported_at) VALUES (?,?,?,'claude_code',?,?,?,?,?,1,?)");
+    use.run(current, today, a.id, 'sample', 9, 8, 7, 6, now);
+    use.run(previous, today, a.id, 'sample', 1, 2, 300, 40, now);
+    use.run(previous, yesterday, a.id, 'sample', 100, 0, 0, 0, now);
+    use.run(current, today, noUsage.id, 'unknown', 0, 0, 0, 0, now);
+    const spend = (await api('GET', '/telemetry?days=1&team=tm_cross_pc')).body;
+    const source = (await api('GET', `/agents/${a.id}/usage?days=1`)).body.total;
+    expect(spend.spend).toMatchObject({ agents_reported: 1, input_tokens: 10, output_tokens: 10, cache_read_tokens: 307, cache_write_tokens: 46, total_tokens: 373 });
+    expect(spend.usage.find((u: any) => u.agent_id === a.id)).toMatchObject({ reported: true, input_tokens: source.input_tokens, cache_read_tokens: source.cache_read_tokens });
+    expect(spend.usage.find((u: any) => u.agent_id === noUsage.id)).toMatchObject({ shared: true, reported: false });
+  });
+
   it('Tasks done counts a task its assignee finished, closed or approved, and each client reports its own tokens', async () => {
     const pc = await newPc('ts-done', true), now = Date.now(), t = db(), day = new Date(now).toISOString().slice(0, 10);
     const cl = agentOn(pc, 'ts-claude'), cx = agentOn(pc, 'ts-codex'), hm = agentOn(pc, 'ts-hermes');

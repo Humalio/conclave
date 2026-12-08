@@ -2,7 +2,7 @@
  * Questions about a task (docs/task-questions.md): the operator asks the assignee, reviewer or creator; the agent is woken, reads the task with the thread and
  * answers; the question shows the idea-message status line; an undelivered one raises a Needs you row; access and audit.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { HAS_ACCOUNT_PROVIDER } from './builtins.js';
 import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -238,6 +238,22 @@ describe('Needs you: a question that reached no agent', () => {
     expect(await row(t)).toBeDefined();
     await worker.S('task_question_read', { task_id: t });
     expect(await row(t)).toBeUndefined();
+  });
+  it('keeps task messages visible during a pause and gives delivery time again on resume', async () => {
+    const t = fresh();
+    app.teams.assign(who(coord), { task_id: t, agent_id: worker.id });
+    const text = 'About Another: please confirm the result.';
+    expect((await ask(worker.id, text, t)).status).toBe(200);
+    age(t, 11 * 60_000);
+    expect(await row(t)).toBeDefined();
+    expect((await call(admin, 'POST', `/teams/${team}/pause`, {})).status).toBe(200);
+    expect(await row(t)).toBeUndefined();
+    expect(await thread(t)).toContainEqual(expect.objectContaining({ body: text }));
+    expect((await call(admin, 'POST', `/teams/${team}/resume`, {})).status).toBe(200);
+    expect(await row(t)).toBeUndefined();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
+    try { expect(await row(t)).toMatchObject({ kind: 'task_question_undelivered' }); }
+    finally { now.mockRestore(); }
   });
 });
 

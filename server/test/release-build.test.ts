@@ -252,8 +252,8 @@ async ({ closeOnApprove, stopAfterClose, restartBeforeReview, coordinatorTurns, 
       expect(state()?.state).toBe('needs_approval');
       expect(existsSync(note)).toBe(false);
       const login2 = await hub.fastify.inject({ method: 'POST', url: '/api/login', payload: { username: config.adminUsername, password: config.adminPassword } });
-      const rows = JSON.parse((await hub.fastify.inject({ url: '/api/needs-you?limit=200', headers: { cookie: login2.cookies.map(({ name, value }) => `${name}=${value}`).join('; ') } })).body).items as { kind: string; reason: string; source: { id: string } }[];
-      const row = rows.find(r => r.kind === 'run_refused' && r.source.id === agents.worker.id);
+      const rows = JSON.parse((await hub.fastify.inject({ url: '/api/needs-you?limit=200', headers: { cookie: login2.cookies.map(({ name, value }) => `${name}=${value}`).join('; ') } })).body).awareness.items as { kind: string; reason: string; record: string }[];
+      const row = rows.find(r => r.kind === 'run_refused' && r.record.startsWith(`runrefused:${agents.worker.id}:`));
       expect(row?.reason).toContain('notes.md');
       refused = { reason: row!.reason, ms: Math.round(performance.now() - refusedAt) };
       // Its own settings: the real worker is asked to give itself a hook (which its next run would run before any tool check). The run's

@@ -50,12 +50,13 @@ export function registerTelemetryApi(api: FastifyInstance, d: TelemetryDeps, act
       const submitted = ev.find((e) => e.to_status === 'in_review')?.created_at ?? null;
       const people = new Set([k.assignee_agent_id, k.reviewer_agent_id, k.created_by_agent, ...ev.map((e) => e.actor_id)].filter(Boolean) as string[]);
       const mine = inv.filter((i) => people.has(i.agent_id!) && i.created_at >= start && i.created_at <= end);
-      const book = mine.filter((i) => BOOKKEEPING.test(i.tool));
+      const book = mine.filter((i) => BOOKKEEPING.test(i.tool)), measured = mine.filter((i) => i.result_bytes !== null);
       const overdue = (db.prepare("SELECT COUNT(*) n FROM security_alerts WHERE type='task_overdue' AND subject=?").get(k.id) as { n: number }).n;
       return {
         task_id: k.id, team_id: k.team_id, title: k.title, status: k.status, assignee: label(k.assignee_agent_id), closed_at: end,
         elapsed_ms: end - start, review_wait_ms: submitted ? end - submitted : null, review_rounds: k.review_rounds, overdue,
-        calls: mine.length, bookkeeping_calls: book.length, est_tokens: tokens(mine.reduce((n, i) => n + (i.result_bytes ?? 0), 0)),
+        calls: mine.length, bookkeeping_calls: book.length, measured_calls: measured.length,
+        est_tokens: measured.length ? tokens(measured.reduce((n, i) => n + (i.result_bytes ?? 0), 0)) : null,
         people: people.size,
       };
     }).sort((a, b) => b.closed_at - a.closed_at);
@@ -93,13 +94,13 @@ export function registerTelemetryApi(api: FastifyInstance, d: TelemetryDeps, act
     const ins = d.connector?.insightsOf([...memberIds], days) ?? {};
     const usage = [...memberIds].map((id) => {
       const i = ins[id] ?? { shared: false as const, why: 'no_pc' as const }, tasksDone = done7.get(id) ?? 0;
-      return i.shared ? { agent_id: id, label: label(id), ...i, tasks_done: tasksDone, est_tokens_per_task: tasksDone ? Math.round(i.total_tokens / tasksDone) : null }
+      return i.shared ? { agent_id: id, label: label(id), ...i, tasks_done: tasksDone, est_tokens_per_task: !q.team && i.reported && tasksDone ? Math.round(i.total_tokens / tasksDone) : null }
         : { agent_id: id, label: label(id), shared: false as const, why: i.why, tasks_done: tasksDone };
     }).sort((x, y) => x.label.localeCompare(y.label));
     const on = usage.filter((u): u is Extract<typeof u, { shared: true }> => u.shared);
     const sum = (f: (u: (typeof on)[number]) => number) => on.reduce((n, u) => n + f(u), 0);
     const inputAll = sum((u) => u.input_tokens + u.cache_read_tokens + u.cache_write_tokens), fills = on.filter((u) => u.fill_pct !== null);
-    const spend = { agents_shared: on.length, agents_not_shared: usage.length - on.length, input_tokens: sum((u) => u.input_tokens), output_tokens: sum((u) => u.output_tokens),
+    const spend = { agents_shared: on.length, agents_reported: on.filter((u) => u.reported).length, agents_not_shared: usage.length - on.length, input_tokens: sum((u) => u.input_tokens), output_tokens: sum((u) => u.output_tokens),
       cache_read_tokens: sum((u) => u.cache_read_tokens), cache_write_tokens: sum((u) => u.cache_write_tokens), total_tokens: sum((u) => u.total_tokens),
       cache_read_pct: inputAll ? Math.round((sum((u) => u.cache_read_tokens) / inputAll) * 100) : null };
     const context = { fill_pct: fills.length ? Math.round(fills.reduce((n, u) => n + (u.fill_pct ?? 0), 0) / fills.length) : null, compacts: sum((u) => u.compacts ?? 0), resets: sum((u) => u.resets) };
