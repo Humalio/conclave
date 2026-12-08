@@ -351,3 +351,28 @@ describe('the access field on a run\'s turn key', () => {
     } finally { await broker.close(); }
   });
 });
+
+// Source: Codex's advanced configuration page, https://learn.chatgpt.com/docs/config-file/config-advanced (read 9 Dec 2026).
+// "In Codex 0.134.0 and later, `--profile` no longer reads `[profiles.profile-name]` from `config.toml`", and the top-level
+// `profile = "profile-name"` selector is no longer supported: a profile is a separate `<name>.config.toml` picked only with
+// `--profile`, which a woken `codex exec` never passes. A trusted project's `.codex/config.toml` ranks above the user's config.
+describe('a Codex run\'s sandbox, as Codex 0.134.0 and later read its config', () => {
+  test('the top-level sandbox_mode counts, the folder\'s config before the user\'s; a [profiles.x] table and a `profile` key do not', async () => {
+    const { codexRunAccess } = await import('./connector/clients/codex.mjs');
+    const shellWith = (folderCfg, homeCfg) => {
+      const base = mk(), folder = join(base, 'agent'), home = join(base, 'codex-home');
+      mkdirSync(join(folder, '.codex'), { recursive: true }); mkdirSync(home);
+      if (folderCfg !== null) writeFileSync(join(folder, '.codex', 'config.toml'), folderCfg);
+      if (homeCfg !== null) writeFileSync(join(home, 'config.toml'), homeCfg);
+      return codexRunAccess(folder, home).shell;
+    };
+    assert.equal(shellWith('sandbox_mode = "workspace-write"\n', null), true);
+    assert.equal(shellWith(null, 'sandbox_mode = "danger-full-access"\n'), true);
+    assert.equal(shellWith('sandbox_mode = "read-only"\n', 'sandbox_mode = "workspace-write"\n'), false, 'the project config ranks above the user\'s');
+    assert.equal(shellWith(null, null), false, 'codex exec is read-only with nothing set');
+    // A profile table, even selected with the old top-level key, is not read by current Codex: nor by the connector.
+    assert.equal(shellWith('profile = "work"\n\n[profiles.work]\nsandbox_mode = "workspace-write"\n', null), false);
+    assert.equal(shellWith('profile = "work"\nsandbox_mode = "workspace-write"\n\n[profiles.work]\nsandbox_mode = "read-only"\n', null), true);
+    assert.equal(shellWith(null, 'profile = "work"\n\n[profiles.work]\nsandbox_mode = "danger-full-access"\n'), false);
+  });
+});
