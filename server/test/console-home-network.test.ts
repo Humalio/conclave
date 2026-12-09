@@ -24,7 +24,7 @@ const away = (name: string, apps: unknown[] = []) => pc(name, { connector: { sta
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 const page = (pcs: Pc[]) => {
-  const box = { innerHTML: '', closest: () => null }, count = { textContent: '' }, sheets: any[] = [];
+  const box = { innerHTML: '', closest: () => null, expandedApp: null as string | null }, count = { textContent: '' }, sheets: any[] = [];
   const api = new Function('S', '$', 'esc', 'ic', 'plural', 'ago', 'htmlIf', 'none', 'row', 'pill', 'openSheet',
     `${slice('/* ---------- fleet ---------- */', '/* ---------- alerts + chips ---------- */')}\nreturn { renderTopo, unpairedSheet, pcOnline, pcPaired, netState };`)(
     { top: { pcs } }, (s: string) => (s === '#topo' ? box : count), esc, (n: string) => `<i-${n}>`, (n: number, w: string) => `${n} ${n === 1 ? w : w + 's'}`,
@@ -73,12 +73,24 @@ describe('the network', () => {
     expect(h).toContain('spare-01, spare-02, spare-03 and 11 more');
     expect(h.indexOf('data-unpaired')).toBeGreaterThan(h.indexOf('data-pc="pc_delta"'));
   });
-  it('opens a PC or an app from its node, with each live app counted and revoked ones left out', () => {
-    expect([...h.matchAll(/data-key="(k\d)"/g)].map((m) => m[1])).toEqual(['k1', 'k2', 'k3', 'k4']);
+  it('opens PCs and quiet app keys, with live apps set up to expand on the Map', () => {
+    expect([...h.matchAll(/data-(?:net-app|key)="(k\d)"/g)].map((m) => m[1])).toEqual(['k1', 'k2', 'k3', 'k4']);
     expect(h).toContain('aria-label="Codex: 2 live"');
     expect(h).toContain('aria-label="Claude Code: no live session"');
     expect(js).toContain("if (p) { e.preventDefault(); S.pcFd = p.dataset.pcFocus ? { id: p.dataset.pc, lit: true, scroll: true } : null; openD('pc', p.dataset.pc); return; }");
     expect(js).toContain("const un = t.closest('[data-unpaired]'); if (un) unpairedSheet(un);");
+  });
+  it('expands five live sessions at their app node and collapses them without leaving the PC graph', () => {
+    const app = { ...app1('k1', 'Codex', 5), sessions: Array.from({ length: 5 }, (_, i) => ({ agent_id: `a${i}`, label: `Agent ${i}` })) };
+    const p = page([online('alpha', [app])]);
+    p.box.expandedApp = 'k1';
+    p.renderTopo();
+    expect(p.box.innerHTML).toContain('data-net-app="k1" aria-expanded="true" aria-controls="net-agents-k1"');
+    expect([...p.box.innerHTML.matchAll(/data-ses="(a\d)"/g)].map((entry) => entry[1])).toEqual(['a0', 'a1', 'a2', 'a3', 'a4']);
+    expect(p.box.innerHTML).toContain('data-key="k1">Open app key');
+    p.box.expandedApp = null;
+    p.renderTopo();
+    expect(p.box.innerHTML).not.toContain('data-ses=');
   });
   it('draws one line from the hub to each node, solid, dotted or dashed by its state, ending in the middle of its row', () => {
     const lines = [...h.matchAll(/<path class="(\w+)" vector-effect="non-scaling-stroke" d="M(\d+) 50C50 50 50 ([\d.]+) (\d+) [\d.]+"\/>/g)].map((m) => [m[1], m[2], m[3], m[4]]);

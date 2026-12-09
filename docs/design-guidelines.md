@@ -354,7 +354,7 @@ A team's settings (the Team page's **How it works** tab, `#tpage/<team>|settings
 
 Show the current stage, owner and next action for each item. Keep Preparation requests separate from active work and reviews. Show attachments with the submission or review that uses them.
 
-**Map.** Start with projects, then open a project's teams or a team's agents. Size the graph from its nodes and keep labels readable as the layout wraps. Membership is the starting view. Messages and Links each have their own layer, and a dense layer shows connections for the selected node. The same Map has a separate **PCs and apps** view for operators.
+**Map.** Start with projects. In Membership, select a team to expand its agent nodes in the project graph. Size the graph from its nodes and keep labels readable as the layout wraps. Messages and Links each have their own layer, and a dense layer shows connections for the selected node. Operators can expand an app's live agent nodes in **PCs and apps**.
 
 **Agent usage.** The Overview and Activity views use the same reporting window. Activity stacks measured uncached input, cache reads, cache writes and output by UTC day. Days without measured reports have a distinct mark and the exact values are available in a table.
 

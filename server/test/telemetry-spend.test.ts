@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
+import { taskCallTotals } from '../src/admin/telemetryApi.js';
 import { intakeOpen } from './intake.js';
 import { testConfig, adminLogin } from './hub.js';
 
@@ -40,6 +41,15 @@ beforeAll(async () => {
   ({ cookie, csrf } = await adminLogin(base));
 });
 afterAll(async () => { await app.close(); });
+
+it('counts both edges of an overlapping task window without counting other agents', () => {
+  const call = (agent_id: string, created_at: number, tool: string, result_bytes: number | null) => ({ agent_id, created_at, tool, result_bytes, result: 'ok' });
+  const totals = taskCallTotals([call('a', 1, 'files_read', 100), call('b', 2, 'task_start', null), call('other', 2, 'files_read', 999),
+    call('a', 3, 'task_submit', 0), call('a', 3, 'files_read', 12), call('b', 4, 'session_ack', 4)]);
+  expect(totals(new Set(['a', 'b']), 2, 3)).toEqual({ calls: 3, bookkeeping_calls: 2, measured_calls: 2, bytes: 12 });
+  expect(totals(new Set(['a']), 3, 4)).toEqual({ calls: 2, bookkeeping_calls: 1, measured_calls: 2, bytes: 12 });
+  expect(totals(new Set(['a']), 4, 3)).toEqual({ calls: 0, bookkeeping_calls: 0, measured_calls: 0, bytes: 0 });
+});
 
 describe('telemetry spend and context', () => {
   it('shows real numbers for opted-in agents and "not shared" for the rest, per team', async () => {

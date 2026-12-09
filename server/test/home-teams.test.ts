@@ -497,14 +497,16 @@ describe('HOME-6: design review fixes', () => {
   });
 
   it('a team row keeps the name, pills and progress shrinkable within the card', () => {
-    expect(CSS).toContain('.tl-row{position:relative;display:grid;grid-template-columns:var(--s8) minmax(0,1.3fr) minmax(0,1fr) minmax(min-content,148px) var(--s12) var(--icon);');
+    expect(CSS).toContain('.tl-row{position:relative;display:grid;grid-template-columns:var(--s8) minmax(0,1.3fr) minmax(0,1fr) minmax(min-content,148px) var(--h-touch);');
+    expect(take(/^function tmRow\(/m)).not.toContain("ic('chev'");
+    expect(take(/^function tmPoolRow\(/m)).not.toContain("ic('chev'");
     expect(CSS).toMatch(/.tl-at{[^}]*justify-content:flex-end/);
     expect(CSS).toContain('.tl-pg{grid-column:4;');
     expect(CSS).toContain('.tl-wh{grid-column:5;');
     expect(CSS).toContain('.tl-list.reorder .tl-row{grid-template-columns:var(--s8) minmax(0,1.3fr) minmax(0,1fr) auto;cursor:default}');
     expect(CSS).toContain('.tl-mv{grid-column:4;');
     // 768 to 1179 px: the same order with narrower fixed columns.
-    expect(CSS).toContain('  .tl-row{grid-template-columns:var(--s8) minmax(0,1fr) minmax(0,200px) 120px 48px var(--icon)}');
+    expect(CSS).toContain('  .tl-row{grid-template-columns:var(--s8) minmax(0,1fr) minmax(0,200px) 120px var(--h-touch)}');
     // No empty spacer column is left between the bar and the time.
     expect(CSS).not.toContain('148px minmax(0,1fr) 48px');
   });

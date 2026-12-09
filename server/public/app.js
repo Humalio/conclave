@@ -609,10 +609,16 @@ const netState = (p) => {
   return ['off', p.last_seen_at ? `Offline for ${ago(p.last_seen_at)}` : 'Offline', ''];
 };
 const netApps = (p) => p.app_keys.filter((a) => a.status !== 'revoked');
-function netPc(p) {
+function netPc(p, expandedApp) {
   const [line, words, tone] = netState(p), apps = netApps(p);
   const app = (a) => { const live = a.sessions.length, name = a.app || 'App', says = esc(`${name}: ${live ? `${live} live` : 'no live session'}`);
-    return `<button type="button" class="net-app" data-key="${esc(a.id)}" title="${says}" aria-label="${says}"><i class="dot ${live ? 'ok' : 'idle'}"></i><span>${esc(name)}</span>${live ? `<span class="ok-t">${live} live</span>` : ''}</button>`; };
+    const expanded = live > 0 && a.id === expandedApp;
+    const button = `<button type="button" class="net-app" ${live ? `data-net-app="${esc(a.id)}" aria-expanded="${expanded}" aria-controls="net-agents-${esc(a.id)}"` : `data-key="${esc(a.id)}"`} title="${says}" aria-label="${says}"><i class="dot ${live ? 'ok' : 'idle'}"></i><span>${esc(name)}</span>${live ? `<span class="ok-t">${live} live</span>` : ''}</button>`;
+    if (!live) return button;
+    return `<div class="net-app-branch">${button}<div id="net-agents-${esc(a.id)}" class="net-agents"${expanded ? '' : ' hidden'}>${expanded ? a.sessions.map((session) => {
+      const label = esc(session.label || 'Unlinked session');
+      return session.agent_id ? `<button type="button" class="net-agent" data-ses="${esc(session.agent_id)}">${ic('user')}<span>${label}</span></button>` : `<span class="net-agent">${label}</span>`;
+    }).join('') + `<button type="button" class="btn sm" data-key="${esc(a.id)}">Open app key</button>` : ''}</div></div>`; };
   return `<div class="net-lane"><button type="button" class="net-pc ${line}" data-pc="${esc(p.id)}" title="${esc(p.name)}">${ic('pc')}<span class="net-tx"><b class="mono">${esc(p.name)}</b><span class="net-st${tone ? ` ${tone}-t` : ''}">${esc(words)}</span></span></button>${apps.length ? `<div class="net-apps">${apps.map(app).join('')}</div>` : ''}</div>`;
 }
 function netGroup(L) {
@@ -629,12 +635,15 @@ function renderTopo() {
   $('#fleetN').textContent = `${T.pcs.length} PC${T.pcs.length === 1 ? '' : 's'} · ${plural(n, 'app')}`;
   const rank = (p) => (pcOnline(p) ? 0 : p.status === 'active' ? 1 : 2);
   const paired = T.pcs.filter(pcPaired).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)), rest = T.pcs.filter((p) => !pcPaired(p));
-  const nodes = [...paired.map((p) => [netState(p)[0], netPc(p)]), ...(rest.length ? [['new', netGroup(rest)]] : [])];
+  const nodes = [...paired.map((p) => [netState(p)[0], netPc(p, box.expandedApp)]), ...(rest.length ? [['new', netGroup(rest)]] : [])];
   const half = Math.ceil(nodes.length / 2), [left, right] = [nodes.slice(0, half), nodes.slice(half)];
   // A side's rows are equally tall, so a line ends in the middle of its row at any width without measuring the page.
   const lines = (L, from, to) => `<div class="net-sp" aria-hidden="true"><svg viewBox="0 0 100 100" preserveAspectRatio="none">${L.map(([line], i) => { const y = +(((i + 0.5) / L.length) * 100).toFixed(2); return `<path class="${line}" vector-effect="non-scaling-stroke" d="M${from} 50C50 50 50 ${y} ${to} ${y}"/>`; }).join('')}</svg></div>`;
   const side = (L, s) => `<div class="net-side ${s}">${L.map((x) => x[1]).join('')}</div>`;
-  htmlIf(box, `<div class="net">${side(left, 'l')}${lines(left, 100, 0)}<div class="net-hub">${ic('hub')}<span class="tid">Hub</span></div>${lines(right, 0, 100)}${side(right, 'r')}</div>`);
+  const focused = box.contains?.(document.activeElement) ? document.activeElement?.dataset.netApp : null;
+  if (htmlIf(box, `<div class="net">${side(left, 'l')}${lines(left, 100, 0)}<div class="net-hub">${ic('hub')}<span class="tid">Hub</span></div>${lines(right, 0, 100)}${side(right, 'r')}</div>`) && focused) {
+    box.querySelector(`[data-net-app="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  }
 }
 /* The unpaired node's list; a row opens that PC. */
 function unpairedSheet(anchor) {
@@ -8584,12 +8593,12 @@ function tmRow(x, o = {}) {
   const at = `<span class="tl-at">${pills.slice(0, 2).map((p) => (o.reorder ? pill(p[1], p[0]) : tmPillBtn(t, p))).join('')}</span>`;
   if (o.reorder) return `<div class="tl-row" role="listitem" data-tlid="${esc(t.id)}">${tmGrip(t)}${nm}${at}<span class="tl-mv">${tmArrows(t, o)}</span></div>`;
   const prog = tot ? `<span class="pb" role="progressbar" aria-label="Task progress" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i class="s-${esc(t.status)}" style="width:${pct}%"></i></span><span class="n">${done}/${tot}</span>` : '<span class="faint">No tasks</span>';
-  return `<div class="tl-row" role="listitem" data-team="${esc(t.id)}" title="Open team ${esc(t.name)}${all ? ': ' + esc(all) : ''}">${pinBtn(t, !!o.pinned)}${nm}${at}<span class="tl-pg only-d">${prog}</span><span class="tl-wh">${x.last ? ago(x.last) : '–'}${ic('chev', 'chev only-m')}</span><span class="tl-ch only-d" aria-hidden="true">${ic('chev')}</span></div>`;
+  return `<div class="tl-row" role="listitem" data-team="${esc(t.id)}" title="Open team ${esc(t.name)}${all ? ': ' + esc(all) : ''}">${pinBtn(t, !!o.pinned)}${nm}${at}<span class="tl-pg only-d">${prog}</span><span class="tl-wh">${x.last ? ago(x.last) : '–'}</span></div>`;
 }
 /* An agent in no team, in the same row: agent icon · name and role · Live when logged in · last seen. */
 function tmPoolRow(p) {
   const { a } = p, meta = [a.role || 'No role', a.project || ''].filter(Boolean).map(esc).join(' · ');
-  return `<div class="tl-row tl-agent" role="listitem" data-ses="${esc(a.id)}" title="Open agent ${esc(a.label)}"><span class="tm-ico agent" aria-hidden="true">${ic('bot')}</span><span class="tl-nm"><button type="button" class="tl-open" aria-label="Open agent ${esc(a.label)}">${esc(a.label)}</button><span class="meta">${meta}</span></span><span class="tl-at">${p.live ? pill('Live', 'ok') : ''}</span><span class="tl-pg only-d"></span><span class="tl-wh" title="${p.last ? 'Last seen' : 'Never signed in'}">${p.last ? ago(p.last) : '–'}${ic('chev', 'chev only-m')}</span><span class="tl-ch only-d" aria-hidden="true">${ic('chev')}</span></div>`;
+  return `<div class="tl-row tl-agent" role="listitem" data-ses="${esc(a.id)}" title="Open agent ${esc(a.label)}"><span class="tm-ico agent" aria-hidden="true">${ic('bot')}</span><span class="tl-nm"><button type="button" class="tl-open" aria-label="Open agent ${esc(a.label)}">${esc(a.label)}</button><span class="meta">${meta}</span></span><span class="tl-at">${p.live ? pill('Live', 'ok') : ''}</span><span class="tl-wh" title="${p.last ? 'Last seen' : 'Never signed in'}">${p.last ? ago(p.last) : '–'}</span></div>`;
 }
 const tmHead = (label, n, acts = '') => `<div class="overline tl-ov"><span>${esc(label)}</span>${n == null ? '' : `<span>· ${n}</span>`}<span class="sp"></span>${acts}</div>`;
 /* A project group's pin, denied-calls pill and connections graph. */
@@ -8778,7 +8787,7 @@ function mountTeamList(host, route) {
 }
 /* Work Map uses responsive rows of native buttons. Edges follow their positions without moving the nodes. */
 const MAP_REL = [['team', 'Membership'], ['msg', 'Messages'], ['link', 'Links']];
-const WORK_MAP = { layer: 'team', selected: null };
+const WORK_MAP = { layer: 'team', selected: null, expandedTeam: null };
 function workMapModel(M, focus) {
   const project = (t) => t.project_id || t.project_name || t.project || NO_PROJECT;
   const byProject = new Map(), membership = new Map();
@@ -8807,7 +8816,9 @@ function workMapModel(M, focus) {
   const sorted = (nodes) => nodes.sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
   const inside = M.agents.filter((a) => team ? members.has(a.id) : p?.agents.has(a.id));
   const assigned = new Set(p?.teams.flatMap((t) => t.agent_ids || []) || []);
-  const shown = team || WORK_MAP.layer !== 'team' ? inside : inside.filter((a) => a.id === WORK_MAP.selected || !assigned.has(a.id));
+  const expandedTeam = !team && WORK_MAP.layer === 'team' ? p?.teams.find((t) => t.id === WORK_MAP.expandedTeam) : null;
+  const expandedMembers = new Set(expandedTeam?.agent_ids || []);
+  const shown = team || WORK_MAP.layer !== 'team' ? inside : inside.filter((a) => a.id === WORK_MAP.selected || !assigned.has(a.id) || expandedMembers.has(a.id));
   const root = { id: 'root', label: team?.name || p?.label || 'Hub', icon: team ? 'team' : p ? 'proj' : 'hub' };
   const groups = team ? [sorted(shown.map(agentNode))] : p ? [sorted(p.teams.map(teamNode)), sorted(shown.map(agentNode))]
     : [sorted([...byProject.values()].map((x) => ({ id: 'project:' + x.id, label: x.label, meta: `${plural(x.teams.length, 'team')} · ${plural(x.agents.size, 'agent')}`, icon: 'proj', route: 'project:' + x.id })))];
@@ -8841,11 +8852,11 @@ function workMapModel(M, focus) {
     const children = p && !team ? groups[0] : groups.flat();
     relations.push(...children.map((n) => ({ a: 'root', b: n.id, membership: true })));
     if (p && !team) for (const a of shown) {
-      const leads = p.teams.filter((t) => (t.agent_ids || []).includes(a.id));
+      const leads = expandedMembers.has(a.id) ? [expandedTeam] : p.teams.filter((t) => (t.agent_ids || []).includes(a.id));
       for (const t of leads.length ? leads : [{ id: null }]) relations.push({ a: t.id ? 'team:' + t.id : 'root', b: a.id, membership: true });
     }
   }
-  return { root, groups, nodes, relations, selected, up: team ? `project:${p.id}` : p ? '' : null };
+  return { root, groups, nodes, relations, selected, expandedTeam, up: team ? `project:${p.id}` : p ? '' : null };
 }
 function workMapLines(graph) {
   if (!graph.isConnected || graph.closest('[hidden]')) return;
@@ -8870,12 +8881,16 @@ function renderWorkMap() {
   renderTopo();
   if (graph.closest('[hidden]')) return;
   const activeLayers = { team: true, msg: WORK_MAP.layer === 'msg', link: WORK_MAP.layer === 'link' };
-  const M = topoModel(S, activeLayers), { root, groups, nodes, relations, selected, up } = workMapModel(M, TG_S.focus);
-  const node = (n) => `<button type="button" class="map-node" data-map-node="${esc(n.id)}"${n.id === 'root' ? ' disabled' : ` aria-pressed="${selected === n.id}"`}>${ic(n.icon)}<span><b>${esc(n.label)}</b>${n.meta ? `<small class="${esc(n.state || '')}">${esc(n.meta)}</small>` : ''}</span></button>`;
+  const M = topoModel(S, activeLayers), { root, groups, nodes, relations, selected, expandedTeam, up } = workMapModel(M, TG_S.focus);
+  const node = (n) => {
+    const expands = WORK_MAP.layer === 'team' && n.route?.startsWith('team:');
+    const attrs = n.id === 'root' ? ' disabled' : expands ? ` aria-expanded="${n.id === 'team:' + expandedTeam?.id}"` : ` aria-pressed="${selected === n.id}"`;
+    return `<button type="button" class="map-node" data-map-node="${esc(n.id)}"${attrs}>${ic(n.icon)}<span><b>${esc(n.label)}</b>${n.meta ? `<small class="${esc(n.state || '')}">${esc(n.meta)}</small>` : ''}</span>${expands ? ic('chev', 'map-disclosure') : ''}</button>`;
+  };
   const active = graph.contains(document.activeElement) ? document.activeElement?.dataset.mapNode : null;
   const crowded = !selected && relations.filter((edge) => !edge.membership).length > 24;
   graph.relations = crowded ? [] : relations;
-  if (htmlIf(graph, `<svg class="map-edges" aria-hidden="true"></svg><div class="map-root">${node(root)}</div>${groups.filter((g) => g.length).map((g) => `<div class="map-nodes">${g.map(node).join('')}</div>`).join('')}${nodes.size ? '' : none('graph', 'No teams or agents in this scope')}`)) {
+  if (htmlIf(graph, `<svg class="map-edges" aria-hidden="true"></svg><div class="map-root">${node(root)}</div>${groups.filter((g) => g.length).map((g) => `<div class="map-nodes">${g.map(node).join('')}</div>`).join('')}${expandedTeam && !relations.some((edge) => edge.a === `team:${expandedTeam.id}`) ? none('user', 'No agents in this team') : ''}${nodes.size ? '' : none('graph', 'No teams or agents in this scope')}`)) {
     if (active) graph.querySelector(`[data-map-node="${CSS.escape(active)}"]`)?.focus({ preventScroll: true });
   }
   workMapLines(graph);
@@ -8890,6 +8905,7 @@ function renderWorkMap() {
 VIEWS.topology = async (arg = '') => {
   await topoPrep(arg);
   WORK_MAP.selected = EGO.focus;
+  WORK_MAP.expandedTeam = null;
   if (EGO.focus) { const a = S.agents.find((x) => x.id === EGO.focus); if (a) TG_S.focus = { kind: 'project', id: projectOf(a) }; }
   const machines = arg === 'machines' && S.me?.role === 'admin', admin = S.me?.role === 'admin';
   return { t: `${ic('graph')}Map`, b: `<div id="workMap">
@@ -8904,8 +8920,16 @@ VIEWS.topology = async (arg = '') => {
       const route = (arg) => openD('topology', arg, true);
       $('#workMap').onclick = (e) => {
         const nav = e.target.closest('[data-map-route]'); if (nav) { route(nav.dataset.mapRoute); return; }
+        const app = e.target.closest('[data-net-app]');
+        if (app) { const fleet = $('#topo'); fleet.expandedApp = fleet.expandedApp === app.dataset.netApp ? null : app.dataset.netApp; renderTopo(); return; }
         const b = e.target.closest('button[data-map-node]'); if (!b || b.disabled) return;
-        if (WORK_MAP.layer === 'team' && /^(project|team):/.test(b.dataset.mapNode)) { route(b.dataset.mapNode); return; }
+        if (WORK_MAP.layer === 'team' && b.dataset.mapNode.startsWith('project:')) { route(b.dataset.mapNode); return; }
+        if (WORK_MAP.layer === 'team' && b.dataset.mapNode.startsWith('team:')) {
+          const id = b.dataset.mapNode.slice(5);
+          WORK_MAP.expandedTeam = WORK_MAP.expandedTeam === id ? null : id;
+          WORK_MAP.selected = null;
+          renderWorkMap(); return;
+        }
         WORK_MAP.selected = WORK_MAP.selected === b.dataset.mapNode ? null : b.dataset.mapNode; renderWorkMap();
       };
       const find = () => { const hit = topoJumpFind(jump.value); if (hit) route(`${hit.kind}:${hit.id}`); };
@@ -17375,7 +17399,7 @@ const LOG_PATH = { calls:'/invocations', files:'/vault/activity', audit:'/audit'
 const LOG_PROBLEMS = { calls:'Failures', files:'Deletes and outside changes', audit:'Security' };
 /* The chart's stacked parts per tab, bottom up: ordinary records, problems that were not denied, denied ones (summary bars:
    total, problems, denied, where denied is a share of problems). Each is [label, colour, the filter its key entry applies or null]. */
-const AU_STACK = { audit:[['Events','info',null],['Security','warn',{ mode:'problems' }]], calls:[['OK','info',{ result:'ok',mode:'all' }],['Failed','warn',{ result:'failed',mode:'all' }],['Denied','bad',{ result:'denied',mode:'all' }]], files:[['Reads and edits','info',null],['Deletes and outside changes','warn',{ mode:'problems' }],['Denied','bad',null]] };
+const AU_STACK = { audit:[['Events','accent',null],['Security','warn',{ mode:'problems' }]], calls:[['OK','info',{ result:'ok',mode:'all' }],['Failed','warn',{ result:'failed',mode:'all' }],['Denied','bad',{ result:'denied',mode:'all' }]], files:[['Reads and edits','info',null],['Deletes and outside changes','warn',{ mode:'problems' }],['Denied','bad',null]] };
 const auParts = (bar) => [Math.max(0,bar.total-(bar.problems||0)),Math.max(0,(bar.problems||0)-(bar.denied||0)),Math.min(bar.denied||0,bar.problems||0)];
 /* The trailer that ends an export part (docs/operations.md, "Audit browsing"): whether it stopped at its cap, and the
    cursor of the next part ('' when there is none). JSON ends ',"capped":…,"next":…}', CSV a last '# capped: …; next: …' line. */
@@ -17693,9 +17717,10 @@ const usageWindow = () => (TM_F.days === 1 ? 'Last 24 hours' : `Last ${TM_F.days
 const usageLinks = () => $$('[data-usage]').forEach((a) => (a.onclick = (e) => { e.preventDefault(); openD('usage', a.dataset.usage); }));
 const usageDays = () => `<div class="seg" id="tmDays" role="group" aria-label="Window">${[1, 7, 30].map((n) => `<button type="button" data-days="${n}" class="${TM_F.days === n ? 'on' : ''}">${n === 1 ? '24 h' : n + ' days'}</button>`).join('')}</div>`;
 const usageBindDays = (arg) => $$('#tmDays button').forEach((x) => (x.onclick = () => { TM_F.days = +x.dataset.days; openD('usage', arg, true); }));
-async function usageLoad() {
-  await wcLoad();
-  return api('/telemetry?' + new URLSearchParams({ days: String(TM_F.days), ...(TM_F.team ? { team: TM_F.team } : {}) }));
+async function usageLoad(withCost = false) {
+  const telemetry = api('/telemetry?' + new URLSearchParams({ days: String(TM_F.days), ...(TM_F.team ? { team: TM_F.team } : {}) }));
+  const [data] = await Promise.all([telemetry, withCost ? wcLoad() : null]);
+  return data;
 }
 const usageTeamName = (id) => S.teams.find((t) => t.id === id)?.name || 'Team';
 const usageNum = (v, f) => (v === null || v === undefined ? '<span class="faint">—</span>' : f ? f(v) : esc(String(v)));
@@ -17719,7 +17744,7 @@ function usageAgentRows(d) {
   });
 }
 async function usageAgents() {
-  const d = await usageLoad(), F = UA_F;
+  const d = await usageLoad(true), F = UA_F;
   F.team = TM_F.team;
   const all = usageAgentRows(d), pc = (v) => (v === null ? '—' : v + '%');
   const chips = () => [F.team && auChip('team', usageTeamName(F.team), 'team'), F.share && auChip('share', F.share === 'yes' ? 'Shared' : 'Not shared', 'sharing'), F.all && auChip('all', 'With no activity', 'activity')].filter(Boolean);
@@ -17813,9 +17838,7 @@ async function usageTasks() {
 }
 VIEWS.usage = (arg) => (arg === 'agents' ? usageAgents() : arg === 'tasks' ? usageTasks() : auditTelemetry());
 async function auditTelemetry() {
-  await wcLoad();
-  const q = new URLSearchParams({ days: String(TM_F.days), ...(TM_F.team ? { team: TM_F.team } : {}) });
-  const d = await api('/telemetry?' + q);
+  const d = await usageLoad();
   const C = d.cycles, done = C.filter((c) => c.status === 'done');
   const avg = (L, f) => (L.length ? L.reduce((n, x) => n + f(x), 0) / L.length : 0);
   const share = d.totals.calls ? Math.round((d.totals.bookkeeping_calls / d.totals.calls) * 100) : 0;
@@ -19962,6 +19985,8 @@ document.addEventListener('keydown', (e) => {
     // Escape while typing leaves the field; it must not navigate away and drop a drafted directive or form.
     if (e.target.matches?.('input,select,textarea')) { e.target.blur(); return; }
     if (topoOn() && WORK_MAP.selected) { WORK_MAP.selected = null; renderWorkMap(); return; }
+    if (topoOn() && WORK_MAP.expandedTeam) { WORK_MAP.expandedTeam = null; renderWorkMap(); return; }
+    if (topoOn() && $('#topo')?.expandedApp) { $('#topo').expandedApp = null; renderTopo(); return; }
     if (topoOn() && !$('#workMapUp')?.hidden && $('#workMapUp')) { $('#workMapUp').click(); return; }
     if (tpTabNow() === 'members' && EGO.focus) { egoSet(null); return; }
     // On an open screen Esc is Back by the one rule (detailBack, as ‹ and the phone back); a screen opened by a link or a reload has no stack.

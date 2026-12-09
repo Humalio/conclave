@@ -25,6 +25,46 @@ export const INSIGHT_RULES = {
 } as const;
 
 type Inv = { agent_id: string | null; tool: string; result: string; result_bytes: number | null; created_at: number };
+type CallTotals = { calls: number; bookkeeping_calls: number; measured_calls: number; bytes: number };
+type CallPrefix = Omit<CallTotals, 'calls'> & { at: number };
+
+/** Index calls in time order, so overlapping task windows do not repeatedly walk the whole history. */
+export function taskCallTotals(invocations: readonly Inv[]) {
+  const index = new Map<string, CallPrefix[]>();
+  for (const call of invocations) {
+    if (call.agent_id === null) continue;
+    const calls = index.get(call.agent_id) ?? [];
+    if (!calls.length) index.set(call.agent_id, calls);
+    const prev = calls.at(-1);
+    calls.push({ at: call.created_at, bookkeeping_calls: (prev?.bookkeeping_calls ?? 0) + Number(BOOKKEEPING.test(call.tool)),
+      measured_calls: (prev?.measured_calls ?? 0) + Number(call.result_bytes !== null), bytes: (prev?.bytes ?? 0) + (call.result_bytes ?? 0) });
+  }
+  function boundary(calls: CallPrefix[], at: number, afterEqual: boolean) {
+    let low = 0, high = calls.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2), time = calls[mid]!.at;
+      if (time < at || (afterEqual && time === at)) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+  return (people: ReadonlySet<string>, start: number, end: number): CallTotals => {
+    const totals = { calls: 0, bookkeeping_calls: 0, measured_calls: 0, bytes: 0 };
+    if (end < start) return totals;
+    for (const id of people) {
+      const calls = index.get(id);
+      if (!calls) continue;
+      const from = boundary(calls, start, false), to = boundary(calls, end, true);
+      if (from === to) continue;
+      const before = calls[from - 1], through = calls[to - 1]!;
+      totals.calls += to - from;
+      totals.bookkeeping_calls += through.bookkeeping_calls - (before?.bookkeeping_calls ?? 0);
+      totals.measured_calls += through.measured_calls - (before?.measured_calls ?? 0);
+      totals.bytes += through.bytes - (before?.bytes ?? 0);
+    }
+    return totals;
+  };
+}
 
 export function registerTelemetryApi(api: FastifyInstance, d: TelemetryDeps, actor: (req: FastifyRequest) => Actor): void {
   const { db } = d;
@@ -36,27 +76,29 @@ export function registerTelemetryApi(api: FastifyInstance, d: TelemetryDeps, act
     const memberIds = new Set((db.prepare(`SELECT DISTINCT agent_id FROM team_members WHERE team_id IN (${teamIds.map(() => '?').join(',') || "''"})`).all(...teamIds) as { agent_id: string }[]).map((r) => r.agent_id));
     const inv = (db.prepare('SELECT agent_id, tool, result, result_bytes, created_at FROM tool_invocations WHERE created_at>=? AND agent_id IS NOT NULL ORDER BY created_at').all(since) as unknown as Inv[])
       .filter((i) => !q.team || memberIds.has(i.agent_id!));
-    const label = (id: string | null) => (id ? (db.prepare('SELECT label FROM agents WHERE id=?').get(id) as { label: string } | undefined)?.label ?? id : '—');
+    const labels = new Map((db.prepare('SELECT id, label FROM agents').all() as { id: string; label: string }[]).map((a) => [a.id, a.label]));
+    const label = (id: string | null) => (id ? labels.get(id) ?? id : '—');
 
     // One row per finished task: everything its people did between assignment and close (an upper bound when they
     // also worked on other tasks at the same time).
     const tasks = db.prepare(`SELECT k.id, k.team_id, k.title, k.status, k.assignee_agent_id, k.reviewer_agent_id, k.review_rounds, k.created_by_agent
       FROM tasks k WHERE k.status IN ('done','cancelled') AND k.updated_at>=? AND k.team_id IN (${teamIds.map(() => '?').join(',') || "''"})`).all(since, ...teamIds) as {
         id: string; team_id: string; title: string; status: string; assignee_agent_id: string | null; reviewer_agent_id: string | null; review_rounds: number; created_by_agent: string | null }[];
+    const inWindow = taskCallTotals(inv);
+    const taskEvents = db.prepare('SELECT to_status, actor_id, created_at FROM task_events WHERE task_id=? ORDER BY id');
+    const overdueAlerts = db.prepare("SELECT COUNT(*) n FROM security_alerts WHERE type='task_overdue' AND subject=?");
     const cycles = tasks.map((k) => {
-      const ev = db.prepare('SELECT to_status, tool, actor_id, created_at FROM task_events WHERE task_id=? ORDER BY id').all(k.id) as { to_status: string; tool: string | null; actor_id: string | null; created_at: number }[];
+      const ev = taskEvents.all(k.id) as { to_status: string; actor_id: string | null; created_at: number }[];
       const start = ev.find((e) => e.to_status === 'assigned')?.created_at ?? ev[0]?.created_at ?? 0;
       const end = [...ev].reverse().find((e) => e.to_status === 'done' || e.to_status === 'cancelled')?.created_at ?? Date.now();
       const submitted = ev.find((e) => e.to_status === 'in_review')?.created_at ?? null;
       const people = new Set([k.assignee_agent_id, k.reviewer_agent_id, k.created_by_agent, ...ev.map((e) => e.actor_id)].filter(Boolean) as string[]);
-      const mine = inv.filter((i) => people.has(i.agent_id!) && i.created_at >= start && i.created_at <= end);
-      const book = mine.filter((i) => BOOKKEEPING.test(i.tool)), measured = mine.filter((i) => i.result_bytes !== null);
-      const overdue = (db.prepare("SELECT COUNT(*) n FROM security_alerts WHERE type='task_overdue' AND subject=?").get(k.id) as { n: number }).n;
+      const { calls, bookkeeping_calls, measured_calls, bytes } = inWindow(people, start, end);
+      const overdue = (overdueAlerts.get(k.id) as { n: number }).n;
       return {
         task_id: k.id, team_id: k.team_id, title: k.title, status: k.status, assignee: label(k.assignee_agent_id), closed_at: end,
         elapsed_ms: end - start, review_wait_ms: submitted ? end - submitted : null, review_rounds: k.review_rounds, overdue,
-        calls: mine.length, bookkeeping_calls: book.length, measured_calls: measured.length,
-        est_tokens: measured.length ? tokens(measured.reduce((n, i) => n + (i.result_bytes ?? 0), 0)) : null,
+        calls, bookkeeping_calls, measured_calls, est_tokens: measured_calls ? tokens(bytes) : null,
         people: people.size,
       };
     }).sort((a, b) => b.closed_at - a.closed_at);

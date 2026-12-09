@@ -74,7 +74,7 @@ describe('console: Auditing toolbar', () => {
     expect(calls).toContain('title="11 PM · 5 · OK 5"');
     // Audit: ordinary events and security; Events has no filter of its own, Security opens the Security view.
     const audit = (await auditMarkup({ total: 15, problems: 4, denied: 0, countedFrom: 1, bars, top: [] }, 'audit')).b;
-    expect(audit).toContain('<span><i class="au-sw au-info" aria-hidden="true"></i>Events <b>11</b></span>');
+    expect(audit).toContain('<span><i class="au-sw au-accent" aria-hidden="true"></i>Events <b>11</b></span>');
     expect(audit).toContain('data-audit-key="1" aria-label="Show security"');
     expect(audit).not.toContain('Denied');
     const stack = new Function(`${line('const AU_STACK = ')}\nreturn AU_STACK;`)();
