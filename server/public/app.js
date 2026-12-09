@@ -962,7 +962,7 @@ async function refreshTopo() {
 /* Back on Home or Topology after another screen: its own data was not read there, so read it now when the copy is over 10 s old. */
 const drawnStale = (screen) => S.me && Date.now() - readAt[screen] > 10000;
 /* The views the background refresh redraws in place while they are open. */
-const REFRESH_VIEWS = new Set(['team', 'tpage', 'sessions', 'pcs', 'pc', 'tasks', 'backlog', 'prep', 'feedback', 'decisions', 'dec', 'directives', 'tdirs', 'tchats', 'tses', 'blueprint', 'bp', 'ob']);
+const REFRESH_VIEWS = new Set(['team', 'tpage', 'sessions', 'pcs', 'pc', 'tasks', 'backlog', 'prep', 'feedback', 'decisions', 'dec', 'directives', 'library', 'litem', 'tdirs', 'tchats', 'tses', 'blueprint', 'bp', 'ob']);
 /* Folder decisions answered so far. A refresh whose read was out while one was answered keeps the PC and Needs you lists it has: the read is older. */
 let fdDone = 0;
 /* The operator's own choices (pinned teams, the Teams grouping and keyword) and the known keywords change only when the operator changes them, so they load at sign-in
@@ -4312,7 +4312,7 @@ const ROUTE_OK = {
   relays: (a) => !a, db: (a) => !a || a === 'history', mods: (a) => !a,
   needs: (a) => !a || a.split('&').every((x) => x === 'shared=1' || /^s=(aw|later)$/.test(x) || (/^(team|project)=/.test(x) && RID.test(x.slice(x.indexOf('=') + 1)))),
   feedback: (a) => ['', 'new', 'open', 'closed'].includes(a), fbr: (a) => RID.test(a),
-  directive: (a) => { const [i, k] = dirAgSplit(a); return RID.test(i) && dirAgOk(k); }, directives: (a) => !!dirArgs(a), teams: (a) => !!tmArgs(a) || !!tmTopo(a), home: tmArgs, topology: (a) => { const t = tzArg(a); return !t.f || t.f === 'machines' || TM_FOCUS.test(t.f); },
+  directive: (a) => { const [i, k] = dirAgSplit(a); return RID.test(i) && dirAgOk(k); }, directives: (a) => !!dirArgs(a), library: (a) => !!libArgs(a), litem: (a) => RID.test(a), teams: (a) => !!tmArgs(a) || !!tmTopo(a), home: tmArgs, topology: (a) => { const t = tzArg(a); return !t.f || t.f === 'machines' || TM_FOCUS.test(t.f); },
   dec: (a) => RID.test(a),
   // Requests (docs/design-guidelines.md, Requests): #asks/<filter> for every team, #treqs/<team>|<filter> for one.
   asks: (a) => RQ_F.includes(a), treqs: (a) => { const [i, f = '', ...x] = a.split('|'); return RID.test(i) && RQ_F.includes(f) && !x.length; },
@@ -4406,6 +4406,7 @@ const ROUTES = {
   new: navUnder(() => ['sessions'], 'New key'), app: navUnder(() => ['sessions'], 'New app key'),
   share: navUnder(() => ['shares'], 'Share'), room: navUnder(() => ['chats'], 'Chat'), fbr: navUnder(() => ['feedback'], 'Feedback'),
   directive: navUnder(() => ['directives'], 'Directive'),
+  library: navRoot('Library'), litem: navUnder(() => ['library', typeof LIB_V === 'object' ? LIB_V.last : ''], 'Item'),
   tpls: navUnder(() => ['sessions'], 'Templates'), tplnew: navUnder(() => ['tpls', ''], 'New template'), diff: navUnder(() => ['vault'], 'Changes'),
 };
 const navParent = (type, arg) => (ROUTES[type] ? ROUTES[type].parent(arg) : type === 'home' ? null : homeUp());
@@ -4652,7 +4653,7 @@ function tabTitle() {
 /* The area a screen belongs to; the rail, the bottom nav and the bar titles all follow it (detail screens included). */
 const AREA = {
   security: ['security', 'sessions', 'ses', 'key', 'new', 'app', 'tpls', 'tplnew', 'pcs', 'pc', 'req', 'shares', 'share', 'reset', 'lock', 'relays', 'db', 'mods'],
-  agents: ['home', 'needs', 'monitoring', 'work', 'agents', 'topology', 'usage', 'chats', 'team', 'task', 'tstatus', 'blueprint', 'bp', 'tasks', 'tpage', 'members', 'tsettings', 'tbuild', 'room', 'feedback', 'fbr', 'dec', 'decisions', 'directives', 'directive', 'ob', 'tdirs', 'tdir', 'tchats', 'tses', 'backlog', 'prep', 'rules', 'asks', 'treqs'],
+  agents: ['home', 'needs', 'monitoring', 'work', 'agents', 'topology', 'usage', 'chats', 'team', 'task', 'tstatus', 'blueprint', 'bp', 'tasks', 'tpage', 'members', 'tsettings', 'tbuild', 'room', 'feedback', 'fbr', 'dec', 'decisions', 'directives', 'directive', 'library', 'litem', 'ob', 'tdirs', 'tdir', 'tchats', 'tses', 'backlog', 'prep', 'rules', 'asks', 'treqs'],
   vault: ['vault', 'diff', 'knowledge', 'vreaders'],
   log: ['log'],
 };
@@ -4696,7 +4697,7 @@ const AREA_TITLE = { agents: 'Work', vault: 'Vault', security: 'Settings', log: 
 function navOn(t, arg, ctx = false) {
   const securityTab = settingsTabOf(t);
   // Home is Work's first tab: the overview (no screen open) and #home both light it, and so do the team screens, which hang under Home.
-  const agentTab = moduleScreens.get(t)?.tab ?? { home: 'home', monitoring: 'home', topology: 'topology', usage: 'usage', team: 'home', tasks: 'home', tpage: 'home', members: 'home', tsettings: 'home', rules: 'home', tbuild: 'home', feedback: 'feedback', fbr: 'feedback', dec: 'home', decisions: 'home', directives: 'directives', directive: 'directives', ob: 'home', prep: 'prep', backlog: 'prep', work: 'home', needs: 'home', treqs: 'home' }[t || 'home'];
+  const agentTab = moduleScreens.get(t)?.tab ?? { home: 'home', monitoring: 'home', topology: 'topology', usage: 'usage', team: 'home', tasks: 'home', tpage: 'home', members: 'home', tsettings: 'home', rules: 'home', tbuild: 'home', feedback: 'feedback', fbr: 'feedback', dec: 'home', decisions: 'home', directives: 'directives', directive: 'directives', library: 'directives', litem: 'directives', ob: 'home', prep: 'prep', backlog: 'prep', work: 'home', needs: 'home', treqs: 'home' }[t || 'home'];
   const area = t ? areaOf(t) : 'agents';
   const highlight = (button, active) => {
     button.classList.toggle('on', active);
@@ -6682,6 +6683,8 @@ VIEWS.ses = async (arg) => {
   const [d, lkr, conversations, teams, dv, dl, ms, use, cx, wk] = await Promise.all([api('/sessions/' + u), api('/links?agent=' + u), api('/conversations'), api('/teams'), api('/agents/' + u + '/directives').catch(() => ({ directives: [], reports: [] })), slot('agent.delegate') ? Promise.resolve().then(() => slot('agent.delegate').load(u)).catch(() => null) : null,
     S.me?.role === 'admin' ? api('/agents/' + u + '/message-states').catch(() => null) : null, S.me?.role === 'admin' ? api('/agents/' + u + '/usage').catch(() => null) : null,
     S.me?.role === 'admin' ? api('/agents/' + u + '/context').catch(() => null) : null, S.me?.role === 'admin' ? api('/agents/' + u + '/wake').catch(() => null) : null]);
+  // Work: the agent's brief and the library's roles (docs/agent-library.md §9); none on a hub without the library.
+  const [brf, libRoles] = tab === 'work' && S.me?.role === 'admin' ? await Promise.all([api('/agents/' + u + '/brief').then((x) => x.brief).catch(() => null), api('/library?kind=role&status=active').then((x) => x.items).catch(() => null)]) : [null, null];
   const pm = tab === 'permissions' && S.me?.role === 'admin' ? await pmLoad(id, (() => { try { return decodeURIComponent(pathRest.join('|')); } catch { return ''; } })()) : null;
   const a = d.agent, LK = lkr.links, others = S.agents.filter((x) => x.id !== id && x.status !== 'archived');
   const chats = conversations.conversations.filter(room => room.members.some(member => member.agent_id === id));
@@ -6762,6 +6765,7 @@ VIEWS.ses = async (arg) => {
         ${waitingRows(d.waiting_for)}${shownWakeRuns.map(wakeRow).join('')}${dl ? slot('agent.delegate')?.row(dl, dlgUi()) || '' : ''}${kv('Team', groups.length ? esc(groups.map((g) => g.name).join(', ')) : 'None')}${a.project ? kv('Project', esc(a.project)) : ''}${kv('Model', `<span class="id" id="sModelV">${a.model_choice ? esc(a.model_choice) : 'PC default'}</span>${S.me?.role === 'admin' ? ' ' + tmgBtn('sModelBtn', 'Change', `Change the model of ${a.label}`, 'ml-auto') : ''}`)}${a.model_label ? kv('Says it runs', esc(a.model_label)) : ''}</div>`);
       // The cards of the Work, Messages and Activity tabs and the Connection card of Keys; agLay draws each set (docs/design-guidelines.md, Agent cards).
       const WORK_CARDS = [
+        ...(brf ? [{ key: 'brief', col: 1, narrow: 1.5, html: card('file', 'Brief', briefCardBody(brf)) }] : []),
         { key: 'role', col: 1, narrow: 1, html: card('user', 'Role', `<div id="sRoleView">
               <div class="ag-role-h"><b class="ag-role-name">${esc(a.role || 'No role yet')}</b><span class="tag txt">${adminRole ? 'Set by you' : a.role_source === 'agent' ? 'Stated by the agent' : 'Not set'}</span></div>
               ${a.role_detail ? `<p>${esc(a.role_detail)}</p>` : '<p class="faint">No description yet.</p>'}
@@ -6779,6 +6783,8 @@ VIEWS.ses = async (arg) => {
               <div class="pb-form" hidden><p class="meta">Applies to every <b>${esc(p.role)}</b> in ${esc(p.team_name)}. Members read it with team_info.</p><textarea class="inp mono" rows="8" maxlength="8000">${esc(p.playbook || '')}</textarea>
                 <div class="row"><button class="btn ok sm" data-pb-save="${esc(p.team_id)}|${esc(p.role)}">${ic('check')}Save playbook</button><button class="btn sm" data-pb-cancel>Cancel</button></div></div>
             </div>`).join('') : '<p class="faint">Not in a team. Team members get a playbook for their role.</p>') },
+        ...(libRoles ? [{ key: 'lroles', col: 2, narrow: 3.5, html: card('user', 'Roles', briefRoleRows(libRoles.filter((r) => brf?.items.some((x) => x.id === r.id)), id, playbooks, groups), `<button type="button" class="btn sm" id="brfAddRole" aria-haspopup="dialog">${ic('plus')}Add role…</button>`) }] : []),
+        ...(brf?.items.some((x) => x.kind === 'subagent') ? [{ key: 'subagents', col: 2, narrow: 3.7, html: card('bot', 'Subagents', brf.items.filter((x) => x.kind === 'subagent').map((x) => `<div class="lib-ar"><a class="lib-al" href="#litem/${esc(x.id)}">${esc(x.title)}</a><span class="tag txt">v${x.version}</span></div>`).join('')) }] : []),
         { key: 'directives', col: 2, narrow: 4, html: card('sl', 'Directives', (dv.directives.length ? dv.directives.map((x) => row({ title: x.title, meta: `${cap(x.scope_label)} · v${x.version}${x.reported_by === id ? ' · registered by it' : ''}${x.reviewed ? '' : ' · not reviewed'}`, trail: dirRead(x.acked_version === null ? 'unread' : x.acked_version >= x.version ? 'current' : 'outdated', x.acked_version), chev: true, attrs: { 'data-dir': x.id } })).join('') : '<p class="faint">No directives reach this agent.</p>')
             + (dv.exempted?.length ? row({ one: true, cls: 'ag-kept', title: `Kept off ${plural(dv.exempted.length, 'rule')}`, chev: true, attrs: { 'data-ag-kept': '1' }, extra: 'aria-haspopup="dialog"' }) : ''),
             info('Standing rules from Work → Directives that reach this agent, and whether it confirmed the current version. Rules it registered itself are in force at once; you review them in Work → Directives.')) },
@@ -6917,6 +6923,10 @@ VIEWS.ses = async (arg) => {
         $$('[data-ag-kept-dir]', sh).forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); closeSheet(); openD('directive', b.dataset.agKeptDir); })); });
       $$('[data-pb-edit]').forEach((b) => (b.onclick = () => { const box = b.closest('.pbk'); box.querySelector('.pb-view').hidden = true; box.querySelector('.pb-form').hidden = false; b.hidden = true; }));
       $$('[data-pb-cancel]').forEach((b) => (b.onclick = () => re()));
+      // The Brief card's full text, Add role… and taking back a role given to this agent alone.
+      $$('[data-brf-full]').forEach((b) => (b.onclick = () => briefFull(brf, b)));
+      on('#brfAddRole', (e) => run(() => briefAddRole(a, d.playbooks || [], new Set((brf?.items || []).filter((x) => x.kind === 'role').map((x) => x.id)), e.currentTarget, async () => { await refresh(); re(); })));
+      $$('[data-brf-rm]').forEach((b) => (b.onclick = () => run(async () => { const [rid, aid] = b.dataset.brfRm.split('|'); await api(`/library/${encodeURIComponent(rid)}/assignments/${encodeURIComponent(aid)}`, 'DELETE'); toast('Role taken back'); await refresh(); re(); })));
       $$('[data-pb-save]').forEach((b) => (b.onclick = () => run(async () => { const [tid, role] = b.dataset.pbSave.split('|'), txt = b.closest('.pbk').querySelector('textarea').value.trim(); if (!txt) return toast('A playbook cannot be empty', true); await api(`/teams/${tid}/roles/${role}`, 'PUT', { playbook: txt }); toast('Playbook saved for every ' + role + ' in the team'); re(); })));
       // Add link: a sheet with the peer, the kind and the messaging switch.
       on('#lNew', () => {
@@ -13467,14 +13477,16 @@ VIEWS.directives = async (arg = '') => {
   let M;
   try { M = await dirScope(f); } catch (e) { if (e.status !== 404 && e.status !== 400) throw e; f.sc = 'hub'; M = await dirScope(f); }
   DIR_V.main = M;
+  // The Library's kind filter over this screen (docs/agent-library.md §9): Directives is this screen, unchanged.
+  const LK = await libCounts().catch(() => null);
   const fa = dirArgStr(f), retired = f.st === 'retired';
   return {
-    t: `${ic('sl')}Directives`,
+    t: LK ? `${ic('book')}Library` : `${ic('sl')}Directives`,
     a: `<label class="dir-q">${ic('search')}<input type="search" class="inp" id="dlQ" placeholder="Search rules" aria-label="Search rules" value="${esc(f.q)}" autocomplete="off"></label>`
       + `<button type="button" class="btn sm${retired ? ' on' : ''}" id="dlRetired" aria-pressed="${retired}">${ic('ban')}Retired</button><button type="button" class="btn sm pri" id="dirNew">${ic('plus')}New directive</button>`,
     pmenu: [{ label: retired ? 'In force' : 'Retired', icon: 'ban', fn: () => openD('directives', dirArgStr({ ...f, st: retired ? 'active' : 'retired' })) },
       ...(D.unreviewed.length ? [{ label: 'Mark all as reviewed', icon: 'check', fn: () => admRevAll(null) }] : [])],
-    b: `<p class="dir-lede">The rules agents follow, where they apply and who has read them.</p>${retired ? '' : dirInboxHtml()}`
+    b: libKindsHtml('directive', LK) + `<p class="dir-lede">The rules agents follow, where they apply and who has read them.</p>${retired ? '' : dirInboxHtml()}`
       + `<div class="dir-grid">${dirTreeHtml(f)}<div class="dir-mainw">${dirPickHtml(f)}<section class="card dir-main" id="dlMain" aria-label="${esc(M.head)}">${dirMainHtml(f, M)}</section></div></div>`,
     after() {
       if (fa !== arg) { DR.arg = fa; setRoute('directives', fa, false); }
@@ -13680,6 +13692,324 @@ async function dirDetail(arg, agf = null) {
   };
 }
 VIEWS.directive = (arg) => dirDetail(arg);
+/* ---------- Work → Library (docs/agent-library.md §9) ----------
+   One list of items filtered by kind. The Directives filter is the Directives screen (#directives), unchanged; Roles, Guides and
+   Subagents are #library/k=<kind>[&sc=project:<id>|team:<id>][&q=<search>][&s=retired] and one item is #litem/<id>. The tree
+   filters on where an item is given (its assignments), as the directives tree does; an item given to nobody shows under the whole hub. */
+const LIB_KINDS = [['directive', 'Directives', 'sl'], ['role', 'Roles', 'user'], ['guide', 'Guides', 'book'], ['subagent', 'Subagents', 'bot']];
+const LIB_ONE = { role: 'role', guide: 'guide', subagent: 'subagent' };
+const LIB_ICON = { role: 'user', guide: 'book', subagent: 'bot' };
+const LIB_SCOPE = { hub: ['Hub', 'hub'], project: ['Project', 'prj'], team: ['Team', 'team'], team_role: ['Team role', 'role'], agent: ['Agent', 'agt'] };
+/* The list between redraws, the counts the kind filter shows, the projects folded or opened by hand, and the last list route
+   (the item page's Back). */
+const LIB_V = { items: null, counts: null, open: new Map(), last: 'k=role' };
+/* Route arg → { k, sc, q, st }, or null for an arg this screen never writes (ROUTE_OK refuses it). */
+function libArgs(a = '') {
+  const p = new URLSearchParams(String(a ?? ''));
+  if ([...p.keys()].some((k) => !['k', 'sc', 'q', 's'].includes(k))) return null;
+  const k = p.get('k') || 'role', sc = p.get('sc') || '', m = /^(project|team):(.+)$/.exec(sc);
+  if (!LIB_ONE[k] || (sc && (!m || !RID.test(m[2])))) return null;
+  if (p.get('s') && p.get('s') !== 'retired') return null;
+  return { k, sc: m ? sc : 'hub', q: (p.get('q') || '').slice(0, 100), st: p.get('s') === 'retired' ? 'retired' : 'active' };
+}
+function libArgStr(f) {
+  const p = new URLSearchParams({ k: f.k });
+  if (f.sc && f.sc !== 'hub') p.set('sc', f.sc);
+  if (f.q) p.set('q', f.q);
+  if (f.st === 'retired') p.set('s', 'retired');
+  return p.toString();
+}
+/* An assignment in the shape dirInside reads: a team role is the directives' "role" scope ("<team id>|<role>"). */
+const libAsDir = (a) => ({ scope_kind: a.scope_kind === 'team_role' ? 'role' : a.scope_kind, scope_ref: a.scope_ref });
+/* The assignments of an item at this node or inside it; an item given to nobody counts at the whole hub. */
+const libAt = (i, kind, id) => (kind === 'hub' && !i.assignments.length ? [] : i.assignments.filter((a) => dirInside(libAsDir(a), kind, id)));
+const libHere = (i, kind, id) => (kind === 'hub' && !i.assignments.length) || libAt(i, kind, id).length > 0;
+/* The active items per kind and the directives in force: the counts on the kind filter (null when the hub has no library). */
+async function libCounts() {
+  const [L, D] = await Promise.all([api('/library?status=active').catch(() => null), DIR_V.list ? Promise.resolve(DIR_V.list) : api('/directives?status=active').catch(() => null)]);
+  if (!L) return (LIB_V.counts = null);
+  const n = { directive: D?.directives?.length || 0 };
+  for (const k of Object.keys(LIB_ONE)) n[k] = L.items.filter((i) => i.kind === k).length;
+  LIB_V.items = L.items; LIB_V.counts = n;
+  return n;
+}
+/* The kind filter over the Library: Directives, Roles, Guides, Subagents, each with its count. */
+const libKindsHtml = (cur, n) => (!n ? '' : `<nav class="seg lib-kinds" aria-label="Kind">${LIB_KINDS.map(([k, l, icn]) => `<button type="button" data-lib-k="${k}" class="${k === cur ? 'on' : ''}" aria-pressed="${k === cur}">${ic(icn)}${l}<span class="tabn">${n[k] ?? 0}</span></button>`).join('')}</nav>`);
+const libGo = (k) => (k === 'directive' ? openD('directives', '', true) : openD('library', libArgStr({ k, sc: 'hub', q: '', st: 'active' }), true));
+/* The tree's nodes: the whole hub, then each open project and its live teams, with the count of items given there. */
+function libNodes(f, items) {
+  const cnt = (k, id) => items.filter((i) => libHere(i, k, id)).length, teams = dirLiveTeams();
+  const N = [{ sc: 'hub', label: 'Whole hub', lvl: 0, n: cnt('hub') }];
+  for (const p of DIR_PROJ.filter((x) => x.status !== 'closed')) {
+    const T = teams.filter((x) => x.project_id === p.id).sort((a, b) => a.name.localeCompare(b.name));
+    N.push({ sc: 'project:' + p.id, label: p.name, lvl: 1, n: cnt('project', p.id), kids: T.length });
+    for (const t of T) N.push({ sc: 'team:' + t.id, label: t.name, lvl: 2, n: cnt('team', t.id), up: 'project:' + p.id });
+  }
+  return N;
+}
+const libOpen = (sc, f, N) => (LIB_V.open.has(sc) ? LIB_V.open.get(sc) : N.some((x) => x.up === sc && x.sc === f.sc));
+function libTreeHtml(f, N) {
+  const node = (x) => `<button type="button" class="dir-node l${x.lvl}${x.sc === f.sc ? ' on' : ''}" data-lsc="${esc(x.sc)}"${x.sc === f.sc ? ' aria-current="true"' : ''} aria-label="${esc(`${x.label}: ${x.n}`)}">`
+    + `<span class="dir-node-l">${esc(x.label)}</span><span class="dir-node-c" aria-hidden="true">${x.n}</span></button>`;
+  const row = (x) => {
+    if (x.up && !libOpen(x.up, f, N)) return '';
+    if (!x.kids) return node(x);
+    const on = libOpen(x.sc, f, N);
+    return `<div class="dir-nrow"><button type="button" class="dir-tw" data-ltw="${esc(x.sc)}" aria-expanded="${on}" aria-label="${on ? 'Fold' : 'Open'} ${esc(x.label)}">${ic('chev', on ? 'open' : '')}</button>${node(x)}</div>`;
+  };
+  return `<nav class="card dir-tree" id="llTree" aria-label="Where they apply"><div class="dir-tl">Where they apply</div>${N.map(row).join('')}</nav>`;
+}
+const libPickHtml = (f, N) => `<label class="fld dir-pick"><span class="vlabel">Where they apply</span><select class="sel fill" id="llPick">${N.map((x) =>
+  `<option value="${esc(x.sc)}"${x.sc === f.sc ? ' selected' : ''}>${'   '.repeat(x.lvl)}${esc(x.label)} · ${x.n}</option>`).join('')}</select></label>`;
+/* An item's line under its title: a subagent's description, else the first line of its text; a later version says so. */
+const libMeta = (i) => (i.version > 1 ? `Version ${i.version}, ${ago(i.updated_at)} ago` : i.kind === 'subagent' ? i.description || '' : dirFirstLine(i.body));
+/* One row, in the directives' row layout: kind icon, title and line, the badge of where it is given here, how many agents it
+   reaches (nothing when none), and the switch (on: in force; off retires it, and on a retired row brings it back). */
+function libRow(i, kind, id) {
+  const at = libAt(i, kind, id), [bl, bc] = at.length ? LIB_SCOPE[at[0].scope_kind] : ['', ''], live = i.status === 'active';
+  const more = at.length > 1 ? `<span class="dir-node-c">+${at.length - 1}</span>` : '';
+  return `<div class="dir-r lib-r" data-lopen="${esc(i.id)}"><span class="dir-n">${ic(LIB_ICON[i.kind])}</span>`
+    + `<div class="dir-rm"><button type="button" class="dir-rt" data-lopen="${esc(i.id)}">${esc(i.title)}</button>${libMeta(i) ? `<p class="dir-rmeta">${esc(libMeta(i))}</p>` : ''}</div>`
+    + `<span class="dir-rx"><span class="lib-bw">${bl ? `<span class="dir-b ${bc}">${bl}</span>${more}` : ''}</span><span class="dir-reach">${live && i.reach ? esc(plural(i.reach, 'agent')) : ''}</span></span>`
+    + switchBtn(live ? `In force: retire ${i.title}` : `Retired: restore ${i.title}`, live, `data-lsw="${esc(i.id)}"`) + '</div>';
+}
+/* Retire after a confirm (the agents it reaches lose it from their brief); restore at once. */
+function libSwitch(i, onDone) {
+  if (i.status !== 'active') return run(async () => { await post(`/library/${encodeURIComponent(i.id)}/restore`, {}); toast(`${i.title} restored`); onDone(); });
+  fbSheet({ title: `Retire "${i.title}"?`, label: 'Retire', tone: 'bad', fields: i.reach ? `<p class="meta">${esc(plural(i.reach, 'agent'))} lose it from their brief.</p>` : '',
+    onGo: async () => { await post(`/library/${encodeURIComponent(i.id)}/retire`, {}); toast(`${i.title} retired`); onDone(); } });
+}
+VIEWS.library = async (arg = '') => {
+  const f = libArgs(arg) || libArgs('');
+  await dirLoadProjects();
+  const [n, R] = await Promise.all([libCounts(), f.st === 'retired' ? api('/library?status=retired') : null]);
+  if (!n) return { t: `${ic('book')}Library`, b: none('book', 'This hub has no library') };
+  const all = (R ? R.items : LIB_V.items).filter((i) => i.kind === f.k), N = libNodes(f, all);
+  if (!N.some((x) => x.sc === f.sc)) f.sc = 'hub';
+  const [sk, sid] = dirScParts(f.sc), node = N.find((x) => x.sc === f.sc), words = f.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = all.filter((i) => libHere(i, sk, sid) && words.every((w) => [i.title, i.body, i.name || '', i.description || '', ...(i.tags || [])].join(' ').toLowerCase().includes(w)));
+  const one = LIB_ONE[f.k], plur = LIB_KINDS.find(([k]) => k === f.k)[1].toLowerCase(), retired = f.st === 'retired', fa = libArgStr(f);
+  LIB_V.last = fa;
+  const empty = all.some((i) => libHere(i, sk, sid)) ? none(LIB_ICON[f.k], `No ${plur} match`, false, emptyAct('Clear search', 'data-lclr'))
+    : none(LIB_ICON[f.k], retired ? `No retired ${plur} here` : `No ${plur} here yet`, false, retired ? '' : emptyAct(`New ${one}`, 'data-lnew'));
+  return {
+    t: `${ic('book')}Library`,
+    a: `<label class="dir-q">${ic('search')}<input type="search" class="inp" id="llQ" placeholder="Search ${plur}" aria-label="Search ${plur}" value="${esc(f.q)}" autocomplete="off"></label>`
+      + `<button type="button" class="btn sm${retired ? ' on' : ''}" id="llRetired" aria-pressed="${retired}">${ic('ban')}Retired</button><button type="button" class="btn sm pri" id="llNew">${ic('plus')}New ${one}</button>`,
+    pmenu: [{ label: retired ? 'In force' : 'Retired', icon: 'ban', fn: () => openD('library', libArgStr({ ...f, st: retired ? 'active' : 'retired' }), true) }, { label: `New ${one}`, icon: 'plus', fn: () => libSheet({ kind: f.k }) }],
+    b: libKindsHtml(f.k, n)
+      + `<div class="dir-grid">${libTreeHtml(f, N)}<div class="dir-mainw">${libPickHtml(f, N)}<section class="card dir-main" id="llMain" aria-label="${esc(node.label)}">`
+      + `<div class="dir-mh"><div class="dir-mh-t"><h2>${esc(node.label)}</h2></div></div><div class="dir-rows" aria-live="polite">${rows.length ? rows.map((i) => libRow(i, sk, sid)).join('') : empty}</div></section></div></div>`,
+    after() {
+      if (fa !== arg) { DR.arg = fa; setRoute('library', fa, false); }
+      const go = (patch) => openD('library', libArgStr({ ...f, ...patch }), true);
+      $('#llNew').onclick = (e) => libSheet({ kind: f.k, anchor: e.currentTarget, scope: sk === 'hub' ? null : { kind: sk, ref: sid } });
+      $('#llRetired').onclick = () => go({ st: retired ? 'active' : 'retired' });
+      const tree = $('#llTree');
+      tree.onclick = (e) => { const t = e.target.closest('[data-ltw]'); if (t) { LIB_V.open.set(t.dataset.ltw, t.getAttribute('aria-expanded') !== 'true'); go({}); return; } const x = e.target.closest('[data-lsc]'); if (x) go({ sc: x.dataset.lsc }); };
+      $('#llPick').onchange = (e) => go({ sc: e.target.value });
+      const q = $('#llQ'); onSearch(q, (v) => go({ q: v }));
+      q.onkeydown = (e) => { if (e.key === 'Escape' && q.value) { e.preventDefault(); go({ q: '' }); } };
+      const main = $('#llMain');
+      main.onclick = (e) => {
+        if (e.target.closest('[data-lclr]')) { go({ q: '' }); return; }
+        if (e.target.closest('[data-lnew]')) { libSheet({ kind: f.k, anchor: e.target.closest('[data-lnew]') }); return; }
+        const sw = e.target.closest('[data-lsw]'); if (sw) { e.stopPropagation(); const i = all.find((x) => x.id === sw.dataset.lsw); if (i) libSwitch(i, () => go({})); return; }
+        const o = e.target.closest('[data-lopen]'); if (o) openD('litem', o.dataset.lopen);
+      };
+    },
+  };
+};
+/* New or edited item: title and text; a subagent also has its name, description and model. A new one can be given at once
+   (the scope the tree shows). The hub's "reads like rules" check shows as a toast after saving. */
+async function libSheet({ kind, it = null, anchor, scope = null, onDone }) {
+  await dirLoadProjects();
+  const one = LIB_ONE[kind], sub = kind === 'subagent';
+  const sc = it ? null : dirScopeFields(scope ? { kind: scope.kind === 'team_role' ? 'role' : scope.kind, ref: scope.ref } : { kind: 'hub', ref: null }, { label: 'Give to' });
+  const sh = fbSheet({ title: it ? `Edit ${it.title}` : `New ${one}`, anchor, label: it ? 'Save new version' : 'Create',
+    fields: `<label class="fld"><span class="vlabel">Title</span><input class="inp" id="lsT" data-req maxlength="120" value="${esc(it?.title || '')}" autocomplete="off"></label>`
+      + (sub ? `<label class="fld"><span class="vlabel">Name</span><input class="inp mono" id="lsName" data-req maxlength="40" value="${esc(it?.name || '')}" autocomplete="off" placeholder="test-runner"></label>
+        <label class="fld"><span class="vlabel">When to start it</span><input class="inp" id="lsD" data-req maxlength="500" value="${esc(it?.description || '')}" autocomplete="off"></label>
+        <label class="fld"><span class="vlabel">Model (optional)</span><input class="inp" id="lsM" maxlength="80" value="${esc(it?.model || '')}" autocomplete="off"></label>` : '')
+      + `<label class="fld"><span class="vlabel">Text</span><textarea class="inp" id="lsB" data-req rows="8" maxlength="20000">${esc(it?.body || '')}</textarea></label>`
+      + (sc ? sc.html : fbArea('lsN', 'What changed (optional)', 500, 2)),
+    onGo: async (s) => {
+      const title = fbVal(s, 'lsT'), body = fbVal(s, 'lsB');
+      if (!title || !body) return 'Give a title and the text.';
+      const extra = sub ? { name: fbVal(s, 'lsName'), description: fbVal(s, 'lsD'), model: fbVal(s, 'lsM') || null } : {};
+      let r;
+      try {
+        if (it) r = await api('/library/' + encodeURIComponent(it.id), 'PATCH', { title, body, ...extra, note: fbVal(s, 'lsN') || null });
+        else { const g = get(); if (g.kind !== 'hub' && !g.ref) return ['Choose who gets it.', 'dsR'];
+          r = await post('/library', { kind, title, body, ...extra, scope: { kind: g.kind === 'role' ? 'team_role' : g.kind, ref: g.ref } }); }
+      } catch (e) { return e?.message || 'The hub refused it.'; }
+      toast(r.warnings?.[0]?.message || (it ? 'Saved; agents get it with their next brief' : `${cap(one)} created`), !!r.warnings?.length);
+      if (onDone) onDone(r.item); else openD('litem', r.item.id);
+    } });
+  const get = sc ? sc.bind(sh) : null;
+}
+/* The agents a scope covers, as the console knows them: a team role asks the team for its members' roles. */
+const LIB_TEAM = new Map();
+async function libScopeAgents(kind, ref) {
+  const live = (S.agents || []).filter((a) => a.status !== 'archived' && a.status !== 'revoked');
+  if (kind === 'hub') return live.map((a) => a.id);
+  if (kind === 'agent') return ref ? [ref] : [];
+  if (kind === 'project') return dirProj(ref)?.agent_ids || [];
+  if (kind === 'team') return S.teams.find((t) => t.id === ref)?.agent_ids || [];
+  const [tid, role] = String(ref || '').split('|');
+  if (!LIB_TEAM.has(tid)) LIB_TEAM.set(tid, await api('/teams/' + encodeURIComponent(tid)).then((x) => x.team || x).catch(() => null));
+  return (LIB_TEAM.get(tid)?.members || []).filter((m) => m.role === role).map((m) => m.agent_id);
+}
+/* Where an assignment gives the item, short: All agents, a project or team by name, "Case Command · worker", an agent. */
+const libScopeName = (a) => { const [t, r] = String(a.scope_ref || '').split('|'), tn = S.teams.find((x) => x.id === t)?.name;
+  return a.scope_kind === 'hub' ? 'All agents' : a.scope_kind === 'project' ? dirProj(a.scope_ref)?.name || a.label : a.scope_kind === 'team' ? tn || a.label : a.scope_kind === 'team_role' ? (tn ? `${tn} · ${r}` : a.label) : AG(a.scope_ref)?.label || a.label; };
+const libKiB = (s) => `${(new TextEncoder().encode(String(s || '')).length / 1024).toFixed(1)} KiB`;
+/* "3 agents" and, once tapped, their names: a disclosure, so nobody's initials stand in for a list (docs/agent-library.md §9). */
+const libWho = (ids, extra = '') => !ids.length ? '' : `<details class="lib-who"><summary>${esc(plural(ids.length, 'agent'))}${extra}</summary><p>${ids.map((id) => `<a href="#" data-ses="${esc(id)}">${esc(AG(id)?.label || id)}</a>`).join(', ')}</p></details>`;
+/* The Reaches line of Give to… and Add role…: how many agents, how many new, and what it adds to each brief. */
+const libReachLine = (ids, had, body) => { const gain = ids.filter((id) => !had.has(id)).length;
+  return `<div class="lib-reach">${libWho(ids) || '<span class="meta">No agent yet</span>'}${gain ? `<span class="pill ok">+${gain}</span>` : ''}${body ? `<span class="meta lib-kib">Brief +${libKiB(body)}</span>` : ''}</div>`; };
+/* Give to…: the same scopes as a directive, an optional Keep off list (agents inside the chosen scope), and the reach before
+   saving. Saves the assignment, then each exemption. */
+async function libGiveSheet(x, anchor, onDone) {
+  await dirLoadProjects();
+  const i = x.item, had = new Set(x.reach.map((a) => a.id)), off = new Set();
+  const sc = dirScopeFields({ kind: 'team', ref: null }, { label: 'Give to', skip: x.assignments.map((a) => ({ kind: a.scope_kind === 'team_role' ? 'role' : a.scope_kind, ref: a.scope_ref })) });
+  const sh = fbSheet({ title: `Give ${i.title} to`, anchor, label: 'Give',
+    fields: `${sc.html}<div class="fld"><span class="vlabel">Keep off</span><div class="lib-off" id="lgOff"></div></div><div class="fld"><span class="vlabel">Reaches</span><div id="lgReach"></div></div>`,
+    onGo: async () => {
+      const g = get(); if (g.kind !== 'hub' && !g.ref) return ['Choose who gets it.', 'dsR'];
+      try {
+        await post(`/library/${encodeURIComponent(i.id)}/assignments`, { kind: g.kind === 'role' ? 'team_role' : g.kind, ref: g.ref });
+        for (const id of off) await post(`/library/${encodeURIComponent(i.id)}/exemptions`, { target_kind: 'agent', target_ref: id });
+      } catch (e) { return e?.message || 'The hub refused it.'; }
+      toast(`Given to ${g.kind === 'hub' ? 'every agent' : $('#dsR', sh).selectedOptions[0]?.textContent || 'them'}`); onDone();
+    } });
+  let ids = [], seq = 0;
+  const draw = () => {
+    const box = $('#lgOff', sh), left = ids.filter((id) => !off.has(id));
+    box.innerHTML = [...off].map((id) => `<span class="lib-chip">${esc(AG(id)?.label || id)}<button type="button" class="btn ic sm ghost" data-lg-rm="${esc(id)}" aria-label="${esc(`Give it to ${AG(id)?.label || id} too`)}">${ic('x')}</button></span>`).join('')
+      + (left.length ? `<select class="sel" id="lgAdd" aria-label="Keep it off an agent"><option value="">+ Agent</option>${left.map((id) => `<option value="${esc(id)}">${esc(AG(id)?.label || id)}</option>`).join('')}</select>` : '');
+    $('#lgReach', sh).innerHTML = libReachLine(left, had, i.body);
+  };
+  const show = async () => { const g = get(), n = ++seq, L = g.kind !== 'hub' && !g.ref ? [] : await libScopeAgents(g.kind === 'role' ? 'team_role' : g.kind, g.ref); if (n !== seq) return; ids = L; for (const id of [...off]) if (!ids.includes(id)) off.delete(id); draw(); };
+  sh.addEventListener('change', (e) => { if (e.target.id === 'lgAdd') { if (e.target.value) off.add(e.target.value); draw(); } else if (e.target.id === 'dsK' || e.target.id === 'dsR') show(); });
+  sh.addEventListener('click', (e) => { const b = e.target.closest('[data-lg-rm]'); if (b) { off.delete(b.dataset.lgRm); draw(); } });
+  const get = sc.bind(sh); show();
+}
+/* Keep an item off one agent, team or project: the same choices as a directive's Keep off. */
+async function libKeepOffSheet(x, anchor, onDone) {
+  await dirLoadProjects();
+  const sc = dirScopeFields({ kind: 'agent', ref: null }, { only: ['agent', 'team', 'project'], label: 'Keep it off', skip: x.exemptions.map((e) => ({ kind: e.target_kind, ref: e.target_ref })) });
+  const sh = fbSheet({ title: `Keep ${x.item.title} off`, anchor, label: 'Keep off',
+    fields: sc.html + fbArea('lkN', 'Note (optional)', 500, 2),
+    onGo: async (s) => { const t = get(); if (!t.ref) return ['Choose what to keep it off.', 'dsR'];
+      try { await post(`/library/${encodeURIComponent(x.item.id)}/exemptions`, { target_kind: t.kind, target_ref: t.ref, note: fbVal(s, 'lkN') || null }); }
+      catch (e) { return [e?.message || 'The hub refused it.', 'dsR']; }
+      toast(`Kept off ${$('#dsR', sh).selectedOptions[0]?.textContent || ''}`.trim()); onDone(); } });
+  const get = sc.bind(sh);
+}
+/* One item: its text (a subagent's name, description and model first), who it reaches by assignment, what it is kept off, and
+   its versions. Give to…, Edit and the menu (Keep off…, Retire or Restore). */
+VIEWS.litem = async (id) => {
+  const ip = '/library/' + encodeURIComponent(id), x = await api(ip), i = x.item, live = i.status === 'active';
+  await dirLoadProjects();
+  const reach = new Set(x.reach.map((a) => a.id));
+  // Who each assignment reaches now: its scope's agents that the item reaches.
+  const per = await Promise.all(x.assignments.map(async (a) => (await libScopeAgents(a.scope_kind, a.scope_ref)).filter((aid) => reach.has(aid))));
+  const done = async () => { await refresh(); reopen(); };
+  const give = (b) => libGiveSheet(x, b, done), edit = (b) => libSheet({ kind: i.kind, it: i, anchor: b, onDone: done }), keep = (b) => libKeepOffSheet(x, b, done);
+  const sub = i.kind === 'subagent' ? `<div class="ag-kvs lib-kvs">${kv('Name', `<span class="id">conclave-${esc(i.name || '')}</span>`)}${kvIf('When to start it', i.description ? esc(i.description) : '')}${kvIf('Model', i.model ? `<span class="id">${esc(i.model)}</span>` : '')}</div>` : '';
+  const asg = x.assignments.map((a, n) => { const [bl, bc] = LIB_SCOPE[a.scope_kind];
+    return `<div class="lib-ar"><span class="dir-b ${bc}">${bl}</span><span class="lib-al">${esc(libScopeName(a))}</span>${libWho(per[n])}`
+      + (live ? `<button type="button" class="btn ic sm" data-la-rm="${esc(a.id)}" aria-label="${esc(`Take it back from ${a.label}`)}">${ic('x')}</button>` : '') + '</div>'; }).join('');
+  const kept = x.exemptions.map((e) => `<div class="lib-ar"><span class="pill idle">Kept off</span><span class="lib-al">${esc(cap(e.label))}</span>${live ? `<button type="button" class="btn sm" data-lx-again="${esc(e.id)}">Apply again</button>` : ''}</div>`).join('');
+  const vers = x.versions.map((v, n) => row({ lead: `<span class="lib-vdot${n ? '' : ' on'}" aria-hidden="true"></span>`, title: `v${v.version}`, meta: v.change_note || '', trail: `<span class="meta">${esc(ago(v.created_at))} ago</span>` })).join('');
+  const menu = [live ? { label: 'Keep off…', icon: 'off', fn: () => keep() } : null, live ? { label: 'Retire', icon: 'ban', bad: true, fn: () => libSwitch({ ...i, reach: reach.size }, () => openD('library', LIB_V.last, true)) }
+    : { label: 'Restore', icon: 'rot', fn: () => libSwitch(i, done) }].filter(Boolean);
+  return {
+    t: `${ic(LIB_ICON[i.kind])}<span class="ellip">${esc(i.title)}</span><span class="tag txt">${esc(cap(LIB_ONE[i.kind]))}</span><span class="tag txt">v${i.version}</span>${live ? '' : pill('Retired', 'idle')}`,
+    a: (live ? `<button type="button" class="btn sm pri" id="liGive">${ic('up')}Give to…</button><button type="button" class="btn sm" id="liEdit">${ic('edit')}Edit</button>` : '') + moreBtn(),
+    here: { label: i.title, meta: `${cap(LIB_ONE[i.kind])} · v${i.version}${reach.size ? ' · ' + plural(reach.size, 'agent') : ''}` },
+    dbar: { title: i.title, menu: [live ? { label: 'Give to…', icon: 'up', fn: () => give() } : null, live ? { label: 'Edit', icon: 'edit', fn: () => edit() } : null, ...menu].filter(Boolean) },
+    b: `<div class="lib-dt"><section class="sec lib-text" aria-label="Text">${sub}${prose(i.body)}</section><div class="lib-side">`
+      + (asg || kept ? sec(`Reaches${reach.size ? ' ' + plural(reach.size, 'agent') : ''}`, asg + kept) : '')
+      + sec(`Versions · ${x.versions.length}`, vers) + '</div></div>'
+      + (live ? `<div class="actionbar only-m"><button class="btn" id="liEditM">${ic('edit')}Edit</button><button class="btn pri" id="liGiveM">${ic('up')}Give to…</button></div>` : ''),
+    after() {
+      for (const s of ['#liGive', '#liGiveM']) { const b = $(s); if (b) b.onclick = () => give(b); }
+      for (const s of ['#liEdit', '#liEditM']) { const b = $(s); if (b) b.onclick = () => edit(b); }
+      $$('[data-la-rm]').forEach((b) => (b.onclick = () => run(async () => { await api(`${ip}/assignments/${encodeURIComponent(b.dataset.laRm)}`, 'DELETE'); toast('Taken back'); await done(); })));
+      $$('[data-lx-again]').forEach((b) => (b.onclick = () => run(async () => { await api(`${ip}/exemptions/${encodeURIComponent(b.dataset.lxAgain)}`, 'DELETE'); toast('Applied again'); await done(); })));
+    },
+  };
+};
+/* ---------- the agent page's Brief card, library Roles and Subagents (docs/agent-library.md §9) ----------
+   GET /api/agents/:id/brief: the brief as the hub builds it now, and the version the PC last wrote and when. The card shows the
+   state (Current, PC behind, Not on the PC yet) and when it was written, the size against the budget split by section, what
+   was shortened and a preview; the versions themselves are in the full text only. */
+const BRIEF_SECS = [['## Team role', 'Role', 'brf-a'], ['## Your roles', 'Added roles', 'brf-b'], ['## Rules', 'Directives', 'brf-c'], ['## Guides', 'Guides', 'brf-d']];
+/* Bytes of each section of the brief text (its heading up to the next "## "), and the rest. */
+function briefParts(text) {
+  const enc = new TextEncoder(), out = BRIEF_SECS.map(([h, l, c]) => ({ l, c, n: 0 }));
+  let total = 0;
+  for (const part of String(text || '').split(/\n(?=## )/)) {
+    const n = enc.encode(part).length, k = BRIEF_SECS.findIndex(([h]) => part.startsWith(h + '\n') || part === h);
+    total += n; if (k >= 0) out[k].n += n;
+  }
+  return { parts: out.filter((p) => p.n), total };
+}
+const BRIEF_ST = { current: ['Current', 'ok'], behind: ['PC behind', 'warn'], none: ['Not on the PC yet', 'idle'] };
+const briefState = (b) => (!b.delivered_version ? 'none' : b.delivered_version === b.version ? 'current' : 'behind');
+const kib = (n) => `${(n / 1024).toFixed(1)} KiB`;
+function briefCardBody(b) {
+  const st = BRIEF_ST[briefState(b)], { parts } = briefParts(b.text), pct = (n) => Math.min(100, (100 * n) / b.budget);
+  return `<div class="brf-top">${pill(st[0], st[1])}${b.delivered_at ? `<span class="meta">written ${esc(ago(b.delivered_at))} ago</span>` : ''}</div>`
+    + `<div class="brf-size"><b>${kib(b.size)}</b><span class="meta">of ${kib(b.budget)}</span>${b.shortened.length ? pill(`${b.shortened.length} shortened`, 'warn') : ''}</div>`
+    + `<div class="brf-bar" role="img" aria-label="${esc(`${kib(b.size)} of ${kib(b.budget)}`)}">${parts.map((p) => `<i class="${p.c}" style="width:${pct(p.n).toFixed(1)}%"></i>`).join('')}<i class="brf-o" style="width:${Math.max(0, pct(b.size) - parts.reduce((s, p) => s + pct(p.n), 0)).toFixed(1)}%"></i></div>`
+    + `<div class="brf-key">${parts.map((p) => `<span><i class="${p.c}"></i>${p.l}</span>`).join('')}<span><i class="brf-o"></i>Other</span></div>`
+    + (b.shortened.length ? `${overline('Shortened', b.shortened.length)}${b.shortened.map((s) => row({ as: 'div', lead: ic('limit'), title: s.title, trail: `<span class="tag txt">${esc(cap(s.kind))}</span>` })).join('')}` : '')
+    + `<div class="brf-pv-h">${overline('Preview')}<button type="button" class="btn sm" data-brf-full>${ic('file')}Full text</button></div><pre class="brf-pv">${esc(b.text.split('\n').slice(1, 16).join('\n'))}</pre>`;
+}
+/* The full text, read-only, with the versions on the hub and on the PC. */
+function briefFull(b, anchor) {
+  openSheet({ title: 'Brief', anchor, cls: 'wide', html: `<div class="sheet-form"><p class="meta">Hub <span class="id">${esc(b.version)}</span>${b.delivered_version ? ` · PC <span class="id">${esc(b.delivered_version)}</span>` : ''}</p><pre class="brf-full">${esc(b.text)}</pre></div>` });
+}
+/* The library roles that reach the agent, each with the badge of the most specific assignment that gives it to the agent;
+   one given to the agent alone can be taken back here. */
+function briefRoleRows(roles, id, playbooks, groups) {
+  const mine = (a) => a.scope_kind === 'hub' || (a.scope_kind === 'agent' && a.scope_ref === id)
+    || (a.scope_kind === 'team_role' && playbooks.some((p) => `${p.team_id}|${p.role}` === a.scope_ref))
+    || (a.scope_kind === 'team' && groups.some((g) => g.id === a.scope_ref)) || (a.scope_kind === 'project' && groups.some((g) => g.project_id === a.scope_ref));
+  const RANK = { agent: 0, team_role: 1, team: 2, project: 3, hub: 4 };
+  return roles.map((r) => { const a = (r.assignments || []).filter(mine).sort((p, q) => RANK[p.scope_kind] - RANK[q.scope_kind])[0], [bl, bc] = a ? LIB_SCOPE[a.scope_kind] : ['', ''];
+    return `<div class="lib-ar">${bl ? `<span class="dir-b ${bc}">${bl}</span>` : ''}<a class="lib-al" href="#litem/${esc(r.id)}">${esc(r.title)}</a><span class="tag txt">v${r.version}</span>`
+      + (a?.scope_kind === 'agent' ? `<button type="button" class="btn ic sm" data-brf-rm="${esc(r.id)}|${esc(a.id)}" aria-label="${esc(`Take ${r.title} back`)}">${ic('x')}</button>` : '') + '</div>'; }).join('');
+}
+/* Add role…: the roles the agent has not got, ticked one by one; given to the agent alone or to its role in one of its teams,
+   with who that reaches and what it adds to each brief before Add. */
+async function briefAddRole(a, playbooks, have, anchor, onDone) {
+  const L = (await api('/library?kind=role&status=active')).items.filter((r) => !have.has(r.id));
+  if (!L.length) { toast(`${a.label} has every role in the library`); return; }
+  const to = [['agent', a.id, a.label], ...playbooks.map((p) => ['team_role', `${p.team_id}|${p.role}`, `${p.team_name} · ${p.role}`])];
+  const sh = fbSheet({ title: `Add role to ${a.label}`, anchor, label: 'Add',
+    fields: `<div class="lib-picks">${L.map((r) => `<label class="lib-pick"><input type="checkbox" value="${esc(r.id)}"><span>${esc(r.title)}</span><span class="meta">v${r.version}</span></label>`).join('')}</div>`
+      + `<div class="fld"><span class="vlabel">Give to</span><div class="seg" role="group" id="arTo">${to.map(([k, ref, l], n) => `<button type="button" data-ar-to="${n}" class="${n ? '' : 'on'}" aria-pressed="${!n}">${esc(l)}</button>`).join('')}</div></div>`
+      + '<div class="fld"><span class="vlabel">Reaches</span><div id="arReach"></div></div>',
+    onGo: async (s) => {
+      const ids = $$('.lib-pick input:checked', s).map((c) => c.value); if (!ids.length) return 'Tick a role.';
+      const [k, ref] = to[pick];
+      try { for (const rid of ids) await post(`/library/${encodeURIComponent(rid)}/assignments`, { kind: k, ref }); } catch (e) { return e?.message || 'The hub refused it.'; }
+      toast(`${plural(ids.length, 'role')} added`); onDone();
+    } });
+  let pick = 0, seq = 0;
+  const show = async () => { const n = ++seq, [k, ref] = to[pick], ids = await libScopeAgents(k, ref); if (n !== seq) return;
+    const body = $$('.lib-pick input:checked', sh).map((c) => L.find((r) => r.id === c.value)?.body || '').join('\n');
+    $('#arReach', sh).innerHTML = libReachLine(ids, new Set(), body); };
+  sh.addEventListener('change', show);
+  $('#arTo', sh).onclick = (e) => { const b = e.target.closest('[data-ar-to]'); if (!b) return; pick = +b.dataset.arTo; $$('[data-ar-to]', sh).forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); }); show(); };
+  show();
+}
 /* One settings row: label with an info button for the explanation, control on the right. Shared by the team page and the new-team form. */
 const twRow = (label, tip, ctrl, cls = '') => `<div class="tw-row${cls ? ' ' + cls : ''}"><div class="tw-l"><b>${label}</b>${tip ? info(tip) : ''}</div>${ctrl}</div>`;
 /* How the team works, one small card per group (docs/design-guidelines.md, Team settings): Reviews, Wakes and nudges, Blueprint,
@@ -20103,6 +20433,7 @@ document.addEventListener('click', (e) => {
   const sh = t.closest('[data-share]'); if (sh) { openD('share', sh.dataset.share); return; }
   const fbr = t.closest('[data-fb]'); if (fbr) { e.preventDefault(); openD('fbr', fbr.dataset.fb); return; }
   const dir = t.closest('[data-dir]'); if (dir) { e.preventDefault(); openD('directive', dir.dataset.dir); return; }
+  const lkind = t.closest('[data-lib-k]'); if (lkind) { e.preventDefault(); libGo(lkind.dataset.libK); return; }
   const dirs = t.closest('[data-dirs]'); if (dirs) { e.preventDefault(); openD('directives', dirs.dataset.dirs, true); return; }
   const dec = t.closest('[data-dec]'); if (dec) { e.preventDefault(); openD('dec', dec.dataset.dec); return; }
   const obr = t.closest('[data-ob]'); if (obr) { e.preventDefault(); closeSheet(); openD('ob', obr.dataset.ob); return; }

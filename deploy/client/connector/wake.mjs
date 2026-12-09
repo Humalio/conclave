@@ -32,6 +32,7 @@ import { killTree, startTimeOf, recordStarted, forgetStarted } from './processes
 import { runningAgents, alive } from './run.mjs';
 import { recordDelivery, deliveryLine, inboxReads, deliveryMayBeTruncated } from './deliveries.mjs';
 import { sweepSkills, changedSkills } from './skills.mjs';
+import { refreshBrief, briefOnDisk, briefPath } from './brief.mjs';
 import { folderApproved, allowanceChanges, requestFolder } from './approvals.mjs';
 import { guardHash, guardItems, guardChanges, changesLine } from './guard.mjs';
 import { request } from './hubclient.mjs';
@@ -198,6 +199,8 @@ const WORDS = { task_assigned: 'a task was assigned to you', changes_requested: 
 const REASON_PROMPTS = {
   team_start: 'Conclave woke you for a check-in: your team was started from the console. Call directives_read {unread: true, ack: true} and task_list, start nothing new unless a task assigned to you says so, then end your turn.',
   write_handout: 'Conclave woke you: your team is being moved to another PC. Call checkout_status and follow its steps, write your handout with checkout_handout, then end your turn.',
+  // With a brief on disk the run has its rules already (docs/agent-library.md §8): no directives_read step.
+  team_start_brief: 'Conclave woke you for a check-in: your team was started from the console. Call task_list, start nothing new unless a task assigned to you says so, then end your turn.',
   resume: 'Conclave woke you: your team was moved to this PC. Call checkout_resume first, then task_list, and carry on with what waits on you.',
   transfer_stop: 'Conclave woke you: you are being moved to another PC with your work. Stop at a clean point now: save what you are editing, do not push, merge or delete anything. Then call checkout_progress {status: "stopped"} and end your turn; your folder is packed as it is.',
 };
@@ -244,7 +247,7 @@ const readsFor = (items, task) => {
   if ([...kinds].some((k) => !Object.hasOwn(WORDS, k))) reads.push('session_whoami (its notices say what else waits)');
   return reads.length ? reads : ['task_list', 'message_read']; // a notice with no read of its own (a plan request, a usage-limit re-run): both, as before
 };
-export const promptFor = (items, task, reason) => REASON_PROMPTS[reason] ?? (!task && knowledgeOnly(items) ? KNOWLEDGE_PROMPT : `Conclave woke you: ${[...new Set(items.map((i) => (Object.hasOwn(WORDS, i.notice) ? WORDS[i.notice] : 'other work waits for you')))].join('; ')}${task ? ` (task ${task})` : ''}. Call ${readsFor(items, task).join(' and ')} for the details, do what waits on you, confirm the notices you handled with session_ack (the highest notice_seq you saw), then end your turn.`);
+export const promptFor = (items, task, reason, { brief = false } = {}) => (brief && reason === 'team_start' ? REASON_PROMPTS.team_start_brief : REASON_PROMPTS[reason]) ?? (!task && knowledgeOnly(items) ? KNOWLEDGE_PROMPT : `Conclave woke you: ${[...new Set(items.map((i) => (Object.hasOwn(WORDS, i.notice) ? WORDS[i.notice] : 'other work waits for you')))].join('; ')}${task ? ` (task ${task})` : ''}. Call ${readsFor(items, task).join(' and ')} for the details, do what waits on you, confirm the notices you handled with session_ack (the highest notice_seq you saw), then end your turn.`);
 
 /** The fixed lines the connector sends the hub about a run (never text from the run). */
 export const STATES = ['running', 'waiting', 'paused_usage', 'needs_approval', 'ended', 'stopped'];
@@ -578,12 +581,13 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     try {
       const body = { agent_id: agentId, state,
         ...((run?.id ?? extra.run) ? { run: run?.id ?? extra.run } : {}), ...((run?.turn ?? extra.turn) ? { turn: run?.turn ?? extra.turn } : {}), ...routeScope(run ?? extra),
+        ...(state === 'running' && run?.brief ? { brief_version: run.brief } : {}),
         ...(run?.task ? { task: run.task } : extra.task ? { task: extra.task } : {}), ...((run?.session ?? extra.session) ? { session_id: run?.session ?? extra.session } : {}),
         ...(run ? { last_activity: Math.floor(run.activity ?? run.began) } : {}), ...(extra.resumes_at ? { resumes_at: extra.resumes_at } : {}), ...(extra.waiting_on ? { waiting_on: extra.waiting_on } : {}), ...(extra.problem ? { problem: extra.problem } : {}), ...(extra.denial ? { denial: extra.denial } : {}) };
       const send = (b) => req(ctx.hub, 'POST', '/connector/v1/wake/report', { headers: ctx.auth, body: b });
       // A hub older than this problem refuses the whole report: it is sent again without it, so the run still ends there.
-      if ((await send(body))?.status === 400 && (body.problem === 'claude_signed_out' || body.problem === 'work_scope_lost' || body.denial || body.turn || body.route_epoch !== undefined)) {
-        const { problem, denial, turn, route_epoch, ...rest } = body;
+      if ((await send(body))?.status === 400 && (body.problem === 'claude_signed_out' || body.problem === 'work_scope_lost' || body.denial || body.turn || body.route_epoch !== undefined || body.brief_version)) {
+        const { problem, denial, turn, route_epoch, brief_version, ...rest } = body;
         await send(rest);
       }
     } catch (e) { log(`wake: report to ${ctx.section.hub_id} failed (${e.reason ?? e.message})`); }
@@ -705,6 +709,13 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     // Looked for first: with no program, nothing else is asked of the hub or written for this attempt.
     const prog = program(provider, folder);
     if (!prog) return cannotStart(ctx, agentId, `wake: the turn for ${a.label} could not start (${client.label} was not found on this PC); it stays waiting`);
+    // The agent brief (brief.mjs) is brought to the hub's version before the run starts, when the last check-in named one. When the hub
+    // cannot be asked, the run starts with what is on disk; it reports the version it started with.
+    if (ctx.briefs && Object.hasOwn(ctx.briefs, agentId)) {
+      await refreshBrief({ home, folder, provider: bind.provider, agentId, hubId: ctx.section.hub_id, want: ctx.briefs[agentId],
+        fetchBrief: (id) => req(ctx.hub, 'GET', briefPath(id), { headers: ctx.auth }), log: (m) => log(`wake: ${m}`) });
+    }
+    const briefNow = briefOnDisk(home, folder);
     // An item with no task resumes the agent's inbox session while it is the same client and young enough; a reason order or a re-run after a failed resume starts fresh.
     // A turn for knowledge jobs alone starts fresh too, and is not kept as the inbox session: each job brings its own text, so a backlog's turns stay small.
     const solo = !work.task && knowledgeOnly(work.items);
@@ -800,7 +811,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       // person opens by hand afterwards waits for its click again. Nothing is written to approvals.json for it.
       markLaunch(ctx, folder, budget?.task_token === true ? runId : null, runAccess);
       client.beforeRun?.(folder); // a Hermes agent home's .env is derived again from the user's own before every start
-      const base = promptFor(work.items, work.task, work.reason);
+      const base = promptFor(work.items, work.task, work.reason, { brief: !!briefNow });
       const taskPrompt = work.permissionRetry ? base + '\n\nThe PC user granted the permission that stopped your previous turn. Check the current task and any work already done before continuing.' : base;
       const workspace = workDirs.length ? '\n\nWork folders approved on this PC: ' + JSON.stringify(workDirs) +
         '. Start in the relevant work folder when the task needs the project checkout. Keep searches inside the listed work folders or your own workspace.' : '';
@@ -849,7 +860,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       ...(work.permissionRetry ? { permissionRetry: work.permissionRetry } : {}),
       ...(provider === 'claude' && work.task && work.turn && verifiedTeam && bind.team === verifiedTeam && bind.identity
         ? { permissionScope: { team: verifiedTeam, identity: bind.identity, ...access } } : {}),
-      started: startTime(child.pid) ?? now(), began: now(), out, task: work.task ?? null, session, ...(session ? {} : { title }), provider, tries: work.tries ?? 0, items: work.items.length, work: work.items.slice(0, 20), ...(work.reason ? { reason: work.reason } : {}), ...(work.again ? { again: true } : {}), inbox: work.task || work.reason || solo ? null : (resume ? 'resumed' : 'fresh'), ...(resume ? { resumed: true } : {}), ...(chosen ? { model: chosen.model } : {}), ...(newModel ? { new_session: 'model_changed' } : newSettings ? { new_session: 'settings_changed' } : {}), ...(stamp ? { stamp } : {}), profile: profileOf(home, folder), folder };
+      started: startTime(child.pid) ?? now(), began: now(), out, task: work.task ?? null, session, ...(session ? {} : { title }), provider, tries: work.tries ?? 0, items: work.items.length, work: work.items.slice(0, 20), ...(work.reason ? { reason: work.reason } : {}), ...(work.again ? { again: true } : {}), inbox: work.task || work.reason || solo ? null : (resume ? 'resumed' : 'fresh'), ...(resume ? { resumed: true } : {}), ...(chosen ? { model: chosen.model } : {}), ...(newModel ? { new_session: 'model_changed' } : newSettings ? { new_session: 'settings_changed' } : {}), ...(stamp ? { stamp } : {}), ...(briefNow ? { brief: briefNow } : {}), profile: profileOf(home, folder), folder };
     delete a.blocked;
     stageDelivery(d, work.order, 'done', { code: 'new_session' });
     save(home, ctx.hubKey, d);

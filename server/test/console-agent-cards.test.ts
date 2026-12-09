@@ -97,8 +97,8 @@ describe('Agent page tabs', () => {
     expect(set('WORK_CARDS').map((x) => x.key)).toContain('tasks');
   });
 
-  it('keeps every card of the old overview: Role, Playbooks, Directives, Teams in Work; Inbox, Messages, Chats, Links in Messages; Context, Usage in Activity; Status on Keys', () => {
-    expect(set('WORK_CARDS').map((x) => x.key)).toEqual(['role', 'playbooks', 'directives', 'tasks']);
+  it('keeps every card of the old overview: Brief, Role, Playbooks, Roles, Subagents, Directives, Teams in Work; Inbox, Messages, Chats, Links in Messages; Context, Usage in Activity; Status on Keys', () => {
+    expect(set('WORK_CARDS').map((x) => x.key)).toEqual(['brief', 'role', 'playbooks', 'lroles', 'subagents', 'directives', 'tasks']);
     expect(set('MSG_CARDS').map((x) => x.key)).toEqual(['inbox', 'msgs', 'chats', 'links']);
     expect(set('CONN_CARDS').map((x) => x.key)).toEqual(['status']);
     expect(overview()).toContain("key: 'usage'");
@@ -152,12 +152,12 @@ describe('Agent page tabs', () => {
     const stub = set('WORK_CARDS').map((c) => ({ ...c, html: (attrs: string) => `<section ${attrs}></section>` }));
     const order = (h: string) => [...h.matchAll(/data-agc="(\w+)"/g)].map((m) => m[1]);
     const wide = agLay(stub, false), narrow = agLay(stub, true);
-    expect(order(wide)).toEqual(['role', 'playbooks', 'directives', 'tasks']);
+    expect(order(wide)).toEqual(['brief', 'role', 'playbooks', 'lroles', 'subagents', 'directives', 'tasks']);
     expect(wide.split('class="ag-col"').length - 1).toBe(2);
-    expect(order(narrow)).toEqual(['role', 'tasks', 'playbooks', 'directives']);
+    expect(order(narrow)).toEqual(['role', 'brief', 'tasks', 'playbooks', 'lroles', 'subagents', 'directives']);
     expect(narrow).toContain('class="ag-cols is-one"');
     expect(narrow).not.toContain('class="ag-col"');
-    expect(narrow).toContain('data-agc="directives" data-i="2" data-col="2" data-narrow="4"');
+    expect(narrow).toContain('data-agc="directives" data-i="5" data-col="2" data-narrow="4"');
   });
 
   it('crossing 1180 px moves the cards and keeps focus; nothing reorders with CSS order', () => {

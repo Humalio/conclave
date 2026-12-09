@@ -1686,6 +1686,58 @@ details.cf summary::-webkit-details-marker{display:none}
 .dir-sg-done{align-self:stretch}
 .dl-bulk{position:sticky;bottom:0;z-index:5;display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2);margin-top:var(--s3);padding:var(--s2) var(--s3);background:var(--panel-3);border:1px solid var(--line-2);border-radius:var(--r-lg);box-shadow:var(--shadow-pop)}
 .dl-bn{flex:1;font:var(--t-label)}
+/* Work → Library (docs/agent-library.md §9): the kind filter over Directives, Roles, Guides and Subagents; rows reuse .dir-r. */
+.lib-kinds{display:flex;width:max-content;max-width:100%}
+.lib-kinds button{flex:none}
+.lib-kinds .i{width:14px;height:14px}
+.lib-r .dir-n .i{width:15px;height:15px;color:var(--muted)}
+.lib-bw{display:flex;align-items:center;gap:var(--s1);min-width:0}
+/* One item: its text beside who it reaches and its versions; one column on a phone. */
+.lib-dt{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:var(--s4);align-items:start}
+.lib-kvs{margin-bottom:var(--s3)}
+.lib-side{display:flex;flex-direction:column;gap:var(--s4)}
+.lib-ar{display:flex;align-items:center;gap:var(--s2);min-height:40px;padding:var(--s1) 0;border-top:1px solid var(--line)}
+.lib-ar:first-child{border-top:0}
+.lib-al{flex:1;min-width:0;font:var(--t-label);color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+a.lib-al{text-decoration:none}
+a.lib-al:hover{text-decoration:underline}
+.lib-vdot{display:block;width:8px;height:8px;border-radius:50%;background:var(--line-2)}
+.lib-vdot.on{background:var(--accent)}
+/* "3 agents": the names open under it when tapped. */
+.lib-who{font:var(--t-meta);color:var(--muted)}
+.lib-who summary{cursor:pointer;white-space:nowrap}
+.lib-who summary:hover{color:var(--text)}
+.lib-who p{margin:var(--s1) 0 0;max-width:320px}
+.lib-ar .lib-who[open]{flex-basis:100%;order:9}
+.lib-ar:has(.lib-who[open]){flex-wrap:wrap}
+.lib-reach{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2)}
+.lib-reach .lib-who{font:var(--t-label);color:var(--text)}
+.lib-kib{margin-left:auto}
+.lib-off{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2)}
+.lib-chip{display:inline-flex;align-items:center;gap:var(--s1);height:32px;padding:0 0 0 var(--s2);border:1px solid var(--line-2);border-radius:var(--r-chip);background:var(--panel-2);font:var(--t-meta)}
+.lib-off .sel{width:auto}
+.lib-picks{display:flex;flex-direction:column;gap:6px}
+.lib-pick{display:flex;align-items:center;gap:var(--s3);min-height:40px;padding:0 var(--s3);border:1px solid var(--line);border-radius:var(--r-md);cursor:pointer}
+.lib-pick span:first-of-type{flex:1;font:var(--t-label)}
+.lib-pick:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+/* The agent page's Brief card: state, size against the budget by section, what was shortened, a preview. */
+.brf-top,.brf-size{display:flex;align-items:center;gap:var(--s2)}
+.brf-size b{font:var(--t-label)}
+.brf-size .pill{margin-left:auto}
+.brf-bar{display:flex;height:10px;border-radius:5px;background:var(--panel-3);overflow:hidden}
+.brf-bar i{display:block;height:100%}
+.brf-a{background:var(--s-tool)}.brf-b{background:var(--warn)}.brf-c{background:var(--info)}.brf-d{background:var(--ok)}.brf-o{background:var(--idle)}
+.brf-key{display:flex;flex-wrap:wrap;gap:var(--s3);font:var(--t-meta);color:var(--faint)}
+.brf-key span{display:inline-flex;align-items:center;gap:5px}
+.brf-key i{display:inline-block;width:8px;height:8px;border-radius:2px}
+.brf-pv-h{display:flex;align-items:center;justify-content:space-between}
+.brf-pv,.brf-full{margin:0;padding:var(--s3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel-2);color:var(--muted);font:12px/18px var(--font-mono);font-variant-ligatures:none;white-space:pre-wrap;overflow-wrap:anywhere}
+.brf-pv{max-height:200px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 70%,transparent)}
+.brf-full{max-height:70vh;overflow:auto;color:var(--text)}
+@media (max-width:767.98px){
+  .lib-dt{grid-template-columns:minmax(0,1fr)}
+  .lib-kinds{width:auto}
+}
 @media (max-width:767.98px){
   /* the tree becomes a picker over the rules; a row puts its badge and reach under the title */
   .dir-grid{grid-template-columns:minmax(0,1fr)}

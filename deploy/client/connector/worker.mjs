@@ -29,6 +29,7 @@ import { manifestPath } from './manifest.mjs';
 import { recordStarted, forgetStarted, takeProcessLock } from './processes.mjs';
 import { connect, request, download, pinnedFetch, openStream } from './hubclient.mjs';
 import { syncSkills, reportSkills } from './skillsync.mjs';
+import { refreshBrief, briefPath } from './brief.mjs';
 import { recordDelivery, installationId } from './deliveries.mjs';
 import { foldersOfHub } from './registry.mjs';
 import { backfillAgentIds } from './agentid.mjs';
@@ -504,7 +505,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         await result(hubKey, hub, auth, raw.id, stopped ? 'done' : 'failed', stopped ? null : { reason: ORDER_REASONS.no_run });
       } else if (kind === 'deliver') {
         // The wake (wake.mjs): a turn starts, the running turn takes the item as a notice, or the order says why not.
-        const r = await wake.onDeliver({ hubKey, section, hub, auth, wakeBudget: budgetHubs.has(hubKey) }, v.order, ORDER_REASONS);
+        const r = await wake.onDeliver({ hubKey, section, hub, auth, wakeBudget: budgetHubs.has(hubKey), briefs: briefVersions.get(hubKey) ?? null }, v.order, ORDER_REASONS);
         if (r.state === 'done') await result(hubKey, hub, auth, raw.id, 'done', null);
         else if (r.state === 'failed') await result(hubKey, hub, auth, raw.id, 'failed', { reason: r.reason, code: r.code });
         else if (r.state === 'open') return 'wait';
@@ -707,6 +708,20 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
 
   }
 
+  /**
+   * One hub's agent briefs (brief.mjs, docs/agent-library.md §7): every agent folder of this hub that the check-in names is brought to the
+   * hub's version, so the file on disk is current for a chat opened by hand too. A wake brings it up to date again before its run starts.
+   */
+  const briefVersions = new Map(); // hubKey → the latest check-in's `briefs`
+  async function briefs(hubKey, section, hub, auth, manifest) {
+    for (const b of foldersOfHub(home, section.hub_id, section.ca_sha256)) {
+      const agentId = b.agent_id ?? agentIdOf(home, hubKey, b.agent);
+      if (!b.path || !agentId || !Object.hasOwn(manifest, agentId)) continue;
+      await refreshBrief({ home, folder: b.path, provider: b.provider, agentId, hubId: section.hub_id, want: manifest[agentId], cx: { claudeJson },
+        fetchBrief: (id) => request(hub, 'GET', briefPath(id), { headers: auth }), log: (m) => log(`hub ${section.hub_id}: ${m}`) });
+    }
+  }
+
   /** One hub's skills: install, remove and restore as its manifest says, then tell it what happened. */
   async function skills(section, hub, auth, manifest) {
     try {
@@ -805,10 +820,14 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     if (measured.has(hubKey)) { streams.get(hubKey)?.abort(); streams.delete(hubKey); } else { ensureStream(hubKey, section, hub, auth); if (!deps.noSync) { try { syncHost.ensure(section, hub, signal); } catch (e) { log(`sync: could not start (${e.message})`); } } } // a measure-only PC opens no stream and mirrors nothing
     // Skills (skillsync.mjs) come before the wake, so an agent's next turn sees what the console turned on. An older hub sends no `skills`.
     if (!measured.has(hubKey) && r.json?.skills) await skills(section, hub, auth, r.json.skills);
+    // The briefs too, before the wake. An older hub sends no `briefs`: its agents keep the role file they have.
+    const briefManifest = r.json?.briefs && typeof r.json.briefs === 'object' && !Array.isArray(r.json.briefs) ? r.json.briefs : null;
+    if (briefManifest) briefVersions.set(hubKey, briefManifest); else briefVersions.delete(hubKey);
+    if (!measured.has(hubKey) && briefManifest) await briefs(hubKey, section, hub, auth, briefManifest).catch((e) => log(`hub ${section.hub_id}: briefs not brought up to date (${e.reason ?? e.message})`));
     let wctx;
     if (!measured.has(hubKey)) {
       if (r.json?.token_wake_budget === true) budgetHubs.add(hubKey); else budgetHubs.delete(hubKey);
-      wctx = { hubKey, section, hub, auth, wakeBudget: budgetHubs.has(hubKey) };
+      wctx = { hubKey, section, hub, auth, wakeBudget: budgetHubs.has(hubKey), briefs: briefManifest };
       if (!adopted.has(hubKey)) { adopted.add(hubKey); await wake.adopt(wctx).catch((e) => log(`wake: ${e.message}`)); }
     }
     if (measured.has(hubKey) && hardwareOptIn(home)) await sendSamples(section, hub, auth, measured.get(hubKey));

@@ -33,7 +33,8 @@ export const KINDS = {
   service_entry: { in: 'service', file: null, pointer: null },
   // Setup (docs/onboarding.md, "Setting up the folders"): the agent's instructions file it wrote, and, with the private
   // git on Windows, the one user environment variable Claude Code reads at start.
-  instructions: { in: 'folder', file: 'CLAUDE.md', pointer: null },
+  // The agent brief (brief.mjs, docs/agent-library.md §6.1) goes to CLAUDE.local.md instead where the folder's repo tracks its own CLAUDE.md.
+  instructions: { in: 'folder', file: /^CLAUDE(\.local)?\.md$/, pointer: null },
   codex_instructions: { in: 'folder', file: 'AGENTS.md', pointer: null },
   // Restore: a Codex agent's role file (role.mjs). `installed` keeps its text as well, so `conclave repair` can write it back.
   codex_role: { in: 'folder', file: 'AGENTS.override.md', pointer: null },
@@ -41,6 +42,8 @@ export const KINDS = {
   hermes_role: { in: 'folder', file: '.hermes.md', pointer: null },
   hermes_home: { in: 'home', file: /^hermes\/[0-9a-f]{16}$/, pointer: null },
   // Installed skills (skills.mjs): one `conclave-<name>` folder in the client's per-folder skills place. `installed` is {name, version, files: {path: sha256}}.
+  // Claude Code subagents from the agent brief (brief.mjs): one `conclave-<name>.md` in the folder's `.claude/agents`. `installed` is {sha256, name}.
+  claude_subagent: { in: 'folder', file: /^\.claude\/agents\/conclave-[a-z0-9][a-z0-9-]{0,63}\.md$/, pointer: null },
   claude_skill: { in: 'folder', file: /^\.claude\/skills\/conclave-[a-z0-9][a-z0-9-]{0,47}$/, pointer: null },
   hermes_skill: { in: 'home', file: /^hermes\/[0-9a-f]{16}\/skills\/conclave-[a-z0-9][a-z0-9-]{0,47}$/, pointer: null },
   // The `conclave` command on the PATH (shim.mjs): its one place per platform comes from shim.mjs (ctx.shimTargets), never from the entry.

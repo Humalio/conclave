@@ -67,6 +67,7 @@ import { runMcp } from './connector/mcpserver.mjs';
 import { runCheck } from './connector/check.mjs';
 import { registerFolder, repairFolder, refreshRoleFile } from './connector/register.mjs';
 import { askBroker } from './connector/brokerclient.mjs';
+import { refreshBrief } from './connector/brief.mjs';
 import { runHook, lineFor, runContextHook } from './connector/hook.mjs';
 import { line } from './connector/reasons.mjs';
 import { collectUsage, setUsageOptIn } from './connector/usage.mjs';
@@ -171,7 +172,18 @@ if (cmd === 'mcp') {
   // The role file, from the hub's text as it is now (a role or playbook changed since the folder was set up). The running
   // connector asks the hub; without it the file stays as it is, and the repair itself is not failed by that.
   const folder = resolve(f.folder ?? '.');
-  const role = await askBroker(home, { op: 'role', folder }, { timeoutMs: 20_000 });
+  // The agent brief (docs/agent-library.md §7), written over the instruction file the connector wrote, hand edits included.
+  const brief = await askBroker(home, { op: 'brief', folder }, { timeoutMs: 20_000 });
+  if (brief.ok) {
+    const { resolveFolder } = await import('./connector/registry.mjs');
+    const bound = resolveFolder(home, folder);
+    const o = bound.ok ? await refreshBrief({ home, folder, provider: bound.binding.provider, agentId: brief.agent_id, hubId: brief.hub_id, want: '*', cx: { claudeJson }, fetchBrief: async () => ({ status: 200, json: brief.brief }) }) : { state: 'none' };
+    if (o.state === 'written' && o.file) process.stdout.write(`done: brief v${o.version} written to ${o.file}\n`);
+    else if (o.kept) process.stdout.write(`note: ${o.kept} here was not written by Conclave, so the brief was not written. Move the file away and run conclave repair again.\n`);
+    else process.stdout.write(`note: the brief was not brought up to date (${o.reason ?? 'not written'}).\n`);
+    process.exit(r.asked.length ? 3 : 0);
+  }
+  const role = brief.reason === 'no_brief' || brief.reason === 'bad_request' ? await askBroker(home, { op: 'role', folder }, { timeoutMs: 20_000 }) : brief;
   if (role.ok && role.instructions) {
     const o = refreshRoleFile(home, folder, role.instructions, { claudeJson });
     if (o.action) process.stdout.write(`done: ${o.action}\n`);

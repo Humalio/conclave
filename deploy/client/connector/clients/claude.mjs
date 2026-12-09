@@ -281,7 +281,7 @@ export const claude = {
   kind: 'claude',              // the name kept in profiles and approvals
   provider: null,              // the binding's provider field (registry.mjs): none for the default client
   /** Manifest kinds this client owns in a folder, removed when the agent is switched to another client (uninstall.mjs, folder scope). */
-  entryKinds: ['instructions', 'claude_skill'],
+  entryKinds: ['instructions', 'claude_subagent', 'claude_skill'],
   /** Where installed skills go (skills.mjs): the agent folder's own `.claude/skills`. */
   skills: { kind: 'claude_skill', place: (_home, folder) => ({ root: join(folder, '.claude', 'skills'), base: folder }) },
   label: 'Claude Code',

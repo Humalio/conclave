@@ -19,6 +19,7 @@ import { pickupApproved, requestPickup, spendPickup, pickupDenied, allowWithPick
 import { isHardened } from './isolation.mjs';
 import { connect, request } from './hubclient.mjs';
 import { registerFolder } from './register.mjs';
+import { briefOnDisk } from './brief.mjs';
 import { record, forget, KINDS, entries as manifestEntries } from './manifest.mjs';
 import { runRemoval, readJournal } from './uninstall.mjs';
 import { allBindings, rerecord, foldersOfHub, resolveFolder, unbindFolder } from './registry.mjs';
@@ -304,11 +305,12 @@ export async function retryAgent(home, hubKey, label, opts = {}) {
 const FOLDER_KINDS = Object.entries(KINDS).filter(([k, v]) => v.in === 'folder' || k === 'trust_flag' || k === 'registry_entry').map(([k]) => k);
 /** Whether the connector made this folder itself (it did not exist, or was empty, at setup or restore). */
 
-const startMsg = (a, team) => `You are ${a.hub_label ?? a.label}, ${a.role} of ${team ?? 'your team'}. Call directives_read {unread: true, ack: true}, then session_whoami, team_info, task_list and message_read, then follow your playbook.`.replace(/["'`$\\]/g, '');
+/** The first message of an agent's chat. With the agent brief on disk (brief.mjs) its rules are in the instruction file already: no directives_read step. */
+export const startMsg = (a, team, { brief = false } = {}) => `You are ${a.hub_label ?? a.label}, ${a.role} of ${team ?? 'your team'}. Call ${brief ? '' : 'directives_read {unread: true, ack: true}, then '}session_whoami, team_info, task_list and message_read, then follow your playbook.`.replace(/["'`$\\]/g, '');
 
 /** The ways to open one agent: the folder for Claude Desktop, and one command each for a terminal and for Codex. */
-export function openWays(dir, a, team, win = WIN, kind = null) {
-  const msg = startMsg(a, team);
+export function openWays(dir, a, team, win = WIN, kind = null, { brief = false } = {}) {
+  const msg = startMsg(a, team, { brief });
   const cd = win ? `cd ${shellQuote(dir, true)}; ` : `cd ${shellQuote(dir, false)} && `;
   return {
     desktop: { folder: dir, line: DESKTOP_LINE },
@@ -352,7 +354,7 @@ export async function agentRows(home, hubKey, { win = WIN, env = process.env } =
     const dir = a.dir ?? folderOf(s, a);
     const h = hubAgents.get(a.agent_id) ?? gone.get(a.agent_id);
     mark(a.agent_id, a.label, dir);
-    agents.push(row({ label: a.label, agent_id: a.agent_id ?? null, name: h?.label ?? a.hub_label ?? a.label, role: h?.role ?? a.role, team_role: h?.team_role ?? a.team_role, ...team(h, { team_id: s.request?.team_id, team_name: s.request?.team_name }), error: !a.built && s.pickup_id ? a.error : null, folder: dir, open: a.built && !GONE_STATES.has(state) ? openWays(dir, a, s.request?.team_name, win, clientOf(a.client).kind) : null, codex: clientOf(a.client).kind === 'codex', hermes: clientOf(a.client).kind === 'hermes' }, state));
+    agents.push(row({ label: a.label, agent_id: a.agent_id ?? null, name: h?.label ?? a.hub_label ?? a.label, role: h?.role ?? a.role, team_role: h?.team_role ?? a.team_role, ...team(h, { team_id: s.request?.team_id, team_name: s.request?.team_name }), error: !a.built && s.pickup_id ? a.error : null, folder: dir, open: a.built && !GONE_STATES.has(state) ? openWays(dir, a, s.request?.team_name, win, clientOf(a.client).kind, { brief: !!briefOnDisk(home, dir) }) : null, codex: clientOf(a.client).kind === 'codex', hermes: clientOf(a.client).kind === 'hermes' }, state));
   }
   // Folders registered for this hub outside this setup (handovers, restores, by hand): the same rule.
   let bindings = [];

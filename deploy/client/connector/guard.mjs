@@ -21,6 +21,10 @@ import { sha256 } from './paths.mjs';
 import { empty, isObj } from './clients/shared.mjs';
 import { clientFor, CLIENTS } from './clients/index.mjs';
 import { approvedSkillFiles } from './skills.mjs';
+import { approvedSubagentFiles } from './brief.mjs';
+
+/** The connector's own files under `.claude/` that still hold what was approved: intact skills, and the brief's subagent files (brief.mjs). */
+const approvedFiles = (home, folder, opts) => new Set([...approvedSkillFiles(home, folder, opts), ...approvedSubagentFiles(home, folder)]);
 export { broadRule } from './clients/claude.mjs';
 
 // A file of a skill the connector installed is left out while the skill is intact (`home` given): it is checked against its own approved
@@ -29,7 +33,7 @@ export { broadRule } from './clients/claude.mjs';
 // An absent file and a file holding nothing guarded are the same: null.
 // The hash keeps the order it has always had: Claude Code's four file parts, every other client's parts, then launch.json (Claude Code's again).
 const parts = (folder, home, opts) => {
-  const claude = clientFor(null).guardParts(folder, { skip: home ? approvedSkillFiles(home, folder, opts) : null });
+  const claude = clientFor(null).guardParts(folder, { skip: home ? approvedFiles(home, folder, opts) : null });
   return [...claude.slice(0, 4), ...CLIENTS.filter((c) => c.kind !== 'claude').flatMap((c) => c.guardParts(folder)), ...claude.slice(4)].map((v) => (empty(v) ? null : v));
 };
 
@@ -45,7 +49,7 @@ export function guardHash(folder, home = null, opts = {}) {
  * changed. Keys hold names only (a server's, a setting's, a file's), never a value.
  */
 export function guardItems(folder, home = null, opts = {}) {
-  const claude = clientFor(null).guardParts(folder, { skip: home ? approvedSkillFiles(home, folder, opts) : null });
+  const claude = clientFor(null).guardParts(folder, { skip: home ? approvedFiles(home, folder, opts) : null });
   const out = {};
   const put = (kind, name, file, v) => { if (!empty(v)) out[`${kind}\u0000${safeName(name)}\u0000${file}`] = sha256(JSON.stringify(v)).slice(0, 16); };
   const keys = (part, file, map) => {

@@ -76,6 +76,15 @@ export default [
     for (const d of DIRECTIVES) for (const r of refs(d.scope)) await c.op.post('/api/directives', { title: d.title, body: d.body, scope: { kind: d.scope.kind, ref: r }, ...(d.category ? { category: d.category } : {}), ...(d.tags ? { tags: d.tags } : {}) });
     const cats = await c.op.get('/api/directives/categories');
     c.expect(cats, 'categories listed');
+    // The agent library (docs/agent-library.md): roles, a guide and a subagent, given where the console's Library shows them.
+    const lib = async (item, ...scopes) => { const r = await c.op.post('/api/library', item); for (const s of scopes) await c.op.post(`/api/library/${r.item.id}/assignments`, s); return r.item; };
+    await lib({ kind: 'role', title: 'Code reviewer', body: 'You are the code reviewer. You read each submitted change, run the tests it touches, and approve it or ask for changes with one clear list.' },
+      { kind: 'team_role', ref: `${c.T('int')}|worker` }, { kind: 'team_role', ref: `${c.T('pc')}|worker` });
+    await lib({ kind: 'role', title: 'Release manager', body: 'You check, tag and ship a release once its tasks are reviewed, and you write what changed in plain words.' }, { kind: 'team', ref: c.T('sb') });
+    await lib({ kind: 'role', title: 'Researcher', body: 'You read sources and write your findings to the vault, each with its source.' });
+    const guide = await lib({ kind: 'guide', title: 'Commit style', body: 'One task, one commit. A one-line Conventional Commit message that says what changed and why.' }, { kind: 'hub' });
+    await c.op.post(`/api/library/${guide.id}/exemptions`, { target_kind: 'team', target_ref: c.T('sy') });
+    await lib({ kind: 'subagent', title: 'Test runner', name: 'test-runner', description: 'Runs the tests a change touches and reports what failed.', body: 'Find the tests that name a changed line, run them, and report each failure with its file and line.' }, { kind: 'team', ref: c.T('int') });
     await c.op.put('/api/feedback/settings', { enabled: true });
     await c.op.put('/api/settings/onboarding', { max_agents: 6 });
     await c.op.post('/api/graph/refresh');

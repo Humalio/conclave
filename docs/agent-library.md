@@ -107,7 +107,11 @@ The connector writes only `conclave-*` files there and records each file's hash.
 
 - **Library** screen: one list of items, filtered by kind (Directives, Roles, Guides, Subagents). Each item: its text, version history and who it reaches. The existing Directives screen becomes the Directives filter of this screen, with everything it does today.
 - **Assign:** from an item ("Give to…") or from an agent ("Add role…"). The same scopes and exemptions as directives.
-- **Agent page, Brief card:** the brief version on the hub, the version last written on the PC and when, the size against the budget, what was shortened, and a read-only preview of the full text.
+- **Agent page, Brief card:** whether the PC has the current brief (Current, PC behind, Not on the PC yet) and when it was written, the size against the budget split by section (Role, Added roles, Directives, Guides), what was shortened, and a read-only preview. The card shows no version codes: the hub and PC versions are in the Full text sheet and the audit.
+- **Agent page, Roles and Subagents cards:** on the Work tab, beside Directives. Each role shows where it comes from (hub, project, team, team role or agent); one given to this agent alone can be taken back there.
+- **Reach** is a number ("3 agents", "+2" in Give to… and Add role…, with the brief growth); the names open when it is tapped. No initials chips.
+- **Routes:** `#directives` keeps its screen and gains the kind filter; `#library/k=role|guide|subagent` lists the other kinds, filtered by where they are given (`sc=`), with search (`q=`) and Retired (`s=retired`); `#litem/<id>` is one item. The Work tab is labelled Library.
+- **Computed in the console** until the hub serves them: who a scope reaches (from the agents, projects and team members it already lists) and the size of each brief section (from the brief's headings).
 - Screens follow [design guidelines](design-guidelines.md); a mockup is approved before they are built.
 
 ## 10. Data, API and tools
@@ -141,7 +145,11 @@ Hub:
 - The skills the brief lists come from `Library.skills`, which the skills module sets; without it the brief lists none.
 - Tests: `server/test/agent-library.test.ts` (order, no team goal, the version check, one text for every client, the budget, freshness, the connector routes, the console card and `brief_read`).
 
-Connector: the refresh step and the guard exemption for subagent files are filled in with the connector task.
+**Connector** (`deploy/client/connector`, from connector 1.0.27):
+- `brief.mjs`: checks the hub's answer (version against text and files, limits), writes the instruction file and the Claude Code subagent files, keeps `briefs.json` (the version written and each file's hash), and `refreshBrief`, the one refresh step.
+- `worker.mjs`: the refresh at every check-in for the agents the manifest's `briefs` names; `wake.mjs`: the refresh before a run starts, `brief_version` on the `running` report, and the Start team prompt without `directives_read`; `restore.mjs`: the refresh before the start lines; `conclave repair` through the broker's `brief` op.
+- `guard.mjs` with `approvedSubagentFiles`: the exemption for `conclave-*.md` subagent files that hold the approved hash; `check.mjs`: the brief step of `conclave check` (version on disk, hand edits, a file the connector did not write).
+- Tests: `deploy/client/connector-brief.test.mjs`.
 
 ## 14. Pages that point here
 

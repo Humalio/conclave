@@ -231,8 +231,10 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
         const find = deps.program ?? ((provider, folder) => programFor(home, provider, folder));
         return { ok: true, found: !!find(f.binding.provider, f.binding.path) };
       }
+      case 'brief':
       case 'role': {
-        // `conclave repair` asks for the folder agent's role text as the hub holds it now. Read only; the text, never a key.
+        // `conclave repair` asks for the folder agent's brief (op `brief`, docs/agent-library.md §7) or, from an older hub, its role text, as
+        // the hub holds it now. Read only; the text, never a key.
         if (typeof q.folder !== 'string') return { ok: false, reason: 'bad_request' };
         const ctx = resolveContext(home, q.folder);
         if (!ctx.ok) return { ok: false, reason: ctx.reason };
@@ -244,6 +246,13 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
           if (t.status !== 200 || typeof t.json?.token !== 'string') return { ok: false, reason: t.status === 0 ? t.reason ?? 'hub_unreachable' : 'login_refused' };
           agentId = t.json.agent_id;
           await req(ctx.hub, 'POST', '/connector/v1/turn-tokens/revoke', { body: { token: t.json.token, reason: 'turn_ended' }, headers }).catch(() => {});
+        }
+        if (q.op === 'brief') {
+          const b = await req(ctx.hub, 'GET', `/connector/v1/brief/${encodeURIComponent(agentId)}`, { headers }).catch((e) => ({ status: 0, reason: e.reason }));
+          if (b.status === 0) return { ok: false, reason: b.reason ?? 'hub_unreachable' };
+          // 404 is also what a hub older than the brief answers: the caller asks for the role text instead.
+          if (b.status !== 200) return { ok: false, reason: b.status === 404 ? 'no_brief' : 'login_refused' };
+          return { ok: true, agent_id: agentId, hub_id: ctx.binding.hub_id, brief: b.json ?? null };
         }
         const r = await req(ctx.hub, 'POST', '/connector/v1/agent-role', { body: { agent_id: agentId }, headers }).catch((e) => ({ status: 0, reason: e.reason }));
         if (r.status === 0) return { ok: false, reason: r.reason ?? 'hub_unreachable' };

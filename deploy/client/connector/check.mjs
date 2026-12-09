@@ -22,6 +22,7 @@ import { isHardened } from './isolation.mjs';
 import { folderApproved, allowanceChanges } from './approvals.mjs';
 import { changesLine } from './guard.mjs';
 import { changedSkills } from './skills.mjs';
+import { briefRecord, briefEdits } from './brief.mjs';
 
 /**
  * A lookup of the program that starts a folder's woken runs, answered by the running connector: it searches with its own environment
@@ -67,6 +68,14 @@ export async function runCheck(home, folderArg, { claudeJson, node, connector, p
     if (c.stop) return stop(c.stop);
     steps.push(...c.steps);
   }
+  // The agent brief (docs/agent-library.md §6): a hand edit is reported until the next refresh writes the hub's text over it.
+  const brief = briefRecord(home, ctx.folder);
+  if (brief?.file) {
+    const edited = briefEdits(home, ctx.folder);
+    steps.push(edited.length
+      ? { step: `${edited.join(', ')} was changed by hand on this PC: the connector writes the hub's brief over it at the next start or check-in`, ok: false, edited }
+      : { step: `the brief v${brief.version} from the hub is in ${brief.file}`, ok: true });
+  } else if (brief?.kept) steps.push({ step: `${brief.kept} here was not written by Conclave, so the brief from the hub is not written: move the file away to get it`, ok: false });
   if (changedSkills(home, ctx.folder).length) steps.push({ step: 'a skill installed here was changed on this PC: the connector moves it aside before the next chat run or check-in', ok: true });
   if (!allowed) {
     // A lapsed allowance names what changed since it was made (docs/connector.md): `blocked` under the line, and the list in --json.

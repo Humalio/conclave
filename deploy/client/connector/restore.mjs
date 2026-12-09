@@ -20,6 +20,7 @@ import { readJson, atomicWrite, canonicalFolder, folderIdentity, pathKey, trustK
 import { readKeyFile, putAgentKey, removeAgentKey, agentKey, LABEL_RE } from './keyfile.mjs';
 import { pickupApproved, requestPickup, spendPickup, pickupDenied, allowWithPickup } from './approvals.mjs';
 import { request, callTool, download } from './hubclient.mjs';
+import { refreshBrief, briefOnDisk, briefPath } from './brief.mjs';
 import { unpackPack, placeMemory, memoryDirFor, dropStagedMemory } from './packorder.mjs';
 import { registerFolder } from './register.mjs';
 import { rerecord, resolveFolder, foldersOfHub } from './registry.mjs';
@@ -263,8 +264,11 @@ export function scanFolder(dir, { tipRef = null, checkoutRef = null, gitBin = 'g
 }
 
 // ───────────── what is written for each agent ─────────────
-/** The resume message (checkout.md §6 step 9). It starts with the same first call as the Codex resume message. */
-export const resumeMsg = (a, team) => `You are ${a.label}, ${a.role} of ${team}. Call directives_read {unread: true, ack: true}, then checkout_resume, then session_whoami, team_info, task_list, message_read, team_decisions, bp_read, then continue.`.replace(/["'`$\\]/g, '');
+/**
+ * The resume message (checkout.md §6 step 9). It starts with the same first call as the Codex resume message. With the agent brief on disk
+ * (brief.mjs) the rules are in the agent's instruction file already, so there is no directives_read step.
+ */
+export const resumeMsg = (a, team, { brief = false } = {}) => `You are ${a.label}, ${a.role} of ${team}. Call ${brief ? '' : 'directives_read {unread: true, ack: true}, then '}checkout_resume, then session_whoami, team_info, task_list, message_read, team_decisions, bp_read, then continue.`.replace(/["'`$\\]/g, '');
 
 /** How to open one restored agent (one terminal each). Claude Code: `claude`; Codex: `codex -C` with the permission flags. */
 export function startLine(dir, msg, { provider = 'claude_code', permissions = null, win = WIN } = {}) {
@@ -602,10 +606,17 @@ export async function runRestore(cx, s) {
       else if (m.count) notes.push(`${text(a.label)}: ${r.written} memory file(s) written: ${m.names.slice(0, 10).map(text).join(', ')}${m.names.length > 10 ? ', …' : ''}`.slice(0, 200));
       m.placed = true; save(home, s);
     }
+    // The agent brief (docs/agent-library.md §7): written before the agents are started, from what the hub has now. An older hub has no
+    // brief route, and the role file written above stays.
+    for (const a of agents) {
+      const ag = s.agents.find((x) => x.agent_id === a.agent_id);
+      await refreshBrief({ home, folder: ag.dir, provider: a.provider, agentId: a.agent_id, hubId: cx.section.hub_id, want: '*', cx: { claudeJson: cx.claudeJson },
+        fetchBrief: (id) => request(cx.hub, 'GET', briefPath(id), { headers: cx.auth, timeoutMs: 30_000 }) });
+    }
     for (const ag of s.agents) if (!withheld.includes(ag.folder)) allowWithPickup(home, ag.dir, { agent: ag.label, agent_id: ag.agent_id, hub_id: cx.section.hub_id, ref: s.pickup_id ?? s.request_id });
     const lines = agents.map((a) => {
       const ag = s.agents.find((x) => x.agent_id === a.agent_id);
-      return startLine(ag.dir, resumeMsg(a, team), { provider: a.provider, permissions: a.permissions, win });
+      return startLine(ag.dir, resumeMsg(a, team, { brief: !!briefOnDisk(home, ag.dir) }), { provider: a.provider, permissions: a.permissions, win });
     });
     s.start_lines = lines; s.finished = true; s.withheld = withheld; s.notes = notes; save(home, s);
     return { phase: 'done', start_lines: lines, withheld, notes };

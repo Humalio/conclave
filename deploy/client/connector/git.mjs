@@ -13,7 +13,7 @@ import https from 'node:https';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, copyFileSync, readFileSync, createWriteStream, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { gitPath } from './entries.mjs';
 import { record, USER_ENV_TARGET } from './manifest.mjs';
 import { WIN } from './paths.mjs';
@@ -34,6 +34,18 @@ export const GIT_INSTALL_HINT = {
 const BASH_VAR = 'CLAUDE_CODE_GIT_BASH_PATH';
 
 export const privateGitDir = (home) => join(home, 'git');
+
+/**
+ * A read-only git call in a folder an agent can write (its own `.git/config` included), as the connector: the folder's fsmonitor and hooks
+ * are off, so no program it names runs; `GIT_*` from the environment is kept out, and git never prompts. Same settings as pack.mjs and
+ * releaseorder.mjs. `{status, out}`; a git that cannot start gives status 1.
+ */
+export function folderGit(gitBin, dir, args, { timeoutMs = 10_000 } = {}) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
+  const r = spawnSync(gitBin, ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + (WIN ? 'NUL' : '/dev/null'), '-C', dir, ...args],
+    { encoding: 'utf8', timeout: timeoutMs, env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }, windowsHide: true });
+  return { status: r.status ?? 1, out: String(r.stdout ?? '') };
+}
 export const privateBash = (home) => join(home, 'git', 'usr', 'bin', 'bash.exe');
 const sha256File = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
 

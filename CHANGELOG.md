@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased · The agent brief on the PC
+
+- Connector 1.0.27 writes each agent's brief from the hub into its instruction file (`CLAUDE.md`, or `CLAUDE.local.md` where the repo tracks a `CLAUDE.md`; `AGENTS.override.md`; `.hermes.md`) and Claude Code subagent files, at every check-in and before every wake and restore, whenever the version changed. A run reports the version it started with, and start prompts no longer ask for `directives_read` when a brief is on disk. Hubs without briefs keep the old role file.
+
 ## 2.0.6 · Runs without access step back
 
 - A run without shell or folder access hands the task back instead of leaving it blocked, and Codex runs report their access the same way. The turn-key retry keeps its time limit. Connector 1.0.26 sends the access information; older connectors keep working and send none.
