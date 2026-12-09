@@ -135,7 +135,7 @@ export function validateOrder(o) {
 
 const seenPath = (home, hubKey) => join(home, 'orders', `${createHash('sha256').update(hubKey).digest('hex').slice(0, 24)}.json`);
 /**
- * An order is HANDLED once it has run (its result queued in the outbox, a restore begun, a delivery handed to the wake): `wasHandled` / `markHandled`.
+ * An order is HANDLED once its result is durable or a restore has begun: `wasHandled` / `markHandled`.
  * The hub hands an order out again until its result arrives, so one lost in a crash runs on the next fetch and a handled one is skipped.
  */
 export function wasHandled(home, hubKey, id) { return (readJson(seenPath(home, hubKey), { ids: [] })?.ids ?? []).includes(id); }

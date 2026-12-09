@@ -37,7 +37,7 @@ import { guardHash, guardItems, guardChanges, changesLine } from './guard.mjs';
 import { request } from './hubclient.mjs';
 import { sendResult } from './outbox.mjs';
 import { setWakeOwnsSession, resetIfIdle } from './reset.mjs';
-import { ORDER_REASONS } from './orders.mjs';
+import { markHandled, ORDER_REASONS } from './orders.mjs';
 import { clientFor } from './clients/index.mjs';
 import { failureOf } from './clients/hermes.mjs';
 import { codexRunAccess } from './clients/codex.mjs';
@@ -547,6 +547,31 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     a.retry = [...(a.retry ?? []).filter((r) => at - r.at < RETRY_MAX_MS), { task: task ?? null, items: items?.length ? items.slice(0, 20) : [{ notice: 'message' }], ...(reason ? { reason } : {}), ...used(work), at: work.since ?? at }].slice(-20);
   };
   const agentOf = (d, id, label = null) => (d.agents[id] ??= { label, run: null, queue: [], sessions: {}, cap_at: 0 });
+  // Save the result with the queue transition. A restart can then report the outcome even after the queue entry is gone.
+  const stageDelivery = (d, id, state, result) => {
+    if (id) (d.deliveryResults ??= {})[id] = { state, result };
+  };
+  const publishingDeliveries = new Set();
+  async function publishDelivery(ctx, id) {
+    if (!id) return;
+    const key = `${ctx.hubKey}|${id}`, entry = load(home, ctx.hubKey).deliveryResults?.[id];
+    if (!entry || publishingDeliveries.has(key)) return;
+    publishingDeliveries.add(key);
+    try {
+      await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, id, entry.state, entry.result);
+      // sendResult settles the result or leaves it in the durable outbox. Only then can it leave the wake journal.
+      markHandled(home, ctx.hubKey, id);
+      const current = load(home, ctx.hubKey);
+      delete current.deliveryResults[id];
+      save(home, ctx.hubKey, current);
+    } finally { publishingDeliveries.delete(key); }
+  }
+  async function publishDeliveries(ctx) {
+    for (const id of Object.keys(load(home, ctx.hubKey).deliveryResults ?? {})) {
+      try { await publishDelivery(ctx, id); }
+      catch { log(`wake: order ${id} could not be moved to the result outbox; it will be retried`); }
+    }
+  }
 
   async function report(ctx, agentId, a, state, extra = {}) {
     const run = a.run;
@@ -826,6 +851,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
         ? { permissionScope: { team: verifiedTeam, identity: bind.identity, ...access } } : {}),
       started: startTime(child.pid) ?? now(), began: now(), out, task: work.task ?? null, session, ...(session ? {} : { title }), provider, tries: work.tries ?? 0, items: work.items.length, work: work.items.slice(0, 20), ...(work.reason ? { reason: work.reason } : {}), ...(work.again ? { again: true } : {}), inbox: work.task || work.reason || solo ? null : (resume ? 'resumed' : 'fresh'), ...(resume ? { resumed: true } : {}), ...(chosen ? { model: chosen.model } : {}), ...(newModel ? { new_session: 'model_changed' } : newSettings ? { new_session: 'settings_changed' } : {}), ...(stamp ? { stamp } : {}), profile: profileOf(home, folder), folder };
     delete a.blocked;
+    stageDelivery(d, work.order, 'done', { code: 'new_session' });
     save(home, ctx.hubKey, d);
     watchBudget(ctx, agentId, a.run);
     log(`wake: a turn started for ${a.label}${work.task ? ` on task ${work.task}` : ''} (${resume ? 'resumed' : 'fresh'} ${provider} session${newModel ? `, new because the model changed to ${chosen.model ?? 'the PC default'}` : newSettings ? ', new because the agent\'s settings are not the ones the earlier session ran with' : ''})`);
@@ -947,8 +973,9 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     // Stop team: the hub paused the team, so nothing more starts; the waiting orders say why, and the turn that just ended was the last.
     if (check?.paused) {
       const paused = a.queue.splice(0);
+      for (const w of paused) stageDelivery(d, w.order, 'failed', { reason: ORDER_REASONS.team_paused, code: 'team_paused' });
       save(home, ctx.hubKey, d);
-      for (const w of paused) if (w.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, w.order, 'failed', { reason: ORDER_REASONS.team_paused, code: 'team_paused' });
+      for (const w of paused) await publishDelivery(ctx, w.order);
       log(`wake: ${a.label}: the team is paused; the turn ended and nothing more starts`);
       await report(ctx, agentId, a, 'ended', { run: run.id, ...(signedOut ? { problem: 'claude_signed_out' } : {}) });
       return;
@@ -1145,14 +1172,17 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     // A person opened this agent's chat while the item waited behind a turn: a chat they have open is never taken over (connector.md, "The wake"). Every waiting item is held as chat_in_use: kept for the prompt hook and the screen, its order reported failed.
     if (runningAgents(home, ctx.hubKey).some((r) => r.agent_id === agentId)) {
       const held = a.queue.splice(0);
-      for (const w of held) keepForRetry(a, w);
+      for (const w of held) {
+        keepForRetry(a, w);
+        stageDelivery(d, w.order, 'failed', { reason: ORDER_REASONS.chat_in_use, code: 'chat_in_use' });
+      }
       save(home, ctx.hubKey, d);
       for (const w of held) {
         recordDelivery(home, ctx.hubKey, { payload: { agent_id: agentId, items: w.items?.length ? w.items : [{ notice: 'message' }] } });
-        if (w.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, w.order, 'failed', { reason: ORDER_REASONS.chat_in_use, code: 'chat_in_use' });
+        await publishDelivery(ctx, w.order);
       }
       log(`wake: ${a.label}: a chat is open, so ${held.length} waiting item${held.length === 1 ? '' : 's'} were held and no run started`);
-      return;
+      return true;
     }
     let next = a.queue[0];
     const scopes = byTask(next.items);
@@ -1172,9 +1202,10 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       if (fast === 'answered') {
         const current = load(home, ctx.hubKey), agent = current.agents[agentId];
         agent.queue.shift();
+        stageDelivery(current, next.order, 'done', null);
         save(home, ctx.hubKey, current);
-        if (next.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, next.order, 'done', null);
-        return;
+        await publishDelivery(ctx, next.order);
+        return true;
       }
       started = fast === 'stale_work' ? fast : await startTurn(ctx, agentId, a, next);
     } finally { starting.delete(key); }
@@ -1184,15 +1215,15 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       if (started === 'permission_wait' && next.permissionRetry) {
         agent.permissions = [...(agent.permissions ?? []), { ...next.permissionRetry, checkAfter: now() + 60_000 }];
       }
-      save(home, ctx.hubKey, current);
       const code = started;
-      if (next.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log },
-        next.order, 'failed', { reason: code === 'stale_work' ? 'The work changed or finished before launch.' : ORDER_REASONS[code], code });
-      return;
+      stageDelivery(current, next.order, 'failed', { reason: code === 'stale_work' ? 'The work changed or finished before launch.' : ORDER_REASONS[code], code });
+      save(home, ctx.hubKey, current);
+      await publishDelivery(ctx, next.order);
+      return true;
     }
     if (!started) return;
-    await report(ctx, agentId, started, 'running');
-    if (next.order) await sendResult({ home, hubKey: ctx.hubKey, hub: ctx.hub, auth: ctx.auth, request: req, log }, next.order, 'done', { code: 'new_session' });
+    await Promise.all([report(ctx, agentId, started, 'running'), publishDelivery(ctx, next.order)]);
+    return true;
   }
 
   /** A denial itself never queues a wake. Only a matching local grant can move it to the ordinary queue. */
@@ -1262,6 +1293,10 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       hubs.set(ctx.hubKey, ctx);
       const p = order.payload, agentId = p.agent_id;
       const key = `${ctx.hubKey}|${agentId}`;
+      if (load(home, ctx.hubKey).deliveryResults?.[order.id]) {
+        await publishDelivery(ctx, order.id);
+        return { state: 'reported' };
+      }
       const label = await labelOf(ctx, agentId, load(home, ctx.hubKey));
       const d = load(home, ctx.hubKey); // after the await
       // No label: the agent's key on this PC is not one the hub accepts (replaced or revoked), or it was never set up here. Say which.
@@ -1305,7 +1340,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
         // A chat is open for the agent: no second session. Its relay is asked to post the prompt hook's fixed line into it
         // (openchat.mjs, docs/connector.md "Into the open chat"); the order is answered once the relay says how that went.
         if (!reason && wakeSettings(home).open_chat && broker?.hasListener?.(ctx.hubKey, agentId)) {
-          openChat(ctx, order, reasons, agentId, label, { task, items: p.items });
+          await openChat(ctx, order, reasons, agentId, label, { task, items: p.items });
           return { state: 'reported' };
         }
         keepForRetry(a, { task, items: p.items, reason, receipt: order.id });
@@ -1331,9 +1366,9 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       if (p.agent_msg) a.cap_at = now();
       save(home, ctx.hubKey, d);
       if (until) { await report(ctx, agentId, a, 'paused_usage', { resumes_at: until }); return { state: 'open' }; }
-      await drain(ctx, agentId);
+      const reported = await drain(ctx, agentId);
       // drain reports the order done itself when the turn starts; otherwise it stays open and is tried again at the next check-in.
-      return { state: load(home, ctx.hubKey).agents[agentId]?.run ? 'reported' : 'open' };
+      return { state: reported && !load(home, ctx.hubKey).agents[agentId]?.queue.some(w => w.order === order.id) ? 'reported' : 'open' };
     },
 
     async checkWorkAccess(ctx, { agent_id, folder_digest, team_id }) {
@@ -1354,6 +1389,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     /** Each check-in: finds runs that ended (including ones this process did not start), heartbeats, resumes paused work. */
     async tick(ctx) {
       hubs.set(ctx.hubKey, ctx);
+      await publishDeliveries(ctx);
       if (ctx.wakeBudget) await flushSettlements(ctx);
       scheduleSignIn(ctx);
       for (const agentId of Object.keys(load(home, ctx.hubKey).agents)) {
@@ -1375,6 +1411,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
     /** After a connector restart: a recorded run is taken up again only if the same process (id and start time) is still alive. */
     async adopt(ctx) {
       hubs.set(ctx.hubKey, ctx);
+      await publishDeliveries(ctx);
       const d = load(home, ctx.hubKey);
       // A restart is a person's act or an update's: each agent held because Claude Code was signed out gets one new try.
       const released = Object.keys(d.agents).filter((id) => d.agents[id].signed_out);

@@ -14,6 +14,7 @@ import { clientProgram, programFor } from './connector/entries.mjs';
 import { setPathSetting } from './connector/settings.mjs';
 import { clientFor } from './connector/clients/index.mjs';
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
 import { addProfile, bindAgent } from './connector/profiles.mjs';
 import { folderApproved, approveFolderByConnector, approveFolder, pendingList } from './connector/approvals.mjs';
 import { recordReset, setWakeOwnsSession, wakeOwnsSession, onResetOrder } from './connector/reset.mjs';
@@ -91,6 +92,26 @@ const TASK_A = 'task_aaaa1111', TASK_B = 'task_bbbb2222';
 const item = (task, notice = 'task_assigned') => ({ notice, ...(task ? { task } : {}) });
 
 describe('a turn starts for the agent', () => {
+  test('recovers a task-question receipt after the local outbox failed and the connector restarted', async () => {
+    const w = world();
+    const outbox = join(w.home, 'orders', createHash('sha256').update('hk').digest('hex').slice(0, 24) + '.outbox.json');
+    mkdirSync(dirname(outbox), { recursive: true });
+    writeFileSync(outbox, 'invalid journal');
+    const order = w.order('task-question', 'agent-dev', [item(null, 'task_question')]);
+    await assert.rejects(w.wake.onDeliver(w.ctx, order, ORDER_REASONS), { reason: 'outbox_unavailable' });
+    await w.idle();
+    assert.equal(w.started().length, 1);
+    assert.equal(w.wake.state('hk').agents['agent-dev'].queue.length, 0);
+    assert.equal(w.sent(`/orders/${order.id}/result`).length, 0);
+    writeFileSync(outbox, JSON.stringify({ results: [] }));
+    const restarted = w.restart();
+    await restarted.adopt(w.ctx);
+    await restarted.tick(w.ctx);
+    assert.deepEqual(w.sent(`/orders/${order.id}/result`).map(c => c.body), [{ state: 'done', result: { code: 'new_session' } }]);
+    assert.equal(restarted.state('hk').deliveryResults?.[order.id], undefined);
+    assert.equal(w.started().length, 1, 'replaying the receipt does not start another turn');
+  });
+
   test('reopens an expired folder approval on a later wake and still waits for the PC user', async () => {
     const w = world({ provider: 'claude', start: Date.now() });
     const folder = canonicalFolder(w.folder), key = pathKey(folder);

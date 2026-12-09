@@ -355,8 +355,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     for (const raw of list) {
       if (restart || signal?.aborted) break;
       if (typeof raw?.id !== 'string' || !/^pca_[A-Za-z0-9_-]{1,80}$/.test(raw.id)) { log('an order without a valid id was ignored'); continue; }
-      // The hub hands an order out again until its result arrives. One already handled is skipped (its result is in the outbox, or a restore / the wake holds it);
-      // one that was cut short by a crash is not marked, so it runs now.
+      // The hub offers orders again until their results arrive. A pending wake stays eligible and deduplicates against its local queue.
       const key = `${hubKey}:${raw.id}`;
       if (wasHandled(home, hubKey, raw.id) || inflight.has(key)) continue;
       stopOnly ||= intakePaused(hubKey, section);
@@ -508,6 +507,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         const r = await wake.onDeliver({ hubKey, section, hub, auth, wakeBudget: budgetHubs.has(hubKey) }, v.order, ORDER_REASONS);
         if (r.state === 'done') await result(hubKey, hub, auth, raw.id, 'done', null);
         else if (r.state === 'failed') await result(hubKey, hub, auth, raw.id, 'failed', { reason: r.reason, code: r.code });
+        else if (r.state === 'open') return 'wait';
       } else if (kind === 'release') {
         // A team moved to another PC leaves this one (releaseorder.mjs): its runs stop, its entries and keys go, clean folders it made too.
         const r = await runRelease(home, hubKey, payload, { stopAgent: (id) => wake.stop({ hubKey, section, hub, auth }, id), claudeJson });
