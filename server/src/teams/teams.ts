@@ -4038,7 +4038,9 @@ export class Teams {
   releaseAll(): void { this.closed = true; for (const w of [...this.waiters]) w(); }
 
   private noticeItems(w: Who): void {
-    for (const n of this.keys.pendingNotices(w.tokenHash, w.agentId)) this.addItemAt(w.agentId, 'notice', n.id, 1, 'L0', n.created_at);
+    // "Your brief changed" is never a work item (docs/agent-library.md §7.5): it rides along with the agent's next call, so it
+    // never answers a waiting work_next ahead of real work, such as a task stop or release.
+    for (const n of this.keys.pendingNotices(w.tokenHash, w.agentId)) if (n.kind !== 'brief_changed') this.addItemAt(w.agentId, 'notice', n.id, 1, 'L0', n.created_at);
   }
   private addItemAt(agentId: string, kind: string, refId: string, priority: number, trust: 'L0' | 'L1' | 'L2', at: number): void {
     if (this.db.prepare('SELECT 1 FROM work_items WHERE agent_id=? AND kind=? AND ref_id=?').get(agentId, kind, refId)) return;

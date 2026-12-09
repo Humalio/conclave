@@ -95,6 +95,9 @@ export default [
     const read = await L.ok('directives_read', { ack: true });
     c.expect((read.acked ?? []).length === (list.directives ?? []).length, 'directives_read {ack: true} confirms each directive');
     c.expect((list.directives ?? []).length >= 3, 'Lusa has at least three directives in force');
+    // The brief (docs/agent-library.md): the same directives, in full, in one versioned text.
+    const brief = await L.ok('brief_read', {});
+    c.expect(/^[0-9a-f]{12}$/.test(brief.version ?? ''), 'brief_read returns the brief with its version');
   }),
 
   s('1.11', 'Petra suggests the exposure-unit rule she already follows', async (c) => {

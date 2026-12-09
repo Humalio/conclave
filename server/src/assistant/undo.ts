@@ -10,11 +10,13 @@ import { statusMeanings, MEANING_KINDS } from '../blueprint/blueprint.js';
 import type { Db } from '../db/db.js';
 import type { Directives, DirectiveChange, DirectivePlan } from '../directives/directives.js';
 import { DIRECTIVE_BODY } from '../admin/directivesApi.js';
+import { LIBRARY_BODY } from '../admin/libraryApi.js';
+import type { Library } from '../library/library.js';
 import { KeyError } from '../keys/keys.js';
 import { Keywords } from '../teams/keywords.js';
 import { peopleOf } from '../modules/people.js';
 
-export interface UndoKit { db: Db; directives: Directives }
+export interface UndoKit { db: Db; directives: Directives; /** The agent library (docs/agent-library.md); set once the hub has built it. */ library?: Library }
 
 /** A change as it is checked before it is made or held. */
 export interface Planned {
@@ -288,7 +290,66 @@ const addPc: UndoRoute = {
   undo: (_kit, _t, _b, u) => [{ method: 'DELETE', url: `/api/pcs/${encodeURIComponent(String(u['id']))}/enrolment`, pattern: '/api/pcs/:id/enrolment' }],
 };
 
+// ───── the agent library (docs/agent-library.md): undone through its own service, from the stored state ─────
+const libraryOf = (kit: UndoKit): Library => { if (!kit.library) throw new KeyError('unavailable', 'The agent library is not running on this hub.'); return kit.library; };
+const itemState = (db: Db, id: string) => row(db, 'SELECT status, version, kind, title, body, name, description, model, category, tags FROM library_items WHERE id=?', id) ?? null;
+/** An assignment or exemption reads as whether it is still in force, and its item's status. */
+const libraryPartState = (db: Db, target: string) => {
+  const [kind, item, part] = target.split(':');
+  if (kind === 'library_item') return itemState(db, item!);
+  const table = kind === 'library_assignment' ? 'library_assignments' : 'library_exemptions';
+  return { status: itemState(db, item!)?.['status'] ?? null, removed_at: row(db, `SELECT removed_at FROM ${table} WHERE id=? AND item_id=?`, part!, item!)?.['removed_at'] ?? null };
+};
+const mustItem = (kit: UndoKit, id: string) => { const i = itemState(kit.db, id); if (!i) throw new KeyError('not_found', 'Library item not found.'); return i; };
+const libraryRoute = (r: Omit<UndoRoute, 'state'>): UndoRoute => ({ ...r, state: (kit, target) => stateString(libraryPartState(kit.db, target)) });
+
+const createLibraryItem = libraryRoute({
+  plan(kit, c) { libraryOf(kit); parse(LIBRARY_BODY.create, c.body); return { target: 'library_item:new', before: null, after: c.body }; },
+  done(kit, _c, _p, answer) {
+    const id = (answer as { item: { id: string } }).item.id;
+    return { target: `library_item:${id}`, after: itemState(kit.db, id), undo: { id } };
+  },
+  undo: (kit, _t, _b, u) => [{ run: (actor) => void libraryOf(kit).retire(String(u['id']), 'Undone', actor) }],
+});
+const updateLibraryItem = libraryRoute({
+  plan(kit, c) { libraryOf(kit); parse(LIBRARY_BODY.update, c.body); const id = c.params['id']!; return { target: `library_item:${id}`, before: mustItem(kit, id), after: c.body }; },
+  done: (kit, _c, p) => ({ target: p.target, after: itemState(kit.db, idOf(p.target)), undo: { id: idOf(p.target) } }),
+  undo: (kit, _t, before, u) => {
+    const b = before as { kind: string; title: string; body: string; name: string | null; description: string | null; model: string | null; category: string | null; tags: string };
+    const sub = b.kind === 'subagent' ? { name: b.name!, description: b.description, model: b.model } : {};
+    return [{ run: (actor) => void libraryOf(kit).update(String(u['id']), { title: b.title, body: b.body, ...sub, category: b.category, tags: JSON.parse(b.tags || '[]'), note: 'Undone' }, actor) }];
+  },
+});
+const retireLibraryItem = libraryRoute({
+  plan(kit, c) { libraryOf(kit); const id = c.params['id']!; return { target: `library_item:${id}`, before: mustItem(kit, id) }; },
+  done: (kit, _c, p) => ({ target: p.target, after: itemState(kit.db, idOf(p.target)), undo: { id: idOf(p.target) } }),
+  undo: (kit, _t, _b, u) => [{ run: (actor) => void libraryOf(kit).restore(String(u['id']), actor) }],
+});
+const assignLibraryItem = libraryRoute({
+  plan(kit, c) { libraryOf(kit); const id = c.params['id']!; mustItem(kit, id); return { target: `library_assignment:${id}:new`, before: null, after: c.body }; },
+  done(kit, c, _p, answer) {
+    const id = c.params['id']!, a = (answer as { assignment: { id: string } }).assignment;
+    const target = `library_assignment:${id}:${a.id}`;
+    return { target, after: libraryPartState(kit.db, target), undo: { id, assignment: a.id } };
+  },
+  undo: (kit, _t, _b, u) => [{ run: (actor) => void libraryOf(kit).unassign(String(u['id']), String(u['assignment']), actor) }],
+});
+const exemptLibraryItem = libraryRoute({
+  plan(kit, c) { libraryOf(kit); parse(LIBRARY_BODY.exempt, c.body); const id = c.params['id']!; mustItem(kit, id); return { target: `library_exemption:${id}:new`, before: null, after: c.body }; },
+  done(kit, c, _p, answer) {
+    const id = c.params['id']!, x = (answer as { exemption: { id: string } }).exemption;
+    const target = `library_exemption:${id}:${x.id}`;
+    return { target, after: libraryPartState(kit.db, target), undo: { id, exemption: x.id } };
+  },
+  undo: (kit, _t, _b, u) => [{ run: (actor) => void libraryOf(kit).unexempt(String(u['id']), String(u['exemption']), actor) }],
+});
+
 export const UNDO_ROUTES: Readonly<Record<string, UndoRoute>> = {
+  'POST /api/library': createLibraryItem,
+  'PATCH /api/library/:id': updateLibraryItem,
+  'POST /api/library/:id/retire': retireLibraryItem,
+  'POST /api/library/:id/assignments': assignLibraryItem,
+  'POST /api/library/:id/exemptions': exemptLibraryItem,
   'POST /api/directives': createDirective,
   'PATCH /api/directives/:id': updateDirective,
   'POST /api/directives/:id/retire': retireDirective,
@@ -306,5 +367,5 @@ export const UNDO_ROUTES: Readonly<Record<string, UndoRoute>> = {
 /** The audit's target of a change's target, to name who changed it since. */
 export function auditTarget(target: string): { kind: string; id: string } {
   const [kind, id] = target.split(':');
-  return { kind: kind === 'exemption' ? 'directive' : kind === 'newteam' || kind === 'teamrun' ? 'team' : kind!, id: id! };
+  return { kind: kind === 'exemption' ? 'directive' : kind === 'library_assignment' || kind === 'library_exemption' ? 'library_item' : kind === 'newteam' || kind === 'teamrun' ? 'team' : kind!, id: id! };
 }

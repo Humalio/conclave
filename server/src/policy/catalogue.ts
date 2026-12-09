@@ -7,7 +7,7 @@ export const BASE_TOOLS = ['session_logout', 'session_whoami', 'session_describe
  * Default tools: allowed for every logged-in session without a `tool.invoke` grant, but an explicit deny rule on the
  * session key or the app key (for example `tool:feedback_*`) refuses them. Base tools cannot be denied.
  */
-export const DEFAULT_TOOLS = ['feedback_find', 'feedback_file', 'feedback_read', 'feedback_add', 'directives_list', 'directives_read', 'directives_report',
+export const DEFAULT_TOOLS = ['feedback_find', 'feedback_file', 'feedback_read', 'feedback_add', 'directives_list', 'directives_read', 'directives_report', 'brief_read',
   // Without the channel grants it answers only for the caller's own uploads from its PC (task files, share_upload) (docs/transfers.md); any other channel needs
   // tool:channel_status and channel.use, as before.
   'channel_status'] as const;

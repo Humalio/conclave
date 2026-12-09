@@ -18,7 +18,7 @@ The hub accepts custom role names and playbooks. A custom role gets the team mem
 
 1. Choose the membership role and describe the job in the team’s role playbook. Use the console or the [onboarding approval](onboarding.md#one-approval).
 2. Grant the key the folders and actions the job needs. Every session acts when woken: it checks `task_list` and `message_read`, acts, and stops when nothing needs it. It never polls.
-3. Keep local instructions for a session in its folder, and use [directives](directives.md) for the operator’s standing rules. See the [task lifecycle](workflow-reference.md#task-lifecycle) for assignee, reviewer, and operator responsibilities.
+3. Give the role its text and its rules through the [agent library](agent-library.md): the role is assigned there, and the agent’s brief carries it with the directives in force. See the [task lifecycle](workflow-reference.md#task-lifecycle) for assignee, reviewer, and operator responsibilities.
 
 ### A curator
 

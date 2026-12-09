@@ -63,6 +63,8 @@ describe('what each tag promises', () => {
     for (const r of ['POST /api/directive-reports/:id/adopt', 'POST /api/onboarding/:id/approve']) expect(all()[r], r).toBe('confirm');
     // Taking an exemption away is a directive change like any other: held, and undone.
     const deletes = routes.filter((r) => r.startsWith('DELETE ') && r !== 'DELETE /api/directives/:id/exemptions/:exemptionId');
+    // Taking a library item off a scope, or giving it back where it was kept off, changes what agents are told: a card.
+    for (const r of ['DELETE /api/library/:id/assignments/:assignmentId', 'DELETE /api/library/:id/exemptions/:exemptionId']) expect(all()[r], r).toBe('confirm');
     expect(deletes.filter((r) => all()[r] !== 'confirm' && all()[r] !== 'never')).toEqual([]);
     const ending = routes.filter((r) => r.includes('end-logins'));
     expect(ending.length).toBeGreaterThan(0);

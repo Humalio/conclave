@@ -27,7 +27,7 @@ export interface PathStat { uid: number; mode: number; symlink: boolean; dir: bo
 
 /** Every notice kind core sends: a folder module may not declare one of them. */
 export const CORE_NOTICES: readonly string[] = [...new Set([...TURN_NOTICES,
-  'access_decision', 'author_left', 'bp_proposal', 'checkout_ended', 'checkout_leftovers', 'checkout_requested', 'decision_asked', 'decision_needs_info',
+  'access_decision', 'author_left', 'bp_proposal', 'brief_changed', 'checkout_ended', 'checkout_leftovers', 'checkout_requested', 'decision_asked', 'decision_needs_info',
   'decision_update', 'directive', 'directive_changed', 'dynamic_changed', 'feedback_assigned', 'feedback_unassigned', 'feedback_update', 'key_rotated', 'knowledge_flag', 'link_added', 'link_removed',
   'logins_ended', 'message', 'module_changed', 'permissions_changed', 'project_changed', 'project_paused', 'recruit_decision', 'replan_requested', 'request_completion',
   'review_cancelled', 'reviewer_missing', 'role_changed', 'room_invite', 'setup_source', 'share_revoked', 'standby_ended', 'standby_note', 'status_report', 'status_request',

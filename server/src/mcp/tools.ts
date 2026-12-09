@@ -20,6 +20,7 @@ import { HUB_VERSION } from '../version.js';
 import type { Feedback } from '../feedback/feedback.js';
 import type { Directives } from '../directives/directives.js';
 import { registerDirectiveTools } from './directiveTools.js';
+import { registerBriefTools } from './briefTools.js';
 import { ASSISTANT_TOOLS } from './assistantTools.js';
 import type { AssistantService } from '../assistant/service.js';
 import type { Decisions } from '../teams/decisions.js';
@@ -59,7 +60,7 @@ export interface McpDeps {
   db: Db; keys: Keys; audit: Audit; guard: LeakGuard; vault: Vault; store: VaultStore;
   loginLimit: RateLimit; setup: Setup; links: Links;
   messaging: Messaging; teams: Teams; messagesPerHour: number; shares: Shares; channels: Channels;
-  access: Access; lockdown: Lockdown; alerts: Alerts; graph: Graph; feedback: Feedback; decisions: Decisions; directives: Directives; blueprint: Blueprint;
+  access: Access; lockdown: Lockdown; alerts: Alerts; graph: Graph; feedback: Feedback; decisions: Decisions; directives: Directives; /** The agent library (docs/agent-library.md): brief_read. */ library?: import('../library/library.js').Library; blueprint: Blueprint;
   /** Requests (docs/workflow-reference.md, "Requests"): request_reply and request_list, and request_id on task_create, team_ask and bp_report. */
   requests?: Requests;
   /** Checkout (docs/checkout.md §7): the checkout_* tools, and the checkpoint steps in team_info while a checkout is open. */
@@ -922,6 +923,7 @@ Known: ${known.id} – operator guidance (L0): ${known.guidance}`; extra = { ...
   registerChannelTools(reg, { channels: deps.channels, shares: deps.shares, vault, keys, teams: deps.teams, msgr, ToolError });
 
   registerDirectiveTools(reg, deps.directives, ToolError);
+  if (deps.library) registerBriefTools(reg, deps.library, ToolError);
   // Extras: the modules that add tools after the core ones.
   modules.tools('extras', kit);
 

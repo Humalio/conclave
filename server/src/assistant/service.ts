@@ -3,6 +3,8 @@
  * what the agent's tools and the operator's console ask of them.
  */
 import type { Directives } from '../directives/directives.js';
+import type { Library } from '../library/library.js';
+import type { UndoKit } from './undo.js';
 import { KeyError } from '../keys/keys.js';
 import { Assistant, ASSISTANT_LIMITS, type AssistantDeps, type RequestRow, type RoleRow } from './assistant.js';
 import { Cards } from './cards.js';
@@ -33,12 +35,17 @@ export interface ChangeAsk { request_id: string; method: string; path: string; b
 export class AssistantService {
   readonly core: Assistant; readonly changes: Changes; readonly cards: Cards; readonly onboarding: Onboarding;
   private readonly directives: Directives;
+  private readonly kit: UndoKit;
   private running: Promise<void> | null = null;
+
+  /** The agent library, built after the Assistant (app.ts): its routes are undone through it. */
+  setLibrary(library: Library): void { this.kit.library = library; }
 
   constructor(d: AssistantDeps & { directives: Directives }) {
     this.directives = d.directives;
     this.core = new Assistant(d);
-    this.changes = new Changes(this.core, { db: d.db, directives: d.directives });
+    this.kit = { db: d.db, directives: d.directives };
+    this.changes = new Changes(this.core, this.kit);
     this.cards = new Cards(this.core);
     this.onboarding = new Onboarding(this.core, this.changes);
     // What a restart cut off.

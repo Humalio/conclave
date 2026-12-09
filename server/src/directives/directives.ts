@@ -182,6 +182,14 @@ export class Directives {
     return { covers, matches, applies, reach: (d) => (all ??= this.keys.agents()).filter((a) => applies(d, a)),
       reachWith: (s, xs) => (all ??= this.keys.agents()).filter((a) => covers(s, a) && !xs.some((x) => matches(x, a))) };
   }
+  /**
+   * Reach for library items (docs/agent-library.md §3): the same scopes and exemptions as directives. One resolver per
+   * call, so a caller asks the returned function about every item and agent it handles.
+   */
+  reachTest(): (s: Scope, xs: readonly { kind: ExemptionKind; ref: string }[], a: Agent) => boolean {
+    const R = this.resolver();
+    return (s, xs, a) => R.covers(s, a) && !xs.some((x) => R.matches(x, a));
+  }
   /** Does this scope cover the agent? (The scope alone: exemptions are applies()'s part.) */
   covers(s: Scope, a: Agent): boolean { return this.resolver().covers(s, a); }
   /** Is the directive in force for the agent: active, covered by its scope, and not kept off it by an exemption. */
@@ -440,6 +448,18 @@ export class Directives {
   openReportCount(): number { return (this.db.prepare("SELECT COUNT(*) n FROM directive_reports WHERE status='open'").get() as { n: number }).n; }
 
   // ───── the operator side ─────
+  /** A scope checked as a directive's is (a project resolved to its id), for library assignments. */
+  normScope(s: Scope): Scope { return this.checkScope(s); }
+  /** An exemption target checked as a directive's is; returns the target's id (a project resolved to its id). */
+  normTarget(kind: ExemptionKind, ref: string): string {
+    let r = (ref ?? '').trim();
+    if (!r) throw err('invalid_argument', 'Name the agent, team or project to keep it off.');
+    if (!['agent', 'team', 'project'].includes(kind)) throw err('invalid_argument', 'An item can be kept off an agent, a team or a project.');
+    if (kind === 'project') r = this.mustProject(r).id;
+    if (kind === 'team' && !this.teams.team(r)) throw err('invalid_argument', 'No such team.');
+    if (kind === 'agent' && !this.keys.agent(r)) throw err('invalid_argument', 'No such agent.');
+    return r;
+  }
   private checkScope(s: Scope): Scope {
     if (s.kind === 'hub') return { kind: 'hub', ref: null };
     const ref = (s.ref ?? '').trim();

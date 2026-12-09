@@ -14,7 +14,7 @@ export const TOOLS = [
   'share_promote', 'share_close', 'graph_related', 'graph_impact', 'graph_query', 'graph_context', 'graph_summary', 'graph_job_submit',
   'graph_upsert', 'graph_summary_write', 'graph_stale', 'graph_flag', 'graph_resolve', 'graph_invalidate', 'graph_link', 'graph_decide',
   'graph_editor_optin', 'graph_health', 'channel_open', 'channel_list', 'channel_accept', 'channel_send', 'channel_receive', 'channel_status',
-  'channel_close', 'file_download', 'directives_list', 'directives_read', 'directives_report', 'feedback_find',
+  'channel_close', 'file_download', 'directives_list', 'directives_read', 'directives_report', 'brief_read', 'feedback_find',
   'feedback_file', 'feedback_read', 'feedback_add', 'feedback_resolve', 'bp_read', 'bp_write', 'bp_proposals', 'bp_report',
   'checkout_status', 'checkout_progress', 'checkout_handout', 'checkout_resume',
   'task_question_read', 'task_question_reply', 'agent_set_model', 'request_list', 'request_reply',

@@ -34,6 +34,13 @@ export const CARD_STATES: Readonly<Record<string, CardState>> = {
     ...(typeof b['directive_id'] === 'string' ? [['SELECT status, version FROM directives WHERE id=?', b['directive_id']] as [string, string]] : []),
   ] },
   'DELETE /api/feedback/:id': cardRow('SELECT * FROM feedback_reports WHERE id=?', 'id'),
+  // Taking a library item off a scope, or giving it back where it was kept off, changes what agents are told (docs/agent-library.md).
+  'DELETE /api/library/:id/assignments/:assignmentId': { need: true, queries: (p) => [
+    ['SELECT * FROM library_assignments WHERE id=? AND item_id=? AND removed_at IS NULL', p['assignmentId']!, p['id']!], ['SELECT status, version FROM library_items WHERE id=?', p['id']!],
+  ] },
+  'DELETE /api/library/:id/exemptions/:exemptionId': { need: true, queries: (p) => [
+    ['SELECT * FROM library_exemptions WHERE id=? AND item_id=? AND removed_at IS NULL', p['exemptionId']!, p['id']!], ['SELECT status, version FROM library_items WHERE id=?', p['id']!],
+  ] },
   'POST /api/lockdown': setting('emergency.%'),
   'POST /api/onboarding/:id/approve': cardRow('SELECT state, version, body, approved_body, team_id, proposal_id FROM onboarding_requests WHERE id=?', 'id'),
   'POST /api/pairings/:id/keep': cardRow('SELECT * FROM connector_pairings WHERE id=?', 'id'),

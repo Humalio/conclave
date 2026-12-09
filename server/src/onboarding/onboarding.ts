@@ -1838,6 +1838,14 @@ export class Onboarding {
    * Null for an agent in no team that still runs, and for a vault agent.
    */
   roleFile(agentId: string): string | null {
+    const x = this.roleIdentity(agentId);
+    return x ? this.teamRoleFile(x) : null;
+  }
+  /**
+   * Who an agent is, for its role file and its brief (docs/agent-library.md §5.1): its name, role, team role and job as
+   * the operator set them, and the team the role file is written for. Null in the same cases as roleFile.
+   */
+  roleIdentity(agentId: string): { agentId: string; label: string; role: string; teamRole: string; job: string; team: TeamRow; project: string } | null {
     const a = this.keys.agent(agentId);
     if (!a || a.status === 'archived' || a.role === VAULT_ROLE) return null;
     const m = this.db.prepare(`SELECT m.team_id, m.role team_role, s.role slot_role, r.approved_body body FROM team_members m
@@ -1850,7 +1858,7 @@ export class Onboarding {
     const team = this.teams.team(m.team_id)!, req = parse<RequestIn | null>(m.body, null), ops = a.role_source === 'admin';
     const role = (ops ? a.role : null) ?? m.slot_role ?? m.team_role;
     const job = (ops ? a.role_detail : null) ?? req?.roles.find((x) => x.name === m.slot_role)?.job ?? '';
-    return this.teamRoleFile({ agentId, label: a.label, role, teamRole: m.team_role, job, team, project: this.teams.projectName(team) ?? req?.project.name ?? '' });
+    return { agentId, label: a.label, role, teamRole: m.team_role, job, team, project: this.teams.projectName(team) ?? req?.project.name ?? '' };
   }
   private teamRoleFile(x: { agentId: string; label: string; role: string; teamRole: string; job: string; team: TeamRow; project: string }): string {
     const { team } = x;

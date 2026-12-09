@@ -18555,7 +18555,7 @@ function asstDiff(before, after, things) {
   }).join('');
 }
 const ASST_KIND = { directive: 'Directive', project: 'Project', team: 'Team', agent: 'Agent', pc: 'PC', share: 'Share', feedback: 'Feedback report',
-  directive_report: 'Directive report', recruit: 'Recruit', access_request: 'Access request', onboarding: 'Onboarding request', pairing: 'Pairing', connector_version: 'Connector version', folder: 'Folder', file: 'File', setting: 'Setting' };
+  directive_report: 'Directive report', recruit: 'Recruit', access_request: 'Access request', onboarding: 'Onboarding request', pairing: 'Pairing', library_item: 'Library item', connector_version: 'Connector version', folder: 'Folder', file: 'File', setting: 'Setting' };
 /* A line for each thing acted on, from the hub's facts, because the summary above it is the agent's word: its name, then
    its id. A new thing's own line says so. */
 function asstObjectHtml(x) {

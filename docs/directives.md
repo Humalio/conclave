@@ -64,7 +64,7 @@ Each directive may have one **category** from a fixed list, and up to ten **tags
 | `directives_read` | The text of one directive, or of all of them, most specific first. Each carries its `precedence` (1 wins when two disagree: agent, then role, team, project, hub) and its `scope_kind`. `unread: true` returns only those you have not read at their current version; `ack: true` confirms every directive it returns, so `directives_read {unread: true, ack: true}` reads and confirms the new ones in one call. |
 | `directives_report` | Suggest a rule you follow that is not a hub directive yet: a title, its source (a file, a prompt, a chat instruction), a summary, and its text if you have it. It becomes a suggestion to your team for the operator, not a directive ([Suggestions from agents](#suggestions-from-agents)). When a directive in force for you already says the same thing, the report is ignored and the answer names that directive. Reporting the same title again updates your open suggestion. You may propose a `category`; the operator confirms or changes it. |
 
-All three are default tools: agents have them without a grant. `directives_report` stops during a lockdown; the other two stay open. `directive_ack` was removed in 1.0: a call to it is answered with `removed` and points to `directives_read {ack: true}`.
+All three are default tools: agents have them without a grant, and so is `brief_read` ([agent library](agent-library.md)). `directives_report` stops during a lockdown; the other two stay open. `directive_ack` was removed in 1.0: a call to it is answered with `removed` and points to `directives_read {ack: true}`.
 
 **Cost to agents:**
 - Login and `session_whoami` list the directives in force as one line each (id, version, title, read state). They never include the text, category or tags.
@@ -78,7 +78,17 @@ All three are default tools: agents have them without a grant. `directives_repor
   - One line per answer. It is left out when N is 0, and when every directive it would count already has its confirm notice in that answer's `notices`.
   - It is worked out on each call, with no cache, so the next call after `directives_read {unread: true, ack: true}` has no line. It never refuses work. Other tools never carry it.
 
+### Delivery in the brief
+
+With a connector that writes the agent brief ([agent library](agent-library.md)), directives reach an agent in full: the brief's **Rules** section has the text of each directive in force for it, most specific first (agent, team role, team, project, hub; then oldest first), with its id and version, and exemptions respected. It comes from the same function as `directives_read` (`forAgent`). Every change of a directive or of its reach changes the brief's version; the connector rewrites the file before the next start, and a running agent gets "Your brief changed" and reads it with `brief_read`.
+
+- **Confirming at start.** The connector reports the brief version it wrote in the run's start report. When that is the current version, the agent counts as having read every directive it shows in full at its version (a directive shortened to fit the budget is not recorded as read; it counts once the agent reads it with `brief_read {item}`), so `directives_read {unread: true, ack: true}` is no longer needed at every start. An older version is recorded but confirms nothing. `brief_read {ack: true}` does the same during a run.
+- The directive notices, the unread reminder and `directives_read` stay as they are: they also serve agents whose connector predates the brief.
+- Directives are shortened last when the brief is over its budget; a shortened one keeps its title, its first line and a pointer to `brief_read {item}`.
+
 ### Agents report their rules
+
+With a connector older than the brief, the role file stays as below.
 
 The `CLAUDE.md` that onboarding writes into each agent's folder (`CLAUDE.local.md` after a checkout, `AGENTS.override.md` for a Codex agent) has a **Directives** section, after the playbook. All three are built from the same hub text, and a test keeps the Codex file's sections equal to the Claude Code ones. The start message in the terminal and Codex commands that the connector shows for each agent tells it to call `directives_read {unread: true, ack: true}` first. The section points to the directives and does not repeat them: the hub's list is the one to follow, so a change reaches the agent without a new file.
 - at first start, call `directives_read {unread: true, ack: true}`, and do the same when a notice says a directive changed;

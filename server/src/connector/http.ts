@@ -85,7 +85,14 @@ const PackFailed = z.object({ code: z.enum(PACK_ERRORS).optional(), size: count.
 /** Adds one module's connector route (modules/contributions.ts): `on` says whether its module is on, `name` names it in the off answer. */
 export type ModuleConnectorRoute = (r: ConnectorRoute, on: () => boolean, name: string) => void;
 
-export function registerConnector(f: FastifyInstance, db: Db, connector: Connector, keys: Keys, setup: Setup, directives?: { unreadIds(agentId: string): string[] }, packs?: TransferPacks, roles?: { roleFile(agentId: string): string | null }): ModuleConnectorRoute {
+/** The agent brief as the connector gets it (docs/agent-library.md §7, §10): the Library, or a stand-in in tests. */
+export interface BriefSource {
+  versions(agentIds: readonly string[]): Record<string, string>;
+  build(agentId: string): { version: string; text: string; files: { kind: string; name: string; content: string; sha256: string }[]; size: number; shortened: { id: string }[] } | null;
+  delivered(agentId: string, version: string): void;
+}
+
+export function registerConnector(f: FastifyInstance, db: Db, connector: Connector, keys: Keys, setup: Setup, directives?: { unreadIds(agentId: string): string[] }, packs?: TransferPacks, roles?: { roleFile(agentId: string): string | null }, briefs?: BriefSource): ModuleConnectorRoute {
   // A delivery order's result: done means a turn started; failed carries the fixed code (and its sentence) for why none did.
   // team_paused: Stop team dropped the waiting work (docs/connector.md, "Reason orders"); it is not a delivery state of a task turn.
   // The reason is longer than a `line`: released connectors say why a wake was held in 257 characters, and a refused answer is lost.
@@ -162,7 +169,10 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   }));
   f.post('/connector/v1/check-in', withPc((pc, req, cred) => {
     const { body, switches } = takeSwitches(req.body ?? {});
-    return { ...connector.checkIn(pc, { ...CheckInBody.parse(body), switches }, cred), token_wake_budget: true, stop_only_orders: true,
+    const checkedIn = connector.checkIn(pc, { ...CheckInBody.parse(body), switches }, cred);
+    // Each agent's brief version, next to the skills manifest (docs/agent-library.md §7.2); a measure-only PC runs no agents.
+    const briefVersions = briefs && !checkedIn.measure_only ? briefs.versions([...connector.agentsOf(pc)]) : null;
+    return { ...checkedIn, ...(briefVersions ? { briefs: briefVersions } : {}), token_wake_budget: true, stop_only_orders: true,
       ...(switches.solo_job_opt_in ? { solo_jobs: true } : {}), ...(switches.solo_files_opt_in ? { solo_files: true, solo_folder_access: true, solo_folder_preflight: true, solo_additional_source: true, solo_project_edits: true, solo_teams: true, solo_apply: true } : {}),
       ...(switches.solo_claude_opt_in ? { solo_claude: true } : {}), ...(switches.solo_hermes_opt_in ? { solo_hermes: true, solo_hermes_job_model: true } : {}),
       ...(switches.solo_files_opt_in && switches.solo_ssh_evidence_opt_in ? { solo_ssh: true, solo_ssh_evidence: true } : {}) };
@@ -360,7 +370,24 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   f.post('/connector/v1/folders', withPc((pc, req) => connector.proposeFolders(pc, z.object({ folders: z.array(z.object({ agent: z.string().max(100), agent_id: z.string().max(100).optional(), path: z.string().max(600) }).strict()).max(200) }).strict().parse(req.body ?? {}).folders)));
   // The wake: a run's state (a heartbeat rides on it) and the completion check after it (docs/connector.md, "The wake").
   const wakeId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
-  f.post('/connector/v1/wake/report', withPc((pc, req) => connector.wakeReport(pc, z.object({ agent_id: wakeId, state: z.enum(WAKE_STATES), run: wakeId.optional(), turn: wakeId.optional(), task: wakeId.optional(), route_epoch: count.optional(), session_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/).optional(), last_activity: count.optional(), resumes_at: count.optional(), waiting_on: wakeId.optional(), problem: z.enum(WAKE_PROBLEMS).optional(), denial: z.object({ tool: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/), path: z.string().max(200).optional() }).strict().optional() }).strict().parse(req.body ?? {}))));
+  // A run's start report carries the brief version written before it started (docs/agent-library.md §8): that run counts as
+  // having read every directive in it. Only a run's start (running) records it; the report itself is unchanged.
+  const reportWithBrief = (pc: string, b: Parameters<Connector['wakeReport']>[1] & { brief_version?: string }) => {
+    const { brief_version, ...report } = b;
+    const r = connector.wakeReport(pc, report);
+    if (brief_version && briefs && report.state === 'running' && connector.agentsOf(pc).has(report.agent_id)) briefs.delivered(report.agent_id, brief_version);
+    return r;
+  };
+  // The brief for an agent of this PC (docs/agent-library.md §10): the app key only; any other agent is not found.
+  f.get('/connector/v1/brief/:agent', withPc((pc, req) => {
+    const agent = wakeId.parse((req.params as { agent: string }).agent);
+    const mine = !!briefs && connector.agentsOf(pc).has(agent);
+    if (mine) briefs!.versions([agent]); // stored and audited as the check-in would
+    const b = mine ? briefs!.build(agent) : null;
+    if (!b) throw new KeyError('not_found', 'Agent not found on this PC');
+    return { version: b.version, text: b.text, files: b.files, size: b.size, shortened: b.shortened.map((x) => x.id) };
+  }));
+  f.post('/connector/v1/wake/report', withPc((pc, req) => reportWithBrief(pc, z.object({ brief_version: z.string().regex(/^[0-9a-f]{12}$/).optional(), agent_id: wakeId, state: z.enum(WAKE_STATES), run: wakeId.optional(), turn: wakeId.optional(), task: wakeId.optional(), route_epoch: count.optional(), session_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/).optional(), last_activity: count.optional(), resumes_at: count.optional(), waiting_on: wakeId.optional(), problem: z.enum(WAKE_PROBLEMS).optional(), denial: z.object({ tool: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/), path: z.string().max(200).optional() }).strict().optional() }).strict().parse(req.body ?? {}))));
   f.post('/connector/v1/wake/check', withPc((pc, req) => {
     const b = z.object({ agent_id: wakeId, task: wakeId.optional(), route_epoch: count.optional() }).strict().parse(req.body ?? {});
     return connector.wakeCheck(pc, b.agent_id, b.task, b.route_epoch);

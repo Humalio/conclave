@@ -19,6 +19,7 @@ const ROW: Readonly<Record<string, string>> = {
   agent: 'SELECT label AS name FROM agents WHERE id=?',
   pc: 'SELECT name FROM machines WHERE id=?',
   directive: 'SELECT title AS name FROM directives WHERE id=?',
+  library_item: 'SELECT title AS name FROM library_items WHERE id=?',
   user: 'SELECT COALESCE(display_name, username) AS name FROM admin_users WHERE id=?',
   share: 'SELECT name FROM shares WHERE id=?',
   feedback: 'SELECT title AS name FROM feedback_reports WHERE id=?',
@@ -36,7 +37,7 @@ const BY_ID = ['project', 'team', 'agent', 'pc', 'directive', 'user'] as const;
 const AT: readonly (readonly [string, string])[] = [
   ['/api/projects/:id', 'project'], ['/api/pcs/:id', 'pc'], ['/api/shares/:id', 'share'], ['/api/feedback/:id', 'feedback'],
   ['/api/directive-reports/:id', 'directive_report'], ['/api/onboarding/:id', 'onboarding'], ['/api/recruits/:id', 'recruit'],
-  ['/api/requests/:id', 'access_request'], ['/api/pairings/:id', 'pairing'],
+  ['/api/requests/:id', 'access_request'], ['/api/pairings/:id', 'pairing'], ['/api/library/:id', 'library_item'],
 ];
 /** Confirm routes that change a setting of the whole hub. */
 const SETTINGS: Readonly<Record<string, string>> = {

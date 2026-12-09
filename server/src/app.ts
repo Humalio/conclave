@@ -51,6 +51,7 @@ import { Feedback } from './feedback/feedback.js';
 import { TaskQuestions, QUESTION_NOTICE } from './teams/taskQuestions.js';
 import { Decisions } from './teams/decisions.js';
 import { Requests } from './teams/requests.js';
+import { BRIEF_EVENTS, Library } from './library/library.js';
 import { Directives } from './directives/directives.js';
 import { AssistantService } from './assistant/service.js';
 import { bootstrapAdmin, registerAdminApi } from './admin/api.js';
@@ -388,6 +389,9 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   connector.onRestored = (checkoutId) => { for (const h of checkouts.handouts(checkoutId)) if (h.new_credential_id && h.status !== 'consumed') connector.deliverReason(h.agent_id, 'resume'); };
   checkouts.seedRepoHosts = config.repoHosts ?? null; // the repo host allowlist until the operator saves one (§8)
   const onboarding = new Onboarding({ db, keys, teams, audit, vault, guard, lockdown, pepper: config.pepper, hubUrl: config.publicUrl, handovers, validateWorkDestination: target => connector.validateWorkDestination(target) });
+  // The agent library and each agent's brief (docs/agent-library.md): who the agent is comes from the same place as its role file.
+  const library = new Library({ db, keys, teams, directives, audit, identity: (id) => onboarding.roleIdentity(id) });
+  assistant.setLibrary(library);
   teams.onPlacedRecruitsRetired = (teamId, actor) => connector.retireTeamPlacedRecruits(teamId, teams, actor);
   onboarding.additionalAccounts = additionalAccounts;
   onboarding.retainedAccountPc = retainedPcReference(db, 'code_opened_at');
@@ -441,7 +445,8 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
     try { feedback.onTaskEvent(taskId); } catch (e) { console.error('feedback task check failed', e); }
   };
   decisions.onSettled = (teamId) => mirror.settled(teamId);
-  audit.onEvent = (action, target, details) => mirror.noteEvent(target, details, action);
+  // The vault copy sees every event; a change that may move a brief (BRIEF_EVENTS) recomputes the briefs soon after (§7.1).
+  audit.onEvent = (action, target, details) => { mirror.noteEvent(target, details, action); if (BRIEF_EVENTS.test(action)) library.schedule(); };
   // What the modules' jobs and hub routes reach (src/modules/builtin.ts).
   const hub = { config, db, keys, audit, vault, store, vaultSync, mirror, assistant, onboarding };
   connector.hub = hub; // a module's order result handler (a check of machines), connector routes and check-in fields
@@ -628,7 +633,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   });
 
   // The services an MCP server of one request gets (POST /mcp below).
-  const mcpDeps = { connector, db, keys, audit, guard, vault, store, loginLimit, setup, links, messaging, teams, messagesPerHour: config.messagesPerHour ?? 120, shares, channels, access, lockdown, alerts, graph, feedback, decisions, requests, directives, blueprint, checkouts, ownerScope, attachments: taskAttachments, modules, assistant };
+  const mcpDeps = { connector, db, keys, audit, guard, vault, store, loginLimit, setup, links, messaging, teams, messagesPerHour: config.messagesPerHour ?? 120, shares, channels, access, lockdown, alerts, graph, feedback, decisions, requests, directives, library, blueprint, checkouts, ownerScope, attachments: taskAttachments, modules, assistant };
   // Switching modules (Hub settings → Modules): a switch starts or stops the module's start jobs (one that protects data
   // keeps running), and the registry learns the tool names from one MCP server built without a session.
   modules.teamModules = new TeamModules({ db, audit, modules, teamExists: (id) => !!teams.team(id), members: (id) => teams.members(id).map((m) => m.agent_id), notify: (agentId, kind, text) => keys.notify(agentId, kind, text), probeTools: () => { void buildMcpServer(mcpDeps, { id: 'module-probe' } as never, null).close(); } });
@@ -645,9 +650,9 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
       }
     },
   });
-  const adminRoutes = registerAdminApi(fastify, { chiefOfStaff, hubCertificate, modules, moduleSwitch, ownerScope, users, additionalAccounts, approvals, demo: extras.demo, db, keys, audit, vault, store, config, loginLimit, setup, links, messaging, teams, phase5: { access, lockdown, alerts, shares, channels, maintenance }, graph, feedback, decisions, requests, directives, onboarding, clientFiles, blueprint, checkouts, checkoutKeys, packs, delegations, mirror, handovers, taskAttachments, connector, vaultSync, relays, releaseCache, hubReleases, assistant });
+  const adminRoutes = registerAdminApi(fastify, { chiefOfStaff, hubCertificate, modules, moduleSwitch, ownerScope, users, additionalAccounts, approvals, demo: extras.demo, db, keys, audit, vault, store, config, loginLimit, setup, links, messaging, teams, phase5: { access, lockdown, alerts, shares, channels, maintenance }, graph, feedback, decisions, requests, directives, library, onboarding, clientFiles, blueprint, checkouts, checkoutKeys, packs, delegations, mirror, handovers, taskAttachments, connector, vaultSync, relays, releaseCache, hubReleases, assistant });
   registerOnboarding(fastify, onboarding, clientFiles, config.connectorReleaseDir, releaseCache, modules, hubReleases);
-  const connectorRoute = registerConnector(fastify, db, connector, keys, setup, directives, packs, onboarding);
+  const connectorRoute = registerConnector(fastify, db, connector, keys, setup, directives, packs, onboarding, library);
   const moduleConnectorRoute = (m: { id: ModuleId; name: string }, r: Parameters<typeof connectorRoute>[0]) => connectorRoute(r, () => modules.isOn(m.id), m.name);
   // A hub route of a module that is off answers 404 module_disabled (the admin API gates its own /api routes after sign-in).
   fastify.addHook('preHandler', async (req, reply) => {
@@ -736,6 +741,6 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
     next(e);
   });
 
-  return { fastify, chiefOfStaff, hubCertificate, releaseWatch, releaseCache, hubReleases, relays, guard, users, approvals, adminRoutes, connector, onboarding, handovers, taskAttachments, checkouts, checkoutKeys, packs, delegations, clientFiles, db, keys, audit, vault, store, config, setup, links, messaging, teams, blueprint, shares, channels, access, lockdown, alerts, maintenance, graph, curatorWakes, feedback, decisions, requests, directives, mirror, modules, moduleSwitch, assistant, close: async () => { stopCertCheck(); stopReleaseWatch(); await fastify.close(); for (const j of startJobs) await j.stop?.(hub); startJobs.clear(); await store.stop(); db.close(); } };
+  return { fastify, chiefOfStaff, hubCertificate, releaseWatch, releaseCache, hubReleases, relays, guard, users, approvals, adminRoutes, connector, onboarding, handovers, taskAttachments, checkouts, checkoutKeys, packs, delegations, clientFiles, db, keys, audit, vault, store, config, setup, links, messaging, teams, blueprint, shares, channels, access, lockdown, alerts, maintenance, graph, curatorWakes, feedback, decisions, requests, directives, library, mirror, modules, moduleSwitch, assistant, close: async () => { library.stop(); stopCertCheck(); stopReleaseWatch(); await fastify.close(); for (const j of startJobs) await j.stop?.(hub); startJobs.clear(); await store.stop(); db.close(); } };
 }
 export type App = Awaited<ReturnType<typeof buildApp>>;

@@ -21,6 +21,7 @@ const READ = list(`
   GET /api/agents/:id/context
   GET /api/agents/:id/context/history
   GET /api/agents/:id/directives
+  GET /api/agents/:id/brief
   GET /api/agents/:id/message-states
   GET /api/agents/:id/usage
   GET /api/agents/:id/wake
@@ -48,6 +49,8 @@ const READ = list(`
   GET /api/directive-reports
   GET /api/directives
   GET /api/directives/:id
+  GET /api/library
+  GET /api/library/:id
   GET /api/directives/categories
   GET /api/directives/projects
   GET /api/directives/unreviewed-count
@@ -192,6 +195,11 @@ const READ_REQUEST = list(`
 `);
 
 const UNDO = list(`
+  POST /api/library
+  PATCH /api/library/:id
+  POST /api/library/:id/retire
+  POST /api/library/:id/assignments
+  POST /api/library/:id/exemptions
   POST /api/directives
   PATCH /api/directives/:id
   POST /api/directives/:id/retire
@@ -207,6 +215,8 @@ const UNDO = list(`
 `);
 
 const CONFIRM = list(`
+  DELETE /api/library/:id/assignments/:assignmentId
+  DELETE /api/library/:id/exemptions/:exemptionId
   PUT /api/agent-owners/enforcement
   PUT /api/connector/auto-approve
   POST /api/connector/versions/:version/approve
@@ -225,6 +235,8 @@ const CONFIRM = list(`
 `);
 
 const NEVER = list(`
+  POST /api/library/:id/restore
+  POST /api/projects/:id/items/:key/clarify
   GET /api/solo-jobs
   POST /api/solo-jobs
   POST /api/solo-jobs/:id/abandon

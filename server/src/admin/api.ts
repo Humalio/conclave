@@ -45,6 +45,7 @@ import { registerDecisionsApi } from './decisionsApi.js';
 import { registerRequestsApi } from './requestsApi.js';
 import type { Blueprint } from '../blueprint/blueprint.js';
 import { registerDirectivesApi } from './directivesApi.js';
+import { registerLibraryApi } from './libraryApi.js';
 import type { Directives } from '../directives/directives.js';
 import type { Decisions } from '../teams/decisions.js';
 import type { Requests } from '../teams/requests.js';
@@ -90,7 +91,7 @@ import { wakeBlocks } from '../connector/deliveryWhy.js';
 const COOKIE = 'ah_admin';
 const SESSION_MS = 12 * 60 * 60 * 1000;
 
-export interface AdminDeps { /** Public or Private certificate mode of the hub. */ hubCertificate?: HubCertificate; /** The module registry (src/modules); default: every module on. */ modules?: ModuleRegistry; /** Switches modules (Hub settings → Modules). */ moduleSwitch?: ModuleSwitch; chiefOfStaff: import('../links/chiefOfStaff.js').ChiefOfStaff; users: People; additionalAccounts?: () => boolean; approvals: TeamApprovals; demo?: DemoController; db: Db; keys: Keys; audit: Audit; vault: Vault; store: VaultStore; config: Config; loginLimit: RateLimit; setup: Setup; links: Links; messaging: Messaging; teams: Teams; phase5: Omit<Phase5Deps, 'db' | 'keys' | 'audit' | 'vault'>; graph: Graph; feedback: Feedback; decisions: Decisions; /** Requests (docs/workflow-reference.md, "Requests"). */ requests?: Requests; directives: Directives; onboarding: Onboarding; clientFiles: ClientFiles; blueprint: Blueprint; checkouts?: Checkouts; checkoutKeys?: CheckoutKeys; packs?: TransferPacks; delegations?: Delegations; mirror?: Mirror; ownerScope?: OwnerScope; handovers?: Handovers; taskAttachments?: TaskAttachments; connector?: Connector; vaultSync?: VaultSync; relays?: Relays; /** The hub's own copy of the approved connector release (docs/connector.md). */ releaseCache?: ReleaseCache | null; /** Signed connector releases uploaded to the hub (docs/connector.md, "Releases on the hub"). */ hubReleases?: HubReleases | null; /** The Assistant (docs/assistant.md). */ assistant?: AssistantService }
+export interface AdminDeps { /** Public or Private certificate mode of the hub. */ hubCertificate?: HubCertificate; /** The module registry (src/modules); default: every module on. */ modules?: ModuleRegistry; /** Switches modules (Hub settings → Modules). */ moduleSwitch?: ModuleSwitch; chiefOfStaff: import('../links/chiefOfStaff.js').ChiefOfStaff; users: People; additionalAccounts?: () => boolean; approvals: TeamApprovals; demo?: DemoController; db: Db; keys: Keys; audit: Audit; vault: Vault; store: VaultStore; config: Config; loginLimit: RateLimit; setup: Setup; links: Links; messaging: Messaging; teams: Teams; phase5: Omit<Phase5Deps, 'db' | 'keys' | 'audit' | 'vault'>; graph: Graph; feedback: Feedback; decisions: Decisions; /** Requests (docs/workflow-reference.md, "Requests"). */ requests?: Requests; directives: Directives; /** The agent library and briefs (docs/agent-library.md). */ library?: import('../library/library.js').Library; onboarding: Onboarding; clientFiles: ClientFiles; blueprint: Blueprint; checkouts?: Checkouts; checkoutKeys?: CheckoutKeys; packs?: TransferPacks; delegations?: Delegations; mirror?: Mirror; ownerScope?: OwnerScope; handovers?: Handovers; taskAttachments?: TaskAttachments; connector?: Connector; vaultSync?: VaultSync; relays?: Relays; /** The hub's own copy of the approved connector release (docs/connector.md). */ releaseCache?: ReleaseCache | null; /** Signed connector releases uploaded to the hub (docs/connector.md, "Releases on the hub"). */ hubReleases?: HubReleases | null; /** The Assistant (docs/assistant.md). */ assistant?: AssistantService }
 interface AdminCtx { id: string; username: string; csrf: string; totp: boolean; role: 'admin' | 'member'; user: Person }
 declare module 'fastify' { interface FastifyRequest { admin?: AdminCtx; member?: PersonScope } }
 
@@ -753,6 +754,7 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     if (config.demoMode && d.demo) registerDemoApi(api, { demo: d.demo, audit, moduleSwitch: d.moduleSwitch }, actor);
     registerTelemetryApi(api, { db, audit, ...(d.connector ? { connector: d.connector } : {}) }, actor);
     registerDirectivesApi(api, { directives: d.directives }, actor);
+    if (d.library) registerLibraryApi(api, { library: d.library }, actor);
     registerOnboardingApi(api, { keys, onboarding: d.onboarding, files: d.clientFiles, config, connector: d.connector, relays: d.relays, hubCertificate: d.hubCertificate, hubReleases: d.hubReleases ?? null, releases: d.releaseCache ?? null }, actor);
     if (d.relays) registerRelayApi(api, { relays: d.relays }, actor);
     if (d.checkouts && d.checkoutKeys) registerCheckoutApi(api, { checkouts: d.checkouts, checkoutKeys: d.checkoutKeys, packs: d.packs, delegations: d.delegations, teams: d.teams, label: (a) => keys.agent(a)?.label ?? a,

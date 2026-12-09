@@ -136,6 +136,8 @@ describe('demo mode on', () => {
     }
     expect((await call(host.base, s, 'PUT', '/settings/onboarding', { max_agents: 7 })).status).toBe(200);
     expect((await call(host.base, s, 'PUT', '/feedback/settings', { enabled: false })).status).toBe(200);
+    // A library item the story also makes: a replay must not find it already there (409 on the subagent's name).
+    expect((await call(host.base, s, 'POST', '/library', { kind: 'subagent', title: 'Leftover runner', name: 'leftover-runner', description: 'Left from before.', body: 'Old.' })).status).toBe(200);
     const r = await call(host.base, s, 'POST', '/demo/replay', { pace: 'instant', until: 1 });
     expect(r.status).toBe(202);
     expect(r.body.state.phase).toBe('resetting');
@@ -156,6 +158,8 @@ describe('demo mode on', () => {
     else expect(people.status).toBe(404);
     expect((await call(host.base, s, 'GET', '/settings/onboarding')).body.settings.max_agents).not.toBe(7);
     expect((await call(host.base, s, 'GET', '/feedback/settings')).body.enabled).toBe(true);
+    // The agent library starts empty, like the directives.
+    expect((await call(host.base, s, 'GET', '/library?status=all')).body.items.map((i: any) => i.name)).not.toContain('leftover-runner');
     // The same session still works after the rebuild; the audit kept the replay.
     expect((await call(host.base, s, 'GET', '/me')).status).toBe(200);
     const audit = host.app.db.prepare("SELECT action, actor_kind FROM audit_events WHERE action LIKE 'demo.%'").all() as any[];

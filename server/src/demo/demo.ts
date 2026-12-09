@@ -45,11 +45,11 @@ interface StoryModule {
 /** Settings the story changes (feedback, onboarding, blueprint limits, pinned teams): a replay starts from their defaults. */
 const STORY_SETTINGS_SQL = "key LIKE 'feedback.%' OR key LIKE 'onboarding.%' OR key='blueprint_limits' OR key LIKE 'home.pinned_teams:%' OR key LIKE 'blueprint.views:%'";
 
-/** What the operator reset leaves behind and the story changes: directives, members with their links, and those settings. */
+/** What the operator reset leaves behind and the story changes: directives, the agent library and briefs (docs/agent-library.md), members with their links, and those settings. */
 function clearStoryState(db: App['db'], accounts: App['users']): void {
   tx(db, () => {
     db.exec('PRAGMA defer_foreign_keys=ON');
-    for (const t of ['directive_acks', 'directive_reports', 'directive_versions', 'directives']) db.prepare(`DELETE FROM "${t}"`).run();
+    for (const t of ['directive_acks', 'directive_reports', 'directive_versions', 'directives', 'library_exemptions', 'library_assignments', 'library_item_versions', 'library_items', 'agent_briefs']) db.prepare(`DELETE FROM "${t}"`).run();
     accounts.clearDemoState();
     db.prepare(`DELETE FROM system_settings WHERE ${STORY_SETTINGS_SQL}`).run();
   });
