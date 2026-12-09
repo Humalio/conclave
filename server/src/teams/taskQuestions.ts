@@ -68,11 +68,11 @@ export class TaskQuestions {
   }
 
   /** The thread for the operator: every question with its status, the agents' answers between. */
-  thread(taskId: string) {
+  thread(taskId: string, viewerId?: string | null) {
     const rows = this.rows(taskId);
     return rows.map((m) => ({
       id: m.id, at: m.created_at, to: { id: m.to_agent_id, label: this.label(m.to_agent_id) },
-      author: m.author_kind === 'operator' ? { kind: 'operator', label: 'Operator' } : { kind: 'agent', id: m.author_id, label: this.label(m.author_id) }, body: m.body,
+      author: m.author_kind === 'operator' ? { kind: 'operator', label: viewerId && m.author_id === viewerId ? 'Me' : 'Operator' } : { kind: 'agent', id: m.author_id, label: this.label(m.author_id) }, body: m.body,
       ...(m.author_kind === 'operator' ? { status: this.statusOf(m, rows) } : {}),
     }));
   }

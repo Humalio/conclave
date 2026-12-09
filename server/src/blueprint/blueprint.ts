@@ -3328,6 +3328,30 @@ export class Blueprint {
     return named.key;
   }
 
+  /** Clarify a requirement directly when the team has no open question to answer. */
+  clarifyDirect(projectId: string, key: string, rev: number, text: string, actor: BpActor): { notified: number } {
+    return tx(this.db, () => {
+      const item = this.item(projectId, key);
+      if (!item || item.archived || (item.kind !== 'fr' && item.kind !== 'nfr') || item.status === 'dropped') {
+        throw err('not_found', `No active requirement ${key} in this project.`);
+      }
+      if (item.rev !== rev) throw err('conflict', `${key} changed. Reopen Clarify to see the latest requirement.`);
+      if (item.fields['unclear'] !== true) throw err('invalid_state', `${key} is no longer marked unclear.`);
+      const ask = item.fields['unclear_ask'];
+      if (typeof ask === 'string' && this.openAsk(ask)) {
+        throw err('conflict', `${key} has an open team question. Reopen Clarify to answer it.`);
+      }
+      const owners = item.team_id ? this.coordinators(item.team_id) : this.projectCoordinators(projectId);
+      const recipients = owners.length || !item.team_id ? owners : this.teamMembers(item.team_id);
+      if (!recipients.length) throw err('invalid_state', `There is no team to notify about ${key}.`);
+      const note = `Operator clarification: ${text}`;
+      this.apply(projectId, [{ op: 'upsert', kind: item.kind, key, fields: { unclear: null, unclear_ask: null } }], actor,
+        { note: 'Operator clarified the requirement', notes: { [key]: note }, teamId: item.team_id });
+      this.notify(recipients, 'blueprint_clarified', `The operator clarified ${key} and cleared its unclear flag.\n\n${text.replace(/[\uE000\uE001]/g, '')}`, item.team_id ?? undefined);
+      return { notified: recipients.length };
+    });
+  }
+
   /** The operator asks a team what is unclear in a legacy item (marked before the question route): one fixed notice to its coordinators. */
   askClarify(projectId: string, key: string): { notified: number } {
     const p = this.project(projectId);

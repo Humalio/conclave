@@ -6,7 +6,7 @@ The operator can ask the assignee, the reviewer or the creator of a task a quest
 
 - **Message button.** Each person row in the **People** card that is an agent (the assignee, the reviewer, the creator) has a **Message** icon button. A row with no agent (Not assigned, No review, a creator that is a person) has none.
 - **Composer in place.** The button opens a short composer under the **Questions** card, addressed to that agent and prefilled with `About <task title>:`. **Send** stores the question and wakes the agent. The composer keeps what was typed if the send fails.
-- **Questions thread.** The card lists every question and answer in order, each question with the agent it went to. An operator question has one plain status line under it, updated every 5 seconds without a reload, with the same words as an idea: **Sent**, **Delivered**, **Seen**, **Working**, **Answered**, with the time. A question to a task that is done or cancelled is still sent: the agent is told the task is closed.
+- **Questions thread.** The card lists each question and answer in order. Your messages show **Me** beside the agent you sent them to. A question has one status line, updated every 5 seconds without a reload, with its step and time: **Sent**, **Delivered**, **Seen**, **Working**, or **Answered**. A question on a closed task still goes to the agent with the task's status.
 - **Who can ask.** The operator. A member with the **Tasks** component of the task's project sees the thread and its status but cannot ask: waking an agent is the operator's. A member without it sees no thread, as with the task itself. Every question is audited as `task.question` (task, agent; never the text).
 
 ## What the agent gets

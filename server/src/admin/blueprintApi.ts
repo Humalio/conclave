@@ -388,6 +388,16 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     return { project_id: p.id, key, ...r };
   });
 
+  api.post('/api/projects/:id/items/:key/clarify', async (req) => {
+    const b = body(z.object({ text: z.string().trim().min(1).max(2000), item_rev: z.number().int().positive() }).strict(), req);
+    const p = project(req), a = op(req), key = params(req).key!;
+    return tx(db, () => {
+      const r = bp.clarifyDirect(p.id, key, b.item_rev, b.text, a);
+      audit.event(actor(req), 'blueprint.clarify', { kind: 'project', id: p.id }, { key: p.key, item: key, notified: r.notified });
+      return { project_id: p.id, key, ...r };
+    });
+  });
+
   // ───── writing, proposals, requests ─────
   // Late milestones, one or several at once (the team page): move the date, mark reached, or drop with a reason. All or
   // nothing; each is audited, the Blueprint keeps the history, and each owning team's coordinators get one notice.

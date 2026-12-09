@@ -324,7 +324,7 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     const t = taskOf(req), q = teams.questions;
     if (!t || !q) return { thread: [], people: [] };
     const label = (id: string) => (d.db.prepare('SELECT label FROM agents WHERE id=?').get(id) as { label: string } | undefined)?.label ?? id;
-    return { thread: q.thread(t.id), people: q.addressees(t).map((x) => ({ ...x, label: label(x.agent_id) })) };
+    return { thread: q.thread(t.id, actor(req).id), people: q.addressees(t).map((x) => ({ ...x, label: label(x.agent_id) })) };
   });
   api.post('/api/teams/:id/tasks/:taskId/questions', async (req) => {
     if (req.member) throw new KeyError('denied', 'Only the operator asks an agent a question.');

@@ -112,6 +112,8 @@ describe('asking', () => {
     const g = (await call(admin, 'GET', path())).body;
     expect(g.people.map((x: any) => x.what)).toEqual(expect.arrayContaining(['Assignee', 'Reviewer', 'Creator']));
     expect(g.thread.filter((m: any) => m.author.kind === 'operator').map((m: any) => m.to.id)).toEqual([worker.id, reviewer.id, coord.id]);
+    expect(g.thread[0].author).toEqual({ kind: 'operator', label: 'Me' });
+    expect(app.teams.questions!.thread(task, 'other-viewer')[0]!.author).toEqual({ kind: 'operator', label: 'Operator' });
   });
   it('refuses an empty or over-long question and a task of another team', async () => {
     expect((await ask(worker.id, '   ')).status).toBe(400);

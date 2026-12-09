@@ -1317,16 +1317,23 @@ details.cf summary::-webkit-details-marker{display:none}
 /* telemetry */
 .tm-sub{margin:0 0 var(--s2);font:var(--t-meta);color:var(--muted)}
 .tm-wait{margin-top:var(--s3)}
-.tm-cmp{display:grid;grid-template-columns:minmax(0,1fr) repeat(var(--cols,2),minmax(72px,auto));gap:0}
-.tm-cmp>:not(.tm-l){padding-left:var(--s4)}
-.tm-cmp+.task-brief,.tm-cmp+.overline{margin-top:var(--s3)}
-.tm-cmp.c1{--cols:1}
-.tm-cmp.c2{--cols:2}
-.tm-cmp>span{display:flex;align-items:center;min-height:var(--h-touch);border-top:1px solid var(--line)}
-.tm-cmp>.tm-h{min-height:var(--s8);justify-content:flex-end;border-top:0;font:var(--t-cap);text-transform:uppercase;letter-spacing:var(--track-cap);color:var(--faint)}
-.tm-cmp>.tm-l{font:var(--t-meta);color:var(--muted)}
-.tm-cmp>.tm-v{justify-content:flex-end;font:var(--t-title);font-variant-numeric:tabular-nums;text-align:right}
-.tm-cmp>span:first-child{border-top:0}
+.tm-overview,.tm-periods{display:grid;gap:var(--s3)}
+.tm-overview>.stats{align-content:start}
+.tm-overview>.stats+.stats{border-top:1px solid var(--line);padding-top:var(--s3)}
+.tm-compare-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:var(--s2);margin-bottom:var(--s3)}
+.tm-compare-head .ohd{margin:0}
+.tm-compare-head h2,.tm-period h3{margin:0;font:var(--t-title);overflow-wrap:anywhere}
+.tm-period{min-width:0;padding:var(--s4);border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel-2)}
+.tm-period .stats{--cols:2;margin-top:var(--s3)}
+.tm-period .tm-sub{margin:var(--s3) 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+@media (min-width:768px){
+  .tm-periods{grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+  .tm-period:only-child .stats{--cols:4}
+}
+@media (min-width:1180px){
+  .tm-overview{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s4)}
+  .tm-overview>.stats+.stats{border-top:0;border-left:1px solid var(--line);padding:0 0 0 var(--s4)}
+}
 /* vault on phones: the breadcrumb row (crumbs + agent filter), then the list; the tree is desktop only */
 .vbar{display:flex;align-items:center;gap:var(--s2);margin-bottom:var(--s3)}
 .vbar .crumbs{flex:1}
@@ -1723,10 +1730,6 @@ details.cf summary::-webkit-details-marker{display:none}
 @media (max-width:767px){.rq{grid-template-columns:minmax(0,1fr)}} /* on a phone Approve and Deny go under the request, so its text keeps the card's width */
 .rq-out{grid-column:1 / -1}
 .rq-out:empty{display:none}
-/* telemetry */
-.tm-base{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:var(--s2) var(--s3);align-items:end;margin-top:var(--s2)}
-.tm-spk{display:inline-flex;align-items:flex-end;gap:var(--s1);height:18px}
-.tm-spk i{display:block;width:5px;min-height:1px;background:var(--accent);border-radius:var(--r-sm);opacity:.75}
 /* team plan, two layers: a summary section on the team page (stats, what needs attention, a row per list) and a screen per list.
    Requirements are list rows; milestones are a stepper. */
 .pl-k{font:var(--t-id);color:var(--faint)}
@@ -4125,7 +4128,12 @@ span.vp-tw{cursor:default}
 .cl-ctx{display:flex;flex-direction:column;gap:var(--s1)}
 .cl-ev summary{cursor:pointer;font:var(--t-meta);color:var(--muted)}
 .cl-edit{display:flex;flex-direction:column;gap:var(--s2)}
+.cl-help{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--s1) var(--s2)}
+.cl-help .hint{margin:0}
 .cl-acts{flex-wrap:wrap}
+@media (max-width:767.98px){
+  .cl-acts .btn.lg{flex:1 1 40%;min-width:0;padding-inline:var(--s2);white-space:normal}
+}
 /* Two fields side by side and a step box (the transfer sheet, and the agent.delegate slot's sheet). */
 .dlg-row{display:grid;grid-template-columns:1fr 1fr;gap:var(--s3)}
 /* Transfer members: one block per member, its checkbox line then the Soul only choice. */
@@ -4368,9 +4376,13 @@ span.vp-tw{cursor:default}
 .ut-th:hover,.ut-th:focus-visible{color:var(--text)}
 .ut-th:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .ut-v .ut-th{justify-content:flex-end}
-.ut-go{display:flex;flex-wrap:wrap;gap:var(--s2);padding:var(--s3) var(--card-pad)}
-/* A number tile: the count large (the stat tiles' type), its label under it in secondary text, a chevron on the right.
-   The whole tile is the button; it wraps to the next line when the row is narrow. */
+.ut-go{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s2);margin-top:var(--s4)}
+.ut-go .btn{display:flex;justify-content:flex-start;gap:var(--s2);height:auto;min-height:var(--h-touch);padding:var(--s2) var(--s3);color:var(--accent-t);text-decoration:none;white-space:normal}
+.ut-go .btn span{min-width:0;flex:1}
+.ut-go .btn small{display:block;color:var(--muted);font:var(--t-meta)}
+.ut-go .btn svg{flex:none}
+@media (max-width:767.98px){.ut-go{grid-template-columns:1fr}}
+/* Read-only number tile above the Tasks table. */
 .ut-tile{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:var(--s2);row-gap:2px;flex:1 1 150px;min-width:0;max-width:100%;padding:var(--s3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel);color:inherit;font:inherit;text-align:start;cursor:pointer}
 .ut-tile:hover{background:var(--panel-2)}
 .ut-tile:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -4410,7 +4422,6 @@ span.vp-tw{cursor:default}
   .ut-task{gap:var(--s2)}
   .ut-bar-w{grid-template-columns:84px minmax(0,1fr) minmax(64px,auto)}
   .ut-more .btn{width:100%;min-height:var(--h-touch)}
-  .ut-go .ut-tile{flex:1 1 150px}
 }
 
 /* The person page: one header line, one access row per project, a three-step dialog (docs/dashboard-ux.md) */

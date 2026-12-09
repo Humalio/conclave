@@ -15,9 +15,10 @@ describe('short fold-outs show their content', () => {
     expect(guide).toContain('11. **No fold-out for one or two lines or fields: show the content.** Fold only long content (logs, long lists, raw data).');
   });
 
-  it('shows the starting point\'s fields on Usage under a plain label', () => {
-    expect(js).toContain("${overline(b ? 'Change the starting point' : 'Set a starting point')}\n          <div class=\"tm-base\">");
-    expect(js).not.toMatch(/<summary>[^<]*\$\{b \? 'Change the starting point'/);
+  it('shows saved starting point values on Usage and opens a dialog to edit them', () => {
+    expect(js).toContain('periods.unshift(comparison(b.label,');
+    expect(js).toContain("fbSheet({ title: b ? 'Edit starting point' : 'Add starting point'");
+    expect(js).not.toContain('class="tm-base"');
   });
 
   it('shows a PC\'s old setup lines beside the pill, the row growing to fit', () => {

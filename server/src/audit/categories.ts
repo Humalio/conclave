@@ -261,6 +261,7 @@ export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
   'blueprint.accept_source': 'work',
   'blueprint.archive': 'work',
   'blueprint.ask_unclear': 'work',
+  'blueprint.clarify': 'work',
   'blueprint.board_shared': 'work',
   'blueprint.coordinator_decide': 'work',
   'blueprint.decision_failed': 'work',

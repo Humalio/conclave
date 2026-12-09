@@ -1,7 +1,7 @@
 /**
  * Clarify in the console (docs/dashboard-ux.md, Clarify). The helpers are loaded from public/app.js in vm and their markup
  * checked: the sheet shows the team's question as inert text, Send for whoever may answer, Edit and Drop for the admin only,
- * "Ask the team what's unclear" for an item marked before asks existed, the Needs-you card and Blueprint Review row open the
+ * direct clarification for an item marked before asks existed, the Needs-you card and Blueprint Review row open the
  * sheet, the item page's Unclear pill is its third entrance, and the answer shows on the item afterwards.
  */
 import { describe, it, expect } from 'vitest';
@@ -55,14 +55,14 @@ describe('the Clarify sheet', () => {
     expect(h).toContain('id="clDrop">Drop it');
     expect(h).not.toContain('clAsk');
   });
-  it('offers an item marked before asks existed "Ask the team what\'s unclear", with no Send and the evidence open', () => {
+  it('offers a clear way to send a note when no team question exists, with asking as a separate action', () => {
     const old = { ...item, fields: { ...item.fields, unclear_ask: undefined } };
     const h = L.clSheetH(old, null, 'Analysis', true);
     expect(h).toContain("The team didn&#39;t say what is unclear.");
-    expect(h).toContain('id="clAsk">Ask the team what&#39;s unclear');
-    expect(h).not.toContain('clSend');
+    expect(h).toContain('class="btn lg pri" id="clSend">Send clarification');
+    expect(h).toContain('id="clAsk">Ask the team what’s unclear');
     expect(h).toContain('<details class="cl-ev" open>');
-    expect(h).toContain('Your note to the team (the revision note)');
+    expect(h).toContain('Your clarification to the team');
     // A decider has nothing to do on it: no answer box, only Later.
     const m = L.clSheetH(old, null, 'Analysis', false);
     expect(m).not.toMatch(/clAsk|clSend|clEdit|clDrop|<textarea/);
@@ -75,9 +75,9 @@ describe('the Clarify sheet', () => {
     expect(h).not.toContain('clSend');
     // A declined question: nothing to answer, and the admin may ask the team again (the hub's "its question was declined" row).
     const dec = L.clSheetH(item, { ...ask, status: 'declined' }, 'Analysis', true);
-    expect(dec).toContain('Analysis&#39;s question was declined, so there is nothing to answer.');
-    expect(dec).toContain('id="clAsk">Ask the team what&#39;s unclear');
-    expect(dec).not.toContain('clSend');
+    expect(dec).toContain('Analysis&#39;s question was declined.');
+    expect(dec).toContain('id="clAsk">Ask the team what’s unclear');
+    expect(dec).toContain('id="clSend">Send clarification');
     expect(L.clSheetH(item, { ...ask, status: 'declined' }, 'Analysis', false)).not.toContain('clAsk');
   });
   it('says the team cleared it already instead of a bare conflict', () => {

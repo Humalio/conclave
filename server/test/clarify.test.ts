@@ -77,6 +77,7 @@ beforeAll(async () => {
   if (HAS_ACCOUNT_PROVIDER) {
     const mkUser = async (username: string) => {
       const c = await call(admin, 'POST', '/users', { username });
+      expect(c.status, c.body?.message).toBe(200);
       const first = await adminLogin(base, username, c.body.password);
       expect((await call(first, 'POST', '/me/password', { current: c.body.password, new: PW })).status).toBe(200);
       expect((await call(admin, 'PUT', `/users/${c.body.user.id}/grants`, { grants: [{ project_id: cnv, components: ['tasks', 'blueprint'] }] })).status).toBe(200);
@@ -301,6 +302,37 @@ describe('Clarify: the other ways a question settles', () => {
 });
 
 describe('Clarify: a legacy item', () => {
+  it('sends an operator clarification to the owning team, keeps the wording, and clears the flag only once', async () => {
+    const { key } = fresh('legacy');
+    const before = item(key);
+    const text = 'Use the dry-bulb reading.\nKeep the original units.';
+    const path = `/projects/${cnv}/items/${key}/clarify`;
+    const payload = { text, item_rev: before.rev };
+    if (HAS_ACCOUNT_PROVIDER) expect((await call(dana, 'POST', path, payload)).status).toBeGreaterThanOrEqual(400);
+    expect((await call(admin, 'POST', path, { ...payload, text: ' ' })).status).toBe(400);
+    expect((await call(admin, 'POST', path, { ...payload, item_rev: before.rev - 1 })).status).toBe(409);
+    expect((await call(admin, 'POST', path, payload)).body).toMatchObject({ key, notified: 1 });
+    expect(item(key)).toMatchObject({ title: before.title, body: before.body, status: before.status, rev: before.rev + 1 });
+    expect(item(key).fields['unclear']).toBeUndefined();
+    expect((await needs(admin)).items.some((row: any) => row.kind === 'unclear' && row.item?.key === key)).toBe(false);
+    const read = (await call(admin, 'GET', `/projects/${cnv}/items/${key}`)).body;
+    expect(read.history.revisions[0]).toMatchObject({ note: `Operator clarification: ${text}`, actor_name: 'admin' });
+    expect((await call(admin, 'POST', path, payload)).status).toBe(409);
+    const notes = app.db.prepare("SELECT agent_id, body FROM agent_notices WHERE kind='blueprint_clarified' AND instr(body, ?) > 0").all(key);
+    expect(notes).toEqual([{ agent_id: coord.id, body: expect.stringContaining(text) }]);
+  });
+
+  it('uses the normal answer path for an open question and permits direct clarification after it is declined', async () => {
+    const { key, ask } = fresh();
+    const path = `/projects/${cnv}/items/${key}/clarify`;
+    const payload = { text: 'Use the dry-bulb reading.', item_rev: item(key).rev };
+    expect((await call(admin, 'POST', path, payload)).status).toBe(409);
+    expect(item(key).fields['unclear_ask']).toBe(ask);
+    closeAsks();
+    expect((await call(admin, 'POST', path, payload)).status).toBe(200);
+    expect(item(key).fields['unclear_ask']).toBeUndefined();
+  });
+
   it('Ask the team sends the coordinator one fixed notice, admin only, once the item is unclear and has no open question', async () => {
     const { key } = fresh('legacy');
     const before = (app.db.prepare("SELECT COUNT(*) c FROM agent_notices WHERE agent_id=? AND kind='unclear_ask'").get(coord.id) as { c: number }).c;

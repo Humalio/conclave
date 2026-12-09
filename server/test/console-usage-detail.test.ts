@@ -27,10 +27,9 @@ describe('Usage overview and detail screens', () => {
     expect(js).toContain('const USAGE_TOP = 5;');
     expect(js).toContain('.slice(0, USAGE_TOP)');
     expect(js).toContain("usageAll('agents', nAgents, 'agent')");
-    // The links are number tiles: the same button and data-usage, a number, its label and a chevron, with an accessible name.
-    expect(js).toContain('class="ut-tile" data-usage="tasks" aria-label="${esc(`Tasks measured: ${C.length}`)}"><span class="ut-tile-n">${C.length}</span><span class="ut-tile-l">Tasks measured</span>${ic(\'chev\')}</button>');
-    expect(js).toContain('class="ut-tile" data-usage="agents" aria-label="${esc(`Agents: ${nAgents}`)}"><span class="ut-tile-n">${nAgents}</span><span class="ut-tile-l">Agents</span>${ic(\'chev\')}</button>');
-    expect(css).toContain('.ut-tile{display:grid;');
+    expect(js).toMatch(/href="#usage\/tasks" data-usage="tasks"[^\n]*Explore tasks/);
+    expect(js).toMatch(/href="#usage\/agents" data-usage="agents"[^\n]*Explore agents/);
+    expect(css).toContain('.tm-overview{grid-template-columns:repeat(2,minmax(0,1fr))');
     expect(js).not.toContain("overline('Tasks measured'"); expect(js).toContain('const usageWindow =');
     expect(js).toContain("Show all ${n} ${noun}");
     expect(js).not.toContain("ut-all"); expect(css).not.toContain("ut-all");

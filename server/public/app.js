@@ -10891,7 +10891,7 @@ async function bpWrite(pid, ops, note) {
 /* Clarify (docs/dashboard-ux.md, Clarify): one sheet for an unclear requirement, from Needs you, Blueprint Review and the
    item's Unclear pill. The team's question is its open team_ask (fields.unclear_ask); Send answers it, and the hub clears
    the mark in the same write. Edit and Drop are the admin's ops writes, made after the answer, with it as the revision note.
-   An item marked before asks existed has no question: the sheet offers "Ask the team what's unclear" and no Send. */
+   With no open question, an admin can send a clarification directly or ask the team what is unclear. */
 const CL_CLEARED = 'The team cleared this already';
 const clAdmin = () => !!S.me && S.me.role !== 'member';
 const clOpenAsk = (q) => !!q && ['open', 'needs_info'].includes(q.status);
@@ -10904,16 +10904,17 @@ function clSheetH(it, ask, team, adm) {
   const stmt = it.body || '', ev = bpF(it, 'evidence');
   // The question is an agent's text (L1): escaped, never Markdown or links.
   const q = open ? `<div class="cl-q">${overline(`${team} asks`)}<p class="cl-qt">${esc(ask.question)}</p></div>`
-    : `<p class="hint cl-none">${esc(!ask ? "The team didn't say what is unclear." : ask.status === 'declined' ? `${team}'s question was declined, so there is nothing to answer. Ask the team again what is unclear, or edit or drop the requirement.` : `${team}'s question is closed, so there is nothing to answer here.`)}</p>`;
+    : `<p class="hint cl-none">${esc(!ask ? "The team didn't say what is unclear." : ask.status === 'declined' ? `${team}'s question was declined.` : `${team}'s question is closed.`)}</p>`;
   const ctx = `<div class="cl-ctx">${overline('The requirement')}${stmt ? prose(stmt, 'cl-st') : '<p class="meta bp-empty">No summary written</p>'}`
     + (ev ? `<details class="cl-ev"${open ? '' : ' open'}><summary>Evidence</summary>${prose(ev)}</details>` : '') + '</div>';
-  const area = (lbl) => `<label class="fld"><span class="vlabel">${esc(lbl)}</span><textarea class="inp" id="clA" rows="4" maxlength="2000"${open ? ' data-req' : ''}></textarea></label>`;
-  const edit = `<div class="cl-edit" id="clEd" hidden><label class="fld"><span class="vlabel">Title</span><input class="inp" id="clT" maxlength="200" value="${esc(it.title)}"></label>`
+  const area = (lbl) => `<label class="fld"><span class="vlabel" id="clLabel">${esc(lbl)}</span><textarea class="inp" id="clA" rows="4" maxlength="2000" data-req aria-describedby="${open ? 'clErr' : 'clHint clErr'}"></textarea></label>`;
+  const edit = `<div class="cl-edit" id="clEd" hidden><label class="fld"><span class="vlabel">Title</span><input class="inp" id="clT" maxlength="200" aria-describedby="clErr" value="${esc(it.title)}"></label>`
     + `<label class="fld"><span class="vlabel">What it says</span><textarea class="inp" id="clS" rows="4" maxlength="4000">${esc(stmt || '')}</textarea></label></div>`;
   const btn = (id, label, cls = '') => `<button type="button" class="btn lg${cls}" id="${id}">${esc(label)}</button>`;
-  const acts = [open ? btn('clSend', 'Send and mark clear', ' pri') : adm ? btn('clAsk', "Ask the team what's unclear", ' pri') : '',
+  const acts = [open ? btn('clSend', 'Send and mark clear', ' pri') : adm ? btn('clSend', 'Send clarification', ' pri') : '',
     adm ? btn('clEdit', 'Edit the requirement') : '', adm ? btn('clDrop', 'Drop it', ' bad') : '', '<button type="button" class="btn lg" data-sheet-close>Later</button>'].filter(Boolean).join('');
-  return `<div class="sheet-form"><p class="meta cl-meta">${esc(meta)}</p>${q}${ctx}${adm ? edit : ''}${open || adm ? area(open ? 'Your answer' : 'Your note to the team (the revision note)') : ''}`
+  const help = !open && adm ? `<div class="cl-help"><span class="hint" id="clHint">Sends your note and clears the unclear flag.</span><button type="button" class="btn ghost" id="clAsk">Ask the team what’s unclear</button></div>` : '';
+  return `<div class="sheet-form"><p class="meta cl-meta">${esc(meta)}</p>${q}${ctx}${adm ? edit : ''}${open || adm ? area(open ? 'Your answer' : 'Your clarification to the team') : ''}${help}`
       + `<span class="err" id="clErr" role="alert"></span><div class="sheet-acts cl-acts">${acts}</div></div>`;
 }
 async function clarifySheet(pid, key, anchor) {
@@ -10927,7 +10928,7 @@ async function clarifySheet(pid, key, anchor) {
   const open = clOpenAsk(ask);
   const sh = openSheet({ title: `${it.key} · ${trunc(it.title, 60)}`, anchor, cls: 'form wide cl-sheet', html: clSheetH(it, ask, team, adm) });
   const errEl = $('#clErr', sh), val = () => $('#clA', sh)?.value.trim() || '';
-  const fail = (msg, at) => { errEl.textContent = msg; const el = at && $('#' + at, sh); if (el) { el.setAttribute('aria-invalid', 'true'); el.setAttribute('aria-describedby', 'clErr'); el.focus(); } };
+  const fail = (msg, at) => { errEl.textContent = msg; const el = at && $('#' + at, sh); if (el) { el.setAttribute('aria-invalid', 'true'); el.focus(); } };
   // The team moved first: say so in words, with the way to the requirement, instead of a bare conflict.
   const cleared = () => { $('.cl-acts', sh).innerHTML = `<button type="button" class="btn lg pri" id="clOpen">Open the requirement</button><button type="button" class="btn lg" data-sheet-close>Close</button>`;
     errEl.textContent = `${CL_CLEARED}. Your answer was not sent.`; $('#clOpen', sh).onclick = () => { closeSheet(); openD('bp', bpItemArg(pid, it.key)); }; };
@@ -10937,27 +10938,42 @@ async function clarifySheet(pid, key, anchor) {
   };
   const go = (fn) => () => run(async () => { errEl.textContent = ''; $$('[aria-invalid="true"]', sh).forEach((x) => x.removeAttribute('aria-invalid')); if (await fn() !== false) { closeSheet(); await back(); } });
   // An answer is needed to send it, and is the reason for an edit or a drop (it becomes the revision note).
-  const need = (what) => { const t = val(); if (!t) { fail(open ? `Write your answer to ${what}.` : `Say why, for the team, to ${what}.`, 'clA'); return null; } return t; };
-  $('#clSend', sh)?.addEventListener('click', go(async () => { const t = need('send it'); if (!t || !(await answer(t))) return false; toast(`Sent · ${it.key} is clear`); }));
+  const need = (msg) => { const t = val(); if (!t) { fail(msg, 'clA'); return null; } return t; };
+  $('#clSend', sh)?.addEventListener('click', go(async () => {
+    const text = need(open ? 'Write your answer first.' : 'Write your clarification first.');
+    if (!text) return false;
+    if (open) {
+      if (!(await answer(text))) return false;
+    } else {
+      try { await post(`${P}/items/${encodeURIComponent(it.key)}/clarify`, { text, item_rev: it.rev }); }
+      catch (e) { if (e.status === 409) { fail(e.message); return false; } throw e; }
+    }
+    toast(`Sent · ${it.key} is clear`);
+  }));
   $('#clAsk', sh)?.addEventListener('click', go(async () => {
+    if (val()) { fail('Send your draft as a clarification, or clear it to ask the team.', 'clA'); return false; }
     try { await post(`${P}/items/${encodeURIComponent(it.key)}/ask-unclear`); } catch (e) { if (e.status === 409) { fail(e.message); return false; } throw e; }
     toast(`Asked ${team} what is unclear in ${it.key}`);
   }));
   // Edit opens the title and statement in place; the answer box stays, and saving sends it first.
   $('#clEdit', sh)?.addEventListener('click', (e) => {
     const ed = $('#clEd', sh);
-    if (ed.hidden) { ed.hidden = false; e.currentTarget.textContent = 'Save the edit'; e.currentTarget.classList.add('pri'); $('#clSend', sh)?.classList.remove('pri'); $('#clT', sh).focus(); return; }
+    if (ed.hidden) {
+      ed.hidden = false; e.currentTarget.textContent = 'Save the edit'; e.currentTarget.classList.add('pri');
+      $('#clSend', sh).hidden = true; if (!open) { $('.cl-help', sh).hidden = true; $('#clLabel', sh).textContent = 'Reason for the edit'; }
+      $('#clT', sh).focus(); return;
+    }
     go(async () => {
       const title = $('#clT', sh).value.trim(), st = $('#clS', sh).value.trim();
       if (!title) { fail('The requirement needs a title.', 'clT'); return false; }
-      const t = need('save the edit'); if (!t) return false;
+      const t = need(open ? 'Write your answer before saving the edit.' : 'Write a reason for the edit.'); if (!t) return false;
       if (open && !(await answer(t))) return false;
       await bpWrite(pid, [{ op: 'upsert', kind: it.kind, key: it.key, title, body: st, ...(open ? {} : { fields: { unclear: null } }) }], t);
       toast(`Saved ${it.key}${open ? ' · answer sent' : ''}`);
     })();
   });
   $('#clDrop', sh)?.addEventListener('click', go(async () => {
-    const t = need('drop it'); if (!t) return false;
+    const t = need(open ? 'Write your answer before dropping the requirement.' : 'Write a reason for dropping the requirement.'); if (!t || !confirmOnce(sh, 'clDrop', 'Confirm drop')) return false;
     if (open && !(await answer(t))) return false;
     await bpWrite(pid, [{ op: 'upsert', kind: it.kind, key: it.key, status: 'dropped', ...(open ? {} : { fields: { unclear: null } }) }], t);
     toast(`Dropped ${it.key}${open ? ' · answer sent' : ''}`);
@@ -17714,7 +17730,11 @@ const USAGE_TOP = 5;
 const usageAll = (to, n, noun) => (n ? row({ one: true, title: `Show all ${n} ${noun}${n === 1 ? '' : 's'}`, chev: true, attrs: { 'data-usage': to } }) : '');
 /* The window the figures follow, as the info line of the full screens. */
 const usageWindow = () => (TM_F.days === 1 ? 'Last 24 hours' : `Last ${TM_F.days} days`);
-const usageLinks = () => $$('[data-usage]').forEach((a) => (a.onclick = (e) => { e.preventDefault(); openD('usage', a.dataset.usage); }));
+const usageLinks = () => $$('[data-usage]').forEach((a) => (a.onclick = (e) => {
+  if (a.matches('a') && (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)) return;
+  e.preventDefault();
+  openD('usage', a.dataset.usage);
+}));
 const usageDays = () => `<div class="seg" id="tmDays" role="group" aria-label="Window">${[1, 7, 30].map((n) => `<button type="button" data-days="${n}" class="${TM_F.days === n ? 'on' : ''}">${n === 1 ? '24 h' : n + ' days'}</button>`).join('')}</div>`;
 const usageBindDays = (arg) => $$('#tmDays button').forEach((x) => (x.onclick = () => { TM_F.days = +x.dataset.days; openD('usage', arg, true); }));
 async function usageLoad(withCost = false) {
@@ -17845,12 +17865,20 @@ async function auditTelemetry() {
   // Before/after a team's last change of mode, when there is one in the window.
   const sw = d.switches.at(-1);
   const split = sw ? [done.filter((c) => c.closed_at < sw.at), done.filter((c) => c.closed_at >= sw.at)] : null;
-  const cols = split ? [['Before', split[0]], ['After', split[1]]] : [['With the hub', done]];
-  const cmpRows = [['Calls per task', (L) => avg(L, (c) => c.calls).toFixed(1)], ['Est. hub tokens per task', (L) => { const measured = L.filter((c) => c.est_tokens != null); return measured.length ? '≈ ' + kTok(Math.round(avg(measured, (c) => c.est_tokens))) : '—'; }], ['Time per task', (L) => dHM(avg(L, (c) => c.elapsed_ms))], ['Cycles', (L) => String(L.length)]];
-  const cmp = `<div class="tm-cmp c${cols.length}"><span></span>${cols.map(([h]) => `<span class="tm-h">${esc(h)}</span>`).join('')}${cmpRows.map(([l, f]) => `<span class="tm-l">${esc(l)}</span>${cols.map(([, L]) => `<span class="tm-v">${L.length ? f(L) : '—'}</span>`).join('')}`).join('')}</div>`;
   const b = d.baseline;
-  const spark7 = (arr) => { const m = Math.max(1, ...arr); return `<span class="tm-spk">${arr.map((v) => `<i style="height:${Math.round((v / m) * 100)}%" title="${v}"></i>`).join('')}</span>`; };
   const stat = (v, l, sub) => `<div class="stat"><span class="stat-v">${v}</span><span class="stat-l">${l}</span>${sub ? `<span class="stat-l">${sub}</span>` : ''}</div>`;
+  const cols = split ? [['Before the switch', split[0]], ['After the switch', split[1]]] : [['With the hub', done]];
+  const comparison = (title, figures, note) => `<section class="tm-period"><h3>${esc(title)}</h3><div class="stats">${figures}</div>${note ? `<p class="tm-sub">${esc(note)}</p>` : ''}</section>`;
+  const periods = cols.map(([title, tasks]) => {
+    const measured = tasks.filter((c) => c.est_tokens != null);
+    return comparison(title,
+      stat(tasks.length ? avg(tasks, (c) => c.calls).toFixed(1) : '—', 'Calls per task')
+      + stat(measured.length ? '≈ ' + kTok(Math.round(avg(measured, (c) => c.est_tokens))) : '—', 'Est. hub tokens per task')
+      + stat(tasks.length ? dHM(avg(tasks, (c) => c.elapsed_ms)) : '—', 'Time per task')
+      + stat(tasks.length.toLocaleString(), 'Tasks closed'));
+  });
+  if (b) periods.unshift(comparison(b.label, stat(b.calls_per_cycle.toLocaleString(), 'Calls per task')
+    + stat(kTok(b.tokens_per_cycle), 'Entered tokens per task'), b.note));
   const nTeam = TM_F.team ? 1 : 0;
   // The overview shows only what is worth a look: the top 5 by tokens, the 5 slowest or most overdue tasks, the top 5 by hub calls.
   const spendTop = d.usage.filter((u) => u.shared && u.total_tokens > 0).sort((x, y) => y.total_tokens - x.total_tokens).slice(0, USAGE_TOP);
@@ -17858,11 +17886,15 @@ async function auditTelemetry() {
   return {
     t: `${ic('pulse')}Usage`,
     b: vtools(`<div class="seg" id="tmDays" role="group" aria-label="Window">${[1, 7, 30].map((n) => `<button type="button" data-days="${n}" class="${TM_F.days === n ? 'on' : ''}">${n === 1 ? '24 h' : n + ' days'}</button>`).join('')}</div>${filterBtn('tmMore', nTeam)}`) +
-      `<div class="pcard"><div class="stats">${overline('Hub')}${stat(d.totals.calls.toLocaleString(), 'Hub calls')}${stat(`${share}<small>%</small>`, 'Coordination')}${stat(d.totals.measured_calls ? '≈ ' + kTok(d.totals.est_tokens) : '—', 'Est. hub tokens')}
-        ${overline('Work')}${stat(done.length, 'Tasks closed')}${stat(d.operator.status_reports, 'Coordinator reports', d.operator.status_requests ? `${d.operator.status_requests} asked by you` : '')}${stat(d.operator.directives, 'Directives')}</div>
-        ${d.operator.approvals_waiting ? `<div class="tm-wait">${pill(`${plural(d.operator.approvals_waiting, 'approval')} waiting`, 'warn')}</div>` : ''}</div>` +
+      `<div class="pcard"><div class="tm-overview"><div class="stats">${overline('Hub')}${stat(d.totals.calls.toLocaleString(), 'Hub calls')}${stat(`${share}<small>%</small>`, 'Coordination')}${stat(d.totals.measured_calls ? '≈ ' + kTok(d.totals.est_tokens) : '—', 'Est. hub tokens')}</div>
+        <div class="stats">${overline('Work')}${stat(done.length, 'Tasks closed')}${stat(d.operator.status_reports, 'Coordinator reports', d.operator.status_requests ? `${d.operator.status_requests} asked by you` : '')}${stat(d.operator.directives, 'Directives')}</div></div>
+        ${d.operator.approvals_waiting ? `<div class="tm-wait">${pill(`${plural(d.operator.approvals_waiting, 'approval')} waiting`, 'warn')}</div>` : ''}
+        ${C.length || nAgents ? `<div class="ut-go">
+          <a class="btn" href="#usage/tasks" data-usage="tasks">${ic('note')}<span>Explore tasks<small>${C.length.toLocaleString()} measured</small></span>${ic('chev')}</a>
+          <a class="btn" href="#usage/agents" data-usage="agents">${ic('pulse')}<span>Explore agents<small>${plural(nAgents, 'agent')}</small></span>${ic('chev')}</a>
+        </div>` : ''}</div>` +
       `<div class="pcard"><div class="ohd">${overline('Insights', d.insights.length || '')}${info(`Plain rules over the shared numbers: ${d.insight_rules.compactions_per_day} or more compactions in a day; cache reads under ${d.insight_rules.cache_read_min_pct}% of input (from ${kTok(d.insight_rules.cache_read_min_tokens)} tokens); an estimated spend per task above ${d.insight_rules.per_task_times_team} times the team's middle (from ${d.insight_rules.per_task_min_agents} agents). Agents that do not share usage are not judged.`)}</div>
-        ${d.insights.length ? d.insights.map((i) => row({ as: 'div', lead: ic('pulse'), title: raw(`<a href="#" data-ses="${esc(i.agent_id)}">${esc(i.label)}</a>`), meta: esc(i.text) })).join('') : `<div class="empty ok">${ic('check')}<span>Nothing to fix in this window</span></div>`}</div>` +
+        ${d.insights.length ? d.insights.map((i) => row({ as: 'div', lead: ic('pulse'), title: raw(`<a href="#" data-ses="${esc(i.agent_id)}">${esc(i.label)}</a>`), meta: i.text })).join('') : `<div class="empty ok">${ic('check')}<span>Nothing to fix in this window</span></div>`}</div>` +
       `<div class="pcard"><div class="ohd">${overline('Spend and context')}${info('Agent totals include all reporting PCs. Hub token estimates come from recorded reply sizes.')}</div>
         <p class="tm-sub">Model tokens · ${TM_F.days === 1 ? 'Today (UTC)' : 'Latest ' + TM_F.days + ' UTC days'}${TM_F.team ? ' · Selected team’s agents, across all their work' : ''}</p>
         ${d.spend.agents_reported ? `<div class="stats">${stat(esc(kTok(d.spend.total_tokens)), 'Total tokens')}${stat(esc(kTok(d.spend.input_tokens)), 'Uncached input')}${stat(esc(kTok(d.spend.output_tokens)), 'Output')}${stat(esc(kTok(d.spend.cache_read_tokens)), 'Cache reads')}${stat(esc(kTok(d.spend.cache_write_tokens)), 'Cache writes')}${stat(d.spend.cache_read_pct === null ? '—' : `${d.spend.cache_read_pct}<small>%</small>`, 'Cache read')}
@@ -17871,16 +17903,10 @@ async function auditTelemetry() {
         ${spendTop.map((u) => row({ as: 'div', lead: `<span class="av lg">${esc(initials(u.label))}</span>`, title: raw(`<a href="#" data-ses="${esc(u.agent_id)}">${esc(u.label)}</a>`),
           meta: u.shared ? `${esc(kTok(u.total_tokens))} tokens · cache ${u.cache_read_pct === null ? '—' : u.cache_read_pct + '%'} · fill ${u.fill_pct === null ? '—' : u.fill_pct + '%'} · ${plural(u.compacts ?? 0, 'compaction')} · ${plural(u.tasks_done, 'task')} done` : `Not shared · ${plural(u.tasks_done, 'task')} done`,
           trail: u.shared ? `<span title="Estimate: tokens in the window divided by tasks done">${u.est_tokens_per_task === null ? '—' : '≈ ' + esc(kTok(u.est_tokens_per_task)) + ' / task'}</span>` : pill('Not shared', 'idle') })).join('')}${usageAll('agents', nAgents, 'agent')}</div>` +
-      `<div class="pcard"><div class="ohd">${overline('Is it worth it?')}${info('The hub counts its own calls and the size of its answers, not the agents\' whole context. It pays off when its cycles need fewer calls than the baseline.')}</div>
-        ${split ? `<p class="tm-sub">${esc(dt(sw.at))} · switched to ${sw.mode === 'on_demand' ? 'on demand' : 'polling'}</p>` : ''}${cmp}
-        ${b ? `${overline('Starting point · ' + b.label)}${kv('Calls per task', String(b.calls_per_cycle))}${kv('Tokens per task', esc(kTok(b.tokens_per_cycle)))}${b.note ? `<p class="tm-sub">${esc(b.note)}</p>` : ''}` : ''}
-        ${overline(b ? 'Change the starting point' : 'Set a starting point')}
-          <div class="tm-base"><label class="fld"><span class="vlabel">Name</span><input class="inp" id="tbL" value="${esc(b?.label || 'Before the hub')}"></label>
-          <label class="fld"><span class="vlabel">Calls per cycle</span><input class="inp" id="tbC" type="number" min="0" step="0.5" value="${b?.calls_per_cycle ?? ''}"></label>
-          <label class="fld"><span class="vlabel">Tokens per cycle</span><input class="inp" id="tbT" type="number" min="0" step="1000" value="${b?.tokens_per_cycle ?? ''}"></label>
-          <label class="fld"><span class="vlabel">Note</span><input class="inp" id="tbN" maxlength="500" value="${esc(b?.note || '')}" placeholder="Where the numbers come from"></label>
-          <button type="button" class="btn pri" id="tbGo">${ic('check')}Save starting point</button></div></div>` +
-      `<div class="pcard"><div class="ut-go">${C.length || nAgents ? `<button type="button" class="ut-tile" data-usage="tasks" aria-label="${esc(`Tasks measured: ${C.length}`)}"><span class="ut-tile-n">${C.length}</span><span class="ut-tile-l">Tasks measured</span>${ic('chev')}</button><button type="button" class="ut-tile" data-usage="agents" aria-label="${esc(`Agents: ${nAgents}`)}"><span class="ut-tile-n">${nAgents}</span><span class="ut-tile-l">Agents</span>${ic('chev')}</button>` : none('note', 'No task closed and no agent active in this window')}</div></div>`,
+      `<section class="pcard tm-compare"><div class="tm-compare-head"><div class="ohd"><h2>Usage comparison</h2>${info('Hub token estimates cover its recorded replies. The starting point uses the numbers you enter.')}</div>
+        ${S.me?.role !== 'member' ? `<button type="button" class="btn" id="tbEdit">${ic(b ? 'edit' : 'plus')}${b ? 'Edit starting point' : 'Add starting point'}</button>` : ''}</div>
+        ${split ? `<p class="tm-sub">${esc(dt(sw.at))} · switched to ${sw.mode === 'on_demand' ? 'on demand' : 'polling'}</p>` : ''}
+        <div class="tm-periods">${periods.join('')}</div></section>`,
     after() {
       usageLinks();
       $$('#tmDays button').forEach((x) => (x.onclick = () => { TM_F.days = +x.dataset.days; openD('usage', '', true); }));
@@ -17888,14 +17914,25 @@ async function auditTelemetry() {
         const sh = openSheet({ title: 'Filter telemetry', anchor: e.currentTarget, html: `<div class="sheet-form">${selField('tmTeam', 'Team', [['', 'All teams'], ...S.teams.map((t) => [t.id, t.name])], TM_F.team)}</div>` });
         $('#tmTeam', sh).onchange = () => { TM_F.team = $('#tmTeam', sh).value; openD('usage', '', true); };
       };
-      $('#tbGo').onclick = () => run(async () => {
-        const calls = Number($('#tbC').value), tok = Number($('#tbT').value);
-        if (!(calls >= 0) || !(tok >= 0) || $('#tbC').value === '' || $('#tbT').value === '') return toast('Enter calls and tokens per cycle', true);
-        await api('/telemetry/baseline', 'PUT', { label: $('#tbL').value.trim() || 'Before the hub', calls_per_cycle: calls, tokens_per_cycle: tok, ...($('#tbN').value.trim() ? { note: $('#tbN').value.trim() } : {}) });
-        toast('Starting point saved'); openD('usage', '', true);
-      });
+      $('#tbEdit')?.addEventListener('click', (e) => usageStartingPoint(b, e.currentTarget));
     },
   };
+}
+function usageStartingPoint(b, anchor) {
+  fbSheet({ title: b ? 'Edit starting point' : 'Add starting point', anchor, label: 'Save starting point',
+    fields: `<label class="fld"><span class="vlabel">Name</span><input class="inp" id="tbL" maxlength="120" value="${esc(b?.label || 'Before the hub')}"></label>
+      <label class="fld"><span class="vlabel">Calls per task</span><input class="inp" id="tbC" type="number" min="0" max="1000" step="any" value="${b?.calls_per_cycle ?? ''}" data-req></label>
+      <label class="fld"><span class="vlabel">Tokens per task</span><input class="inp" id="tbT" type="number" min="0" max="1000000000" step="any" value="${b?.tokens_per_cycle ?? ''}" data-req></label>
+      <label class="fld"><span class="vlabel">Note (optional)</span><textarea class="inp" id="tbN" maxlength="500" rows="3">${esc(b?.note || '')}</textarea></label>`,
+    onGo: async (sh) => {
+      const calls = $('#tbC', sh), tokens = $('#tbT', sh), note = fbVal(sh, 'tbN');
+      if (!calls.value || !calls.validity.valid) return ['Enter calls per task between 0 and 1,000.', 'tbC'];
+      if (!tokens.value || !tokens.validity.valid) return ['Enter tokens per task between 0 and 1 billion.', 'tbT'];
+      await api('/telemetry/baseline', 'PUT', { label: fbVal(sh, 'tbL') || 'Before the hub', calls_per_cycle: calls.valueAsNumber, tokens_per_cycle: tokens.valueAsNumber, ...(note ? { note } : {}) });
+      toast('Starting point saved');
+      if (DR.type === 'usage' && !DR.arg) await openD('usage', '', true);
+    },
+  });
 }
 const AUD_VERB = { reset: 'reset', member_add: 'added a member to', member_remove: 'removed a member from', acknowledged: 'acknowledged', closed: 'closed', request: 'requested', archive: 'archived', playbook: 'changed the playbook of', create: 'created', update: 'changed', delete: 'deleted', rotate: 'rotated', revoke: 'revoked', suspend: 'suspended', reactivate: 'resumed', expiry: 'changed expiry of', start: 'started', stop: 'stopped', pause: 'paused', resume: 'resumed', on: 'turned on', off: 'turned off', bootstrap: 'set up', approve: 'approved', deny: 'denied', end_logins: 'ended logins of' };
 /* Actions whose verb and noun do not make a sentence on their own; the object (named and linked) follows on the next line. */

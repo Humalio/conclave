@@ -306,7 +306,9 @@ The other clean-up rules (activity, revoked keys, finished items, stale PCs and 
 
 ### Telemetry and its data
 
-- <a id="spec-telem-01"></a>**SPEC-TELEM-01 · What telemetry reads.** Telemetry (Auditing → Telemetry) is for the operator only. It is built from what the hub already records (calls, task events) and, for spend and context, from the numbers a PC's connector reports: tokens by kind, cache reads, context fill, compactions and resets. It shows these per team and per agent over the chosen window. A cost per task is labelled an estimate. Its Insights list names agents that compact often, read little from cache or spend much per task, and shows one check line when nothing is wrong.
+Open **Work → Usage** for Hub and Work totals. **Explore tasks** and **Explore agents** open the detailed lists. **Usage comparison** shows per-task figures for the selected window and the recorded starting point, if there is one. Use **Add starting point** or **Edit starting point** to enter numbers from a separate run. Estimated hub tokens cover recorded hub replies.
+
+- <a id="spec-telem-01"></a>**SPEC-TELEM-01 · What telemetry reads.** Usage is for the operator only. It is built from what the hub already records (calls, task events) and, for spend and context, from the numbers a PC's connector reports: tokens by kind, cache reads, context fill, compactions and resets. It shows these per team and per agent over the chosen window. A cost per task is labelled an estimate. Its Insights list names agents that compact often, read little from cache or spend much per task, and shows one check line when nothing is wrong.
 - <a id="spec-telem-02"></a>**SPEC-TELEM-02 · Opt-in and "not shared".** Usage and context numbers are only kept and shown for a PC whose user has usage reports on. An agent on any other PC shows "not shared" and adds nothing to a total, not even a zero.
 - <a id="spec-telem-03"></a>**SPEC-TELEM-03 · Retention.** Daily usage and the context history (one reading a minute per agent at most) are kept 400 days (`retention.usage_days`) and are deleted with the PC's data when the PC is removed.
 

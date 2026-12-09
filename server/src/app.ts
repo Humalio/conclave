@@ -199,7 +199,8 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
       : undefined;
     // A recovery notice uses the existing planning wake so deployed connectors can deliver it.
     const recovery = kind === 'task_access_refused' || kind === 'task_undelivered' || kind === 'task_overdue';
-    connector.deliver(agentId, { notice: completion ? 'request' : recovery ? 'plan_request' : kind, task, team, request });
+    const planning = recovery || kind === 'blueprint_clarified';
+    connector.deliver(agentId, { notice: completion ? 'request' : planning ? 'plan_request' : kind, task, team, request });
   };
   keys.onAccessEnded = (e) => { if (e.machine) connector.accessEnded(e.machine); if (e.credential) connector.streams.closeCredential(e.credential); };
   const messaging = new Messaging(db, keys, links);

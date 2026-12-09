@@ -294,6 +294,7 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'GET /api/projects/:id/questions': 'filtered',
   'POST /api/projects/:id/items/:key/archive': 'admin',
   'POST /api/projects/:id/items/:key/ask-unclear': 'admin',
+  'POST /api/projects/:id/items/:key/clarify': 'admin',
   'POST /api/projects/:id/items/:key/resolve-missed': 'admin',
   'POST /api/projects/:id/milestones/resolve-missed': 'admin',
   'POST /api/projects/:id/items/:key/drop-paper': 'admin',
