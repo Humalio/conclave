@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased · The agent brief on the PC
+## 2.0.7 · The agent library
 
+- The hub keeps one library of directives, roles, guides and subagents. The operator assigns each item to everyone, a project, a team, a team role or one agent, and the hub builds one brief per agent from what is assigned now. Agents confirm what they have seen with `brief_read`; a shortened directive counts as read only once the agent reads it in full.
+- Migration 0273 adds the library items, their versions, assignments, exemptions and the agents’ briefs.
+- The console has a Library screen with Give to and Add role, and each agent shows its Brief card.
 - Connector 1.0.27 writes each agent's brief from the hub into its instruction file (`CLAUDE.md`, or `CLAUDE.local.md` where the repo tracks a `CLAUDE.md`; `AGENTS.override.md`; `.hermes.md`) and Claude Code subagent files, at every check-in and before every wake and restore, whenever the version changed. A run reports the version it started with, and start prompts no longer ask for `directives_read` when a brief is on disk. Hubs without briefs keep the old role file.
 
 ## 2.0.6 · Runs without access step back

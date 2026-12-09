@@ -1,7 +1,7 @@
 /**
  * Work → Library and the agent page's Brief card (docs/agent-library.md §9): the kind filter over the Directives screen, the
  * Roles, Guides and Subagents lists filtered by where an item is given, Give to… and Add role… with the reach before saving, and
- * the Brief card's state, size by section and what was shortened. Bruno's two changes to the approved mockup are checked too:
+ * the Brief card's state, size by section and what was shortened. The operator's two changes to the approved mockup are checked too:
  * the card shows no version codes, and reach is a count of agents whose names open on a tap, never initials.
  * Static checks on the console source, evaluated with small stubs, like console-agent-cards.test.ts.
  */
@@ -138,7 +138,7 @@ describe('Brief card', () => {
     const none = L.briefCardBody(b({ delivered_version: null, delivered_at: null }));
     expect(none).toContain('Not on the PC yet');
     expect(none).not.toContain('written');
-    // Bruno: no version codes on the card; the preview skips the header line that carries one.
+    // The operator: no version codes on the card; the preview skips the header line that carries one.
     for (const h of [cur, none]) { expect(h).not.toContain('abcdef123456'); expect(h).not.toContain('000000000000'); }
   });
   it('lists what was shortened only when something was, with a count on the size line', () => {
