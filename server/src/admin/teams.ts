@@ -312,7 +312,8 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     // A member gets the count only here; an approver reads the files through the review's routes while the task waits for them.
     const count = d.attachments?.count(t.id) ?? 0;
     if (req.member) return { task: { ...teams.taskView(t), attachments_count: count }, events: events.map((e) => (e.actor_kind === 'admin' ? { ...e, actor_id: null } : e)) };
-    return { task: { ...teams.taskView(t), operator_brief: t.operator_brief ?? null, attachments_count: count, attachments: d.attachments?.consoleView(t.id) ?? { brief: null, rounds: [] }, turn: turnsOf([t.id])(t.id), module_panels:teams.taskPanel?.(t.id) ?? [] }, events };
+    const recorded_tokens = t.status === 'done' ? d.connector?.wakeBudget.recordedTaskTokens(t.team_id, t.id) ?? null : null;
+    return { task: { ...teams.taskView(t), operator_brief: t.operator_brief ?? null, attachments_count: count, attachments: d.attachments?.consoleView(t.id) ?? { brief: null, rounds: [] }, turn: turnsOf([t.id])(t.id), module_panels:teams.taskPanel?.(t.id) ?? [], recorded_tokens }, events };
   });
   // Questions about a task (docs/task-questions.md): the thread for whoever sees the task; asking is the operator's (it wakes an agent).
   const taskOf = (req: FastifyRequest) => {

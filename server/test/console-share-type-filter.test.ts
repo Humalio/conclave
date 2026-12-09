@@ -74,9 +74,16 @@ describe('the Transfers tab\'s file-type filter', () => {
 
   it('sits next to the Transfers / Channels switch and marks each row with its kinds', () => {
     const view = slice('VIEWS.shares =', '/* Recipients are agent:');
-    expect(view).toContain('const L = (await api(\'/shares\')).shares, K = L.map(shKinds);');
-    expect(view).toContain('b: seg(shTypeH(K)) + ');
+    expect(view).toContain("await api('/shares?' + new URLSearchParams({ from, to }))");
+    expect(view).toContain('b: seg(time + shTypeH(K) + span)');
     expect(view).toContain("attrs: { 'data-share': s.id, 'data-shx': K[i].join(' ') }");
-    expect(view).toContain("after() { shTypeApply(); const t = $('#shType'); if (t) t.onchange = () => { SH_TYPE = t.value; shTypeApply(); }; } };");
+    expect(view).toContain("t.onchange = () => { SH_TYPE = t.value; shTypeApply(); }");
+  });
+
+  it('starts on seven days and reuses the Custom date sheet on Transfers', () => {
+    const time = slice('const SH_WINDOWS = ', 'VIEWS.shares =');
+    const range = new Function(time + 'return shWindow;')();
+    expect(range(10 * 864e5)).toEqual({ from: 3 * 864e5, to: 10 * 864e5 });
+    expect(slice('VIEWS.shares =', '/* Recipients are agent:')).toContain("logDateSheet('Custom transfer dates'");
   });
 });

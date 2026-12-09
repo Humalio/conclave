@@ -156,11 +156,10 @@ export function registerPhase2(api: FastifyInstance, d: Phase2Deps, actor: (r: F
     const m = keys.machine(id)!;
     const appKeys = keys.credentials({ kind: 'app_key', machineId: id });
     const agents = pcAgents.all(id, Date.now() - 7 * 86400_000) as { id: string; label: string; last_at: number; connected_at: number | null; last_active_at: number | null }[];
-    const bridge = setup.bridgeInfo(id);
-    // Last seen: the latest of a call through its app keys and a bridge heartbeat.
-    const last_seen_at = Math.max(0, ...appKeys.map((c) => c.last_used_at ?? 0), bridge.last_seen_at ?? 0) || null;
+    const bridge = setup.bridgeInfo(id), connector = d.connector?.status(id) ?? null;
+    const last_seen_at = Math.max(0, ...appKeys.map((c) => c.last_used_at ?? 0), bridge.last_seen_at ?? 0, connector?.last_check_in_at ?? 0) || null;
     // The connector's report and the latest Disconnect (docs/connector.md): null fields until a connector reports them.
-    return { ...m, bridge, folders: setup.folders(id), app_keys: appKeys.length, agents, last_seen_at, connector: d.connector?.status(id) ?? null, disconnect: d.connector?.disconnectView(id) ?? null,
+    return { ...m, bridge, folders: setup.folders(id), app_keys: appKeys.length, agents, last_seen_at, connector, disconnect: d.connector?.disconnectView(id) ?? null,
       recruit_placement_ready: d.recruitPlacementReady?.(id) ?? false,
       // Restore is offered while a checkout's restore prompt is ready and targets this PC.
       restore_checkout: (restoreOf.get(id) as { id: string; team_id: string } | undefined) ?? null };

@@ -149,6 +149,14 @@ describe('PC setup and bridge', () => {
     expect(r.status).toBe(200);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(900);
   });
+
+  it('uses the connector heartbeat as Last seen even on a PC with no app keys', async () => {
+    const pc = (await api('POST', '/pcs', { name: 'connector-only-fixture' })).body.pc;
+    const last = Date.now() - 1500;
+    app.db.prepare('INSERT INTO connector_reports(machine_id, first_check_in_at, last_check_in_at) VALUES (?,?,?)').run(pc.id, last - 1000, last);
+    const listed = (await api('GET', '/pcs')).body.pcs.find((p: { id: string }) => p.id === pc.id);
+    expect(listed).toMatchObject({ app_keys: 0, last_seen_at: last, connector: { last_check_in_at: last } });
+  });
 });
 
 describe('links, whoami, sessions, topology, metrics, archive', () => {

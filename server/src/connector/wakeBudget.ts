@@ -50,6 +50,15 @@ export class WakeBudget {
       runs: runs.map(({ counters, ...run }) => ({ ...run, counters: counters ? JSON.parse(counters) as WakeCounters : null })) };
   }
 
+  /** Reported counters from wakes attached directly to this task. Reasoning is already part of output. */
+  recordedTaskTokens(team: string, task: string): number | null {
+    const row = this.db.prepare(`SELECT SUM(json_extract(counters,'$.input') + json_extract(counters,'$.cache_read')
+      + json_extract(counters,'$.cache_write') + json_extract(counters,'$.output')) AS tokens
+      FROM wake_token_runs WHERE team_id=? AND task_id=? AND ended_at IS NOT NULL AND counters IS NOT NULL`)
+      .get(team, task) as { tokens: number | null };
+    return row.tokens;
+  }
+
   currentHold(team: string, optedIn: boolean): HoldReason | null {
     return this.hold(team, this.config(team), optedIn, dayOf(this.clock()));
   }

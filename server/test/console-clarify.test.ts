@@ -20,6 +20,7 @@ vm.runInContext(
     "const overline = (t) => `<div class=\"overline\"><span>${esc(t)}</span></div>`; const prose = (t, c = '') => `<div class=\"md prose ${c}\">${esc(t)}</div>`;",
     "const mdText = (s) => esc(s); const nyUntil = () => ''; const nySum = () => ''; const nyOpsLine = () => '';",
     slice('const CL_CLEARED = ', 'async function clarifySheet('), slice('const bpClarified = ', '</div>`; };') + '</div>`; };',
+    line('const bpPart = '), slice('function bpChatTeam(', 'const bpShared = '),
     slice('const nyLaterBtn = ', '\n'), slice('const nyPinBtn = ', '\n'), slice('/* Reply… opens the note box', '/* A card (docs/design-guidelines.md'), slice('const nyRelayDecision = ', '/* A row set aside with Later'),
     'this.lib = { clSheetH, clOpenAsk, bpClarified, nyBody, nyBtns, CL_CLEARED };'].join('\n'),
   ctx,
@@ -111,6 +112,17 @@ describe('the entrances', () => {
     const h = L.nyBtns(row, open);
     expect(h).toMatch(/^<button type="button" class="btn sm pri" data-clarify="p1\|AN-R1"/);
     expect(h).toContain('data-ny-later="ny_1|1"');
+  });
+  it('lets an admin draft a relevance check to the owning coordinator', () => {
+    ctx.S.teams = [{ id: 'team_an', project_id: 'p1', lead_id: 'agent_lead', status: 'running' }];
+    ctx.S.me = { role: 'admin' };
+    const mine = { ...row, scope: { team_id: 'team_an' } };
+    expect(L.nyBody(mine, open, 'ny').acts[2]).toContain('data-stale-team="team_an" data-stale-key="AN-R1">Ask if still relevant');
+    expect(L.nyBody({ ...mine, scope: { team_id: 'other_team' } }, open, 'ny').acts[2]).toBe('');
+    ctx.S.me = { role: 'member' };
+    expect(L.nyBody(mine, open, 'ny').acts[2]).toBe('');
+    ctx.S.me = null;
+    ctx.S.teams = [];
   });
   it('puts a Clarify button in the amber box under the item title, and routes data-clarify', () => {
     expect(js).toContain('<div class="bp-unclear" role="note">');

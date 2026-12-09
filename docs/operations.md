@@ -4,15 +4,14 @@ The hub keeps its state in one SQLite file. **Settings → Database** in the con
 
 ## Health at a glance
 
-The page answers one question first: is the database OK, and does anything need you? The top is the health line with the size, the newest backup and the last check ("58 MB · last backup 1d ago · checked 2h ago"), with a small check mark while it is healthy. When something needs you, a short warning in warning colour stands above those facts (its full text is the tooltip), with **Run full check** beside it when the last check failed. **Check integrity** and **Compact…** follow, each with its last run in grey under it.
+The Database page uses standalone cards in two columns on wide screens. It stacks them on narrower screens.
 
-From 1024 px those two actions sit at the right end of the health line, and below it come two equal columns, aligned at the top; narrower, it is one column in this order:
-
-- **Space** (left): the vault's stored blobs and the backups as two figures; then **Records by area**, the five largest areas with a thin bar and the count, and **Show all** for the rest. The hub counts every table once a day and keeps those counts 400 days; the growth over 7 and 30 days shows under an area only once there are counts that old.
-- **Cleanup rules** (right): one row per rule with its plain state ("Off", "On · removes older than 180 days") and one **Change…** button. The sheet it opens holds the days, the on/off switch, a **Preview** and the rule's explanation; saving asks for the password as every change does. The built-in rules sit under a closed **Built in** line.
-- **History** (right): one row that opens a sheet with the backups (the keep rules and the newest one, whoever wrote it: a deploy, a clean-up run or a Reset) and every run.
-
-Each fact appears once on the page.
+- **Integrity** shows when the hub last checked the database and whether the check passed. **Check integrity** runs a full check.
+- **Storage** shows how much space the database, vault store and backups use. **Compact** reclaims disk space.
+- **Records by area** shows the largest categories and any growth warning. **Show all** opens the remaining counts. Seven- and 30-day changes appear once the hub has enough history.
+- **Cleanup rules** shows which rules run automatically. **Change** opens that rule's schedule, age limit and preview. Built-in rules can be expanded from their own row.
+- **History** in the Integrity card opens a separate page with recent runs and backup details. It starts on **Changes and issues**. Choose **Checks** to see routine integrity runs or **All** for the full recent list.
+- **Delete data** in the Danger zone opens the existing deletion preview and confirmation.
 
 ## Clean-up rules
 
@@ -139,8 +138,8 @@ Removed data still exists in the backups until the next run replaces the hub's o
 
 ## Maintenance
 
-- **Check integrity.** Each night the hub runs `PRAGMA quick_check`. **Full check** runs `PRAGMA integrity_check` on request. Both are recorded in the run history, and a failed check turns the health line into a warning.
-- **Compact.** `VACUUM` gives back the space freed by clean-up runs. It needs free disk space about the size of the database and blocks writes while it runs, so it is refused when free space is less than the database's size plus 10% and 64 MB, shows how long it is expected to take, asks for the password, and runs only from the page, never on the schedule. The run history shows the space it got back.
+- **Check integrity.** Each night the hub runs `PRAGMA quick_check`. **Check integrity** runs `PRAGMA integrity_check` on request. Both appear in the run history, and a failed check is shown in the Integrity card.
+- **Compact.** `VACUUM` gives back space freed by clean-up runs. The confirmation sheet also offers to replace context readings older than 48 hours with hourly summaries, keeping the sample count, average and range of context fill, compaction counter range, and last reading for each agent, PC, model, and window size. Individual readings within those older hours are no longer available. This leaves usage and token accounting intact. Compact needs free space of about the database size plus 10% and 64 MB, blocks writes while it runs, asks for the password, and runs only on demand. The run history shows rows removed and space reclaimed.
 
 ## Kept by Reset
 
@@ -155,13 +154,13 @@ All admin only (`403 admin_only` for members).
 - `PUT /api/db-health/rules/:key {enabled?, days?, password, totp?}`: change a rule (audited `retention.rule_set`).
 - `POST /api/db-health/rules/:key/run {password, totp?}`: back up, then run the rule (audited `retention.run`).
 - `POST /api/db-health/check {full?}`: run the quick or the full integrity check.
-- `POST /api/db-health/compact {password, totp?}`: compact the database.
+- `POST /api/db-health/compact {password, totp?, summarize_context?}`: compact the database. Pass `summarize_context: true` to summarize older context readings first.
 - `GET /api/pcs/:id/remove`: the preview of Remove PC, with any reasons it is refused. Changes nothing.
 - `POST /api/pcs/:id/remove {confirm, password, totp?, preview_total?}`: back up, then remove the PC (`confirm` is the PC's name; audited `pc.remove`).
 
 ### Audit browsing
 
-Audit, Calls and Files offer cursor paging, hourly summaries and JSON or CSV export. Keep the query stable when passing its next cursor.
+Audit, Calls and Files offer cursor paging and hourly summaries. **CSV** downloads the filtered records directly from the console. The export endpoints support JSON and CSV. Keep the query stable when passing its next cursor.
 
 - **Export.** The hub walks the list's cursor and streams up to 50,000 records a part, newest first. Each part ends with a trailer: JSON ends `"capped": true|false, "next": <cursor or null>`, CSV ends with a last line `# capped: yes|no; next: <cursor>`. Pass `next` as `cursor` for the next part. `audit.export` records the log, the format, the window (`from`, `to`), the filters, the rows sent and whether the part was capped or dropped. The old `GET /api/audit/export` (without `paged=1`) also stops at 50,000 rows; it now says so with `capped` in JSON, an `X-Audit-Capped` header, and a last `# capped` line in CSV.
 - **Calls export.** Downloads from the console and `GET /api/invocations/export` use call metadata by default. The Calls view keeps its authorized detail. An administrator can pass `include=content` to export argument summaries and denied paths when needed. The export audit records whether content was included and whether a text search was used. The recorded search flag omits the search words.

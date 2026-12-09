@@ -101,6 +101,7 @@ describe('the packaged core baseline', () => {
         expect.objectContaining({ module: '', version: 269, name: '0269_team_change_proposals.sql' }),
         expect.objectContaining({ module: '', version: 270, name: '0270_solo_hermes_model.sql' }),
         expect.objectContaining({ module: '', version: 271, name: '0271_limited_run_access.sql' }),
+        expect.objectContaining({ module: '', version: 272, name: '0272_context_history_rollups.sql' }),
       ]);
       db.exec("INSERT INTO machines(id,name,created_at) VALUES ('test-pc','Test PC',1)");
       migrate(db);
@@ -311,6 +312,7 @@ describe('a release 2.0.0 database', () => {
         expect.objectContaining({ module: '', version: 269 }),
         expect.objectContaining({ module: '', version: 270 }),
         expect.objectContaining({ module: '', version: 271 }),
+        expect.objectContaining({ module: '', version: 272 }),
         { module: 'orchard', version: 1, name: 'orchard/0001_notes.sql', checksum: 'a'.repeat(64) },
       ]);
       expect(db.prepare('SELECT id FROM machines').all()).toEqual([{ id: 'orchard-pc' }]);
@@ -356,7 +358,7 @@ describe('a release 2.0.0 database', () => {
       expect(rows.map((r) => r.adopt_rowid)).toEqual([1, 4, 3]);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1);
-      expect(db.prepare("SELECT version FROM schema_migrations WHERE module='' ORDER BY version").all()).toEqual(Array.from({ length: 42 }, (_, i) => ({ version: 230 + i })));
+      expect(db.prepare("SELECT version FROM schema_migrations WHERE module='' ORDER BY version").all()).toEqual(Array.from({ length: 43 }, (_, i) => ({ version: 230 + i })));
     } finally { db.close(); }
   });
 
@@ -364,7 +366,7 @@ describe('a release 2.0.0 database', () => {
     const db = release20({ moduleLedger: false });
     try {
       migrate(db);
-      expect((ledger(db) as { module: string; version: number }[]).map((r) => `${r.module}:${r.version}`)).toEqual(Array.from({ length: 42 }, (_, i) => `:${230 + i}`));
+      expect((ledger(db) as { module: string; version: number }[]).map((r) => `${r.module}:${r.version}`)).toEqual(Array.from({ length: 43 }, (_, i) => `:${230 + i}`));
     } finally { db.close(); }
   });
 

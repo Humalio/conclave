@@ -30,6 +30,8 @@ describe('Usage overview and detail screens', () => {
     expect(js).toMatch(/href="#usage\/tasks" data-usage="tasks"[^\n]*Explore tasks/);
     expect(js).toMatch(/href="#usage\/agents" data-usage="agents"[^\n]*Explore agents/);
     expect(css).toContain('.tm-overview{grid-template-columns:repeat(2,minmax(0,1fr))');
+    expect(js.match(/<section class="tm-card"><div class="ohd"><h2>(Hub|Work|Insights|Spend and context)<\/h2>/g)).toHaveLength(4);
+    expect(js).toContain('<section class="tm-card tm-compare">');
     expect(js).not.toContain("overline('Tasks measured'"); expect(js).toContain('const usageWindow =');
     expect(js).toContain("Show all ${n} ${noun}");
     expect(js).not.toContain("ut-all"); expect(css).not.toContain("ut-all");

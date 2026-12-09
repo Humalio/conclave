@@ -45,6 +45,30 @@ describe('Markdown on a PC', () => {
 });
 
 describe('PC status', () => {
+  it('sorts the Machines list by its displayed columns and keeps unknown dates last', () => {
+    const sortSource = js.slice(js.indexOf('const pcConnectionSort ='), js.indexOf('function pcRow('));
+    const sortRows = new Function(`
+      const pcApps = (p) => p.apps || [], pcTeams = (p) => p.teams || [], pcConn = (p) => p.connection;
+      const obPcLabel = (p) => p.onboarding;
+      ${sortSource}
+      return pcSortRows;
+    `)();
+    const items = [
+      { id: 'a', name: 'PC 10', status: 'active', last_seen_at: 20, connection: ['Connector offline', 'idle'], teams: [] },
+      { id: 'b', name: 'PC 2', status: 'active', last_seen_at: 30, connection: ['Connector online', 'ok'], teams: [{}, {}] },
+      { id: 'c', name: 'PC 3', status: 'active', last_seen_at: null, connection: ['Not connected', ''], teams: [] },
+      { id: 'd', name: 'PC 1', status: 'suspended', last_seen_at: 10, connection: ['Connector online', 'ok'], teams: [{}] },
+    ];
+    const ids = (key: string, dir: number) => sortRows(items, key, dir).map((pc: { id: string }) => pc.id);
+    expect(ids('name', 1)).toEqual(['d', 'b', 'c', 'a']);
+    expect(ids('connection', 1)).toEqual(['b', 'a', 'c', 'd']);
+    expect(ids('connection', -1)).toEqual(['d', 'c', 'a', 'b']);
+    expect(ids('seen', 1)).toEqual(['d', 'a', 'b', 'c']);
+    expect(ids('seen', -1)).toEqual(['b', 'a', 'd', 'c']);
+    expect(ids('teams', -1)).toEqual(['b', 'd', 'c', 'a']);
+    expect(items.map((p) => p.id)).toEqual(['a', 'b', 'c', 'd']);
+  });
+
   it('is Online, Offline since a time, or Never connected', () => {
     expect(js).toContain("pill('Never connected', 'idle')");
     expect(js).toContain("c.online ? pill('Online', 'ok')");

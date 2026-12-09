@@ -85,6 +85,7 @@ If you are a worker, use `share_create` with the coordinator as a recipient, the
 - **The screen:** titled **Design to decide · <title>** while a decision waits on the operator, and **Design · <title>** when it is opened from the Blueprint or its decision is settled. The decision in one sentence and the recommendation; the design rendered from Markdown with its mockups inline (click for full size); "What changed after review". Agent text is marked: "Written by <agent>", "Reviewed by <agent>". The hub takes the reviewer from the item's revisions, never from the field, and says when the reviewer is the writer. Mockups are PNG, JPEG or WebP only; a GIF, an SVG or a document is never shown.
 - **The bottom bar:** the options (the recommended one first) are the ordinary answer. **Change…** is "ask for more" (`needs_info`; the decision stays `proposed`). **Reject** needs a reason and records the item as `rejected`, the reason in `consequences`. A relayed answer shows **Confirm** and **Overturn** instead.
 - **After answering:** one more step, **Keep the design** (the default) or **Archive the design**. Archive is the Blueprint's own archive: the item leaves the lists but keeps its key, links and history, and **Unarchive** brings it back. The answer stays in the team question and the audit either way. Archive is the administrator's.
+- **From Backlog:** an administrator can also archive a proposed design that has no question awaiting a decision. It moves to **Archived** with its status and history intact. Open it there to unarchive it.
 
 ## Data and API
 

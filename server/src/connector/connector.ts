@@ -471,8 +471,22 @@ export class Connector {
     if (!pc) return { shared: false as const, why: 'no_pc' as const };
     if (this.status(pc).usage_opt_in !== true) return { shared: false as const, why: 'not_shared' as const };
     const since = this.now() - days * 86_400_000;
-    const rows = this.db.prepare('SELECT reported_at, context_tokens, window_tokens, turn_tokens, model, compacts FROM agent_context_history WHERE agent_id=? AND machine_id=? AND reported_at>=? ORDER BY reported_at LIMIT 5000').all(agentId, pc, since) as { reported_at: number; context_tokens: number; window_tokens: number | null; turn_tokens: number; model: string; compacts: number }[];
-    return { shared: true as const, days, points: rows.map((r) => ({ at: r.reported_at, context_tokens: r.context_tokens, window: r.window_tokens, percent: r.window_tokens ? Math.round((r.context_tokens / r.window_tokens) * 100) : null, turn_tokens: r.turn_tokens, model: r.model, compacts: r.compacts })) };
+    const rows = this.db.prepare(`SELECT reported_at, context_tokens, window_tokens, turn_tokens, model, compacts,
+      sample_count, fill_count, fill_sum, fill_min, fill_max, compacts_min, compacts_max
+      FROM agent_context_history WHERE agent_id=? AND machine_id=? AND reported_at>=? ORDER BY reported_at DESC LIMIT 5000`).all(agentId, pc, since) as {
+      reported_at: number; context_tokens: number; window_tokens: number | null; turn_tokens: number; model: string; compacts: number;
+      sample_count: number; fill_count: number | null; fill_sum: number | null; fill_min: number | null; fill_max: number | null;
+      compacts_min: number | null; compacts_max: number | null;
+    }[];
+    return { shared: true as const, days, points: rows.reverse().map((r) => ({
+      at: r.reported_at, context_tokens: r.context_tokens, window: r.window_tokens,
+      percent: r.window_tokens ? Math.round(100 * r.context_tokens / r.window_tokens) : null,
+      turn_tokens: r.turn_tokens, model: r.model, compacts: r.compacts,
+      ...(r.sample_count > 1 ? { summary: {
+        samples: r.sample_count, average_percent: r.fill_count ? r.fill_sum! / r.fill_count : null,
+        min_percent: r.fill_min, max_percent: r.fill_max, min_compacts: r.compacts_min, max_compacts: r.compacts_max,
+      } } : {}),
+    })) };
   }
   /**
    * Spend and context per agent over the last N days, for Telemetry (operator only): "not shared" while the agent's PC has usage reports
@@ -488,7 +502,11 @@ export class Connector {
       if (this.status(pc).usage_opt_in !== true) return [id, { shared: false as const, why: 'not_shared' as const }];
       const report = measured.get(id);
       const { input_tokens: i = 0, output_tokens: o = 0, cache_read_tokens: r = 0, cache_write_tokens: w = 0 } = report ?? {};
-      const h = this.db.prepare('SELECT COUNT(*) n, AVG(CASE WHEN window_tokens>0 THEN 100.0*context_tokens/window_tokens END) fill, MIN(compacts) c0, MAX(compacts) c1 FROM agent_context_history WHERE agent_id=? AND machine_id=? AND reported_at>=?').get(id, pc, since) as { n: number; fill: number | null; c0: number | null; c1: number | null };
+      const h = this.db.prepare(`SELECT COALESCE(SUM(sample_count), 0) n,
+        SUM(COALESCE(fill_sum, CASE WHEN sample_count = 1 AND window_tokens > 0 THEN 100.0 * context_tokens / window_tokens END))
+          / NULLIF(SUM(COALESCE(fill_count, CASE WHEN window_tokens > 0 THEN 1 ELSE 0 END)), 0) fill,
+        MIN(COALESCE(compacts_min, compacts)) c0, MAX(COALESCE(compacts_max, compacts)) c1
+        FROM agent_context_history WHERE agent_id=? AND machine_id=? AND reported_at>=?`).get(id, pc, since) as { n: number; fill: number | null; c0: number | null; c1: number | null };
       const d1 = this.db.prepare('SELECT COUNT(*) n, MIN(compacts) c0, MAX(compacts) c1 FROM agent_context_history WHERE agent_id=? AND machine_id=? AND reported_at>=?').get(id, pc, now - 86_400_000) as { n: number; c0: number | null; c1: number | null };
       const resets = (this.db.prepare("SELECT COUNT(*) n FROM pc_actions WHERE kind='deliver' AND agent_id=? AND order_reason='reset' AND created_at>=?").get(id, since) as { n: number }).n;
       const input = i + r + w;

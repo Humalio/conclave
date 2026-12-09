@@ -22,6 +22,7 @@ import type { Lockdown } from './lockdown.js';
 import { KEEP, RESET_PARTS, Reset } from './reset.js';
 import { DEFAULT_RETENTION, type RetentionConfig } from './retention.js';
 import { peopleOf } from '../modules/people.js';
+import { summarizeContextHistory } from '../connector/contextRollup.js';
 
 const DAY = 86400_000;
 export const AUDIT_MIN_DAYS = 365;
@@ -752,13 +753,21 @@ export class DbHealth {
     const bytes = this.fileBytes(), free = this.freeBytes(), needed = Math.ceil(bytes * 1.1) + 64 * 1024 * 1024;
     return { bytes, free, needed, ok: free === null ? false : free >= needed, seconds: Math.max(1, Math.ceil(bytes / (40 * 1024 * 1024))) };
   }
-  async compact(actor: Actor): Promise<{ before: number; after: number; saved: number }> {
+  async compact(actor: Actor, summarizeContext = false): Promise<{ before: number; after: number; saved: number; context_rows_removed: number }> {
     this.refuseIfLocked();
     const plan = this.compactPlan();
     if (!plan.ok) throw new HealthError('refused', plan.free === null ? 'Free disk space could not be read, so Compact was refused.' : `Compact needs ${Math.ceil(plan.needed / 1048576)} MB free and only ${Math.floor(plan.free! / 1048576)} MB are, so it was refused.`);
     return this.exclusive('Compact', async () => {
       const started = Date.now(), before = this.fileBytes();
-      this.db.exec('VACUUM');
+      const context_rows_removed = summarizeContext ? summarizeContextHistory(this.db, started) : 0;
+      try {
+        if (context_rows_removed) this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        this.db.exec('VACUUM');
+      } catch (e) {
+        this.record('compact', null, 'manual', false, context_rows_removed, null, { context_rows_removed }, actor.id, started);
+        if (context_rows_removed) throw new HealthError('refused', 'Context readings were summarized, but the database could not return disk space. See the run history.');
+        throw e;
+      }
       // Revisions, access records and calls use rowids as the rollup cursor, which compaction can renumber.
       tx(this.db, () => {
         for (const table of ['audit_hourly','audit_hourly_totals','audit_hourly_leaders','audit_hourly_cursor']) {
@@ -767,9 +776,10 @@ export class DbHealth {
       });
       try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* not in WAL mode */ }
       const after = this.fileBytes(), saved = Math.max(0, before - after);
-      this.d.audit.event(actor, 'database.compact', { kind: 'system', id: 'database' }, { before, after, saved });
-      this.record('compact', null, 'manual', true, 0, null, { before, after, saved }, actor.id, started);
-      return { before, after, saved };
+      const result = { before, after, saved, context_rows_removed };
+      this.d.audit.event(actor, 'database.compact', { kind: 'system', id: 'database' }, result);
+      this.record('compact', null, 'manual', true, context_rows_removed, null, result, actor.id, started);
+      return result;
     });
   }
 
@@ -797,13 +807,14 @@ export class DbHealth {
 
   private areaOf(table: string): string {
     if (table === 'audit_events' || table === 'audit_horizon') return 'audit';
+    if (table === 'agent_context_history') return 'context';
     return RESET_PARTS.find((p) => p.seeds.some((s) => s.table === table))?.key ?? (table.startsWith('kg_') ? 'vault' : 'other');
   }
 
   health(now = Date.now()): Record<string, unknown> {
     const counts = this.counts();
     const total = [...counts.values()].reduce((s, n) => s + n, 0);
-    const labels: Record<string, string> = { audit: 'Audit trail', other: 'Other records', ...Object.fromEntries(RESET_PARTS.map((p) => [p.key, p.label])) };
+    const labels: Record<string, string> = { audit: 'Audit trail', context: 'Agent context history', other: 'Other records', ...Object.fromEntries(RESET_PARTS.map((p) => [p.key, p.label])) };
     const past = (days: number) => {
       const day = (this.db.prepare('SELECT MAX(day) d FROM db_health_counts WHERE day<=?').get(new Date(now - days * DAY).toISOString().slice(0, 10)) as { d: string | null }).d;
       if (!day) return null;

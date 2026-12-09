@@ -339,7 +339,9 @@ Group configuration by purpose and keep guarded actions near their consequences.
 - The search matches an agent by its name, role, project, team and PC, and also by its keys' names, so a key's name finds its agent.
 - The whole view is in the address (`#sessions/<filters>`), so a reload or a shared link keeps it.
 - A row opens the agent page or the key page, which hold every action, on their buttons and under ⋯. **New** (+ on a phone) makes a session key, an app key or a permission template.
-- The old `#keys` and `#grant` links, and the S and K shortcuts, open this tab. From 1024 px the Database screen puts integrity and compaction actions at the right of the health line. Below it, show Space on the left and Cleanup rules and History on the right. Use one column in that order on narrower screens.
+- The old `#keys` and `#grant` links, and the S and K shortcuts, open this tab.
+
+**Database** uses standalone cards. Integrity owns **Check integrity** and links to the maintenance history page. Storage owns **Compact**. Records by area shows counts and growth. The compact Danger zone sits below Cleanup rules. Use two columns from 1024 px and stack the cards in reading order on narrower screens.
 
 ### Team settings
 
@@ -354,7 +356,7 @@ A team's settings (the Team page's **How it works** tab, `#tpage/<team>|settings
 
 Show the current stage, owner and next action for each item. Keep Preparation requests separate from active work and reviews. Show attachments with the submission or review that uses them.
 
-**Map.** Start with projects. In Membership, select a team to expand its agent nodes in the project graph. Size the graph from its nodes and keep labels readable as the layout wraps. Messages and Links each have their own layer, and a dense layer shows connections for the selected node. Operators can expand an app's live agent nodes in **PCs and apps**.
+**Map.** Start with projects. In Membership, select a project to expand its teams while keeping the Hub and the other projects in view. Select a team to expand its agent nodes. Size the graph from its nodes and keep labels readable as the layout wraps. Messages and Links each have their own layer, and a dense layer shows connections for the selected node. Operators can expand an app's live agent nodes in **PCs and apps**.
 
 **Agent usage.** The Overview and Activity views use the same reporting window. Activity stacks measured uncached input, cache reads, cache writes and output by UTC day. Days without measured reports have a distinct mark and the exact values are available in a table.
 
@@ -415,11 +417,15 @@ A request is something the operator asks a team in plain words ("Can we run the 
 
 Show the report, who raised it, its supporting material and what happened next. Put triage actions on the report and keep its history available.
 
+### Machine list
+
+The Machines table starts in PC name order. Select a column heading to sort, then select it again to reverse the order. The phone list offers the same fields under **Sort by**. Keep the chosen order when searching, filtering, or refreshing the list.
+
 ### Auditing workspace
 
 Start with time, action, actor, target and outcome. Use filters and paging for long histories. Reveal details and related records from the selected row.
 
-The activity chart is always open, under the time window and Export, with no title. One line above it gives the record count, then a colour key with a count per kind. A key entry that matches an existing filter applies it. Each bar is stacked by kind: blue for ordinary records, amber for security events, failures, deletes and outside changes, and red only for denied. A bar's tooltip gives its split. Clicking a bar opens that hour or day.
+Audit, Calls and Files put the controls together above the activity chart. Show Search, the record toggle, the time window, Filters and CSV in that order. The chart shows the record count and a colour key. A key entry that matches an existing filter applies it. The accent marks ordinary records, amber marks security events, failures, deletes and outside changes, and red marks denied actions. Clicking a bar opens that hour or day.
 
 ### The Assistant
 

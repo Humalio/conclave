@@ -51,13 +51,14 @@ describe('Security tab bar', () => {
     const js = appJs();
     const dangerFn = js.slice(js.indexOf('const dbDanger = '), js.indexOf('VIEWS.lock = '));
     expect(dangerFn).toContain("S.me?.role !== 'admin' ? ''");
-    expect(dangerFn).toContain("kd('Danger zone')");
+    expect(dangerFn).toContain("kd('Danger zone',");
     expect(dangerFn).toContain('data-go="reset"');
-    expect(dangerFn).toContain('nothing is removed until you confirm with your password');
+    const reset = js.slice(js.indexOf('VIEWS.reset = async'), js.indexOf('const dbhRun ='));
+    expect(reset).toContain('id="rsPw" type="password"');
     const lock = js.slice(js.indexOf('VIEWS.lock = '), js.indexOf('\n};\n', js.indexOf('VIEWS.lock = ')));
     expect(lock).not.toContain('Danger');
     const db = js.slice(js.indexOf('VIEWS.db = async'), js.indexOf('    after() {', js.indexOf('VIEWS.db = async')));
-    expect(db).toContain('${dbDanger()}</div>');
+    expect(db).toContain('${dbDanger()}</div></div>');
   });
   it('a workspace tab bar is one row: the tabs never wrap and scroll sideways instead', () => {
     expect(css).toContain('.ws-tabs{flex-wrap:nowrap;overflow-x:auto;max-width:100%;min-width:0;scrollbar-width:none}');

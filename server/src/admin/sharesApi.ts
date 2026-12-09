@@ -40,9 +40,21 @@ export function registerSharesApi(api: FastifyInstance, d: SharesApiDeps, actor:
   };
   const mustShare = (id: string) => { const s = shares.share(id); if (!s) throw new KeyError('not_found', 'share not found'); return s; };
   api.get('/api/shares', async (req) => {
-    const st = q(req).status;
-    const rows = (st ? db.prepare('SELECT id FROM shares WHERE status=? ORDER BY created_at DESC LIMIT 300').all(st) : db.prepare('SELECT id FROM shares ORDER BY created_at DESC LIMIT 300').all()) as { id: string }[];
-    return { shares: rows.map((r) => shareView(shares.share(r.id)!)) };
+    const { status, from, to } = q(req);
+    const where: string[] = [], params: (string | number)[] = [];
+    if (status) { where.push('status=?'); params.push(status); }
+    const dated = from !== undefined || to !== undefined;
+    if (dated) {
+      if (!from || !to || !/^\d+$/.test(from) || !/^\d+$/.test(to) ||
+        !Number.isSafeInteger(Number(from)) || !Number.isSafeInteger(Number(to)) || Number(from) > Number(to)) {
+        throw new KeyError('invalid_argument', 'Choose a valid transfer date range.');
+      }
+      where.push('updated_at BETWEEN ? AND ?');
+      params.push(Number(from), Number(to));
+    }
+    const rows = db.prepare(`SELECT id FROM shares${where.length ? ' WHERE '+where.join(' AND ') : ''}
+      ORDER BY ${dated ? 'updated_at' : 'created_at'} DESC, id LIMIT 301`).all(...params) as { id: string }[];
+    return { shares: rows.slice(0, 300).map((r) => shareView(shares.share(r.id)!)), ...(dated ? { truncated: rows.length > 300 } : {}) };
   });
   api.get('/api/shares/:id', async (req) => ({ share: shareView(mustShare(idOf(req))) }));
   api.get('/api/shares/:id/versions', async (req) => {

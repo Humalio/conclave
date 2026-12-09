@@ -153,7 +153,8 @@ describe('PCs list connection', () => {
     expect(conn).toContain("if (c && c.status !== 'never') return c.status === 'disconnected' ? ['Disconnected', 'bad'] : c.online ? ['Connector online', 'ok'] : ['Connector offline', 'idle'];");
     expect(conn).toContain('if (pcHasBridge(p)) { const [l, t] = pcBridge(p); return [`Bridge ${l.toLowerCase()}`, t]; }');
     expect(conn).toContain("return ['Not connected', ''];");
-    expect(js).toContain('<span role="columnheader" class="pc-br">Connection</span>');
+    const sort = js.slice(js.indexOf('const PC_SORT ='), js.indexOf('function pcRow('));
+    expect(sort).toContain("connection: { label: 'Connection', dir: 1, cls: 'pc-br', value: pcConnectionSort }");
     expect(fn('pcRow')).toContain("pill('Suspended', 'bad') : pcConnH(p)");
     expect(js).toContain("(p) => pcLive(p) > 0 || p.bridge?.online || p.connector?.online]");
   });

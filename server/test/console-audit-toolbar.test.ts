@@ -16,7 +16,9 @@ const auditMarkup = new Function('summary', 'tab', `
   const LOG_TABS = { calls: 'Calls', audit: 'Audit', files: 'Files' };
   const api = async (url) => url.includes('/summary?') ? summary : { rows: [] };
   const esc = (value) => String(value);
-  const auTools = () => '', auRefs = async () => ({}), auActsKeys = () => [];
+  const chipSearch = ({ attrs }) => '<form '+attrs+'></form>', filterBtn = (id) => '<button id="'+id+'">Filters</button>';
+  ${line('const auTools = ')}
+  const auRefs = async () => ({}), auActsKeys = () => [];
   ${fn('async function auditList(')}
   return auditList(tab || 'calls');
 `);
@@ -47,7 +49,7 @@ describe('console: Auditing toolbar', () => {
     const one = { at: 1, total: 1, label: '10 PM' };
     const second = { at: 2, total: 2, label: '11 PM' };
     const emptyView = await auditMarkup(empty);
-    expect(emptyView.b).toContain('data-audit-export>Export filtered records</button>');
+    expect(emptyView.b).toContain('>CSV</button>');
     expect(emptyView.b).not.toMatch(/>Window<|Download one part|still counting|class="stats|audit-log-breakdown/);
     const loneView = await auditMarkup({ ...empty, total: 1, countedFrom: 1, bars: [one, { ...second, total: 0 }] });
     expect(loneView.b).toContain('<div class="audit-log-key meta"><span>1 records</span>');
@@ -65,18 +67,21 @@ describe('console: Auditing toolbar', () => {
     const calls = (await auditMarkup({ total: 15, problems: 4, denied: 1, countedFrom: 1, bars, top: [] }, 'calls')).b;
     // The key: records, then OK, Failed and Denied with their counts; each applies the matching result filter.
     expect(calls).toContain('<div class="audit-log-key meta"><span>15 records</span>');
-    expect(calls).toContain('data-audit-key="0" aria-label="Show ok"><i class="au-sw au-info" aria-hidden="true"></i>OK <b>11</b>');
+    expect(calls).toContain('data-audit-key="0" aria-label="Show ok"><i class="au-sw au-accent" aria-hidden="true"></i>OK <b>11</b>');
     expect(calls).toContain('data-audit-key="1" aria-label="Show failed"><i class="au-sw au-warn" aria-hidden="true"></i>Failed <b>3</b>');
     expect(calls).toContain('data-audit-key="2" aria-label="Show denied"><i class="au-sw au-bad" aria-hidden="true"></i>Denied <b>1</b>');
-    // Each bar: blue, amber and red parts in proportion, and a tooltip with the split; empty parts are left out.
+    // Each bar: accent, amber and red parts in proportion, and a tooltip with the split; empty parts are left out.
     expect(calls).toContain('title="10 PM · 10 · OK 6 · Failed 3 · Denied 1"');
-    expect(calls).toContain('<i class="au-info" style="flex-grow:6"></i><i class="au-warn" style="flex-grow:3"></i><i class="au-bad" style="flex-grow:1"></i></button>');
+    expect(calls).toContain('<i class="au-accent" style="flex-grow:6"></i><i class="au-warn" style="flex-grow:3"></i><i class="au-bad" style="flex-grow:1"></i></button>');
     expect(calls).toContain('title="11 PM · 5 · OK 5"');
     // Audit: ordinary events and security; Events has no filter of its own, Security opens the Security view.
     const audit = (await auditMarkup({ total: 15, problems: 4, denied: 0, countedFrom: 1, bars, top: [] }, 'audit')).b;
     expect(audit).toContain('<span><i class="au-sw au-accent" aria-hidden="true"></i>Events <b>11</b></span>');
     expect(audit).toContain('data-audit-key="1" aria-label="Show security"');
     expect(audit).not.toContain('Denied');
+    const files = (await auditMarkup({ total: 15, problems: 4, denied: 1, countedFrom: 1, bars, top: [] }, 'files')).b;
+    expect(files).toContain('<i class="au-sw au-accent" aria-hidden="true"></i>Reads and edits <b>11</b>');
+    expect(files).toContain('<i class="au-accent" style="flex-grow:6"></i><i class="au-warn" style="flex-grow:3"></i><i class="au-bad" style="flex-grow:1"></i></button>');
     const stack = new Function(`${line('const AU_STACK = ')}\nreturn AU_STACK;`)();
     expect(stack.calls.map((part: unknown[]) => part[2])).toEqual([{ result: 'ok', mode: 'all' }, { result: 'failed', mode: 'all' }, { result: 'denied', mode: 'all' }]);
     expect(stack.audit[1][2]).toEqual({ mode: 'problems' });
@@ -86,9 +91,18 @@ describe('console: Auditing toolbar', () => {
 
   it('builds one row: the search box with the chips, the segment, then Filters with the chip count', () => {
     const t = line('const auTools = ');
-    expect(t).toContain('<div class="ltb">${chipSearch({ attrs: `id="${id}"`, label, value: F.q, chips, clear: \'data-au-clr\', more: `data-cs-filt="${more}"` })}${seg}${filterBtn(more, chips.length)}</div>');
+    expect(t).toContain('${seg}${time}${filterBtn(more, chips.length)}${exportButton}');
     const chip = new Function(`${line('const auChip = ')}\nreturn auChip('sev', 'Critical', 'severity');`)();
     expect(chip).toEqual({ label: 'Critical', name: 'Remove the severity filter Critical', attrs: 'data-au-rm="sev"' });
+  });
+
+  it('places search, mode, time, filters and CSV before the chart on all three log tabs', async () => {
+    for (const tab of ['audit', 'calls', 'files']) {
+      const { b } = await auditMarkup({ total: 0, countedFrom: null, bars: [], top: [] }, tab);
+      const points = ['id="alogQ"', 'data-audit-mode', 'data-audit-window', 'id="alogMore"', 'data-audit-export', 'class="pcard audit-log-results"'].map((part) => b.indexOf(part));
+      expect(points[0]).toBeGreaterThan(-1);
+      expect(points.every((n, i) => i === 0 || n > points[i - 1])).toBe(true);
+    }
   });
 
   it('wires the box in place: live search, chip removal, the ✕ clears every chip and the text', () => {
@@ -123,7 +137,7 @@ describe('console: Auditing toolbar', () => {
     expect(al[1][0].label).toBe('All states');
     const paged = tab('function auditList(');
     expect(paged).toContain("api(path+'?'+filters)");
-    expect(paged).toContain("auTools('alogQ','Search '+LOG_TABS[tab].toLowerCase(),{ q:filters.get('q') || '' },chips,modes,'alogMore')");
+    expect(paged).toContain("auTools('alogQ','Search '+LOG_TABS[tab].toLowerCase(),{ q:filters.get('q') || '' },chips,modes,'alogMore',time,csv)");
     expect(paged).toContain("if (chip) relaunch({ [chip.dataset.auRm]:null });");
     expect(paged).toContain("else if (e.target.closest('[data-au-clr]')) relaunch(Object.fromEntries(filterKeys.map((key) => [key,null])));");
     expect(fn('function auditFilterSheet(')).toContain('>Clear filters</button>');
@@ -184,29 +198,27 @@ describe('console: Auditing paging and the Custom window', () => {
 
   it('fills the Custom sheet with the viewer\'s own dates, and a day bar ends where the next begins (D6.9)', () => {
     // eslint-disable-next-line no-new-func
-    const date = new Function(line('const auditLocalDate = ') + ' return auditLocalDate;')() as (ms: number) => string;
+    const date = new Function(line('const logLocalDate = ') + ' return logLocalDate;')() as (ms: number) => string;
     const late = new Date(2026, 2, 1, 23, 30).getTime();
     expect(date(late)).toBe('2026-03-01');
     expect(date(new Date(2026, 11, 31, 0, 5).getTime())).toBe('2026-12-31');
     const list = fn('async function auditList(');
-    expect(list).toContain('const date = auditLocalDate;');
+    expect(list).toContain("logDateSheet('Custom audit window'");
+    expect(fn('function logDateSheet(')).toContain('end.setDate(end.getDate() + 1)');
     expect(list).not.toContain('toISOString().slice(0,10)');
     expect(list).toContain('end = bars[index+1]?.at ?? item.at+');
   });
 });
 
 describe('console: Auditing export', () => {
-  it('asks for JSON or CSV, keeps that format for later parts, and reads the next part from the trailer (A7)', () => {
+  it('downloads CSV directly and reads the next part from the final line', () => {
     // eslint-disable-next-line no-new-func
-    const trailer = new Function(fn('function auditExportTrailer(') + ' return auditExportTrailer;')() as (tail: string, csv: boolean) => { capped: boolean; next: string };
-    expect(trailer('{"id":"a"}],"capped":true,"next":"c\\"1"}', false)).toEqual({ capped: true, next: 'c"1' });
-    expect(trailer('{"id":"a"}],"capped":false,"next":null}', false)).toEqual({ capped: false, next: '' });
-    expect(trailer('"a","b"\n# capped: yes; next: abc\n', true)).toEqual({ capped: true, next: 'abc' });
-    expect(trailer('"a","b"\n# capped: no; next: \n', true)).toEqual({ capped: false, next: '' });
+    const cursor = new Function(fn('function auditExportCursor(') + ' return auditExportCursor;')() as (tail: string) => string;
+    expect(cursor('"a","b"\n# capped: yes; next: abc\n')).toBe('abc');
+    expect(cursor('"a","b"\n# capped: yes; next: inside-field\n# capped: no; next: \n')).toBe('');
     const list = fn('async function auditList(');
-    expect(list).toContain("selField('auExpF','Format',[['json','JSON'],['csv','CSV']],'json')");
-    expect(list).toContain("if (exportFormat) return downloadPart(button);");
-    expect(list).toContain("'&format='+exportFormat");
+    expect(list).not.toContain('auExpF');
+    expect(list).toContain("'&format=csv'");
     expect(list).not.toContain("headers.get('x-audit-next')");
   });
 });

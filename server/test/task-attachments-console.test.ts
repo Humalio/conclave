@@ -206,6 +206,23 @@ describe('the files the screen links to', () => {
 });
 
 describe('the count elsewhere', () => {
+  it('shows only task-linked reported tokens to the operator once work is done', async () => {
+    const now = Date.now(), machine = 'test-token-pc';
+    const finished = app.teams.recordDone({ kind: 'admin', actor: sys }, { team_id: team, title: 'Closed task', summary: 'Work complete.' });
+    app.db.prepare('INSERT INTO machines (id,name,created_at) VALUES (?,?,?)').run(machine, machine, now);
+    const seed = app.db.prepare(`INSERT INTO wake_token_runs (id,machine_id,agent_id,team_id,task_id,day,reserved_input,opened_at,ended_at,counters)
+      VALUES (?,?,?,?,?,?,0,?,?,?)`);
+    const measured = JSON.stringify({ input: 50, output: 100, cache_read: 200, cache_write: 10, reasoning: 25 });
+    seed.run('task-usage-worker', machine, worker.id, team, finished.id, now, now, now, measured);
+    seed.run('task-usage-other', machine, worker.id, team, task, now, now, now, measured);
+    seed.run('task-usage-running', machine, worker.id, team, finished.id, now, now, null, null);
+    seed.run('task-usage-unreported', machine, worker.id, team, finished.id, now, now, now, null);
+    const result = await call(admin, 'GET', `/teams/${team}/tasks/${finished.id}`);
+    expect(result.body.task.recorded_tokens).toBe(360);
+    expect((await view()).recorded_tokens).toBeNull();
+    if (HAS_ACCOUNT_PROVIDER) expect((await call(lena, 'GET', `/teams/${team}/tasks/${finished.id}`)).body.task.recorded_tokens).toBeUndefined();
+  });
+
   it('puts the count on the operator\'s board card', async () => {
     const t = (await call(admin, 'GET', `/teams/${team}`)).body.team;
     expect(t.board.find((k: { id: string }) => k.id === task).attachments).toBe(4);

@@ -21,6 +21,14 @@ export interface ArchiveResult extends ArchivePlan { version: number; done: bool
 
 const err = (code: string, msg: string, extra?: Record<string, unknown>) => new KeyError(code, msg, extra);
 
+/** A proposal can leave the backlog without being decided, unless an operator answer is still pending. */
+export function canArchiveDesign(db: Db, projectId: string, key: string, status: string | null): boolean {
+  if (status !== 'proposed') return status === 'accepted' || isRetired('decision', status);
+  return !db.prepare(`SELECT 1 FROM decisions d JOIN teams t ON t.id=d.team_id
+    WHERE COALESCE(d.project_id,t.project_id)=? AND (d.status IN ('open','needs_info') OR d.relay_state='pending')
+      AND (d.bp_key=? OR EXISTS (SELECT 1 FROM json_each(d.refs) WHERE value=?)) LIMIT 1`).get(projectId, key, key);
+}
+
 export class BlueprintArchive {
   constructor(private readonly db: Db, private readonly bp: Blueprint) {}
 
@@ -50,8 +58,13 @@ export class BlueprintArchive {
       return { keys: [key, ...kids.map((c) => c.key)], blocking: [] };
     }
     if (r.archived) throw err('invalid_state', `${key} is already archived.`);
-    // A settled design (an accepted decision) is archived too, once the operator no longer wants it in the list: the item, its key and its links stay whole.
-    if (!isRetired(r.kind, r.status) && !(r.kind === 'decision' && r.status === 'accepted')) throw err('invalid_state', `Only a dropped item can be archived; ${key} is ${r.status ?? 'without a status'}. Drop it first.`);
+    const allowed = r.kind === 'decision' ? canArchiveDesign(this.db, projectId, key, r.status) : isRetired(r.kind, r.status);
+    if (!allowed) {
+      if (r.kind === 'decision' && r.status === 'proposed') {
+        throw err('invalid_state', `${key} has a question waiting for your decision. Resolve the question before archiving the design.`);
+      }
+      throw err('invalid_state', `Only a dropped item can be archived; ${key} is ${r.status ?? 'without a status'}. Drop it first.`);
+    }
     if (r.replan_id) throw err('invalid_state', `${key} is held by an open re-plan; finish or cancel it first.`);
     const kids = this.subtree(projectId, key, 0);
     // A descendant blocks while it is still in play: a kind that can be dropped and is not, or one an open re-plan holds.

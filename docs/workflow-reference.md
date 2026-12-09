@@ -43,6 +43,8 @@ For simple questions that can be answered from the provided facts, an operator c
 
 A request is one thread for one thing the operator asks a team. The operator writes it to a running or paused team; it goes to the coordinator unless the operator names another member. A request to one member other than the coordinator needs that agent running in the team now: the team running, not paused, and the agent and its team key active. Otherwise it is refused in plain words, never dropped (ADR-028); a request to the coordinator is held while the team is paused instead. Every answer comes back linked to it, so the operator follows one ask from start to finish in one place.
 
+The Requests dialog opens on **Working**. Choose **All** to see completed requests alongside active ones.
+
 **The wake.** Creating a request wakes the recipient at once. A paused team holds its own requests. When the last linked task finishes and still needs an answer, the hub wakes the recipient to send the result, including teams that close on approval. The console keeps an unsent draft per operator, team and recipient in the browser tab. If confirmation is lost, sending again checks the original submission key even after you edit the wording. When the hub already accepted the first version, the console opens that request and keeps your edited words as a draft for a separate Ask.
 
 An Ask wakes the PC paired to the recipient's key in that team. An agent who works for several teams can use a different PC for each. A connector turn sees only Asks for teams paired on its PC. If the team's key is unpaired, the recipient can read the Ask in a normal login. Once the key is paired, the next connector check-in automatically queues the first delivery. After moving to a different PC, use **Retry request** to send an already handed-out Ask there.
@@ -306,11 +308,13 @@ The other clean-up rules (activity, revoked keys, finished items, stale PCs and 
 
 ### Telemetry and its data
 
-Open **Work → Usage** for Hub and Work totals. **Explore tasks** and **Explore agents** open the detailed lists. **Usage comparison** shows per-task figures for the selected window and the recorded starting point, if there is one. Use **Add starting point** or **Edit starting point** to enter numbers from a separate run. Estimated hub tokens cover recorded hub replies.
+**Work → Usage** groups Hub, Work, Insights, Spend and context, and Usage comparison into separate cards. **Explore tasks** and **Explore agents** open the detailed lists. **Usage comparison** shows per-task figures for the selected window and the recorded starting point, if there is one. Use **Add starting point** or **Edit starting point** to enter numbers from a separate run. Estimated hub tokens cover recorded hub replies.
 
 - <a id="spec-telem-01"></a>**SPEC-TELEM-01 · What telemetry reads.** Usage is for the operator only. It is built from what the hub already records (calls, task events) and, for spend and context, from the numbers a PC's connector reports: tokens by kind, cache reads, context fill, compactions and resets. It shows these per team and per agent over the chosen window. A cost per task is labelled an estimate. Its Insights list names agents that compact often, read little from cache or spend much per task, and shows one check line when nothing is wrong.
 - <a id="spec-telem-02"></a>**SPEC-TELEM-02 · Opt-in and "not shared".** Usage and context numbers are only kept and shown for a PC whose user has usage reports on. An agent on any other PC shows "not shared" and adds nothing to a total, not even a zero.
-- <a id="spec-telem-03"></a>**SPEC-TELEM-03 · Retention.** Daily usage and the context history (one reading a minute per agent at most) are kept 400 days (`retention.usage_days`) and are deleted with the PC's data when the PC is removed.
+- <a id="spec-telem-03"></a>**SPEC-TELEM-03 · Retention.** Daily usage and the context history (one reading a minute per agent at most) are kept 400 days (`retention.usage_days`) and are deleted with the PC's data when the PC is removed. Database Compact can summarize context older than 48 hours by hour while preserving the number of readings, their average and range, and the last reading. A time filter that cuts through a summarized hour includes or excludes that summary using its last reading's timestamp.
+
+A finished task shows **Recorded tokens** when a connector reported usage for a run linked to it. This adds input, cache reads and writes, and output once per reported run. Usage from runs without a task link or a report is absent from that count.
 
 ## Where each area is
 

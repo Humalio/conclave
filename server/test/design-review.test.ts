@@ -180,6 +180,20 @@ describe('what a design may not carry', () => {
 });
 
 describe('the Blueprint Designs filter', () => {
+  it('archives a proposal directly once no question is awaiting an answer and restores its proposed status', async () => {
+    const { key, q } = propose('A backlog design');
+    const path = `/projects/${P}/items/${key}`;
+    const detail = `/projects/${P}/designs/${key}`;
+    expect((await api('GET', detail)).body.design.may_archive).toBe(false);
+    expect((await api('POST', path + '/archive', {})).status).toBe(409);
+    app.db.prepare("UPDATE decisions SET status='withdrawn' WHERE id=?").run(q.id);
+    expect((await api('GET', detail)).body.design).toMatchObject({ status: 'proposed', may_archive: true, archived: false });
+    expect((await api('POST', path + '/archive', {})).status).toBe(200);
+    expect((await api('GET', detail)).body.design).toMatchObject({ status: 'proposed', may_archive: true, archived: true });
+    expect((await api('POST', path + '/unarchive', {})).status).toBe(200);
+    expect((await api('GET', detail)).body.design).toMatchObject({ status: 'proposed', may_archive: true, archived: false });
+  });
+
   it('lists the project\'s designs, archived ones too, and reads one without a question', async () => {
     const A = app.taskAttachments, w = { agentId: reviewer.agentId, credId: reviewer.credId, actor: { kind: 'agent' as const, id: reviewer.agentId } };
     A.commit(app.teams.task(task)!, 'submission', (await A.stage(w, [{ path: 'add-pc.png', content: PNG, encoding: 'base64' }], undefined))!, w);

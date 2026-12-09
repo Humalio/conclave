@@ -6,7 +6,7 @@ const source = readFileSync('public/app.js', 'utf8');
 const take = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 const fixture = new Function(`${take('const MAP_REL =', 'function workMapLines(')}
   const NO_PROJECT = 'No project', agState = () => 'idle', AG_STATE = { idle: 'Idle' }, plural = (n, w) => n + ' ' + w;
-  return { map: workMapModel, set: (layer, selected, expandedTeam = null) => Object.assign(WORK_MAP, { layer, selected, expandedTeam }) };`)();
+  return { map: workMapModel, set: (layer, selected, expandedTeam = null, expandedProject = null) => Object.assign(WORK_MAP, { layer, selected, expandedTeam, expandedProject }) };`)();
 const agents = Array.from({ length: 60 }, (_, i) => ({ id: 'a' + i, label: 'Long display name for an agent in a crowded team ' + i }));
 const model = {
   agents, act: new Map(agents.map((a) => [a.id, {}])), proj: new Map(agents.map((a) => [a.id, 'One'])), rooms: new Map(),
@@ -44,6 +44,18 @@ describe('Work Map graph', () => {
     expect(open.relations).toContainEqual({ a: 'team:t2', b: 'a59', membership: true });
     fixture.set('team', null);
     expect(fixture.map(projectModel, { kind: 'project', id: 'p1' }).nodes.has('a59')).toBe(false);
+  });
+
+  it('expands a project at the Hub level, keeps its siblings, and connects its teams and agents in place', () => {
+    fixture.set('team', null, null, 'p1');
+    const project = fixture.map(model, null);
+    expect(project.root.label).toBe('Hub');
+    expect([...project.nodes.keys()]).toEqual(['project:p1', 'project:p2', 'team:t1']);
+    expect(project.relations).toContainEqual({ a: 'project:p1', b: 'team:t1', membership: true });
+    fixture.set('team', null, 't1', 'p1');
+    const team = fixture.map(model, null);
+    expect(team.nodes.has('project:p2')).toBe(true);
+    expect(team.relations).toContainEqual({ a: 'team:t1', b: 'a0', membership: true });
   });
 
   it.skipIf(!BROWSER)('keeps dense graph nodes and the Home team row inside their cards in light and dark', async () => {

@@ -11,6 +11,7 @@ import type { Db } from '../db/db.js';
 import type { TeamApprovals } from '../modules/people.js';
 import { adminOnly } from './scopes.js';
 import type { Blueprint, Design } from '../blueprint/blueprint.js';
+import { canArchiveDesign } from '../blueprint/archive.js';
 import type { Keys } from '../keys/keys.js';
 import type { TaskAttachments } from '../shares/taskAttachments.js';
 import { sniff } from '../shares/taskAttachments.js';
@@ -81,7 +82,7 @@ export function registerDecisionsApi(api: FastifyInstance, d: DecisionsApiDeps, 
   };
   const who = (w: { kind: string; id: string | null } | null) => (w?.kind === 'agent' && w.id ? d.keys?.agent(w.id)?.label ?? 'an agent' : w?.kind === 'operator' || w?.kind === 'admin' ? 'the operator' : null);
   /** A design as the screen shows it: the agent text marked as such, the review, the mockups as routes of this hub. */
-  const designView = (des: Design, mock: string, asker: string | null, member: boolean) => {
+  const designView = (des: Design, mock: string, asker: string | null, member: boolean, archive = false) => {
     const f = des.item.fields as Record<string, unknown>, rv = (f['review'] && typeof f['review'] === 'object' ? f['review'] : null) as { verdict?: string; changes?: unknown; summary?: unknown } | null;
     const reviewer = rv ? who(des.reviewed_by) : null, writer = who(des.written_by) ?? asker;
     const ms = Array.isArray(f['mockups']) ? (f['mockups'] as Record<string, unknown>[]) : [];
@@ -90,7 +91,9 @@ export function registerDecisionsApi(api: FastifyInstance, d: DecisionsApiDeps, 
       written_by: writer, asked_by: asker, mock,
       review: rv ? { verdict: rv.verdict === 'approved' ? 'approved' : 'changes', summary: typeof rv.summary === 'string' ? rv.summary : '', changes: Array.isArray(rv.changes) ? rv.changes.filter((x): x is string => typeof x === 'string') : [], by: reviewer, independent: !!reviewer && reviewer !== writer, stale: des.stale } : null,
       mockups: ms.map((m, n) => ({ n, caption: typeof m['caption'] === 'string' ? m['caption'] : '', name: typeof m['path'] === 'string' ? m['path'].split('/').at(-1) : 'mockup' })),
-      may_archive: !member && ['accepted', 'rejected'].includes(des.item.status ?? ''),
+      may_archive: !member && (!!des.item.archived || (archive
+        ? canArchiveDesign(d.db, des.project_id, des.item.key, des.item.status)
+        : des.item.status === 'accepted' || des.item.status === 'rejected')),
     };
   };
   api.get('/api/decisions/:id/design', DESIGN_ROUTE, async (req) => {
@@ -136,7 +139,7 @@ export function registerDecisionsApi(api: FastifyInstance, d: DecisionsApiDeps, 
   });
   api.get('/api/projects/:id/designs/:key', DESIGN_ROUTE, async (req) => {
     const des = projectDesign(req);
-    return { design: designView(des, `/api/projects/${encodeURIComponent(des.project_id)}/designs/${encodeURIComponent(des.item.key)}/mockup`, null, false) };
+    return { design: designView(des, `/api/projects/${encodeURIComponent(des.project_id)}/designs/${encodeURIComponent(des.item.key)}/mockup`, null, false, true) };
   });
   api.get('/api/projects/:id/designs/:key/mockup/:n', DESIGN_ROUTE, async (req, reply) => {
     const des = projectDesign(req);

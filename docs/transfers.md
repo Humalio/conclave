@@ -98,3 +98,7 @@ Use [bridge HTTP handlers](../server/src/bridge/http.ts), [frame codec](../serve
 ## Default limits
 
 Inline channels allow 1 MiB total. Bridge channels allow up to 20 GiB per transfer. The hub permits four active channels per key and 32 globally, with a default 50 GiB hourly channel allowance per key and an 8 MiB relay buffer. Unaccepted offers expire after ten minutes; open transfers expire after a day without progress between two PCs and two hours otherwise, and fail after 50 refused calls with no progress between them. Share uploads default to 1 GiB per key per hour; an inline `share_upload` that is refused or fails publishes nothing and is not charged. Relayed bytes are visible to the hub, so the bridge protocol does not provide peer-to-peer end-to-end encryption. See [application defaults](../server/src/app.ts) and [configuration](../server/src/config.ts).
+
+## Viewing transfers by date
+
+The Transfers list in **Settings → File transfers** starts with the last seven days. The date controls offer 24 hours, seven days, 30 days or a custom range through the end of the selected day. Transfers appear by last update. A range that contains more than 300 transfers shows the latest 300 and asks you to narrow the range. File types are counted within the displayed list.

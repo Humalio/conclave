@@ -62,8 +62,8 @@ export function registerDbHealthApi(api: FastifyInstance, d: DbHealthDeps, actor
   });
 
   api.post('/api/db-health/compact', async (req) => {
-    const b = proof.parse(req.body ?? {});
+    const b = proof.extend({ summarize_context: z.boolean().optional() }).parse(req.body ?? {});
     await recheckAdmin(d, req, b.password, b.totp);
-    return plain(async () => ({ compact: await h.compact(actor(req)) }));
+    return plain(async () => ({ compact: await h.compact(actor(req), b.summarize_context) }));
   });
 }

@@ -1760,7 +1760,7 @@ async function relaysView() {
   return {
     t: `${ic('pc')}Relays`,
     a: add,
-    b: `<div class="card kd-card">${kd('Relays', `<span class="meta">${plural(relays.length, 'relay')}</span>`)}${rows || none('pc', 'No relay yet. Add one so PCs that cannot reach this hub can use a machine that can.', false)}
+    b: `<div id="relayList" class="card kd-card">${kd('Relays', `<span class="meta">${plural(relays.length, 'relay')}</span>`)}${rows || none('pc', 'No relay yet. Add one so PCs that cannot reach this hub can use a machine that can.', false)}
       <p class="hint">A relay passes requests on and never stores them. It has its own secret; with it the hub sees each user's real address. Remove a relay and its secret stops working at once.</p></div>
       <div class="actionbar only-m"><button type="button" class="btn pri lg" id="relayAdd2">${ic('plus')}Add relay</button></div>`,
     after() {
@@ -4309,7 +4309,7 @@ const ROUTE_OK = {
   tdir: (a) => { const [b, k] = dirAgSplit(a), p = b.split('|'); return dirAgOk(k) && (p.length === 2 || (p.length === 3 && TDIR_TAB_OK.includes(p[2]))) && RID.test(p[0]) && RID.test(p[1]); },
   plan: (a) => { const [i, k = 'req', f = ''] = a.split('|'); return RID.test(i) && ['req', 'ms', 'sum'].includes(k) && (/^[a-z]*$/.test(f) || BP_KEY.test(f)); }, room: (a) => RID.test(a), share: (a) => RID.test(a), app: (a) => !a || RID.test(a),
   task: (a) => { const p = a.split('|'); return p.length === 2 && p.every((x) => RID.test(x)); },
-  relays: (a) => !a, db: (a) => !a, mods: (a) => !a,
+  relays: (a) => !a, db: (a) => !a || a === 'history', mods: (a) => !a,
   needs: (a) => !a || a.split('&').every((x) => x === 'shared=1' || /^s=(aw|later)$/.test(x) || (/^(team|project)=/.test(x) && RID.test(x.slice(x.indexOf('=') + 1)))),
   feedback: (a) => ['', 'new', 'open', 'closed'].includes(a), fbr: (a) => RID.test(a),
   directive: (a) => { const [i, k] = dirAgSplit(a); return RID.test(i) && dirAgOk(k); }, directives: (a) => !!dirArgs(a), teams: (a) => !!tmArgs(a) || !!tmTopo(a), home: tmArgs, topology: (a) => { const t = tzArg(a); return !t.f || t.f === 'machines' || TM_FOCUS.test(t.f); },
@@ -4372,7 +4372,7 @@ const ROUTES = {
   // Root tabs: Work, Security, Vault, Audit, and the rail's own screens.
   home: navRoot('Home'), topology: navRoot('Map'), usage: { parent: (a) => (a ? ['usage', ''] : null), label: (a) => (a === 'agents' ? 'Agents' : a === 'tasks' ? 'Tasks' : 'Usage') }, sessions: navRoot('Access and agents'), chats: navRoot('Chats'), feedback: navRoot('Feedback'), directives: navRoot('Directives'), asks: navRoot('Requests'),
   pcs: navRoot('PCs'), req: navRoot('Requests'), shares: navRoot('File transfers'), reset: navUnder(() => ['db'], 'Delete hub data'),
-  relays: navRoot('Relays'), db: navRoot('Database'), mods: navRoot('Modules'),
+  relays: navRoot('Relays'), db: { parent: (a) => a === 'history' ? ['db', ''] : null, label: (a) => a === 'history' ? 'Maintenance history' : 'Database' }, mods: navRoot('Modules'),
   vault: navRoot('Vault'), knowledge: navRoot('Knowledge'), vreaders: navRoot('Vault readers'), log: { parent: () => null, label: (a) => LOG_TABS[navArg0(a) || 'audit'] || 'Audit' },
   account: navRoot('Account'), shortcuts: navRoot('Shortcuts'),
   // Work, under Home.
@@ -6964,7 +6964,7 @@ async function inlineConsoleCards(...args) {
 }
 /* PCs: a table of PCs to compare, and a PC page (#pc/<id>) that holds each PC's apps, agents, teams, bridge and actions.
    Onboarding: the ready-to-copy PC setup prompt, the Onboarding column and row, Re-enrol PC; see obAddPc and VIEWS.ob below. */
-const PCF = { f: '', q: '' }; // filter and search; kept across the background redraw
+const PCF = { f: '', q: '', sort: 'name', dir: 1 }; // kept across the background redraw
 const pcApps = (p) => S.keys.filter((k) => k.kind === 'app_key' && k.machine_id === p.id && k.status !== 'revoked');
 const pcLive = (p) => pcApps(p).reduce((n, k) => n + (k.live_logins || 0), 0);
 const pcTeams = (p) => { const ids = new Set((p.agents || []).map((a) => a.id)); return S.teams.filter((t) => (t.agent_ids || []).some((a) => ids.has(a))); };
@@ -6989,14 +6989,44 @@ const pcConn = (p) => {
 };
 const pcConnH = (p) => { const [l, t] = pcConn(p); return t ? pill(l, t) : `<span class="meta">${esc(l)}</span>`; };
 const PCF_SEG = [['', 'All', () => true], ['live', 'Connected', (p) => pcLive(p) > 0 || p.bridge?.online || p.connector?.online], ['needs', 'Needs you', (p) => pcNeeds(p) > 0 || obPending(p.id).some((q) => q.state === 'submitted')], ['susp', 'Suspended', (p) => p.status !== 'active'], ['old', 'Old setup left', (p) => p.connector?.legacy_leftovers === true]];
+const pcConnectionSort = (p) => {
+  if (p.status !== 'active') return '5 Suspended';
+  const [label, tone] = pcConn(p);
+  return `${{ ok: 0, warn: 1, info: 1, idle: 2, bad: 3 }[tone] ?? 4} ${label}`;
+};
+const PC_SORT = {
+  name: { label: 'PC', dir: 1, value: (p) => p.name },
+  apps: { label: 'App keys', dir: -1, cls: 'pc-apps', value: (p) => pcApps(p).length },
+  agents: { label: 'Agents', dir: -1, cls: 'pc-ag', value: (p) => (p.agents || []).length },
+  teams: { label: 'Teams', dir: -1, cls: 'pc-tm', value: (p) => pcTeams(p).length },
+  seen: { label: 'Last seen', dir: -1, cls: 'tm-when', value: (p) => p.last_seen_at || null },
+  connection: { label: 'Connection', dir: 1, cls: 'pc-br', value: pcConnectionSort },
+  onboarding: { label: 'Onboarding', dir: 1, cls: 'pc-ob', value: (p) => obPcLabel(p)?.[0].split(' · ')[0] ?? null },
+};
+const pcCompare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
+function pcSortRows(pcs, key, dir) {
+  const { value } = PC_SORT[key];
+  return pcs.map((pc) => ({ pc, value: value(pc) })).sort((a, b) => {
+    const av = a.value, bv = b.value;
+    if (av == null || bv == null) {
+      if (av != null) return -1;
+      if (bv != null) return 1;
+    } else {
+      const compared = typeof av === 'number' ? av - bv : pcCompare(av, bv);
+      if (compared) return compared * dir;
+    }
+    return pcCompare(a.pc.name, b.pc.name) || a.pc.id.localeCompare(b.pc.id);
+  }).map(({ pc }) => pc);
+}
 function pcRow(p) {
   const apps = pcApps(p), live = pcLive(p), ag = p.agents || [], tm = pcTeams(p), off = p.status !== 'active', nd = pcNeeds(p);
   const ob = obPcLabel(p), obFlag = ob && ob[1] && ob[1] !== 'idle' ? pill(ob[0].split(' · ')[0], ob[1]) : '';
   const flag = off ? pill('Suspended', 'bad') : obFlag || (nd ? pill(`${plural(nd, 'folder')} to approve`, 'warn') : p.connector?.update_needed === true ? pill('Update needed', 'warn') : p.connector?.legacy_leftovers === true ? pill('Old setup left', 'warn') : '');
-  const mMeta = [`${plural(ag.length, 'agent')}`, `${plural(tm.length, 'team')}`, live ? `${live} signed in` : ''].filter(Boolean).join(' · ');
+  const sortMeta = { connection: off ? '' : pcConn(p)[0], apps: plural(apps.length, 'app key'), onboarding: ob?.[0] }[PCF.sort];
+  const mMeta = [sortMeta, plural(ag.length, 'agent'), plural(tm.length, 'team'), live ? `${live} signed in` : ''].filter(Boolean).join(' · ');
   return `<div class="tm-row pc-row" role="row" tabindex="0" data-pc="${esc(p.id)}" title="Open PC ${esc(p.name)}" aria-label="Open PC ${esc(p.name)}">
     <span class="tm-c tm-lead" role="cell" aria-hidden="true"><span class="tm-ico">${ic('pc')}</span></span>
-    <span class="tm-c tm-name" role="cell"><b class="mono">${esc(p.name)}</b><span class="meta"><span class="only-d">${mdText(p.description || 'No description')}</span><span class="only-m">${mMeta}</span></span></span>
+    <span class="tm-c tm-name" role="cell"><b class="mono">${esc(p.name)}</b><span class="meta"><span class="only-d">${mdText(p.description || 'No description')}</span><span class="only-m">${esc(mMeta)}</span></span></span>
     <span class="tm-c pc-apps meta" role="cell">${plural(apps.length, 'app key')} · ${live ? `<span class="ok-t">${live} signed in</span>` : 'no one signed in'}</span>
     <span class="tm-c pc-ag" role="cell">${ag.length ? tmAvatars(ag.map((a) => a.label)) : '<span class="faint">–</span>'}</span>
     <span class="tm-c pc-tm meta" role="cell">${tm.length || '–'}</span>
@@ -7005,11 +7035,14 @@ function pcRow(p) {
     <span class="tm-c pc-ob" role="cell">${obPcH(p)}</span>
     <span class="tm-c tm-open" role="cell" aria-hidden="true">${ic('chev', 'chev')}</span></div>`;
 }
-const pcHead = () => `<div class="tm-row pc-row tm-head only-d" role="row"><span role="columnheader"><span class="sr">Type</span></span><span role="columnheader">PC</span><span role="columnheader" class="pc-apps">App keys</span><span role="columnheader" class="pc-ag">Agents</span><span role="columnheader" class="pc-tm">Teams</span><span role="columnheader" class="tm-when">Last seen</span><span role="columnheader" class="pc-br">Connection</span><span role="columnheader" class="pc-ob">Onboarding</span><span role="columnheader"><span class="sr">Open</span></span></div>`;
+const pcHead = () => `<div class="tm-row pc-row tm-head only-d" role="row"><span role="columnheader"><span class="sr">Type</span></span>${Object.entries(PC_SORT).map(([key, { label, cls = '' }]) => {
+  const active = PCF.sort === key;
+  return `<span role="columnheader" class="${cls}"${active ? ` aria-sort="${PCF.dir > 0 ? 'ascending' : 'descending'}"` : ''}><button type="button" class="ut-th" data-pc-sort="${key}">${label}${active ? ic(PCF.dir > 0 ? 'up' : 'down') : ''}</button></span>`;
+}).join('')}<span role="columnheader"><span class="sr">Open</span></span></div>`;
 function pcList() {
   const q = PCF.q, test = (PCF_SEG.find(([v]) => v === PCF.f) || PCF_SEG[0])[2];
   const hit = (p) => !q || [p.name, p.description || '', ...(p.agents || []).map((a) => a.label), ...pcTeams(p).map((t) => t.name)].some((s) => s.toLowerCase().includes(q));
-  const L = S.pcs.filter((p) => test(p) && hit(p));
+  const L = pcSortRows(S.pcs.filter((p) => test(p) && hit(p)), PCF.sort, PCF.dir);
   return L.length ? `<div class="tm-tbl" role="table" aria-label="PCs">${pcHead()}${L.map(pcRow).join('')}</div>` : S.pcs.length && q ? noneQ('pc', 'No PCs match', 'pcQ') : none('pc', S.pcs.length ? 'No PCs match' : 'No PCs');
 }
 /* Connector versions (docs/connector.md, "Connector versions"): the operator approves each version once; the PCs page lists them. */
@@ -7034,13 +7067,39 @@ VIEWS.pcs = async () => { const VR = S.me?.role === 'admin' ? await api('/connec
   if (!filters.some(({ value }) => value === PCF.f)) PCF.f = '';
   const filterBar = filters.length > 1 ? `<div class="seg" id="pcF" role="group" aria-label="Show PCs">${filters.map(({value, label, count}) =>
     `<button type="button" data-f="${value}" class="${PCF.f === value ? 'on' : ''}" aria-pressed="${PCF.f === value}">${label} <span class="tabn only-d">${count}</span></button>`).join('')}</div>` : '';
+  const sortBar = S.pcs.length ? `<div class="pc-sort only-m"><label for="pcSort">Sort by</label>
+    <select class="sel" id="pcSort">${Object.entries(PC_SORT).map(([key, { label }]) => `<option value="${key}"${PCF.sort === key ? ' selected' : ''}>${label}</option>`).join('')}</select>
+    <button type="button" class="btn" id="pcSortDir" aria-label="${PCF.dir > 0 ? 'Ascending order. Reverse sort.' : 'Descending order. Reverse sort.'}">${ic(PCF.dir > 0 ? 'up' : 'down')}</button>
+  </div>` : '';
   return {
   t: `${ic('pc')}PCs <span class="n">${S.pcs.length}</span>`,
   a: `<button class="btn sm" id="obSet" title="Onboarding limits, repo hosts and the Chief of Staff">${ic('sl')}Settings</button>`,
   pmenu: [{ label: 'Advanced: new app key', icon: 'app', fn: () => go('app') }, { label: 'Settings', icon: 'sl', fn: () => run(() => obSettings(null)) }],
   b: vtools(`${filterBar}
-    <div class="srch pc-q">${ic('search')}<input class="inp" id="pcQ" type="search" placeholder="Search PCs, agents, teams" aria-label="Search PCs" value="${esc(PCF.q)}" autocomplete="off"></div>`) + `<div class="pcard pc-card" id="pcL">${pcList()}</div>${pcVerCard(V, VA)}`,
+    <div class="srch pc-q">${ic('search')}<input class="inp" id="pcQ" type="search" placeholder="Search PCs, agents, teams" aria-label="Search PCs" value="${esc(PCF.q)}" autocomplete="off"></div>${sortBar}`) + `<div class="pcard pc-card" id="pcL">${pcList()}</div>${pcVerCard(V, VA)}`,
   after() {
+    const list = $('#pcL'), sort = $('#pcSort'), sortDir = $('#pcSortDir');
+    const drawList = () => { list.innerHTML = pcList(); tipIcons(list); };
+    const setSort = (key) => {
+      PCF.dir = key === PCF.sort ? -PCF.dir : PC_SORT[key].dir;
+      PCF.sort = key;
+      if (sort) {
+        sort.value = key;
+        sortDir.innerHTML = ic(PCF.dir > 0 ? 'up' : 'down');
+        sortDir.setAttribute('aria-label', PCF.dir > 0 ? 'Ascending order. Reverse sort.' : 'Descending order. Reverse sort.');
+      }
+      drawList();
+    };
+    list.onclick = (e) => {
+      const key = e.target.closest('[data-pc-sort]')?.dataset.pcSort;
+      if (!key) return;
+      setSort(key);
+      $(`[data-pc-sort="${key}"]`, list)?.focus({ preventScroll: true });
+    };
+    if (sort) {
+      sort.onchange = () => setSort(sort.value);
+      sortDir.onclick = () => setSort(PCF.sort);
+    }
     const filter = $('#pcF');
     if (filter) filter.onclick = (e) => {
       const button = e.target.closest('button'); if (!button) return;
@@ -7049,11 +7108,11 @@ VIEWS.pcs = async () => { const VR = S.me?.role === 'admin' ? await api('/connec
         option.classList.toggle('on', option === button);
         option.setAttribute('aria-pressed', String(option === button));
       });
-      $('#pcL').innerHTML = pcList(); tipIcons($('#pcL'));
+      drawList();
     };
     const vm = $('#pcVerMore'); if (vm) vm.onclick = () => { const h = $('#pcVerHist'); h.hidden = !h.hidden; vm.setAttribute('aria-expanded', String(!h.hidden)); vm.dataset.l = vm.dataset.l || vm.textContent; vm.textContent = h.hidden ? vm.dataset.l : 'Hide history'; };
     const verCard = () => { const c = $('#pcVer'); if (c) c.hidden = !!PCF.q; }; verCard();
-    onSearch($('#pcQ'), (v) => { PCF.q = v; $('#pcL').innerHTML = pcList(); tipIcons($('#pcL')); verCard(); });
+    onSearch($('#pcQ'), (v) => { PCF.q = v; drawList(); verCard(); });
     $$('#obSet').forEach((b) => (b.onclick = (e) => run(() => obSettings(e.currentTarget))));
     const va = $('#pcVerAuto'); if (va) va.onchange = () => run(async () => { await api('/connector/auto-approve', 'PUT', { on: va.checked }); toast(va.checked ? 'New signed releases are approved automatically' : 'New signed releases wait for your approval'); });
     const ver = (v, how) => run(async () => { await post(`/connector/versions/${encodeURIComponent(v)}/${how}`); toast(how === 'approve' ? `${v} approved` : `${v} refused`); openD('pcs', null, true); });
@@ -8787,7 +8846,7 @@ function mountTeamList(host, route) {
 }
 /* Work Map uses responsive rows of native buttons. Edges follow their positions without moving the nodes. */
 const MAP_REL = [['team', 'Membership'], ['msg', 'Messages'], ['link', 'Links']];
-const WORK_MAP = { layer: 'team', selected: null, expandedTeam: null };
+const WORK_MAP = { layer: 'team', selected: null, expandedProject: null, expandedTeam: null };
 function workMapModel(M, focus) {
   const project = (t) => t.project_id || t.project_name || t.project || NO_PROJECT;
   const byProject = new Map(), membership = new Map();
@@ -8814,14 +8873,18 @@ function workMapModel(M, focus) {
   const teamNode = (t) => ({ id: 'team:' + t.id, label: t.name, meta: plural((t.agent_ids || []).filter((id) => M.act.has(id)).length, 'agent'), icon: 'team', route: 'team:' + t.id });
   const agentNode = (a) => ({ id: a.id, label: a.label || 'Agent', meta: AG_STATE[agState(M, a.id)], icon: 'user', state: agState(M, a.id), target: a.id });
   const sorted = (nodes) => nodes.sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
-  const inside = M.agents.filter((a) => team ? members.has(a.id) : p?.agents.has(a.id));
-  const assigned = new Set(p?.teams.flatMap((t) => t.agent_ids || []) || []);
-  const expandedTeam = !team && WORK_MAP.layer === 'team' ? p?.teams.find((t) => t.id === WORK_MAP.expandedTeam) : null;
+  const expandedProject = !p && WORK_MAP.layer === 'team' ? byProject.get(WORK_MAP.expandedProject) : null;
+  const branch = p || expandedProject;
+  const inside = M.agents.filter((a) => team ? members.has(a.id) : branch?.agents.has(a.id));
+  const assigned = new Set(branch?.teams.flatMap((t) => t.agent_ids || []) || []);
+  const expandedTeam = !team && WORK_MAP.layer === 'team' ? branch?.teams.find((t) => t.id === WORK_MAP.expandedTeam) : null;
   const expandedMembers = new Set(expandedTeam?.agent_ids || []);
   const shown = team || WORK_MAP.layer !== 'team' ? inside : inside.filter((a) => a.id === WORK_MAP.selected || !assigned.has(a.id) || expandedMembers.has(a.id));
   const root = { id: 'root', label: team?.name || p?.label || 'Hub', icon: team ? 'team' : p ? 'proj' : 'hub' };
-  const groups = team ? [sorted(shown.map(agentNode))] : p ? [sorted(p.teams.map(teamNode)), sorted(shown.map(agentNode))]
-    : [sorted([...byProject.values()].map((x) => ({ id: 'project:' + x.id, label: x.label, meta: `${plural(x.teams.length, 'team')} · ${plural(x.agents.size, 'agent')}`, icon: 'proj', route: 'project:' + x.id })))];
+  const branchTeams = team ? [] : sorted((branch?.teams || []).map(teamNode));
+  const branchAgents = sorted(shown.map(agentNode));
+  const projects = !p ? sorted([...byProject.values()].map((x) => ({ id: 'project:' + x.id, label: x.label, meta: `${plural(x.teams.length, 'team')} · ${plural(x.agents.size, 'agent')}`, icon: 'proj', route: 'project:' + x.id }))) : [];
+  const groups = team ? [branchAgents] : p ? [branchTeams, branchAgents] : expandedProject ? [projects, branchTeams, branchAgents] : [projects];
   const primary = new Set(groups.flat().map((n) => n.id));
   const nodes = new Map(groups.flat().map((n) => [n.id, n]));
   const relations = [];
@@ -8849,14 +8912,16 @@ function workMapModel(M, focus) {
   if (extra.length) groups.push(sorted(extra));
   const baseline = WORK_MAP.layer === 'team' || !relations.length;
   if (baseline) {
-    const children = p && !team ? groups[0] : groups.flat();
+    const children = team ? branchAgents : p ? branchTeams : projects;
     relations.push(...children.map((n) => ({ a: 'root', b: n.id, membership: true })));
-    if (p && !team) for (const a of shown) {
-      const leads = expandedMembers.has(a.id) ? [expandedTeam] : p.teams.filter((t) => (t.agent_ids || []).includes(a.id));
-      for (const t of leads.length ? leads : [{ id: null }]) relations.push({ a: t.id ? 'team:' + t.id : 'root', b: a.id, membership: true });
+    const parent = expandedProject ? 'project:' + expandedProject.id : 'root';
+    if (expandedProject) relations.push(...branchTeams.map((n) => ({ a: parent, b: n.id, membership: true })));
+    if (branch && !team) for (const a of shown) {
+      const leads = expandedMembers.has(a.id) ? [expandedTeam] : branch.teams.filter((t) => (t.agent_ids || []).includes(a.id));
+      for (const t of leads.length ? leads : [{ id: null }]) relations.push({ a: t.id ? 'team:' + t.id : parent, b: a.id, membership: true });
     }
   }
-  return { root, groups, nodes, relations, selected, expandedTeam, up: team ? `project:${p.id}` : p ? '' : null };
+  return { root, groups, nodes, relations, selected, expandedProject, expandedTeam, up: team ? `project:${p.id}` : p ? '' : null };
 }
 function workMapLines(graph) {
   if (!graph.isConnected || graph.closest('[hidden]')) return;
@@ -8876,24 +8941,37 @@ function workMapLines(graph) {
   }).join('');
   htmlIf(svg, paths);
 }
-function renderWorkMap() {
+function renderWorkMap(animateBranch = false) {
   const graph = $('#workMapGraph'); if (!graph) return;
   renderTopo();
   if (graph.closest('[hidden]')) return;
   const activeLayers = { team: true, msg: WORK_MAP.layer === 'msg', link: WORK_MAP.layer === 'link' };
-  const M = topoModel(S, activeLayers), { root, groups, nodes, relations, selected, expandedTeam, up } = workMapModel(M, TG_S.focus);
+  const M = topoModel(S, activeLayers), { root, groups, nodes, relations, selected, expandedProject, expandedTeam, up } = workMapModel(M, TG_S.focus);
   const node = (n) => {
-    const expands = WORK_MAP.layer === 'team' && n.route?.startsWith('team:');
-    const attrs = n.id === 'root' ? ' disabled' : expands ? ` aria-expanded="${n.id === 'team:' + expandedTeam?.id}"` : ` aria-pressed="${selected === n.id}"`;
+    const expands = WORK_MAP.layer === 'team' && n.route && (n.icon === 'team' || n.icon === 'proj');
+    const attrs = n.id === 'root' ? ' disabled' : expands ? ` aria-expanded="${n.id === 'team:' + expandedTeam?.id || n.id === 'project:' + expandedProject?.id}"` : ` aria-pressed="${selected === n.id}"`;
     return `<button type="button" class="map-node" data-map-node="${esc(n.id)}"${attrs}>${ic(n.icon)}<span><b>${esc(n.label)}</b>${n.meta ? `<small class="${esc(n.state || '')}">${esc(n.meta)}</small>` : ''}</span>${expands ? ic('chev', 'map-disclosure') : ''}</button>`;
   };
   const active = graph.contains(document.activeElement) ? document.activeElement?.dataset.mapNode : null;
+  const previous = animateBranch && !RM() ? new Set(Array.from(graph.querySelectorAll('[data-map-node]'), (n) => n.dataset.mapNode)) : null;
   const crowded = !selected && relations.filter((edge) => !edge.membership).length > 24;
+  const rows = groups.map((items, i) => ({ items, indent: expandedProject && i > 0 ? i : 0 }));
+  // On a phone the projects are already a vertical list. Open the branch right under its project so it is in reach.
+  if (expandedProject && !matchMedia('(min-width: 768px)').matches) {
+    const projects = rows[0].items, at = projects.findIndex((n) => n.id === 'project:' + expandedProject.id) + 1;
+    rows[0] = { items: projects.slice(0, at), indent: 0 };
+    rows.push({ items: projects.slice(at), indent: 0 });
+  }
+  const groupMarkup = rows.filter(({ items }) => items.length).map(({ items, indent }) =>
+    `<div class="map-nodes${indent === 1 ? ' map-branch-teams' : indent === 2 ? ' map-branch-agents' : ''}">${items.map(node).join('')}</div>`).join('');
   graph.relations = crowded ? [] : relations;
-  if (htmlIf(graph, `<svg class="map-edges" aria-hidden="true"></svg><div class="map-root">${node(root)}</div>${groups.filter((g) => g.length).map((g) => `<div class="map-nodes">${g.map(node).join('')}</div>`).join('')}${expandedTeam && !relations.some((edge) => edge.a === `team:${expandedTeam.id}`) ? none('user', 'No agents in this team') : ''}${nodes.size ? '' : none('graph', 'No teams or agents in this scope')}`)) {
+  if (htmlIf(graph, `<svg class="map-edges" aria-hidden="true"></svg><div class="map-root">${node(root)}</div>${groupMarkup}${expandedTeam && !relations.some((edge) => edge.a === `team:${expandedTeam.id}`) ? none('user', 'No agents in this team') : ''}${nodes.size ? '' : none('graph', 'No teams or agents in this scope')}`)) {
     if (active) graph.querySelector(`[data-map-node="${CSS.escape(active)}"]`)?.focus({ preventScroll: true });
   }
   workMapLines(graph);
+  if (previous) for (const n of graph.querySelectorAll('[data-map-node]')) {
+    if (!previous.has(n.dataset.mapNode)) n.animate([{ opacity: 0, transform: 'translateY(-8px)' }, { opacity: 1, transform: 'none' }], { duration: 200, easing: 'ease-out' });
+  }
   $('#workMapHint').hidden = !crowded;
   const crumb = $('#workMapUp'); crumb.hidden = up === null; crumb.dataset.mapRoute = up ?? '';
   const n = nodes.get(selected), detail = $('#workMapDetail');
@@ -8905,6 +8983,7 @@ function renderWorkMap() {
 VIEWS.topology = async (arg = '') => {
   await topoPrep(arg);
   WORK_MAP.selected = EGO.focus;
+  WORK_MAP.expandedProject = null;
   WORK_MAP.expandedTeam = null;
   if (EGO.focus) { const a = S.agents.find((x) => x.id === EGO.focus); if (a) TG_S.focus = { kind: 'project', id: projectOf(a) }; }
   const machines = arg === 'machines' && S.me?.role === 'admin', admin = S.me?.role === 'admin';
@@ -8923,12 +9002,17 @@ VIEWS.topology = async (arg = '') => {
         const app = e.target.closest('[data-net-app]');
         if (app) { const fleet = $('#topo'); fleet.expandedApp = fleet.expandedApp === app.dataset.netApp ? null : app.dataset.netApp; renderTopo(); return; }
         const b = e.target.closest('button[data-map-node]'); if (!b || b.disabled) return;
-        if (WORK_MAP.layer === 'team' && b.dataset.mapNode.startsWith('project:')) { route(b.dataset.mapNode); return; }
+        if (WORK_MAP.layer === 'team' && b.dataset.mapNode.startsWith('project:')) {
+          const id = b.dataset.mapNode.slice(8);
+          WORK_MAP.expandedProject = WORK_MAP.expandedProject === id ? null : id;
+          WORK_MAP.expandedTeam = WORK_MAP.selected = null;
+          renderWorkMap(true); return;
+        }
         if (WORK_MAP.layer === 'team' && b.dataset.mapNode.startsWith('team:')) {
           const id = b.dataset.mapNode.slice(5);
           WORK_MAP.expandedTeam = WORK_MAP.expandedTeam === id ? null : id;
           WORK_MAP.selected = null;
-          renderWorkMap(); return;
+          renderWorkMap(true); return;
         }
         WORK_MAP.selected = WORK_MAP.selected === b.dataset.mapNode ? null : b.dataset.mapNode; renderWorkMap();
       };
@@ -15223,8 +15307,10 @@ VIEWS.task = async (arg) => {
   // The fix link, both ways: the done task this one fixes, and the tasks that fix this one.
   const tkLink = (x) => `<a href="#" data-task="${esc(teamId)}|${esc(x.id)}">${esc(x.title)}</a> <span class="faint">· ${esc(tkStatus(x.status))}</span>`;
   const fixKv = (k.fixes ? kv('Fixes', tkLink(k.fixes)) : '') + ((k.fixed_by || []).length ? kv('Fixed by', k.fixed_by.map(tkLink).join('<br>')) : '');
+  const taskTokens = k.recorded_tokens == null ? '' : kv('Recorded tokens', esc(k.recorded_tokens.toLocaleString()) +
+    info('Input, cache reads and writes, and output reported by connector runs linked to this task. Other work and runs without a report are outside this count.'));
   const people = sec('People', relay + (rec ? recRow : person(k.assignee, 'Assignee') + revRow)
-    + `<div class="tk-kv">${canRev ? kv('Review', `<span class="tk-rev">${noRev ? 'None' : 'Required'}${reviewBtn(t.id, k, noRev ? 'required' : 'none')}</span>`) : ''}${kv(k.status === 'backlog' || gone ? 'Proposed' : 'Opened', esc(dt(k.created_at)))}${k.created_by_label ? kv('Created by', esc(k.created_by_label) + askBtn(k.created_by)) : ''}${tagsKv}${k.review_rounds ? kv('Review rounds', String(k.review_rounds)) : ''}${refs || pend ? kv('Requirement', refChips(k, t, { open: true }) + (pend ? `<span class="meta tk-pend">${esc(pend === 1 ? `${k.pending_refs[0]} is waiting for the operator to apply the plan.` : `${plural(pend, 'item')} are waiting for the operator to apply the plan.`)}</span>` : '')) : ''}${end ? kv('Closed', esc(dt(end))) + kv('Took', esc(dHM(end - (start || k.created_at)))) : ''}${fixKv}${share}</div>`);
+    + `<div class="tk-kv">${canRev ? kv('Review', `<span class="tk-rev">${noRev ? 'None' : 'Required'}${reviewBtn(t.id, k, noRev ? 'required' : 'none')}</span>`) : ''}${kv(k.status === 'backlog' || gone ? 'Proposed' : 'Opened', esc(dt(k.created_at)))}${k.created_by_label ? kv('Created by', esc(k.created_by_label) + askBtn(k.created_by)) : ''}${tagsKv}${k.review_rounds ? kv('Review rounds', String(k.review_rounds)) : ''}${refs || pend ? kv('Requirement', refChips(k, t, { open: true }) + (pend ? `<span class="meta tk-pend">${esc(pend === 1 ? `${k.pending_refs[0]} is waiting for the operator to apply the plan.` : `${plural(pend, 'item')} are waiting for the operator to apply the plan.`)}</span>` : '')) : ''}${end ? kv('Closed', esc(dt(end))) + kv('Took', esc(dHM(end - (start || k.created_at)))) : ''}${taskTokens}${fixKv}${share}</div>`);
   // Questions: the operator's questions to the task's agents and their answers, each question with its live status line (the idea page's).
   const qMsg = (m) => `<div class="fb${m.author.kind === 'operator' ? ' fb-mine' : ''}"><div class="rq-hd"><span class="rq-who">${esc(m.author.label)}${m.author.kind === 'operator' ? ' → ' + esc(m.to.label || '') : ''}</span><span class="meta">${esc(dt(m.at))}</span></div>${mdClip(m.body)}${m.status ? deliveryLine(m) : ''}</div>`;
   const qCard = S.me?.role === 'admin' && (TQ.people || []).length || (TQ.thread || []).length
@@ -15906,32 +15992,53 @@ const dbhRun = (r) => {
   const title = r.kind === 'remove_pc' ? (r.ok ? `Removed PC ${d.pc || ''} · ${dbhNum(r.rows)} removed` : `Removed PC ${d.pc || ''} · refused`)
     : r.kind === 'rule' ? (r.ok ? `${rl} · ${dbhNum(r.rows)} removed` : `${rl} · refused`)
     : r.kind === 'rule_set' ? `${rl} · ${d.after && d.after.enabled ? 'on' : 'off'}, ${d.after ? d.after.days : ''} days`
-    : r.kind === 'check' ? `${r.rule === 'full' ? 'Full check' : 'Quick check'} · ${r.ok ? 'OK' : 'failed'}`
-    : `Compact · ${dbhSize(d.saved)} back`;
+    : r.kind === 'check' ? (r.rule === 'full' ? 'Full check' : 'Quick check')
+    : r.ok ? `Compact · ${dbhSize(d.saved)} reclaimed` : 'Compact';
   const kept = r.kind === 'remove_pc' && r.ok ? (d.agents || []).filter((a) => a.outcome === 'kept').length : 0;
-  const meta = [dt(r.finished_at), r.trigger === 'scheduled' ? 'scheduled' : 'by hand', r.backup ? `backup ${r.backup}` : '', kept ? plural(kept, 'agent archived', 'agents archived') : ''].filter(Boolean).join(' · ');
+  const meta = [dt(r.finished_at), r.trigger === 'scheduled' ? 'scheduled' : 'manual', r.backup ? `Backup ${r.backup}` : '', kept ? plural(kept, 'agent archived', 'agents archived') : '',
+    d.context_rows_removed ? `${dbhNum(d.context_rows_removed)} fewer context rows` : ''].filter(Boolean).join(' · ');
   return row({ title, meta, trail: r.kind === 'rule_set' ? pill('Changed', 'info') : pill(r.ok ? 'Done' : 'Failed', r.ok ? 'ok' : 'bad') });
 };
 /* The password sheet every change and run goes through: what it does, then the password, the code when enrolled, and one action. */
-function dbhSheet({ title, body = '', go, goLabel, bad = false, icon = 'trash', anchor, onDone, onCancel, confirm = '' }) {
-  const sh = openSheet({ title, anchor, onClose: () => onCancel && onCancel(), html: `<div class="sheet-form">${body}
+function dbhSheet({ title, body = '', go, goLabel, pendingLabel = 'Working…', pendingText = '', bad = false, icon = 'trash', anchor, onDone, onCancel, confirm = '' }) {
+  let pending = false;
+  const sh = openSheet({ title, anchor, onClose: () => { if (!pending) onCancel?.(); }, html: `<div class="sheet-form">${body}
     ${confirm ? `<label class="fld"><span class="vlabel">Type the PC's name to confirm</span><input class="inp mono" id="dbhName" placeholder="${esc(confirm)}" autocomplete="off" spellcheck="false"></label>` : ''}
     <label class="fld"><span class="vlabel">Your password</span><input class="inp" id="dbhPw" type="password" autocomplete="current-password"></label>
     ${S.me.totp_enrolled ? '<label class="fld"><span class="vlabel">Two-factor code</span><input class="inp mono" id="dbhCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label>' : ''}
     <span class="err" id="dbhErr" role="alert"></span>
-    <div class="sheet-acts"><button type="button" class="btn lg" data-sheet-close>Cancel</button><button type="button" class="btn${bad ? ' bad' : ' pri'} lg" id="dbhGo" disabled>${bad ? ic(icon) : ''}${esc(goLabel)}</button></div></div>` });
-  const ready = () => { $('#dbhGo', sh).disabled = !($('#dbhPw', sh).value && (!$('#dbhCode', sh) || $('#dbhCode', sh).value.length === 6) && (!confirm || $('#dbhName', sh).value.trim() === confirm)); };
+    <span class="meta dbh-progress" id="dbhProgress" role="status"></span>
+    <div class="sheet-acts"><button type="button" class="btn lg" data-sheet-close>Cancel</button><button type="button" class="btn${bad ? ' bad' : ' pri'} lg" id="dbhGo" disabled>${bad ? ic(icon) : ''}<span>${esc(goLabel)}</span></button></div></div>` });
+  const submit = $('#dbhGo', sh), label = $('span', submit), close = $('[data-sheet-close]', $('.sheet-acts', sh)), progress = $('#dbhProgress', sh);
+  const ready = () => { submit.disabled = pending || !($('#dbhPw', sh).value && (!$('#dbhCode', sh) || $('#dbhCode', sh).value.length === 6) && (!confirm || $('#dbhName', sh).value.trim() === confirm)); };
   ['#dbhPw', '#dbhCode', '#dbhName'].forEach((id) => { const el = $(id, sh); if (el) el.oninput = ready; });
-  $('#dbhGo', sh).onclick = () => run(async () => {
+  submit.onclick = () => run(async () => {
+    if (pending) return;
+    pending = true;
+    ready();
+    label.textContent = pendingLabel;
+    close.textContent = 'Close';
+    progress.textContent = pendingText;
     $('#dbhErr', sh).textContent = '';
     let r;
     try { r = await go({ password: $('#dbhPw', sh).value, ...($('#dbhCode', sh) ? { totp: $('#dbhCode', sh).value } : {}), ...(confirm ? { confirm: $('#dbhName', sh).value.trim() } : {}) }); }
-    catch (e) { $('#dbhErr', sh).textContent = e.message; $('#dbhPw', sh).value = ''; ready(); return; }
-    onCancel = null; closeSheet(); onDone(r);
+    catch (e) {
+      if (!sh.isConnected) { toast(e.message, true); return; }
+      pending = false;
+      label.textContent = goLabel;
+      close.textContent = 'Cancel';
+      progress.textContent = '';
+      $('#dbhErr', sh).textContent = e.message;
+      $('#dbhPw', sh).value = '';
+      ready();
+      return;
+    }
+    if (sh.isConnected) closeSheet();
+    onDone(r);
   });
   return sh;
 }
-const dbhReopen = () => openD('db', '', true);
+const dbhReopen = () => { if (DR.type === 'db' && !DR.arg) openD('db', '', true); };
 const RPC_OUT = { removed: ['Removed', 'bad'], kept: ['Archived, kept', 'info'], detached: ['Detached', 'idle'] };
 async function pcRemoveSheet(p, anchor) {
   const { preview: v } = await api(`/pcs/${encodeURIComponent(p.id)}/remove`);
@@ -15966,57 +16073,95 @@ async function pcRemoveSheet(p, anchor) {
     onDone: async ({ result: r }) => { toast(`${r.pc.name} removed · ${dbhNum(r.total)} records${r.difference ? ` (${dbhDelta(r.difference)} since the preview)` : ''}`); await refresh(); openD('pcs', '', true); } });
 }
 
-VIEWS.db = async () => {
+function dbhHistory(h, runs) {
+  const groups = [
+    { key: 'activity', label: 'Changes and issues', items: runs.filter((r) => r.kind !== 'check' || !r.ok || r.trigger !== 'scheduled') },
+    { key: 'checks', label: 'Checks', items: runs.filter((r) => r.kind === 'check') },
+    { key: 'all', label: 'All', items: runs },
+  ];
+  const rows = ({ items, key }) => items.length ? items.map(dbhRun).join('')
+    : none('clock', key === 'activity' && runs.length ? 'No recent changes or issues. Choose Checks for routine checks.' : 'No runs to show');
+  const last = h.backups.newest;
+  return {
+    t: 'Maintenance history',
+    dbar: { title: 'Maintenance history' },
+    b: `<div class="dbh dbh-history">
+      <section class="pcard kd-card dbh-card" aria-label="Recent runs">
+        <div class="kd-h"><h3>Recent runs</h3></div>
+        <div class="seg" role="group" aria-label="Filter runs">${groups.map(({ key, label, items }, i) => `<button type="button" data-dbh-history-filter="${key}" aria-pressed="${i === 0}" class="${i === 0 ? 'on' : ''}">${label} <span class="tabn">${items.length}</span></button>`).join('')}</div>
+        <div id="dbhRuns">${rows(groups[0])}</div>
+      </section>
+      <section class="pcard kd-card dbh-card" aria-label="Backups">
+        ${kd('Backups')}
+        ${last ? kv('Latest backup', esc(dt(last.at))) + kv('Size', dbhSize(last.size)) : '<p class="meta">No backups listed.</p>'}
+        ${kv('Hub cleanup backups', 'Keeps the latest')}${kv('Audit trail kept from', h.audit_horizon ? esc(dbhDay(h.audit_horizon)) : 'the start')}
+      </section>
+    </div>`,
+    after() {
+      const buttons = $$('[data-dbh-history-filter]');
+      buttons.forEach((b, i) => (b.onclick = () => {
+        buttons.forEach((other) => { other.classList.toggle('on', other === b); other.setAttribute('aria-pressed', String(other === b)); });
+        $('#dbhRuns').innerHTML = rows(groups[i]);
+      }));
+    },
+  };
+}
+VIEWS.db = async (arg) => {
   const { health: h, rules, runs } = await api('/db-health');
   DBH_RULES = rules;
+  if (arg === 'history') return dbhHistory(h, runs);
   const own = rules.filter((r) => !r.builtin), built = rules.filter((r) => r.builtin);
-  const last = h.backups.newest, chk = h.last_check, c = h.compact;
-  const checkFailed = !!chk && !chk.ok, needs = h.status !== 'healthy' || h.warnings.length > 0;
-  /* One answer first: Healthy, or the warning with the button that fixes it. Each fact is said once, here or in a card, never both. */
-  const quiet = [dbhSize(h.file_bytes), `last backup ${last ? ago(last.at) + ' ago' : 'none yet'}`, chk ? `checked ${ago(chk.at)} ago` : 'not checked yet'].join(' · ');
-  // Healthy: only the facts, with a small check. Otherwise a short warning (five words at most; the full text is its tooltip) keeps the button that fixes it.
-  const short = checkFailed ? 'Last check failed' : h.warnings.length ? 'Records grew fast' : 'Needs a look';
-  const answer = `<section class="pcard dbh-answer${needs ? ' warn' : ''}" aria-label="Health">
-    ${needs ? `<p class="dbh-warn" title="${esc(h.warnings.join(' '))}">${ic('warn')}<b>${short}</b>${checkFailed ? '<button type="button" class="btn pri" data-dbh-check>Run full check</button>' : ''}</p>` : ''}
-    <p class="meta dbh-facts">${needs ? '' : ic('check')}${esc(quiet)}</p></section>`;
-  const areas = [...h.areas].sort((a, b) => (b.rows || 0) - (a.rows || 0)), top = areas.slice(0, 5), most = Math.max(1, ...areas.map((a) => a.rows || 0));
-  const growth = (a) => [a.d7 != null ? `${dbhDelta(a.d7)} · 7 d` : '', a.d30 != null ? `${dbhDelta(a.d30)} · 30 d` : ''].filter(Boolean).join(' · ');
-  const areaRow = (a, hide) => `<div class="dbh-area"${hide ? ' hidden data-dbh-more' : ''}><span class="dbh-an">${esc(a.label)}</span><b>${dbhNum(a.rows)}</b><span class="dbh-bar" aria-hidden="true"><i style="width:${Math.max(1, Math.round(((a.rows || 0) / most) * 100))}%"></i></span>${growth(a) ? `<span class="meta dbh-gr">${growth(a)}</span>` : ''}</div>`;
-  const space = `<section class="pcard" aria-label="Space">${overline('Space', undefined, info('The database file with its write-ahead log, the vault\'s stored blobs and the backups folder. Records are counted each night and kept 400 days; growth shows once there are counts that old.'))}
-    <div class="stats dbh-stats">
+  const chk = h.last_check, c = h.compact;
+  const checkFailed = !!chk && !chk.ok;
+  const lastCompact = runs.find((r) => r.kind === 'compact');
+  const checkStatus = chk ? (checkFailed ? pill('Check failed', 'bad') : pill('Check passed', 'ok')) : pill('Unchecked', 'idle');
+  const healthCard = `<section class="pcard kd-card dbh-card" aria-label="Integrity">
+    ${kd('Integrity', checkStatus)}
+    <div class="dbh-card-action">
+      <span class="meta">${chk ? `Checked ${esc(ago(chk.at))} ago` : 'No integrity check yet'}</span>
+      <div class="dbh-check-actions">
+        <button type="button" class="btn" data-go="db" data-arg="history">${ic('clock')}History</button>
+        <button type="button" class="btn${checkFailed ? ' pri' : ''}" data-dbh-check>${ic('check')}Check integrity</button>
+      </div>
+    </div>
+  </section>`;
+  const compactStatus = c.free == null ? 'Free disk space unknown' : !c.ok ? `Needs ${dbhSize(c.needed)} free`
+    : lastCompact ? `${lastCompact.ok ? 'Compacted' : 'Compact failed'} ${ago(lastCompact.finished_at)} ago` : 'Never compacted';
+  const storageCard = `<section class="pcard kd-card dbh-card" aria-label="Storage">
+    ${kd('Storage', info("Database size includes its write-ahead log. The vault store contains saved file data."))}
+    <div class="stats">
+      <div class="stat"><span class="stat-v">${dbhSize(h.file_bytes)}</span><span class="stat-l">Database</span></div>
       <div class="stat"><span class="stat-v">${dbhSize(h.blob_bytes)}</span><span class="stat-l">Vault store</span></div>
       <div class="stat"><span class="stat-v">${dbhSize(h.backups.bytes)}</span><span class="stat-l">Backups · ${h.backups.count}</span></div>
     </div>
-    ${overline('Records by area', dbhNum(h.records))}
+    <div class="dbh-card-action">
+      <span class="meta">${esc(compactStatus)}</span>
+      <button type="button" class="btn" id="dbhCompact"${c.ok ? '' : ' disabled'}>${ic('rot')}Compact…</button>
+    </div>
+  </section>`;
+  const areas = [...h.areas].sort((a, b) => (b.rows || 0) - (a.rows || 0)), top = areas.slice(0, 5), most = Math.max(1, ...areas.map((a) => a.rows || 0));
+  const growth = (a) => [a.d7 != null ? `${dbhDelta(a.d7)} · 7 d` : '', a.d30 != null ? `${dbhDelta(a.d30)} · 30 d` : ''].filter(Boolean).join(' · ');
+  const areaRow = (a, hide) => `<div class="dbh-area"${hide ? ' hidden data-dbh-more' : ''}><span class="dbh-an">${esc(a.label)}</span><b>${dbhNum(a.rows)}</b><span class="dbh-bar" aria-hidden="true"><i style="width:${Math.max(1, Math.round(((a.rows || 0) / most) * 100))}%"></i></span>${growth(a) ? `<span class="meta dbh-gr">${growth(a)}</span>` : ''}</div>`;
+  const growthWarning = h.warnings.find((w) => w.startsWith('Records grew '));
+  const recordsCard = `<section class="pcard kd-card dbh-card" aria-label="Records by area">
+    ${kd('Records by area', `<span class="meta">${dbhNum(h.records)} total</span>` + info('The hub counts database rows each night. Growth appears once there is history to compare.'))}
+    ${growthWarning ? `<p class="dbh-warn">${ic('warn')}<span>${esc(growthWarning)}</span></p>` : ''}
     <div class="dbh-areas">${top.map((a) => areaRow(a)).join('')}${areas.slice(5).map((a) => areaRow(a, true)).join('')}</div>
     ${areas.length > 5 ? `<button type="button" class="btn sm dbh-all" id="dbhAreas" aria-expanded="false">Show all ${areas.length}</button>` : ''}
   </section>`;
   const state = (r) => (r.manual ? 'By hand · never runs by itself' : r.enabled ? `On · removes older than ${r.days} days` : 'Off');
   const change = (r) => `<button type="button" class="btn sm" data-dbh-change="${esc(r.key)}" aria-label="Change ${esc(r.label)}">Change…</button>`;
-  const rulesCard = `<section class="pcard" aria-label="Cleanup rules">${overline('Cleanup rules', own.length, info('A rule that is on runs each night, after a backup. Every change and run asks for your password and is recorded in the audit trail.'))}
+  const rulesCard = `<section class="pcard kd-card dbh-card" aria-label="Cleanup rules">${kd('Cleanup rules', info('A rule that is on runs each night, after a backup. Every change and run asks for your password and is recorded in the audit trail.'))}
     ${own.map((r) => row({ title: r.label, meta: state(r), trail: change(r) })).join('')}
     <details class="dbh-built"><summary>${ic('chev')}Built in (${built.length})</summary>${built.map((r) => row({ title: r.label, meta: `Always runs · removes older than ${r.days} days`, trail: change(r) })).join('')}</details>
   </section>`;
-  // Actions: one row of buttons, the last run of each in grey under it.
-  const lastOf = (k) => runs.find((r) => r.kind === k);
-  const lastRun = (r) => (r ? `${r.ok ? 'Done' : 'Failed'} ${ago(r.finished_at)} ago` : 'Never run');
-  const actions = `<div class="dbh-acts" role="group" aria-label="Actions">
-    <div class="dbh-act"><button type="button" class="btn" data-dbh-check>${ic('check')}Check integrity</button><span class="meta">${esc(lastRun(lastOf('check')))}</span></div>
-    <div class="dbh-act"><button type="button" class="btn" id="dbhCompact"${c.ok ? '' : ' disabled'}>${ic('rot')}Compact…</button><span class="meta">${esc(c.free == null ? 'Free disk space unknown' : !c.ok ? `Needs ${dbhSize(c.needed)} free` : lastRun(lastOf('compact')))}</span></div></div>`;
-  // History is its own small screen: the runs, and the backups they took.
-  const historyHtml = () => `<div class="sheet-form">${overline('Backups', undefined, info('Removed data stays in these backups until they age out, and in the audit archives. Only the hub\'s own account can read the folder.'))}
-    ${kv('Keep', '7 daily · 4 weekly')}${kv('Newest', last ? `<span class="mono">${esc(last.name)}</span>` : '—')}${kv('Audit kept from', h.audit_horizon ? esc(dbhDay(h.audit_horizon)) : 'the start')}
-    ${overline('Runs', runs.length)}${runs.map(dbhRun).join('') || '<p class="meta">Nothing has run yet.</p>'}</div>`;
-  const history = `<section class="pcard" aria-label="History">${row({ one: true, lead: ic('clock'), title: 'History', meta: `${plural(runs.length, 'run')} · ${plural(h.backups.count, 'backup')}`, chev: true, attrs: { id: 'dbhHist' } })}</section>`;
   return {
     t: `${ic('file')}Database`,
-    // From 1024 px: health and actions on the top line, then Space beside the rules and the history. Narrower, one column in this order.
-    b: `<div class="dbh"><div class="dbh-top">${answer}${actions}</div><div class="dbh-cols"><div class="dbh-col">${space}</div><div class="dbh-col">${rulesCard}${history}</div></div>${dbDanger()}</div>`,
+    b: `<div class="dbh dbh-grid">${healthCard}${storageCard}${recordsCard}<div class="dbh-stack">${rulesCard}${dbDanger()}</div></div>`,
     after() {
       const byKey = (k) => rules.find((r) => r.key === k);
       const toggle = (btn, sel, closed) => { btn.onclick = () => { const on = btn.getAttribute('aria-expanded') !== 'true'; $$(sel).forEach((x) => { x.hidden = !on; }); btn.setAttribute('aria-expanded', String(on)); btn.textContent = on ? 'Show less' : closed; }; };
       if ($('#dbhAreas')) toggle($('#dbhAreas'), '[data-dbh-more]', `Show all ${areas.length}`);
-      $('#dbhHist').onclick = (e) => openSheet({ title: 'History', anchor: e.currentTarget, html: historyHtml() });
       /* The password sheet for a saved change: the days and the switch go in one request, as one audit record. */
       const save = (r, ch, anchor) => dbhSheet({ title: `Save ${r.label}?`, anchor, goLabel: 'Save',
         body: `<p class="meta">${[ch.days != null ? `Keeps ${ch.days} days.` : '', ch.enabled === true ? `Each night, after a backup, it removes what is older than ${ch.days ?? r.days} days.` : ch.enabled === false ? 'It stops running each night.' : ''].filter(Boolean).join(' ')} The change is recorded in the audit trail.</p>`,
@@ -16055,9 +16200,14 @@ VIEWS.db = async () => {
       };
       $$('[data-dbh-change]').forEach((b) => (b.onclick = (e) => changeSheet(byKey(b.dataset.dbhChange), e.currentTarget)));
       $$('[data-dbh-check]').forEach((b) => (b.onclick = () => run(async () => { const { check: x } = await post('/db-health/check', { full: true }); toast(x.ok ? 'Full check: OK' : 'Full check failed: ' + x.result.join('; ')); dbhReopen(); })));
-      $('#dbhCompact').onclick = (e) => dbhSheet({ title: 'Compact the database?', anchor: e.currentTarget, goLabel: 'Compact',
-        body: `<p class="meta">Gives back the space clean-up runs freed. Writes wait while it runs, about ${c.seconds} s.</p>`,
-        go: (proof) => post('/db-health/compact', proof), onDone: ({ compact: x }) => { toast(`Compacted: ${dbhSize(x.saved)} back`); dbhReopen(); } });
+      $('#dbhCompact').onclick = (e) => {
+        const sh = dbhSheet({ title: 'Compact the database?', anchor: e.currentTarget, goLabel: 'Compact', pendingLabel: 'Compacting…',
+          pendingText: 'Compaction is running. You can close this dialog while it finishes.',
+          body: `<p class="meta">Reclaims disk space. Writes wait while it runs. The disk rewrite takes about ${c.seconds} s.</p>
+            <label class="chk-row"><input type="checkbox" id="dbhContext" checked><span><b>Summarize older context readings</b><br><span class="meta">Keep full detail for the last 48 hours and hourly summaries with averages and peaks for older readings. Token usage totals are kept in full.</span></span></label>`,
+          go: (proof) => post('/db-health/compact', { ...proof, summarize_context: $('#dbhContext', sh).checked }),
+          onDone: ({ compact: x }) => { toast(`Compacted · ${dbhSize(x.saved)} reclaimed${x.context_rows_removed ? ' · ' + x.context_rows_removed.toLocaleString() + ' fewer context rows' : ''}`); dbhReopen(); } });
+      };
     },
   };
 };
@@ -16716,7 +16866,9 @@ function nyBody(r, open, pfx) {
   if (r.kind === 'unclear' && r.item) {
     const ask = r.ask || null, cl = `<button type="button" class="btn pri" data-clarify="${esc(bpItemArg(r.item.project_id, r.item.key))}" aria-label="${esc(`Clarify: ${r.title}`)}">Clarify</button>`;
     const sum = ask ? `<b>${esc(ask.team_label || 'The team')} asks:</b> ${esc(ask.question)}` : esc(/declined/.test(r.reason || '') ? "The team's question was declined." : "The team didn't say what is unclear.");
-    return { sum, ctx: '', meta: [r.item.priority ? PRI[r.item.priority] || r.item.priority : ''].filter(Boolean), acts: [cl, nyOpenBtn(r, open, 'Open requirement')], more: [] };
+    const team = S.me?.role === 'admin' && !MU.on ? bpChatTeam(r.item.project_id, r.scope?.team_id || ask?.team_id) : null;
+    const check = team ? `<button type="button" class="btn" data-stale-team="${esc(team.id)}" data-stale-key="${esc(r.item.key)}">Ask if still relevant</button>` : '';
+    return { sum, ctx: '', meta: [r.item.priority ? PRI[r.item.priority] || r.item.priority : ''].filter(Boolean), acts: [cl, nyOpenBtn(r, open, 'Open requirement'), check], more: [] };
   }
   if (r.kind === 'unblock' && d?.kind === 'blocked') {
     const send = `<button type="button" class="btn pri" data-${pfx}="${esc(v + '|unblock')}" data-ny-inline="note" data-ny-need="1" data-ny-label="Reply and unblock">Send and unblock</button>`;
@@ -17059,7 +17211,7 @@ async function nyAfter() {
    hub vouched for (PNG, JPEG, WebP, never SVG). The bottom bar answers it; after a decision one step keeps or archives it. */
 const designPill = (rv) => (!rv ? '<span class="pill idle">Not reviewed</span>' : rv.stale ? '<span class="pill warn">Review is out of date</span>' : `<span class="pill ${rv.verdict === 'approved' ? 'ok' : 'warn'}">${esc(rv.verdict === 'approved' ? 'Approved' : plural(rv.changes.length || 1, 'change') + ' asked')}</span>`);
 async function designOpen(id) { const r = await api(`/decisions/${encodeURIComponent(id)}/design`); designDraw(r.design, r.decision, `/decisions/${encodeURIComponent(id)}`); }
-/* The same screen read-only, from the Blueprint's Designs filter: no question, so no answers; archive and unarchive stay. */
+/* From the Blueprint Backlog: use the same sheet without the question's answer controls. */
 async function designItem(pid, key) { const r = await api(`/projects/${encodeURIComponent(pid)}/designs/${encodeURIComponent(key)}`); designDraw(r.design, null, ''); }
 function designDraw(g, d, base) {
   const rv = g.review, open = !!d && DEC_OPEN.includes(d.status), relay = !!d && d.status === 'answered' && d.relay_state === 'pending';
@@ -17075,7 +17227,8 @@ function designDraw(g, d, base) {
       `<button type="button" class="ny-opt${o === rec ? ' rec' : ''}" data-ds="opt" data-ds-key="${esc(o.key)}"><span class="ny-opt-l"><b>${rowLine(o.label)}</b>${o === rec ? pill('Recommended', 'acc') : ''}</span>${o.effect ? `<span class="ny-opt-fx">${rowLine(o.effect)}</span>` : ''}</button>`).join('')}</div></section>` : '';
   const bar = relay ? ''
     : open ? `<button type="button" class="btn" data-ds="change">Change…</button><button type="button" class="btn bad" data-ds="reject">Reject…</button>`
-    : (g.may_archive ? `<button type="button" class="btn" data-ds="${g.archived ? 'unarchive' : 'archive'}">${g.archived ? 'Unarchive the design' : 'Archive the design'}</button>` : '') + '<button type="button" class="btn pri" data-sheet-close>Done</button>';
+    : (g.may_archive ? `<button type="button" class="btn ${!d ? 'pri' : ''}" data-ds="${g.archived ? 'unarchive' : 'archive'}">${g.archived ? 'Unarchive the design' : 'Archive the design'}</button>` : '')
+      + `<button type="button" class="btn${!d && g.may_archive ? '' : ' pri'}" data-sheet-close>${d ? 'Done' : 'Close'}</button>`;
   // "Design to decide" only while a decision waits on the operator; a design opened from the Blueprint, or one already
   // decided, is a "Design". With no review the Review section says so once, so the meta line carries no "Not reviewed" pill.
   const sh = openSheet({ title: `${open || relay ? 'Design to decide' : 'Design'} · ${g.title}`, cls: 'wide ds', html: `<div class="ds-body">${head}<div class="ds-meta">${rv ? designPill(rv) : ''}<span class="meta">${esc(g.key)} · ${esc(g.status)}${g.archived ? ' · archived' : ''}</span></div>${settled}
@@ -17097,7 +17250,7 @@ function designDraw(g, d, base) {
     if (a === 'change-go') { if (need('Say what should change.')) return; return go(async () => { await post(base + '/more-info', { note: txt() }); await done('Sent back to the team'); }); }
     if (a === 'reject-go') { if (need('Say why, so the team knows.')) return; return go(async () => { await post(base + '/answer', { reject: true, text: txt() }); await keepStep(); }); }
     if (a === 'overturn-go') { if (need('Say what the answer is.')) return; return go(async () => { await post(base + '/overturn', { text: txt() }); await keepStep(); }); }
-    if (a === 'archive' || a === 'unarchive') return go(async () => { await post(`/projects/${encodeURIComponent(g.project_id)}/items/${encodeURIComponent(g.key)}/${a}`, {}); await done(a === 'archive' ? 'Design archived' : 'Design back in the Blueprint'); });
+    if (a === 'archive' || a === 'unarchive') return go(async () => { await post(`/projects/${encodeURIComponent(g.project_id)}/items/${encodeURIComponent(g.key)}/${a}`, {}); await done(a === 'archive' ? 'Design moved to Archived' : 'Design back in the Blueprint'); });
   });
   // After a decision: one step, keep the design (the default, nothing to do) or archive it (admin only).
   const keepStep = async () => {
@@ -17342,7 +17495,7 @@ const segBtns = (items, cur, attr, count) => items.map(([v, l]) => `<button type
 /* The Audit tabs' (and Vault Activity's) toolbar, one row (two on a phone): the search box with the active filters as chips, the tab's segment, then
    Filters (more is its id; "+k" opens it). The filters change the list in place: auBind wires the box to F (F.q is the text,
    a chip's data-au-rm names the key it clears, the ✕ calls clear) and returns the screen's redraw, which swaps the chips. */
-const auTools = (id, label, F, chips, seg, more) => `<div class="ltb">${chipSearch({ attrs: `id="${id}"`, label, value: F.q, chips, clear: 'data-au-clr', more: `data-cs-filt="${more}"` })}${seg}${filterBtn(more, chips.length)}</div>`;
+const auTools = (id, label, F, chips, seg, more, time = '', exportButton = '') => `<div class="ltb${time ? ' audit-log-tools' : ''}">${chipSearch({ attrs: `id="${id}"`, label, value: F.q, chips, clear: 'data-au-clr', more: `data-cs-filt="${more}"` })}${seg}${time}${filterBtn(more, chips.length)}${exportButton}</div>`;
 function auBind(id, more, F, chips, draw, clear) {
   const form = $('#' + id), q = $('.csrch-in', form);
   const redraw = () => { const ch = chips(); csrchSet(form, ch, `data-cs-filt="${more}"`); setFilterCount(more, ch.length); draw(); };
@@ -17415,19 +17568,33 @@ const LOG_PATH = { calls:'/invocations', files:'/vault/activity', audit:'/audit'
 const LOG_PROBLEMS = { calls:'Failures', files:'Deletes and outside changes', audit:'Security' };
 /* The chart's stacked parts per tab, bottom up: ordinary records, problems that were not denied, denied ones (summary bars:
    total, problems, denied, where denied is a share of problems). Each is [label, colour, the filter its key entry applies or null]. */
-const AU_STACK = { audit:[['Events','accent',null],['Security','warn',{ mode:'problems' }]], calls:[['OK','info',{ result:'ok',mode:'all' }],['Failed','warn',{ result:'failed',mode:'all' }],['Denied','bad',{ result:'denied',mode:'all' }]], files:[['Reads and edits','info',null],['Deletes and outside changes','warn',{ mode:'problems' }],['Denied','bad',null]] };
+const AU_STACK = { audit:[['Events','accent',null],['Security','warn',{ mode:'problems' }]], calls:[['OK','accent',{ result:'ok',mode:'all' }],['Failed','warn',{ result:'failed',mode:'all' }],['Denied','bad',{ result:'denied',mode:'all' }]], files:[['Reads and edits','accent',null],['Deletes and outside changes','warn',{ mode:'problems' }],['Denied','bad',null]] };
 const auParts = (bar) => [Math.max(0,bar.total-(bar.problems||0)),Math.max(0,(bar.problems||0)-(bar.denied||0)),Math.min(bar.denied||0,bar.problems||0)];
-/* The trailer that ends an export part (docs/operations.md, "Audit browsing"): whether it stopped at its cap, and the
-   cursor of the next part ('' when there is none). JSON ends ',"capped":…,"next":…}', CSV a last '# capped: …; next: …' line. */
-function auditExportTrailer(tail, csv) {
-  const m = csv ? /# capped: (yes|no); next: ([^\n]*)\n?$/.exec(tail) : /"capped":(true|false),"next":("(?:[^"\\]|\\.)*"|null)\}$/.exec(tail);
-  if (!m) return { capped: false, next: '' };
-  return { capped: m[1] === 'yes' || m[1] === 'true', next: csv ? m[2].trim() : JSON.parse(m[2]) || '' };
+/* The next part's cursor is carried on the last line of the CSV. */
+function auditExportCursor(tail) {
+  const last = tail.trimEnd().split('\n').at(-1);
+  return /^# capped: yes; next: (.+)$/.exec(last)?.[1].trim() || '';
 }
 /* The list stops at 500 records a visit; the footer says so instead of only asking to narrow. */
 const AUDIT_PAGE_CAP = 'The list stops at 500 records. Narrow the window or the filters to see older ones.';
-/* The Custom sheet's dates are the viewer's own calendar dates, as the window it opens is (YYYY-MM-DD, local time). */
-const auditLocalDate = (ms) => { const d = new Date(ms); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
+/* The Custom sheet uses the viewer's own calendar dates. */
+const logLocalDate = (ms) => { const d = new Date(ms); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
+function logDateSheet(title, anchor, from, to, apply) {
+  const sheet = openSheet({ title, anchor, html: `<form class="sheet-form">
+    <label class="fld"><span class="vlabel">From</span><input class="inp" name="from" type="date" value="${logLocalDate(from)}" required></label>
+    <label class="fld"><span class="vlabel">Through</span><input class="inp" name="to" type="date" value="${logLocalDate(to)}" required></label>
+    <div class="sheet-acts"><button class="btn pri" type="submit">Apply</button></div></form>` });
+  $('form', sheet).onsubmit = (e) => {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    const first = new Date(form.get('from')+'T00:00:00'), end = new Date(form.get('to')+'T00:00:00');
+    end.setDate(end.getDate() + 1);
+    const start = first.getTime(), finish = end.getTime() - 1;
+    if (!(start <= finish)) return toast('Choose an end date on or after the start date.', true);
+    closeSheet();
+    apply(start, finish);
+  };
+}
 /* "3 failures in the last 24 h": the agent Activity tab's count of the problems it lists, in the singular and plural. */
 const LOG_PROBLEM_NOUN = { calls:['failure','failures'], files:['delete, refusal or outside change','deletes, refusals or outside changes'], audit:['security event','security events'] };
 const auditProblemCount = (tab, n) => { const c = Number(n || 0); return c.toLocaleString() + ' ' + LOG_PROBLEM_NOUN[tab][c === 1 ? 0 : 1] + ' in the last 24 h'; };
@@ -17601,42 +17768,33 @@ async function auditList(tab, args, legacy, legacyResult) {
     '<button type="button" data-audit-mode="problems" class="'+(filters.get('problems') === '1' ? 'on' : '')+'">'+esc(LOG_PROBLEMS[tab])+'</button>'+
     '<button type="button" data-audit-mode="all" class="'+(filters.get('problems') === '0' ? 'on' : '')+'">All</button></div>';
   // The hub streams up to 50,000 records a part and ends each part with a trailer: capped, and the next part's cursor.
-  let exportCursor = '', exportPart = 1, exportFormat = '';
+  let exportCursor = '', exportPart = 1;
   const downloadPart = async (button) => {
     button.disabled = true;
     try {
-      const requestUrl = exportUrl+'&format='+exportFormat+(exportCursor ? '&cursor='+encodeURIComponent(exportCursor) : '');
+      const requestUrl = exportUrl+'&format=csv'+(exportCursor ? '&cursor='+encodeURIComponent(exportCursor) : '');
       const response = await fetch(requestUrl,{ credentials:'same-origin' });
       if (!response.ok) throw new Error('Could not export records.');
       const blob = await response.blob();
-      const end = auditExportTrailer(await blob.slice(-8192).text(),exportFormat === 'csv');
+      const nextPart = auditExportCursor(await blob.slice(-8192).text());
       const url = URL.createObjectURL(blob);
-      download(url,tab+(exportPart > 1 || end.next ? '-part-'+exportPart : '')+'.'+exportFormat);
+      download(url,tab+(exportPart > 1 || nextPart ? '-part-'+exportPart : '')+'.csv');
       setTimeout(() => URL.revokeObjectURL(url),1_000);
-      exportCursor = end.next;
+      exportCursor = nextPart;
       const status = button.closest('.audit-log-summary')?.querySelector('[data-audit-export-status]');
-      if (status) status.textContent = exportCursor ? 'Part '+exportPart+' downloaded, 50,000 records. Export part '+(exportPart+1)+' for the rest.' : 'Export complete.';
+      if (status) status.textContent = exportCursor ? 'Part '+exportPart+' downloaded. Select CSV part '+(exportPart+1)+' for more.' : 'CSV downloaded.';
       exportPart = exportCursor ? exportPart + 1 : 1;
-      if (!exportCursor) exportFormat = '';
-      button.textContent = exportCursor ? 'Export part '+exportPart : 'Export filtered records';
+      button.textContent = exportCursor ? 'CSV part '+exportPart : 'CSV';
     } finally {
       button.disabled = false;
     }
   };
-  // The first part asks for the format; later parts keep it, so the parts join up.
-  const exportParts = (button) => {
-    if (exportFormat) return downloadPart(button);
-    const sheet = openSheet({ title:'Export filtered records',anchor:button,html:'<form class="sheet-form">'+
-      selField('auExpF','Format',[['json','JSON'],['csv','CSV']],'json')+
-      '<p class="hint">Up to 50,000 records a part, newest first. A larger export comes in parts.</p>'+
-      '<div class="sheet-acts"><button class="btn pri lg" type="submit">Export</button></div></form>' });
-    $('form',sheet).onsubmit = (e) => { e.preventDefault(); exportFormat = $('#auExpF',sheet).value; closeSheet(); run(() => downloadPart(button)); };
-  };
+  const time = '<div class="seg audit-log-window" role="group" aria-label="Time window">'+active+'</div>';
+  const csv = '<button type="button" class="btn" data-audit-export title="Download filtered records as CSV">CSV</button>';
   const markup = '<section class="pcard audit-log-summary">'+
-    '<div class="audit-log-tools"><div class="seg" role="group" aria-label="Time window">'+active+'</div>'+
-    '<button type="button" class="btn sm" data-audit-export>Export filtered records</button></div>'+
+    auTools('alogQ','Search '+LOG_TABS[tab].toLowerCase(),{ q:filters.get('q') || '' },chips,modes,'alogMore',time,csv)+
     '<div class="meta" data-audit-export-status role="status"></div>'+cards+'</section>'+
-    '<section class="pcard audit-log-results">'+auTools('alogQ','Search '+LOG_TABS[tab].toLowerCase(),{ q:filters.get('q') || '' },chips,modes,'alogMore')+
+    '<section class="pcard audit-log-results">'+
     '<div data-audit-rows class="aud-list"></div><div data-audit-more></div></section>';
   return { t:LOG_TABS[tab], b:markup, after() {
     const root = $('.audit-log-results'), body = $('[data-audit-rows]',root), footer = $('[data-audit-more]',root);
@@ -17706,17 +17864,10 @@ async function auditList(tab, args, legacy, legacyResult) {
       const index = Number(b.dataset.auditBar), item = bars[index], end = bars[index+1]?.at ?? item.at+(to-from >= 7*864e5 ? 864e5 : 3600e3);
       relaunch({ w:'custom',from:String(Math.max(item.at,from)),to:String(Math.min(end-1,to)) });
     });
-    $('[data-audit-export]').onclick = (e) => exportParts(e.currentTarget);
+    $('[data-audit-export]').onclick = (e) => { const button = e.currentTarget; run(() => downloadPart(button)); };
     $$('[data-audit-window]').forEach((b) => b.onclick = () => {
       if (b.dataset.auditWindow !== 'custom') return relaunch({ w:b.dataset.auditWindow,from:null,to:null });
-      const date = auditLocalDate;
-      const sheet = openSheet({ title:'Custom audit window',anchor:b,html:'<form class="sheet-form"><label>From <input name="from" type="date" value="'+date(from)+'" required></label><label>Through <input name="to" type="date" value="'+date(to)+'" required></label><div class="sheet-acts"><button class="btn pri" type="submit">Apply</button></div></form>' });
-      $('form',sheet).onsubmit = (e) => {
-        e.preventDefault();
-        const form = new FormData(e.currentTarget), a = Date.parse(form.get('from')+'T00:00:00'), z = Date.parse(form.get('to')+'T00:00:00')+864e5-1;
-        if (a > z) return toast('Choose an end date after the start date.',true);
-        closeSheet(); relaunch({ w:'custom',from:String(a),to:String(z) });
-      };
+      logDateSheet('Custom audit window', b, from, to, (a, z) => relaunch({ w:'custom',from:String(a),to:String(z) }));
     });
   }};
 }
@@ -17886,24 +18037,28 @@ async function auditTelemetry() {
   return {
     t: `${ic('pulse')}Usage`,
     b: vtools(`<div class="seg" id="tmDays" role="group" aria-label="Window">${[1, 7, 30].map((n) => `<button type="button" data-days="${n}" class="${TM_F.days === n ? 'on' : ''}">${n === 1 ? '24 h' : n + ' days'}</button>`).join('')}</div>${filterBtn('tmMore', nTeam)}`) +
-      `<div class="pcard"><div class="tm-overview"><div class="stats">${overline('Hub')}${stat(d.totals.calls.toLocaleString(), 'Hub calls')}${stat(`${share}<small>%</small>`, 'Coordination')}${stat(d.totals.measured_calls ? '≈ ' + kTok(d.totals.est_tokens) : '—', 'Est. hub tokens')}</div>
-        <div class="stats">${overline('Work')}${stat(done.length, 'Tasks closed')}${stat(d.operator.status_reports, 'Coordinator reports', d.operator.status_requests ? `${d.operator.status_requests} asked by you` : '')}${stat(d.operator.directives, 'Directives')}</div></div>
-        ${d.operator.approvals_waiting ? `<div class="tm-wait">${pill(`${plural(d.operator.approvals_waiting, 'approval')} waiting`, 'warn')}</div>` : ''}
-        ${C.length || nAgents ? `<div class="ut-go">
+      `<div class="tm-overview">
+        <section class="tm-card"><div class="ohd"><h2>Hub</h2></div>
+          <div class="stats">${stat(d.totals.calls.toLocaleString(), 'Calls')}${stat(`${share}<small>%</small>`, 'Coordination')}${stat(d.totals.measured_calls ? '≈ ' + kTok(d.totals.est_tokens) : '—', 'Est. hub tokens')}</div></section>
+        <section class="tm-card"><div class="ohd"><h2>Work</h2></div>
+          <div class="stats">${stat(done.length, 'Tasks closed')}${stat(d.operator.status_reports, 'Coordinator reports', d.operator.status_requests ? `${d.operator.status_requests} asked by you` : '')}${stat(d.operator.directives, 'Directives')}</div>
+          ${d.operator.approvals_waiting ? `<div class="tm-wait">${pill(`${plural(d.operator.approvals_waiting, 'approval')} waiting`, 'warn')}</div>` : ''}</section>
+      </div>
+        ${C.length || nAgents ? `<nav class="ut-go" aria-label="Explore usage">
           <a class="btn" href="#usage/tasks" data-usage="tasks">${ic('note')}<span>Explore tasks<small>${C.length.toLocaleString()} measured</small></span>${ic('chev')}</a>
           <a class="btn" href="#usage/agents" data-usage="agents">${ic('pulse')}<span>Explore agents<small>${plural(nAgents, 'agent')}</small></span>${ic('chev')}</a>
-        </div>` : ''}</div>` +
-      `<div class="pcard"><div class="ohd">${overline('Insights', d.insights.length || '')}${info(`Plain rules over the shared numbers: ${d.insight_rules.compactions_per_day} or more compactions in a day; cache reads under ${d.insight_rules.cache_read_min_pct}% of input (from ${kTok(d.insight_rules.cache_read_min_tokens)} tokens); an estimated spend per task above ${d.insight_rules.per_task_times_team} times the team's middle (from ${d.insight_rules.per_task_min_agents} agents). Agents that do not share usage are not judged.`)}</div>
-        ${d.insights.length ? d.insights.map((i) => row({ as: 'div', lead: ic('pulse'), title: raw(`<a href="#" data-ses="${esc(i.agent_id)}">${esc(i.label)}</a>`), meta: i.text })).join('') : `<div class="empty ok">${ic('check')}<span>Nothing to fix in this window</span></div>`}</div>` +
-      `<div class="pcard"><div class="ohd">${overline('Spend and context')}${info('Agent totals include all reporting PCs. Hub token estimates come from recorded reply sizes.')}</div>
+        </nav>` : ''}` +
+      `<section class="tm-card"><div class="ohd"><h2>Insights</h2>${info(`Plain rules over the shared numbers: ${d.insight_rules.compactions_per_day} or more compactions in a day; cache reads under ${d.insight_rules.cache_read_min_pct}% of input (from ${kTok(d.insight_rules.cache_read_min_tokens)} tokens); an estimated spend per task above ${d.insight_rules.per_task_times_team} times the team's middle (from ${d.insight_rules.per_task_min_agents} agents). Agents that do not share usage are not judged.`)}</div>
+        ${d.insights.length ? d.insights.map((i) => row({ as: 'div', lead: ic('pulse'), title: raw(`<a href="#" data-ses="${esc(i.agent_id)}">${esc(i.label)}</a>`), meta: i.text })).join('') : `<div class="empty ok">${ic('check')}<span>Nothing to fix in this window</span></div>`}</section>` +
+      `<section class="tm-card"><div class="ohd"><h2>Spend and context</h2>${info('Agent totals include all reporting PCs. Hub token estimates come from recorded reply sizes.')}</div>
         <p class="tm-sub">Model tokens · ${TM_F.days === 1 ? 'Today (UTC)' : 'Latest ' + TM_F.days + ' UTC days'}${TM_F.team ? ' · Selected team’s agents, across all their work' : ''}</p>
         ${d.spend.agents_reported ? `<div class="stats">${stat(esc(kTok(d.spend.total_tokens)), 'Total tokens')}${stat(esc(kTok(d.spend.input_tokens)), 'Uncached input')}${stat(esc(kTok(d.spend.output_tokens)), 'Output')}${stat(esc(kTok(d.spend.cache_read_tokens)), 'Cache reads')}${stat(esc(kTok(d.spend.cache_write_tokens)), 'Cache writes')}${stat(d.spend.cache_read_pct === null ? '—' : `${d.spend.cache_read_pct}<small>%</small>`, 'Cache read')}
           ${stat(d.context.fill_pct === null ? '—' : `${d.context.fill_pct}<small>%</small>`, 'Context fill')}${stat(d.context.compacts, 'Times context was cut down')}${stat(d.context.resets, 'Resets')}</div>` : none('pulse', 'No token measurements in this window')}
         ${d.spend.agents_not_shared ? `<p class="tm-sub">${plural(d.spend.agents_not_shared, 'agent')} not shared</p>` : ''}
         ${spendTop.map((u) => row({ as: 'div', lead: `<span class="av lg">${esc(initials(u.label))}</span>`, title: raw(`<a href="#" data-ses="${esc(u.agent_id)}">${esc(u.label)}</a>`),
           meta: u.shared ? `${esc(kTok(u.total_tokens))} tokens · cache ${u.cache_read_pct === null ? '—' : u.cache_read_pct + '%'} · fill ${u.fill_pct === null ? '—' : u.fill_pct + '%'} · ${plural(u.compacts ?? 0, 'compaction')} · ${plural(u.tasks_done, 'task')} done` : `Not shared · ${plural(u.tasks_done, 'task')} done`,
-          trail: u.shared ? `<span title="Estimate: tokens in the window divided by tasks done">${u.est_tokens_per_task === null ? '—' : '≈ ' + esc(kTok(u.est_tokens_per_task)) + ' / task'}</span>` : pill('Not shared', 'idle') })).join('')}${usageAll('agents', nAgents, 'agent')}</div>` +
-      `<section class="pcard tm-compare"><div class="tm-compare-head"><div class="ohd"><h2>Usage comparison</h2>${info('Hub token estimates cover its recorded replies. The starting point uses the numbers you enter.')}</div>
+          trail: u.shared ? `<span title="Estimate: tokens in the window divided by tasks done">${u.est_tokens_per_task === null ? '—' : '≈ ' + esc(kTok(u.est_tokens_per_task)) + ' / task'}</span>` : pill('Not shared', 'idle') })).join('')}${usageAll('agents', nAgents, 'agent')}</section>` +
+      `<section class="tm-card tm-compare"><div class="tm-compare-head"><div class="ohd"><h2>Usage comparison</h2>${info('Hub token estimates cover its recorded replies. The starting point uses the numbers you enter.')}</div>
         ${S.me?.role !== 'member' ? `<button type="button" class="btn" id="tbEdit">${ic(b ? 'edit' : 'plus')}${b ? 'Edit starting point' : 'Add starting point'}</button>` : ''}</div>
         ${split ? `<p class="tm-sub">${esc(dt(sw.at))} · switched to ${sw.mode === 'on_demand' ? 'on demand' : 'polling'}</p>` : ''}
         <div class="tm-periods">${periods.join('')}</div></section>`,
@@ -18029,8 +18184,9 @@ async function liftAll() {
   undo('Lifted ' + items.length, () => setAll(true));
 }
 /* Data deletion is a Database maintenance action. The reset screen still requires scope, preview and reauthentication. */
-const dbDanger = () => (S.me?.role !== 'admin' ? '' : `<div class="pcard kd-card kd-danger lk-danger">${kd('Danger zone')}
-  ${dz('rot', 'Delete hub data', "Deletes the parts of the hub's data you pick, or all of it. You choose the parts next; nothing is removed until you confirm with your password.", `<button type="button" class="btn bad sm" data-go="reset">${ic('rot')}Delete hub data…</button>`)}</div>`);
+const dbDanger = () => (S.me?.role !== 'admin' ? '' : `<section class="pcard kd-card dbh-card dbh-danger" aria-label="Danger zone">
+  ${kd('Danger zone', '<button type="button" class="btn bad" data-go="reset">Delete data…</button>')}
+</section>`);
 VIEWS.lock = async () => {
   const l = S.lock || { writes_disabled: false, vaults: [], agents: [], pcs: [], teams: [] };
   const al = S.me.vault_alias, active = lockItems();
@@ -19304,6 +19460,10 @@ let RQ_FROM = '';
 /* draft: words to start the text box with (Chat with coordinator's "About the backlog: "). */
 let RQ_DRAFT = '';
 const reqPopShow = async (typ, arg, focus = false, from = '', draft = '') => {
+  if (!RQ_POP || focus) {
+    if (typ === 'asks' && !arg) arg = 'working';
+    else if (typ === 'treqs' && arg && !String(arg).includes('|')) arg = `${arg}|working`;
+  }
   const ticket = ++RQ_TICKET, opener = RQ_POP ? RQ_POP.opener : document.activeElement;
   RQ_FOCUS = focus; RQ_FROM = from; RQ_DRAFT = draft;
   let v;
@@ -19393,6 +19553,9 @@ function shTypeH(K) {
   return opts.length ? `<select class="sel" id="shType" aria-label="File type"><option value="">All types</option>${opts.map(([k, l, n]) => `<option value="${k}"${k === SH_TYPE ? ' selected' : ''}>${l} ${n}</option>`).join('')}</select>` : '';
 }
 const shTypeApply = () => $$('#dB [data-shx]').forEach((r) => { r.hidden = !!SH_TYPE && !r.dataset.shx.split(' ').includes(SH_TYPE); });
+const SH_WINDOWS = [['24h', '24 h', 1], ['7d', '7 d', 7], ['30d', '30 d', 30], ['custom', 'Custom']];
+let SH_WINDOW = '7d', SH_CUSTOM = null;
+const shWindow = (now) => SH_WINDOW === 'custom' ? SH_CUSTOM : { from: now - SH_WINDOWS.find(([key]) => key === SH_WINDOW)[2] * 864e5, to: now };
 VIEWS.shares =async (tab = 'shares') => {
   const seg = (extra = '') => vtools(subTabs('data-sht', [['shares', 'Transfers'], ['chans', 'Channels']], tab) + extra);
   if (tab === 'chans') {
@@ -19407,10 +19570,26 @@ VIEWS.shares =async (tab = 'shares') => {
       after() { $$('[data-cc]').forEach((b) => arm(b, () => run(async () => { await post(`/channels/${b.dataset.cc}/close`); toast('Closed'); reopen(); }))); },
     };
   }
-  const L = (await api('/shares')).shares, K = L.map(shKinds);
+  const { from, to } = shWindow(Date.now());
+  const { shares: L, truncated } = await api('/shares?' + new URLSearchParams({ from, to }));
+  const K = L.map(shKinds);
+  const time = `<div class="seg" role="group" aria-label="Transfer time range">${SH_WINDOWS.map(([key, label]) => `<button type="button" class="${SH_WINDOW === key ? 'on' : ''}" aria-pressed="${SH_WINDOW === key}" data-sh-window="${key}">${label}</button>`).join('')}</div>`;
+  const span = SH_WINDOW === 'custom' ? `<span class="meta">${logLocalDate(from)} – ${logLocalDate(to)}</span>` : '';
   /* Each row answers who shared what with whom: author → recipients, then version and age. */
-  return { t: `${ic('link')}File transfers <span class="n">${L.length}</span>`, b: seg(shTypeH(K)) + `<div class="pcard">${L.map((s, i) => row({ lead: `<span class="av lg">${ic('link')}</span>`, title: s.name, meta: `${shFlow(s, s.author_label || 'Unknown')} · v${s.versions.length} · ${ago(s.updated_at)} ago`, trail: stPill(s.status), chev: true, attrs: { 'data-share': s.id, 'data-shx': K[i].join(' ') } })).join('') || none('link', 'No shares')}</div>`,
-    after() { shTypeApply(); const t = $('#shType'); if (t) t.onchange = () => { SH_TYPE = t.value; shTypeApply(); }; } };
+  return { t: `${ic('link')}File transfers <span class="n">${L.length}</span>`, b: seg(time + shTypeH(K) + span) + `<div class="pcard">${truncated ? '<p class="meta">Showing the latest 300 transfers. Narrow the date range to see older results.</p>' : ''}
+    ${L.map((s, i) => row({ lead: `<span class="av lg">${ic('link')}</span>`, title: s.name, meta: `${shFlow(s, s.author_label || 'Unknown')} · v${s.versions.length} · ${ago(s.updated_at)} ago`, trail: stPill(s.status), chev: true, attrs: { 'data-share': s.id, 'data-shx': K[i].join(' ') } })).join('') || none('link', 'No transfers in this date range')}</div>`,
+    after() {
+      shTypeApply();
+      const t = $('#shType'); if (t) t.onchange = () => { SH_TYPE = t.value; shTypeApply(); };
+      $$('[data-sh-window]').forEach((b) => (b.onclick = () => {
+        const key = b.dataset.shWindow;
+        if (key === 'custom') return logDateSheet('Custom transfer dates', b, from, to, (start, end) => {
+          SH_WINDOW = key; SH_CUSTOM = { from: start, to: end }; reopen();
+        });
+        SH_WINDOW = key;
+        reopen();
+      }));
+    } };
 };
 /* Recipients are agent:, team: or room: targets; show names, never the raw ids. */
 const shWho = (rs) => (rs || []).map((r) => { const t = String(r), i = t.indexOf(':'), k = t.slice(0, i), id = t.slice(i + 1);
@@ -19969,6 +20148,11 @@ document.addEventListener('click', (e) => {
   // A fold of the section 2 summary (an area, or its settled rows) opens and closes in place; the area's state is remembered per project.
   const fold = t.closest('[data-bp-fold]'); if (fold) { const open = fold.getAttribute('aria-expanded') !== 'true'; fold.setAttribute('aria-expanded', String(open)); const b = fold.closest('.bp-area')?.querySelector('.bp-ab'); if (b) b.hidden = !open; try { const k = 'bp-sum-fold:' + fold.dataset.pid, m = JSON.parse(localStorage.getItem(k) || '{}') || {}; m[fold.dataset.bpFold] = open ? 1 : 0; localStorage.setItem(k, JSON.stringify(m)); } catch { /* remembering is a convenience */ } return; }
   const more = t.closest('[data-bp-more]'); if (more) { const open = more.getAttribute('aria-expanded') !== 'true'; more.setAttribute('aria-expanded', String(open)); if (more.nextElementSibling) more.nextElementSibling.hidden = !open; more.textContent = `${more.dataset.n} ${more.dataset.w} · ${open ? 'Hide' : 'Show'}`; return; }
+  const stale = t.closest('[data-stale-team]');
+  if (stale) {
+    askTeamAbout(stale.dataset.staleTeam, `Does the unclear flag on ${stale.dataset.staleKey} still need attention? If this is settled, please clear the flag and tell me what resolved it. If it is still unclear, tell me the specific question.`);
+    return;
+  }
   const clr = t.closest('[data-clarify]'); if (clr) { const a = clr.dataset.clarify, c = a.indexOf('|'); run(() => clarifySheet(a.slice(0, c), a.slice(c + 1), clr)); return; }
   const bpi = t.closest('[data-bp]'); if (bpi) { openD('bp', bpi.dataset.bp); return; }
   // The count table's Other cell opens that row's folded columns in a small popover; each one filters as its own cell would.
@@ -20023,6 +20207,7 @@ document.addEventListener('keydown', (e) => {
     if (e.target.matches?.('input,select,textarea')) { e.target.blur(); return; }
     if (topoOn() && WORK_MAP.selected) { WORK_MAP.selected = null; renderWorkMap(); return; }
     if (topoOn() && WORK_MAP.expandedTeam) { WORK_MAP.expandedTeam = null; renderWorkMap(); return; }
+    if (topoOn() && WORK_MAP.expandedProject) { WORK_MAP.expandedProject = null; renderWorkMap(); return; }
     if (topoOn() && $('#topo')?.expandedApp) { $('#topo').expandedApp = null; renderTopo(); return; }
     if (topoOn() && !$('#workMapUp')?.hidden && $('#workMapUp')) { $('#workMapUp').click(); return; }
     if (tpTabNow() === 'members' && EGO.focus) { egoSet(null); return; }

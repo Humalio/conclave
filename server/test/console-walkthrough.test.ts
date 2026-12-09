@@ -121,7 +121,7 @@ describe('9. The small items', () => {
   });
   it('Connector versions steps aside while the search narrows the PCs', () => {
     expect(js).toContain("const verCard = () => { const c = $('#pcVer'); if (c) c.hidden = !!PCF.q; }; verCard();");
-    expect(js).toContain("onSearch($('#pcQ'), (v) => { PCF.q = v; $('#pcL').innerHTML = pcList(); tipIcons($('#pcL')); verCard(); });");
+    expect(js).toContain("onSearch($('#pcQ'), (v) => { PCF.q = v; drawList(); verCard(); });");
   });
   it("Re-enrol PC's confirmation says the keys are revoked now", () => {
     expect(js).toContain("arm($('#pcReEnrol'), () => run(() => obReEnrol(p)), 'Yes, revoke its keys now');");

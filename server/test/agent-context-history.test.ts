@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
 import { intakeOpen } from './intake.js';
-import { testConfig, adminLogin } from './hub.js';
+import { testConfig, adminLogin, ADMIN_PASSWORD } from './hub.js';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -82,5 +82,41 @@ describe('context history', () => {
     await app.maintenance.run();
     expect(rows(a)).toHaveLength(1);
     expect(rows(a)[0].context_tokens).toBe(1);
+  });
+
+  it('Compact keeps hourly context statistics, the last real sample, and recent detail', async () => {
+    const pc = await newPc('ch-compact'), a = agentOn(pc.id, 'ch-c');
+    await cn(pc.key, { ...base0, usage_opt_in: true, context: [ctx(a, 100_000)] });
+    const hour = 3_600_000;
+    const older = Math.floor(Date.now() / hour) * hour - 60 * hour;
+    const seed = app.db.prepare(`INSERT INTO agent_context_history
+      (agent_id,machine_id,reported_at,context_tokens,window_tokens,turn_tokens,model,compacts)
+      VALUES (?,?,?,?,?,1,?,?)`);
+    seed.run(a, pc.id, older + 120_000, 30, 100, 'first', 2);
+    seed.run(a, pc.id, older + 60_000, 90, 100, 'first', 8);
+    seed.run(a, pc.id, older, 10, 100, 'first', 1);
+    seed.run(a, pc.id, older + 180_000, 20, 200, 'first', 0);
+    seed.run(a, pc.id, older + 240_000, 40, 100, 'second', 0);
+    seed.run(a, pc.id, older + 300_000, 50, null, 'second', 0);
+    seed.run(a, pc.id, older + 360_000, 60, null, 'second', 2);
+    const snapshot = () => app.connector.insightsOf([a], 7)[a];
+    const before = snapshot();
+    expect(before).toMatchObject({ readings: 8, fill_pct: 38, compacts: 8, compacts_24h: 0 });
+
+    const health = app.maintenance.health!;
+    expect((await health.compact(sys)).context_rows_removed).toBe(0);
+    expect(rows(a)).toHaveLength(8);
+    const compact = await api('POST', '/db-health/compact', { password: ADMIN_PASSWORD, summarize_context: true });
+    expect(compact.status).toBe(200);
+    expect(compact.body.compact.context_rows_removed).toBe(3);
+    expect(snapshot()).toEqual(before);
+    const history = (await api('GET', `/agents/${a}/context/history?days=7`)).body.points;
+    expect(history).toHaveLength(5);
+    expect(history[0]).toMatchObject({ at: older + 120_000, percent: 30, model: 'first', compacts: 2,
+      summary: { samples: 3, average_percent: 130 / 3, min_percent: 10, max_percent: 90, min_compacts: 1, max_compacts: 8 } });
+    expect(history[3]).toMatchObject({ percent: null, summary: { samples: 2, average_percent: null, min_percent: null, max_percent: null } });
+    expect(history[4]).not.toHaveProperty('summary');
+    expect((await health.compact(sys, true)).context_rows_removed).toBe(0);
+    expect(snapshot()).toEqual(before);
   });
 });
