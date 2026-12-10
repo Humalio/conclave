@@ -46,16 +46,17 @@ const RANK: Record<AssignKind, number> = { agent: 0, team_role: 1, team: 2, proj
 
 export interface LibraryItem {
   id: string; kind: LibraryKind; title: string; body: string; name: string | null; description: string | null; model: string | null;
-  version: number; status: 'active' | 'retired'; category: string | null; tags: string[]; created_by: string | null; created_at: number; updated_at: number;
+  version: number; status: 'active' | 'retired'; category: string | null; tags: string[]; required_guides: string[]; created_by: string | null; created_at: number; updated_at: number;
 }
 export interface Assignment { id: string; item_id: string; scope_kind: AssignKind; scope_ref: string | null; created_at: number }
 export interface Exemption { id: string; item_id: string; target_kind: ExemptionKind; target_ref: string; note: string | null; created_at: number }
+export interface BlockedLibraryItem { id: string; kind: LibraryKind; title: string; guides: string[] }
 export interface BriefFile { kind: 'subagent'; name: string; content: string; sha256: string }
 export interface BriefItem { id: string; kind: 'directive' | LibraryKind; title: string; version: number }
 export interface Brief {
   agent_id: string; version: string; text: string; files: BriefFile[]; size: number; budget: number;
   /** Items in the brief, in order; `shortened` names the ones cut to fit the budget. */
-  items: BriefItem[]; shortened: BriefItem[];
+  items: BriefItem[]; shortened: BriefItem[]; blocked?: BlockedLibraryItem[];
 }
 /** Who the agent is, as the role file says it (Onboarding.roleIdentity). */
 export interface BriefIdentity { label: string; role: string; teamRole: string; job: string; team: TeamRow; project: string }
@@ -68,7 +69,11 @@ export interface LibraryDeps {
 
 const err = (code: string, msg: string) => new KeyError(code, msg);
 const sys: Actor = { kind: 'system', id: null };
-const parse = (r: any): LibraryItem => { let tags: string[] = []; try { tags = JSON.parse(r.tags || '[]'); } catch { /* none */ } return { ...r, tags: Array.isArray(tags) ? tags : [] }; };
+const strings = (json: string | undefined): string[] => {
+  try { const list: unknown = JSON.parse(json || '[]'); return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []; }
+  catch { return []; }
+};
+const parse = (r: any): LibraryItem => ({ ...r, tags: strings(r.tags), required_guides: strings(r.required_guides) });
 const toScope = (kind: AssignKind, ref: string | null): Scope => ({ kind: kind === 'team_role' ? 'role' : kind, ref });
 const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
 const firstLine = (s: string) => { const l = s.split(/\r?\n/).map((x) => x.trim()).find(Boolean) ?? ''; return l.length > 200 ? `${l.slice(0, 199)}…` : l; };
@@ -115,37 +120,70 @@ export class Library {
     if (a.name && this.db.prepare("SELECT 1 FROM library_items WHERE name=? AND status='active' AND id IS NOT ?").get(a.name, id ?? null)) throw err('conflict', `A subagent named "${a.name}" already exists.`);
     if (a.description !== undefined && !a.description?.trim()) throw err('invalid_argument', 'A subagent needs a description: it is how the agent knows when to start it.');
   }
+  private checkGuides(kind: LibraryKind, ids: readonly string[]): string[] {
+    if (kind === 'guide' && ids.length) throw err('invalid_argument', 'Only a role or subagent can require guides.');
+    const required = [...new Set(ids)].sort();
+    if (required.length > MAX_BRIEF_FILES) throw err('invalid_argument', 'Choose up to 32 required guides.');
+    for (const id of required) if (this.row(id)?.kind !== 'guide') throw err('invalid_argument', 'Choose required guides from the Library.');
+    return required;
+  }
   private version(i: LibraryItem, note: string | null, by: string | null, at: number): void {
-    this.db.prepare('INSERT INTO library_item_versions(item_id,version,title,body,description,model,change_note,changed_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
-      .run(i.id, i.version, i.title, i.body, i.description, i.model, note, by, at);
+    this.db.prepare('INSERT INTO library_item_versions(item_id,version,title,body,description,model,change_note,changed_by,created_at,required_guides) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(i.id, i.version, i.title, i.body, i.description, i.model, note, by, at, JSON.stringify(i.required_guides));
   }
   list(o: { kind?: LibraryKind; status?: 'active' | 'retired' | 'all' } = {}) {
     const st = o.status ?? 'active';
     const rows = (this.db.prepare(`SELECT * FROM library_items WHERE (?='all' OR status=?) AND (? IS NULL OR kind=?) ORDER BY kind, title`).all(st, st, o.kind ?? null, o.kind ?? null)).map(parse);
-    const test = this.directives.reachTest(), agents = this.keys.agents();
+    const coverage = this.coverage();
     return rows.map((i) => ({ ...i, assignments: this.assignments(i.id).map((a) => ({ ...a, label: this.scopeLabel(a) })), exemptions: this.exemptions(i.id).map((x) => ({ ...x, label: this.directives.targetLabel(x.target_kind, x.target_ref) })),
-      reach: i.status === 'active' ? this.reachOf(i, test, agents).length : 0 }));
+      reach: coverage.get(i.id)?.length ?? 0 }));
   }
   detail(id: string) {
     const i = this.must(id);
+    const { reached, inherited, blocked } = this.itemReach(i.id);
     return {
       item: i,
-      versions: this.db.prepare('SELECT version,title,body,description,model,change_note,changed_by,created_at FROM library_item_versions WHERE item_id=? ORDER BY version DESC').all(id),
+      required_guides: i.required_guides.flatMap((id) => { const guide = this.row(id); return guide ? [{ id, title: guide.title, status: guide.status }] : []; }),
+      inherited,
+      blocked,
+      versions: this.db.prepare('SELECT version,title,body,description,model,change_note,changed_by,created_at,required_guides FROM library_item_versions WHERE item_id=? ORDER BY version DESC').all(id)
+        .map((v) => ({ ...v, required_guides: strings(String(v.required_guides)) })),
       assignments: this.assignments(id).map((a) => ({ ...a, label: this.scopeLabel(a) })),
       exemptions: this.exemptions(id).map((x) => ({ ...x, label: this.directives.targetLabel(x.target_kind, x.target_ref) })),
-      reach: i.status === 'active' ? this.reachOf(i, this.directives.reachTest(), this.keys.agents()).map((a) => ({ id: a.id, label: a.label })) : [],
+      reach: reached,
       warnings: this.warnings(i.kind, i.body),
     };
   }
-  create(a: { kind: LibraryKind; title: string; body: string; name?: string | null; description?: string | null; model?: string | null; category?: string | null; tags?: string[]; scope?: { kind: AssignKind; ref?: string | null } }, actor: Actor) {
+  private sourceItem(id: string): void {
+    if (!this.row(id) && !this.db.prepare('SELECT 1 FROM directives WHERE id=?').get(id)) throw err('not_found', 'Library item not found.');
+  }
+  private sourceOwner(actor: Actor): string {
+    if (actor.kind !== 'admin' || !actor.id) throw err('denied', 'Personal sources are available only to their operator.');
+    return actor.id;
+  }
+  sources(id: string, actor: Actor): string[] {
+    const owner = this.sourceOwner(actor);
+    this.sourceItem(id);
+    const r = this.db.prepare('SELECT sources FROM library_private_sources WHERE item_id=? AND admin_id=?').get(id, owner);
+    return strings(r ? String(r.sources) : undefined);
+  }
+  saveSources(id: string, refs: readonly string[], actor: Actor): string[] {
+    const owner = this.sourceOwner(actor);
+    this.sourceItem(id);
+    const sources = [...new Set(refs.map((ref) => ref.trim()).filter(Boolean))];
+    this.db.prepare('INSERT INTO library_private_sources(item_id,admin_id,sources) VALUES (?,?,?) ON CONFLICT(item_id,admin_id) DO UPDATE SET sources=excluded.sources')
+      .run(id, owner, JSON.stringify(sources));
+    return sources;
+  }
+  create(a: { kind: LibraryKind; title: string; body: string; name?: string | null; description?: string | null; model?: string | null; category?: string | null; tags?: string[]; required_guides?: string[]; scope?: { kind: AssignKind; ref?: string | null } }, actor: Actor) {
     if (!LIBRARY_KINDS.includes(a.kind)) throw err('invalid_argument', `Kind is one of: ${LIBRARY_KINDS.join(', ')}. Directives are made on the Directives screen.`);
     if (a.kind === 'subagent' && a.name === undefined) throw err('invalid_argument', 'A subagent needs a name.');
     this.checkFields(a.kind, { name: a.name, description: a.kind === 'subagent' ? a.description ?? '' : a.description, model: a.model });
-    const category = this.category(a.category), tags = normTags(a.tags ?? []);
+    const category = this.category(a.category), tags = normTags(a.tags ?? []), guides = this.checkGuides(a.kind, a.required_guides ?? []);
     const now = Date.now(), id = `lib_${randomToken(10)}`;
     tx(this.db, () => {
-      this.db.prepare('INSERT INTO library_items(id,kind,title,body,name,description,model,version,status,category,tags,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,1,\'active\',?,?,?,?,?)')
-        .run(id, a.kind, a.title.trim(), a.body, a.name ?? null, a.description?.trim() || null, a.model?.trim() || null, category, JSON.stringify(tags), actor.id, now, now);
+      this.db.prepare('INSERT INTO library_items(id,kind,title,body,name,description,model,version,status,category,tags,created_by,created_at,updated_at,required_guides) VALUES (?,?,?,?,?,?,?,1,\'active\',?,?,?,?,?,?)')
+        .run(id, a.kind, a.title.trim(), a.body, a.name ?? null, a.description?.trim() || null, a.model?.trim() || null, category, JSON.stringify(tags), actor.id, now, now, JSON.stringify(guides));
       this.version(this.must(id), null, actor.id, now);
       this.audit.event(actor, 'library.create', { kind: 'library_item', id }, { kind: a.kind, title: a.title.slice(0, 200) });
       if (a.scope) this.assign(id, a.scope, actor);
@@ -153,19 +191,20 @@ export class Library {
     this.schedule();
     return { item: this.must(id), warnings: this.warnings(a.kind, a.body) };
   }
-  update(id: string, a: { title?: string; body?: string; name?: string; description?: string | null; model?: string | null; note?: string | null; category?: string | null; tags?: string[] }, actor: Actor) {
+  update(id: string, a: { title?: string; body?: string; name?: string; description?: string | null; model?: string | null; note?: string | null; category?: string | null; tags?: string[]; required_guides?: string[] }, actor: Actor) {
     const i = this.must(id);
     if (i.status !== 'active') throw err('invalid_state', 'A retired item cannot be edited. Restore it first.');
     this.checkFields(i.kind, { name: a.name, description: a.description, model: a.model }, id);
+    const guides = a.required_guides === undefined ? i.required_guides : this.checkGuides(i.kind, a.required_guides);
     const next = { ...i, title: a.title?.trim() ?? i.title, body: a.body ?? i.body, name: a.name ?? i.name,
       description: a.description === undefined ? i.description : a.description?.trim() || null, model: a.model === undefined ? i.model : a.model?.trim() || null,
       category: a.category === undefined ? i.category : this.category(a.category), tags: a.tags ? normTags(a.tags) : i.tags };
-    const textChanged = next.title !== i.title || next.body !== i.body || next.name !== i.name || next.description !== i.description || next.model !== i.model;
+    const textChanged = next.title !== i.title || next.body !== i.body || next.name !== i.name || next.description !== i.description || next.model !== i.model || JSON.stringify(guides) !== JSON.stringify(i.required_guides);
     const now = Date.now();
     tx(this.db, () => {
       const v = textChanged ? i.version + 1 : i.version;
-      this.db.prepare('UPDATE library_items SET title=?,body=?,name=?,description=?,model=?,category=?,tags=?,version=?,updated_at=? WHERE id=?')
-        .run(next.title, next.body, next.name, next.description, next.model, next.category, JSON.stringify(next.tags), v, now, id);
+      this.db.prepare('UPDATE library_items SET title=?,body=?,name=?,description=?,model=?,category=?,tags=?,version=?,updated_at=?,required_guides=? WHERE id=?')
+        .run(next.title, next.body, next.name, next.description, next.model, next.category, JSON.stringify(next.tags), v, now, JSON.stringify(guides), id);
       if (textChanged) this.version(this.must(id), a.note?.trim() || null, actor.id, now);
       this.audit.event(actor, 'library.update', { kind: 'library_item', id }, { version: v, text: textChanged });
     });
@@ -241,23 +280,90 @@ export class Library {
     return this.directives.scopeLabel({ scope_kind: toScope(a.scope_kind, a.scope_ref).kind, scope_ref: a.scope_ref });
   }
 
+
   // ───── reach ─────
-  /** The agents an active item reaches: one of its assignments covers them and no exemption keeps it off them. */
-  private reachOf(i: LibraryItem, test: ReturnType<Directives['reachTest']>, agents: Agent[]): Agent[] {
-    const as = this.assignments(i.id), xs = this.exemptions(i.id).map((x) => ({ kind: x.target_kind, ref: x.target_ref }));
-    return agents.filter((a) => as.some((s) => test(toScope(s.scope_kind, s.scope_ref), xs, a)));
+  /** Resolve direct and required guides together so exemptions, brief delivery and coverage agree. */
+  private reachResolver(test = this.directives.reachTest()) {
+    const all = this.db.prepare('SELECT * FROM library_items ORDER BY created_at, id').all().map(parse);
+    const byId = new Map(all.map((i) => [i.id, i]));
+    const active = all.filter((i) => i.status === 'active');
+    const index = <T extends { item_id: string }>(rows: T[]) => {
+      const byItem = new Map<string, T[]>();
+      for (const row of rows) {
+        const group = byItem.get(row.item_id);
+        if (group) group.push(row); else byItem.set(row.item_id, [row]);
+      }
+      return byItem;
+    };
+    const assignments = index(this.db.prepare('SELECT * FROM library_assignments WHERE removed_at IS NULL').all() as unknown as Assignment[]);
+    const exemptions = index(this.db.prepare('SELECT * FROM library_exemptions WHERE removed_at IS NULL').all() as unknown as Exemption[]);
+    const compare = (a: { i: LibraryItem; rank: number }, b: { i: LibraryItem; rank: number }) =>
+      a.rank - b.rank || a.i.created_at - b.i.created_at || a.i.id.localeCompare(b.i.id);
+    return (agent: Agent) => {
+      const assigned = new Map<string, { i: LibraryItem; rank: number }>();
+      const blocked: BlockedLibraryItem[] = [], inherited = new Set<string>();
+      const allowed = (id: string, scope: Scope) => test(scope,
+        (exemptions.get(id) ?? []).map((x) => ({ kind: x.target_kind, ref: x.target_ref })), agent);
+      for (const i of active) {
+        const ranks = (assignments.get(i.id) ?? []).filter((s) => allowed(i.id, toScope(s.scope_kind, s.scope_ref))).map((s) => RANK[s.scope_kind]);
+        if (ranks.length) assigned.set(i.id, { i, rank: Math.min(...ranks) });
+      }
+      let files = 0;
+      for (const { i, rank } of [...assigned.values()].sort(compare)) {
+        const required = i.required_guides.map((id) => ({ id, guide: byId.get(id) }));
+        const unavailable = required.filter(({ id, guide }) => guide?.status !== 'active' || !allowed(id, { kind: 'hub', ref: null }));
+        if (unavailable.length) {
+          assigned.delete(i.id);
+          blocked.push({ id: i.id, kind: i.kind, title: i.title, guides: unavailable.map(({ id, guide }) => guide?.title ?? id) });
+          continue;
+        }
+        if (i.kind === 'subagent' && ++files > MAX_BRIEF_FILES) {
+          assigned.delete(i.id);
+          continue;
+        }
+        for (const { id, guide } of required) {
+          const existing = assigned.get(id);
+          if (!existing) inherited.add(id);
+          if (!existing || rank < existing.rank) assigned.set(id, { i: guide!, rank });
+        }
+      }
+      const items = [...assigned.values()].sort(compare).map(({ i }) => i);
+      return { items, blocked, inherited };
+    };
+  }
+  private coverage(): Map<string, Agent[]> {
+    const reach = this.reachResolver();
+    const out = new Map<string, Agent[]>();
+    for (const agent of this.keys.agents()) for (const item of reach(agent).items) {
+      const group = out.get(item.id);
+      if (group) group.push(agent); else out.set(item.id, [agent]);
+    }
+    return out;
+  }
+  private itemReach(id: string) {
+    const reach = this.reachResolver();
+    const reached = [], inherited = [], blocked = [];
+    for (const agent of this.keys.agents()) {
+      const found = reach(agent), who = { id: agent.id, label: agent.label };
+      if (found.items.some((i) => i.id === id)) reached.push(who);
+      if (found.inherited.has(id)) inherited.push(who);
+      const missing = found.blocked.find((i) => i.id === id);
+      if (missing) blocked.push({ ...who, guides: missing.guides });
+    }
+    return { reached, inherited, blocked };
   }
   /** The active items that reach the agent, most specific assignment first, then oldest first. */
-  itemsFor(agentId: string, test = this.directives.reachTest()): LibraryItem[] {
-    const a = this.keys.agent(agentId); if (!a) return [];
-    const items = this.db.prepare("SELECT * FROM library_items WHERE status='active' ORDER BY created_at, id").all().map(parse);
-    const out: { i: LibraryItem; rank: number }[] = [];
-    for (const i of items) {
-      const xs = this.exemptions(i.id).map((x) => ({ kind: x.target_kind, ref: x.target_ref }));
-      const ranks = this.assignments(i.id).filter((s) => test(toScope(s.scope_kind, s.scope_ref), xs, a)).map((s) => RANK[s.scope_kind]);
-      if (ranks.length) out.push({ i, rank: Math.min(...ranks) });
-    }
-    return out.sort((x, y) => x.rank - y.rank || x.i.created_at - y.i.created_at).map((x) => x.i);
+  itemsFor(agentId: string, test?: ReturnType<Directives['reachTest']>): LibraryItem[] {
+    const agent = this.keys.agent(agentId);
+    return agent ? this.reachResolver(test)(agent).items : [];
+  }
+  private itemPrompt(item: LibraryItem, items: ReadonlyMap<string, LibraryItem>): string {
+    if (!item.required_guides.length) return item.body;
+    const refs = item.required_guides.map((id) => {
+      const guide = items.get(id)!;
+      return `- ${guide.title} (v${guide.version}). Read with \`brief_read {item: "${id}"}\`.`;
+    }).join('\n');
+    return item.body.trim()+'\n\n**Required guides**\n\n'+refs;
   }
 
   // ───── the brief ─────
@@ -269,22 +375,22 @@ export class Library {
   build(agentId: string): Brief | null {
     const a = this.keys.agent(agentId);
     if (!this.briefed(a)) return null;
-    const who = this.identity(agentId), items = this.itemsFor(agentId), dirs = this.directives.forAgent(agentId);
-    // At most MAX_BRIEF_FILES subagents, most specific first: the connector writes no more (§10).
-    const roles = items.filter((i) => i.kind === 'role'), guides = items.filter((i) => i.kind === 'guide'), subs = items.filter((i) => i.kind === 'subagent').slice(0, MAX_BRIEF_FILES);
+    const who = this.identity(agentId), { items, blocked } = this.reachResolver()(a), dirs = this.directives.forAgent(agentId);
+    const byId = new Map(items.map((i) => [i.id, i]));
+    const roles = items.filter((i) => i.kind === 'role'), guides = items.filter((i) => i.kind === 'guide'), subs = items.filter((i) => i.kind === 'subagent');
     const skills = this.skills?.(agentId) ?? [];
-    const files: BriefFile[] = subs.map((s) => { const content = subagentFile({ name: s.name!, description: s.description, model: s.model, body: s.body }); return { kind: 'subagent', name: s.name!, content, sha256: sha256Hex(content) }; });
+    const files: BriefFile[] = subs.map((s) => { const content = subagentFile({ name: s.name!, description: s.description, model: s.model, body: this.itemPrompt(s, byId) }); return { kind: 'subagent', name: s.name!, content, sha256: sha256Hex(content) }; });
 
     // Each shortenable block: the item, its full text and its short form (§5.2).
     type Block = { item: BriefItem; full: string; short: string; cut: boolean };
     const block = (item: BriefItem, heading: string, body: string): Block => ({ item, cut: false,
       full: `### ${heading}\n\n${body.trim()}`,
       short: `### ${heading}\n\n${firstLine(body)}\n\n_Shortened to fit the brief: read the full text with \`brief_read {item: "${item.id}"}\`._` });
-    const roleBlocks = roles.map((r) => block({ id: r.id, kind: 'role', title: r.title, version: r.version }, r.title, r.body));
+    const roleBlocks = roles.map((r) => block({ id: r.id, kind: 'role', title: r.title, version: r.version }, r.title, this.itemPrompt(r, byId)));
     const ruleBlocks = dirs.map((d) => block({ id: d.id, kind: 'directive', title: d.title, version: d.version }, `${d.title} (\`${d.id}\` v${d.version}, for ${this.directives.scopeLabel(d)})`, d.body));
     const guideBlocks = [...guides.map((g) => block({ id: g.id, kind: 'guide', title: g.title, version: g.version }, g.title, g.body)),
       // Codex and Hermes have no subagent files in v1 (§6.2): every client's brief carries the prompt as a procedure, so the text stays the same.
-      ...subs.map((s) => block({ id: s.id, kind: 'subagent', title: s.title, version: s.version }, `Subagent ${s.name}: ${s.title}`, `Follow this as a procedure when your client cannot start the subagent \`conclave-${s.name}\` itself.\n\n${s.body}`))];
+      ...subs.map((s) => block({ id: s.id, kind: 'subagent', title: s.title, version: s.version }, `Subagent ${s.name}: ${s.title}`, `Follow this as a procedure when your client cannot start the subagent \`conclave-${s.name}\` itself.\n\n${this.itemPrompt(s, byId)}`))];
 
     const render = (): string => {
       const pick = (b: Block) => (b.cut ? b.short : b.full);
@@ -321,15 +427,16 @@ export class Library {
     }
     const version = briefVersion(body, files), text = `${briefHeader(version)}\n${body}`;
     const all = [...roleBlocks, ...ruleBlocks, ...guideBlocks];
-    return { agent_id: agentId, version, text, files, size: bytes(text), budget: BRIEF_BUDGET, items: all.map((b) => b.item), shortened: all.filter((b) => b.cut).map((b) => b.item) };
+    return { agent_id: agentId, version, text, files, size: bytes(text), budget: BRIEF_BUDGET, items: all.map((b) => b.item), shortened: all.filter((b) => b.cut).map((b) => b.item), ...(blocked.length ? { blocked } : {}) };
   }
   /** One item's full text, for `brief_read {item}`: a role, guide, subagent or directive in the agent's brief. */
   itemText(agentId: string, itemId: string): { id: string; kind: BriefItem['kind']; title: string; version: number; text: string } {
     const d = this.directives.forAgent(agentId).find((x) => x.id === itemId);
     if (d) return { id: d.id, kind: 'directive', title: d.title, version: d.version, text: d.body };
-    const i = this.itemsFor(agentId).find((x) => x.id === itemId);
+    const agent = this.keys.agent(agentId), items = agent ? this.reachResolver()(agent).items : [];
+    const i = items.find((x) => x.id === itemId);
     if (!i) throw err('not_found', 'No such item in your brief.');
-    return { id: i.id, kind: i.kind, title: i.title, version: i.version, text: i.body };
+    return { id: i.id, kind: i.kind, title: i.title, version: i.version, text: this.itemPrompt(i, new Map(items.map((item) => [item.id, item]))) };
   }
   /**
    * `brief_read {item}`: one item's full text. A directive read this way counts as read at its version (§8), which is how

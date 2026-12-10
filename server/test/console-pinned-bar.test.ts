@@ -90,17 +90,23 @@ describe('the pinned teams bar', () => {
     menu({ dataset: { rest: '0' } });
     expect(open).toHaveBeenCalledOnce();
   });
-  it('styles only the unpin action red and waits for confirmation', () => {
-    const project = { id: 'p1', teams: [{ id: 't1', name: 'Team' }] };
+  it('aligns the menu at the start, opens a separate coordinator chat, and confirms unpin', () => {
+    const project = { id: 'p1', teams: [{ id: 't1', name: 'Team', lead_id: 'a1', status: 'running' }] };
     const anchor = {};
     let click!: (e: unknown) => void;
     const openSheet = vi.fn(() => ({ addEventListener: (_: string, handler: typeof click) => { click = handler; } }));
     const closeSheet = vi.fn();
     const toggleProjectPin = vi.fn();
-    new Function('openSheet', 'closeSheet', 'esc', 'ic', 'pinCount', 'pinTeamGo', 'toggleProjectPin', 'project', 'anchor',
+    const askTeamAbout = vi.fn(), pinTeamGo = vi.fn();
+    new Function('openSheet', 'closeSheet', 'esc', 'ic', 'pinCount', 'pinTeamGo', 'toggleProjectPin', 'askTeamAbout', 'project', 'anchor',
       `${body('openMenu')}\n${line('pinTeamItem')}\n${body('pinProjectMenu')}\npinProjectMenu(project, anchor);`,
-    )(openSheet, closeSheet, String, () => '', () => 0, () => {}, toggleProjectPin, project, anchor);
-    expect(openSheet).toHaveBeenCalledWith({ anchor, html: expect.stringMatching(/class="sheet-item bad" data-ovf="1"><span>Unpin project<\/span>/) });
+    )(openSheet, closeSheet, String, () => '', () => 0, pinTeamGo, toggleProjectPin, askTeamAbout, project, anchor);
+    expect(openSheet).toHaveBeenCalledWith({ anchor, align: 'start', html: expect.stringMatching(/class="sheet-item bad" data-ovf="1"><span>Unpin project<\/span>/) });
+    expect(openSheet).toHaveBeenCalledWith(expect.objectContaining({ html: expect.stringContaining('aria-label="Chat with the coordinator of Team"') }));
+    click({ target: { closest: () => ({ dataset: { ovf: '0', menuSide: '1' } }) } });
+    expect(askTeamAbout).toHaveBeenCalledExactlyOnceWith('t1', '');
+    expect(pinTeamGo).not.toHaveBeenCalled();
+    closeSheet.mockClear();
     const classes = new Set(['bad']), label = { textContent: 'Unpin project' };
     const button = { dataset: { ovf: '1' }, classList: { contains: (c: string) => classes.has(c), add: (c: string) => classes.add(c) }, querySelector: () => label };
     const event = { target: { closest: () => button } };

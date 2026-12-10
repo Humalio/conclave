@@ -93,6 +93,7 @@ const READ = list(`
   GET /api/pcs/:id/usage
   GET /api/pcs/:id/work
   GET /api/projects
+  GET /api/projects/:id/refinements
   GET /api/projects/:id/blueprint
   GET /api/projects/:id/browse
   GET /api/projects/:id/designs
@@ -143,6 +144,7 @@ const READ = list(`
   GET /api/teams/:id/start-turns
   GET /api/teams/:id/status
   GET /api/teams/:id/tasks
+  GET /api/teams/:id/completed
   GET /api/teams/:id/transfer
   GET /api/teams/:id/tasks/:taskId
   GET /api/teams/:id/tasks/:taskId/questions
@@ -235,6 +237,14 @@ const CONFIRM = list(`
 `);
 
 const NEVER = list(`
+  GET /api/projects/:id/external-ids
+  GET /api/projects/:id/roadmap
+  GET /api/projects/:id/budget
+  PUT /api/projects/:id/budget
+  POST /api/projects/:id/budget-handoffs/:handoff
+  PUT /api/projects/:id/budget-manager
+  GET /api/library/:id/sources
+  PUT /api/library/:id/sources
   POST /api/library/:id/restore
   POST /api/projects/:id/items/:key/clarify
   GET /api/solo-jobs
@@ -458,6 +468,8 @@ const NEVER = list(`
   POST /api/teams/:id/tasks/:taskId/restore
   POST /api/teams/:id/tasks/:taskId/review
   PUT /api/teams/:id/tasks/:taskId/short-summary
+  PUT /api/teams/:id/tasks/:taskId/architecture
+  POST /api/teams/:id/tasks/:taskId/architecture
   PUT /api/teams/:id/tasks/:taskId/tags
   POST /api/teams/:id/tasks/:taskId/unblock
   POST /api/teams/:id/tasks/:taskId/verdict

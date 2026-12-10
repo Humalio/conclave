@@ -19,7 +19,7 @@ export interface RequestRow {
   scope_keys: string | null; checks: string | null; proposal_id: string | null;
 }
 /** The checks of a refine request. Missing acceptance criteria is the only one that changes what a proposal may do. */
-export interface RefineChecks { consistency: boolean; duplicates: boolean; missing_ac: boolean }
+export interface RefineChecks { consistency: boolean; duplicates: boolean; missing_ac: boolean; criteria?: boolean }
 export const DEFAULT_CHECKS: RefineChecks = { consistency: true, duplicates: true, missing_ac: false };
 export const refineKeys = (r: Pick<RequestRow, 'scope_keys'>): string[] | null => (r.scope_keys ? JSON.parse(r.scope_keys) as string[] : null);
 export const refineChecks = (r: Pick<RequestRow, 'checks'>): RefineChecks => ({ ...DEFAULT_CHECKS, ...(r.checks ? JSON.parse(r.checks) as Partial<RefineChecks> : {}) });
@@ -52,7 +52,7 @@ export function projectRequests(db: Db, projectId: string, teamId?: string): Req
  * checks); once a proposal exists the only way back is to send it back, so a second ask is refused (returns null).
  */
 export function openRefine(db: Db, a: { teamId: string; note: string | null; keys: string[]; checks: RefineChecks; by: { kind: string; id: string | null }; at?: number }): { id: number; edited: boolean } | null {
-  const cur = db.prepare("SELECT * FROM bp_report_requests WHERE team_id=? AND kind='plan' AND scope_keys IS NOT NULL AND answered_at IS NULL ORDER BY id DESC LIMIT 1").get(a.teamId) as unknown as RequestRow | undefined;
+  const cur = openRequests(db, a.teamId, 'plan').find((r) => r.scope_keys !== null && !!refineChecks(r).criteria === !!a.checks.criteria);
   if (cur) {
     if (cur.proposal_id) return null;
     db.prepare('UPDATE bp_report_requests SET note=?, scope_keys=?, checks=?, requested_by_kind=?, requested_by_id=?, requested_at=? WHERE id=?')

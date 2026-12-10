@@ -268,6 +268,93 @@ describe('admin API and console card', () => {
   });
 });
 
+
+describe('required guides', () => {
+  it('delivers and reads a shared required guide once, without a separate assignment', async () => {
+    const W = await world();
+    const make = async (input: unknown) => {
+      const result = await api('POST', '/library', input);
+      expect(result.status).toBe(200);
+      return result.body.item;
+    };
+    const guide = await make({ kind: 'guide', title: 'Evidence and Claims', body: 'Trace every number to its run.' });
+    const role = await make({ kind: 'role', title: 'Paper lead', body: 'Own the paper.', required_guides: [guide.id, guide.id],
+      scope: { kind: 'team_role', ref: W.team + '|worker' } });
+    const sub = await make({ kind: 'subagent', title: 'Evidence auditor', body: 'Audit the claims.', name: 'evidence-auditor-' + n, description: 'Check the evidence.',
+      required_guides: [guide.id], scope: { kind: 'agent', ref: W.dev.id } });
+    expect(role.required_guides).toEqual([guide.id]);
+    expect((await api('GET', '/library/' + guide.id)).body).toMatchObject({
+      assignments: [], inherited: [{ id: W.dev.id }], reach: [{ id: W.dev.id }],
+    });
+    let brief = app.library!.build(W.dev.id)!;
+    expect(brief.items.filter((item) => item.id === guide.id)).toHaveLength(1);
+    expect(brief.text).toContain(guide.body);
+    expect((await cn('POST', '/check-in', W.key, REPORT)).body.briefs[W.dev.id]).toBe(brief.version);
+    const delivery = await cn('GET', '/brief/' + W.dev.id, W.key);
+    expect(delivery.status).toBe(200);
+    expect(delivery.body.text).toContain(guide.body);
+    expect(delivery.body.files).toContainEqual(expect.objectContaining({ name: sub.name }));
+    expect(brief.files.find((file) => file.name === sub.name)?.content).toContain('brief_read {item: "' + guide.id + '"}');
+    expect(app.library!.itemText(W.dev.id, guide.id).text).toBe(guide.body);
+    expect(app.library!.build(W.lead.id)!.items.some((item) => item.id === guide.id)).toBe(false);
+    const previous = brief.version;
+    await api('PATCH', '/library/' + guide.id, { body: 'Updated evidence procedure.' });
+    brief = app.library!.build(W.dev.id)!;
+    expect(brief.version).not.toBe(previous);
+    expect(brief.text).toContain('Updated evidence procedure.');
+    expect((await api('PATCH', '/library/' + role.id, { required_guides: [] })).body.item.version).toBe(2);
+    expect((await api('GET', '/library/' + role.id)).body.versions.map((version: {required_guides: string[]}) => version.required_guides)).toEqual([[],[guide.id]]);
+    expect(app.library!.itemText(W.dev.id, guide.id).text).toContain('Updated evidence procedure.');
+    app.library!.retire(sub.id, null, sys);
+    expect(app.library!.itemsFor(W.dev.id).some((item) => item.id === guide.id)).toBe(false);
+  });
+
+  it('respects guide exemptions and retirements, and rejects non-guide requirements', async () => {
+    const W = await world();
+    const guide = (await api('POST', '/library', { kind: 'guide', title: 'Review procedure', body: 'Use the checklist.' })).body.item;
+    const role = item('role', 'Reviewer', 'Review the work.', { kind: 'team', ref: W.team }, { required_guides: [guide.id] });
+    expect((await api('PATCH', '/library/' + role.id, { required_guides: [role.id] })).status).toBe(400);
+    expect((await api('PATCH', '/library/' + guide.id, { required_guides: [guide.id] })).status).toBe(400);
+    const x = app.library!.exempt(guide.id, { kind: 'agent', ref: W.dev.id }, sys).exemption;
+    const dev = app.library!.build(W.dev.id)!;
+    expect(dev.items.map((item) => item.id)).not.toContain(role.id);
+    expect(dev.items.map((item) => item.id)).not.toContain(guide.id);
+    expect(dev.blocked).toContainEqual({ id:role.id, kind:'role', title:role.title, guides:[guide.title] });
+    expect(app.library!.itemsFor(W.lead.id).map((item) => item.id)).toContain(guide.id);
+    app.library!.unexempt(guide.id,x.id,sys);
+    expect(app.library!.itemsFor(W.dev.id).map((item) => item.id)).toContain(guide.id);
+    app.library!.retire(guide.id, null,sys);
+    expect(app.library!.itemsFor(W.lead.id).map((item) => item.id)).not.toContain(role.id);
+    app.library!.restore(guide.id,sys);
+    expect(app.library!.itemsFor(W.lead.id).map((item) => item.id)).toContain(role.id);
+    app.library!.assign(guide.id,{ kind:'agent', ref:W.dev.id },sys);
+    app.library!.retire(role.id,null,sys);
+    expect(app.library!.itemsFor(W.dev.id).map((item) => item.id)).toContain(guide.id);
+  });
+});
+
+describe('personal sources', () => {
+  it('keeps vault references with their operator and out of the brief and shared item API', async () => {
+    const W = await world();
+    const guide = item('guide', 'Private-source fixture', 'Check the data.', { kind:'agent', ref:W.dev.id });
+    const sourcePath = 'Research/Method/private-source.md';
+    const endpoint = '/library/'+guide.id+'/sources';
+    expect((await api('PUT',endpoint,{sources:[sourcePath,sourcePath]})).body).toEqual({sources:[sourcePath]});
+    expect((await api('GET',endpoint)).body).toEqual({sources:[sourcePath]});
+    expect((await api('GET','/library/'+guide.id)).body.item.version).toBe(1);
+    expect(JSON.stringify((await api('GET','/library/'+guide.id)).body)).not.toContain(sourcePath);
+    expect(JSON.stringify(app.library!.build(W.dev.id))).not.toContain(sourcePath);
+    const second = { kind:'admin' as const,id:'adm_source_fixture' };
+    app.db.prepare('INSERT INTO admin_users(id,username,password_hash,created_at) VALUES (?,?,?,?)').run(second.id,'second-source-operator','fixture',1);
+    expect(app.library!.sources(guide.id,second)).toEqual([]);
+    expect(app.library!.saveSources(guide.id,['Another note.md'],second)).toEqual(['Another note.md']);
+    expect((await api('GET',endpoint)).body).toEqual({sources:[sourcePath]});
+    expect(() => app.library!.sources(guide.id,{ kind:'agent',id:W.dev.id })).toThrow();
+    const directive=app.directives.create({ title:'Save receipts',body:'Keep a receipt.',scope:{kind:'agent',ref:W.dev.id} },sys);
+    expect((await api('PUT','/library/'+directive.id+'/sources',{sources:[sourcePath]})).status).toBe(200);
+  });
+});
+
 describe('brief_read', () => {
   it('is a default tool that returns the brief, one item, and records the version read', async () => {
     expect(DEFAULT_TOOLS).toContain('brief_read');

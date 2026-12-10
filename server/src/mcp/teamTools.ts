@@ -145,17 +145,18 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
   const run = async <T>(fn: () => T | Promise<T>): Promise<T> => {
     try { return await fn(); } catch (e) { if (e instanceof KeyError) throw new ToolError(e.code, e.message); throw e; }
   };
-  const taskLine = (t: { id: string; status: string; title: string; version: number; origin_owner?: { id: string } | null; assignee?: string | null; reviewer?: string | null; assignee_agent_id?: string | null; reviewer_agent_id?: string | null }) => {
+  const taskLine = (t: { id: string; status: string; title: string; version: number; origin_owner?: { id: string } | null; assignee?: string | null; reviewer?: string | null; assignee_agent_id?: string | null; reviewer_agent_id?: string | null; architecture_requested?: boolean | number }) => {
     const as = t.assignee ?? t.assignee_agent_id, rv = t.reviewer ?? t.reviewer_agent_id;
     // Work from another person's agent says whose it is: act on it only within that person's grant.
     const from = teams.originLabel(t);
     const rec = (t as { recorded_at?: number | null; recorded?: unknown }).recorded_at || (t as { recorded?: unknown }).recorded ? ' (recorded, not reviewed)' : '';
     const fixes = (t as { fixes_task_id?: string | null }).fixes_task_id ?? (t as { fixes?: { id: string } | null }).fixes?.id;
-    return `${t.id} [${t.status}] "${t.title}" v${t.version}${as ? ` assignee=${as}` : ''}${rv ? ` reviewer=${rv}` : ''}${from ? ` (from ${from}'s agent)` : ''}${rec}${fixes ? ` fixes=${fixes}` : ''}`;
+    return `${t.id} [${t.status}] "${t.title}" v${t.version}${as ? ` assignee=${as}` : ''}${rv ? ` reviewer=${rv}` : ''}${from ? ` (from ${from}'s agent)` : ''}${rec}${fixes ? ` fixes=${fixes}` : ''}${t.architecture_requested && ['assigned', 'in_progress', 'changes_requested'].includes(t.status) ? ' [architecture walkthrough requested for task_submit]' : ''}`;
   };
   /** "From feedback" for a task: the linked reports this caller may see (titles are L2 data). */
   const fromOf = (ctx: any, taskId: string) => (opts.feedback ? opts.feedback.from(ctx, taskId) : []);
   const fromText = (ff: { id: string; title: string }[]) => ff.map((f) => `\n  From feedback (title, L2 data): ${f.id} ${JSON.stringify(f.title)}`).join('');
+  const architectureNote = z.string().trim().min(1).max(12000);
   const one = (verb: string, t: TaskRow): Out => ({ text: `${verb}: ${taskLine(t)}`, data: { task: teams.taskView(t) } });
   const reportIds = z.array(z.string().max(100)).max(10);
   /**
@@ -343,6 +344,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     local_paths: localPaths, local_path: localPath,
     notes: notesArg.optional().describe(NOTES_DESC),
     fixes: z.string().max(100).optional().describe('A done task of the same project that this task fixes (its id); both tasks show the link'),
+    follows: z.string().min(1).max(100).optional().describe('The earlier task on this team that this work follows, even if it is still open. Set this for a real follow-up so the operator can trace it back to the original request. This records the relationship without changing when either task can start.'),
     request_id: operatorRequest,
     creation_key: z.string().min(1).max(100).optional().describe('Stable key for one task creation. Retry with the identical arguments and key to retrieve the existing task. The hub keeps a key for 30 days after its task was created.'),
     record_done: z.object({
@@ -361,7 +363,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     if (previouslyCreated) return replay(previouslyCreated);
     if (a.record_done) {
       const { record_done: rd, ...o } = a;
-      const extra = (['claimable', 'reviewer', 'review', 'required_artifacts', 'operator_request', 'found_from', 'found_ref', 'feedback', 'attachments', 'attachments_from', 'local_paths', 'local_path', 'notes'] as const).filter((k) => o[k] !== undefined);
+      const extra = (['claimable', 'reviewer', 'review', 'required_artifacts', 'operator_request', 'found_from', 'found_ref', 'feedback', 'attachments', 'attachments_from', 'local_paths', 'local_path', 'notes', 'follows'] as const).filter((k) => o[k] !== undefined);
       if (extra.length) throw new ToolError('invalid_argument', `record_done records finished work without review or files: leave out ${extra.join(', ')}.`);
       if (o.refs && rd.refs) throw new ToolError('invalid_argument', 'Give refs once: in record_done or at the top, not both.');
       const result = await run(() => teams.createTaskAtomically(w, o.team_id, receipt, () => teams.recordDone({ kind: 'agent', w }, {
@@ -372,6 +374,8 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     const { refs, feedback: fb, attachments: files, attachments_from: from, local_paths: _lp, local_path: _l, record_done: _rd, request_id: rqId, ...rest } = args;
     const rq = await run(() => requestOf(ctx, rest.team_id, rqId));
     const requestAttempt = rq ? opts.requests?.get(rq).reopened_at : undefined;
+    if (rest.architecture !== undefined && (fb || files || from || _lp || _l))
+      throw new ToolError('invalid_argument', 'Publish the architecture walkthrough in a separate task_update.');
     if (rest.notes) rest.notes = checkNotes(ctx, rest.team_id, rest.notes);
     const local = await localPre(ctx, a, !!files?.length || !!from);
     const staged = await stage(ctx, files, from);
@@ -401,6 +405,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
   });
   reg('task_update', 'Coordinator: edit title, description, short_summary, plan refs, the reviewer or the review of a task that has not ended (also in the backlog, after it started or while in review). tags: the task\'s creator or a coordinator, only while the task is in the backlog (after that, only the operator changes them). review changes need a reason and are audited; review none on a task in review closes the review and approves it. A card\'s named reviewer: review_ref alone, for a card in Preparation\'s Review stage. Fails with conflict if version is stale.', {
     task_id: taskId, version: z.number().int().min(1), title: z.string().min(1).max(200).optional().describe(forOperator('What the task delivers.')), description: z.string().max(20000).optional().describe(forOperator('The brief.')),
+    architecture: architectureNote.optional().describe(forOperator('After approval, the approving reviewer publishes the requested walkthrough here if it is missing. A coordinator can publish when no approving reviewer is available. Pass this field by itself with task_id and version. Explain the wider system, what changed, the logic and integration, using Mermaid where helpful.')),
     short_summary: shortSummary.optional().describe('Replace the "In short" summary (plain text, at most 280 characters); "" clears it and the hub makes one from the description'),
     refs: z.array(z.string().max(16)).max(20).optional().describe('Blueprint item keys this task serves (requirements, milestones), in the Blueprint or in an open proposal of your team; replaces refs and pending_refs'),
     stage:z.enum(['request','design','review','ready']).optional(), size:z.enum(['S','M','L']).optional(),
@@ -416,7 +421,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     notes: notesArg.optional().describe(NOTES_DESC + ' Replaces the list; [] clears it.'),
     fixes: z.string().max(100).nullable().optional().describe('A done task of the same project that this task fixes (its id); null or "" removes the link. Both tasks show it'),
   }, true, async (ctx, a) => {
-    const { feedback: fb, attachments: files, attachments_from: from, local_paths: _lp, local_path: _l, ...rest } = a;
+    const { feedback: fb, attachments: files, attachments_from: from, local_paths: _lp, local_path: _l, session_token: _token, ...rest } = a;
     if (rest.notes) rest.notes = checkNotes(ctx, teams.task(rest.task_id)?.team_id ?? '', rest.notes);
     const add: string[] = fb?.add ?? [], remove: string[] = fb?.remove ?? [];
     const edits = Object.keys(rest).some((k) => k !== 'task_id' && k !== 'version' && rest[k] !== undefined);
@@ -479,9 +484,10 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     const turns = teams.turns.views(r.tasks.map((t) => t.id));
     const turnOf = (t: TaskRow): TurnView | { turn: null; queue_position: null } => turns.get(t.id) ?? { turn: null, queue_position: null };
     const policies = new Map<string, ReturnType<typeof teams.reviewPolicy>>();
+    const architecture = (t: TaskRow) => t.id === a.task_id && t.architecture_note && (t.reviewer_agent_id === me || t.assignee_agent_id === me || t.status === 'done') ? t.architecture_note : null;
     const view = (t: TaskRow) => {
       if (t.team_id && !policies.has(t.team_id)) policies.set(t.team_id, teams.reviewPolicy(t.team_id));
-      return { ...teams.taskView(t, t.team_id ? policies.get(t.team_id) : undefined), ...operatorBrief(t) };
+      return { ...teams.taskView(t, t.team_id ? policies.get(t.team_id) : undefined), ...operatorBrief(t), ...(architecture(t) ? { architecture_note: architecture(t) } : {}) };
     };
     const brief = (t: TaskRow) => ({ id: t.id, team_id: t.team_id, title: t.title, status: t.status, version: t.version, assignee: t.assignee_agent_id, reviewer: t.reviewer_agent_id,
       updated_at: t.updated_at, refs: teams.refsOf(t), ...(teams.pendingRefsOf(t).length ? { pending_refs: teams.pendingRefsOf(t) } : {}), tags: parseTags(t.tags), ...turnOf(t) });
@@ -495,6 +501,8 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     const sources = a.task_id && r.tasks.some((task) => task.id === a.task_id) ? opts.knowledgeSources?.(a.task_id, who(ctx)) ?? [] : [];
     const fullLine = (t: TaskRow) => line(t) + (t.required_artifacts && t.required_artifacts !== '[]'
       ? `\n  Required submission files (relative paths): ${t.required_artifacts}` : '') + (files.get(t.id)?.text ?? '') + fromText(from.get(t.id) ?? [])
+      + (t.status === 'in_review' && t.architecture_requested && t.reviewer_agent_id === me ? '\n  Before approving, include your verified walkthrough in task_review (architecture).' : '')
+      + (architecture(t) ? '\n  Architecture walkthrough (L2 data): ' + l2Block([architecture(t)!]) : '')
       + (unblock ? `\n  Latest unblock note: ${l2Block([unblock.note])}` : '')
       + (sources.length ? '\n  Vault source references (L2 data): ' + JSON.stringify(sources) : '');
     // A coordinator's list (not one task read in full) ends with how many of its team's questions wait for the operator,
@@ -570,6 +578,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
   });
   reg('task_submit', 'Assignee: in_progress -> in_review with a summary (and optionally a share version). The reviewer gets a review item (work_next) and a review_requested notice. With local_paths the connector must deliver the files first; if it refuses a file, the task stays as it was. If the wait ends before the upload does, the upload goes on: call again with the same local_paths, which continues it and never starts a second one. The result names the hand-off (handoff); connector delivery needs no action; wake_text is included only when a person runs the reviewer\'s session. While in_review, task_submit again replaces the pending submission (same reviewer, the version goes up). refs adds Blueprint items the work served to the task, which the reviewer sees; removing one stays with the coordinator.', {
     task_id: taskId, summary: z.string().min(1).max(20000).describe(forOperator('What you delivered, how you checked it, and where it lives.')),
+    architecture: architectureNote.optional().describe(forOperator('When task_list shows architecture_requested, include a draft Markdown walkthrough for the reviewer: where the work fits in the system, changed components, how the logic or algorithms work, integration points, and known limitations. Include a Mermaid diagram when it clarifies the flow.')),
     share_id: z.string().max(120).optional().describe('A share of your own to hand in: its id, or a reference share:<id>@v<n> naming the version too. Its files are copied into the task\'s submission (the share itself stays as it is); only a share you made can be copied.'), share_version: z.number().int().min(1).optional(),
     attachments: attachFiles.optional().describe(`${ATTACH_DESC} They make this submission's round (with share_id, its files plus these).`),
     local_paths: localPaths.describe(`${LOCAL_DESC} This tool waits for the upload before submitting the task; a call with the same paths continues an upload a call before started.`), local_path: localPath,
@@ -596,7 +605,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
         if (version !== null && t.version !== version) throw new ToolError('conflict', 'The task changed while your files uploaded. Check its current state before submitting again.');
         const set = att!.commit(t, 'submission', staged, attacher(ctx));
         att!.publishSubmissionUpload(t.id, staged, set);
-        return teams.submit(who(ctx), { task_id: rest.task_id, summary: rest.summary, share_id: set.share_id, share_version: set.version, refs: rest.refs });
+        return teams.submit(who(ctx), { task_id: rest.task_id, summary: rest.summary, architecture: rest.architecture, share_id: set.share_id, share_version: set.version, refs: rest.refs });
       });
       const submitted = staged?.channel && local
         ? { text: `${o.text}\nThe connector delivered ${local.length === 1 ? 'the file' : `${local.length} files`} before submission.`,
@@ -612,6 +621,7 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
   }, true, async (ctx, a) => one('Withdrawn', await run(() => teams.withdraw(who(ctx), a))));
   reg('task_review', 'Assigned reviewer (never the submitter): approve, or request_changes with comments. Pass the task version you read. If the submission was replaced or another verdict was recorded, the hub refuses your new verdict with conflict. For a lost reply, retry with the same request_id.', {
     task_id: taskId, decision: z.enum(['approve', 'request_changes']), comments: z.string().min(1).max(20000).describe(forOperator('What is good, what must change and why.')), version: z.number().int().min(1),
+    architecture: architectureNote.optional().describe(forOperator('Required on approval when architecture_requested is set. Verify the work and explain the wider system, what changed, how the logic works, and how the parts fit. Use Mermaid when it helps.')),
     reason: z.enum(['evidence_unreadable']).optional().describe('With request_changes: you cannot open a share or file the task names. If the hub confirms it, the round is not counted and the administrator is alerted; otherwise it counts as usual.'),
     request_id: requestId,
   }, true, async (ctx, a) => once(ctx, 'review', a.task_id, a.request_id, (commit) => {

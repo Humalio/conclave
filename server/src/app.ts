@@ -85,7 +85,7 @@ import { HUB_VERSION } from './version.js';
 /** The body limit of the /mcp route: the vault's 2 MiB text limit plus 64 KiB for the JSON around it (the figure docs/relay.md gives for the largest body a hub route takes). */
 const MCP_BODY_LIMIT = MAX_CONTENT + 64 * 1024;
 
-const STATUS: Record<string, number> = { not_found: 404, module_disabled: 404, conflict: 409, already_clear: 409, lockdown: 423, too_large: 413, binary: 400, patch_failed: 409, invalid_state: 409, paused: 409, invalid_argument: 400, invalid_path: 400, denied: 404, walled_part: 403, gone: 410, admin_only: 403, totp_required: 403, export_denied: 403, read_only: 403, board_denied: 403, operator_only: 403,
+const STATUS: Record<string, number> = { not_found: 404, module_disabled: 404, conflict: 409, already_clear: 409, lockdown: 423, too_large: 413, binary: 400, patch_failed: 409, invalid_state: 409, paused: 409, invalid_argument: 400, invalid_path: 400, denied: 404, walled_part: 403, gone: 410, admin_only: 403, totp_required: 403, export_denied: 403, read_only: 403, board_denied: 403, budget_denied: 403, operator_only: 403,
   checkout_open: 409, checkpoint_incomplete: 409, handout_consumed: 409, handout_changed: 409, repo_no_remote: 409, unmerged_work: 409, restore_unavailable: 409, scan_pending: 409, rate_limited: 429, backup_failed: 500,
   // Delegate one agent (docs/checkout.md §9 F1).
   checkout_conflict: 409, not_stale: 409, same_place: 409, mixed_sources: 409, source_offline: 409, pc_unknown: 409, repo_needed: 409, data_to_codex: 409, connector_too_old: 409, pack_pending: 409, only_coordinator: 409, no_project: 409, not_ready: 409, prompt_in_use: 409, pc_not_confirmed: 409, agent_away: 409,
@@ -200,7 +200,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
       : undefined;
     // A recovery notice uses the existing planning wake so deployed connectors can deliver it.
     const recovery = kind === 'task_access_refused' || kind === 'task_undelivered' || kind === 'task_overdue';
-    const planning = recovery || kind === 'blueprint_clarified';
+    const planning = recovery || kind === 'blueprint_clarified' || kind === 'task_architecture';
     connector.deliver(agentId, { notice: completion ? 'request' : planning ? 'plan_request' : kind, task, team, request });
   };
   keys.onAccessEnded = (e) => { if (e.machine) connector.accessEnded(e.machine); if (e.credential) connector.streams.closeCredential(e.credential); };

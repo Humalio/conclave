@@ -744,7 +744,7 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     registerPhase3(api, { db, keys, messaging: d.messaging }, actor);
     registerVaultAccess(api, { db, keys, vault, ...(d.ownerScope ? { ownerScope: d.ownerScope } : {}), ...(d.vaultSync ? { vaultSync: d.vaultSync } : {}), teams: d.teams });
     registerVaultPathRule(api, { keys, vault, ...(d.vaultSync ? { vaultSync: d.vaultSync } : {}) }, actor);
-    registerTeams(api, { db, keys, teams: d.teams, connector: d.connector, approvals: d.approvals, openPart: (id, a, o) => { d.blueprint.openTeamPart(id, { kind: 'operator', id: a.id }, o); }, waitingOf: d.connector ? (ids) => d.connector!.waitingFor(ids) : undefined, setupOf: (id) => d.onboarding.setupOfTeam(id), attachments: d.taskAttachments, teamStart: d.connector ? new TeamStart(d.teams, keys, d.connector, audit) : undefined }, actor);
+    registerTeams(api, { db, keys, teams: d.teams, requests: d.requests, connector: d.connector, approvals: d.approvals, openPart: (id, a, o) => { d.blueprint.openTeamPart(id, { kind: 'operator', id: a.id }, o); }, waitingOf: d.connector ? (ids) => d.connector!.waitingFor(ids) : undefined, setupOf: (id) => d.onboarding.setupOfTeam(id), attachments: d.taskAttachments, teamStart: d.connector ? new TeamStart(d.teams, keys, d.connector, audit) : undefined }, actor);
     if (d.taskAttachments) registerAttachmentApi(api, { attachments: d.taskAttachments, store: d.store, teams: d.teams, approvals: d.approvals, audit }, actor);
     registerWorkFeed(api, { db });
     registerPhase5(api, { db, keys, audit, vault, approvals: d.approvals, ...d.phase5 }, actor);

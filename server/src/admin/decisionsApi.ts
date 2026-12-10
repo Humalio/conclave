@@ -54,7 +54,7 @@ export function registerDecisionsApi(api: FastifyInstance, d: DecisionsApiDeps, 
   };
 
   api.get('/api/decisions', async (req) => {
-    const q = z.object({ team: z.string().max(100).optional(), status: z.enum(['open', 'closed', 'all']).optional(), limit: z.coerce.number().int().min(1).max(500).optional() }).parse(req.query ?? {});
+    const q = z.object({ team: z.string().max(100).optional(), task: z.string().max(100).optional(), status: z.enum(['open', 'closed', 'all']).optional(), limit: z.coerce.number().int().min(1).max(500).optional() }).parse(req.query ?? {});
     // Members: questions of teams in granted projects with tasks, filtered before the limit (§2), plus the teams they approve for.
     return { decisions: decisions.list(req.member ? { ...q, teams: seen(req) } : q).map((x) => out(req, x)) };
   });

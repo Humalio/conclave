@@ -38,6 +38,21 @@ export function rqTag(q) {
 const dayStart = (now) => { const d = new Date(now); d.setHours(0, 0, 0, 0); return d.getTime(); };
 /* When a request last moved: its newest item, a state change, or closing it. */
 export const rqMoved = (q) => Math.max(q.updated_at || 0, q.last_item_at || 0, q.closed_at || 0, q.created_at || 0);
+const followParts = (text) => /^Follow-up to req_[a-z0-9]+\n\n(?:Replying to:\n(?<quote>[^\n]+)\n\n)?Previous state:\n(?<previous>[\s\S]*?)\n\nFollow-up:\n(?<message>[\s\S]+)$/i.exec(text || '')?.groups;
+const requestWords = (text) => followParts(text)?.message || text;
+const latestReply = (q) => (q.items || []).findLast((it) => it.type === 'reply' && it.text);
+const activityStamp = (q) => (q.items?.length ? JSON.stringify(q.items.map((it) => [it.id, it.updated_at || it.created_at, it.status, it.phase])) : '');
+const followSnapshot = (q) => {
+  const plain = (value, limit) => rqCut(mdPlain(value).replace(/\s+/g, ' ').trim(), limit);
+  const reply = latestReply(q), work = (q.items || []).filter((it) => it.type === 'task' || it.type === 'question').slice(-4);
+  return [
+    'Asked: ' + plain(requestWords(q.text), 260),
+    'Status: ' + rqTag(q)[0],
+    ...(reply ? ['Last reply: ' + plain(reply.text, 680)] : []),
+    ...work.map((it) => `${plain(it.title || it.type, 110)} · ${it.phase || it.status}`),
+  ].join('\n');
+};
+const followText = (q, quote = '') => `Follow-up to ${q.id}\n\n${quote ? 'Replying to:\n' + quote + '\n\n' : ''}Previous state:\n${followSnapshot(q)}\n\nFollow-up:\n`;
 export const rqDoneToday = (q, now = Date.now()) => q.state === 'done' && (q.done_at || q.closed_at || rqMoved(q)) >= dayStart(now);
 export function rqMatch(q, f, now = Date.now()) {
   if (f === 'needs') return q.state === 'needs_you';
@@ -76,7 +91,7 @@ export function rqStop(it, q) {
     return { kind: 'question', id: it.id, label: it.title || 'Question', sub: open ? 'question for you' : 'answered', state: open ? 'needs' : 'done', at };
   }
   if (it.type === 'report') return { kind: 'report', id: it.id, label: it.title || 'Report', sub: 'report', state: 'done', at };
-  return { kind: 'reply', id: it.id, label: it.title || it.text || 'Reply', sub: it.final ? 'final reply' : 'reply', state: 'done', at };
+  return { kind: 'reply', id: it.id, label: it.title || it.text || 'Reply', sub: it.final && q.state === 'done' ? 'final reply' : 'reply', state: 'done', at };
 }
 /* The line of a request (docs/design-guidelines.md, Requests): the request's own stop, then its items in time order. Two or more
    tasks fork into branches that meet at the outcome: up to 4 shown, else 3 and "+N more". Items dated after the first task follow
@@ -211,7 +226,8 @@ export function createAsksView(ui) {
   const POLL_MS = 5000;
   // D: the dismissed requests, read only while Show dismissed is open (showD); dn: how many there are.
   const st = { L: [], counts: null, key: '', open: new Set(), to: null, timer: 0, hub: true, D: [], dn: 0, showD: false };
-  const drafts = new Map();
+  const coordOnly = !!ui.coordinatorOnly;
+  const drafts = ui.drafts || new Map();
   const draftKey = (to) => to?.asst && st.A.conv?.id ? 'asst:' + JSON.stringify([ui.draftOwner?.() ?? null, st.A.conv.id])
     : to?.team && !to.asst ? JSON.stringify([ui.draftOwner?.() ?? null, to.team, to.agent ?? null]) : null;
   const readDraft = (key) => {
@@ -321,13 +337,21 @@ export function createAsksView(ui) {
   };
   const viaH = (q) => { const t = rqVia(q); return t ? `<p class="ql-via">${esc(t)}</p>` : ''; };
   const kindWord = { task: 'Task', question: 'Question', decision: 'Question', report: 'Report', reply: 'Reply' };
-  const moreH = (q) => `<div class="ql-more"${st.open.has(q.id) ? '' : ' hidden'}><article class="md prose ql-brief" aria-label="Original request">${mdDoc(q.text)}</article>${(q.items || []).length ? (q.items || []).map((it) => {
+  const qlReplyAuthor = (q, it) => it.agent_label || (it.agent_id && agentLabel(it.agent_id)) || q.agent_label || agentLabel(q.agent_id) || 'Agent';
+  const chatMessage = (q, it, canReply) => {
+    const author = it ? qlReplyAuthor(q, it) : 'Me';
+    const at = it?.created_at || q.created_at;
+    const text = it ? it.text : requestWords(q.text);
+    const quote = !it && followParts(q.text)?.quote;
+    const reply = canReply ? `<button type="button" class="btn sm ghost ql-msg-reply" data-ql-follow="${esc(q.id)}" data-ql-quote="${esc(it?.id || '')}" aria-label="${esc(it ? 'Reply to ' + author + (at ? ', ' + ago(at) + ' ago' : '') : 'Reply to my original request')}">Reply</button>` : '';
+    return `<li class="ql-message${it ? '' : ' ql-message-me'}"><div class="ql-bubble"><header class="ql-msg-meta"><strong>${esc(author)}</strong>${at ? `<time class="meta" datetime="${new Date(at).toISOString()}" title="${esc(new Date(at).toLocaleString())}">${esc(ago(at))} ago</time>` : ''}${reply}</header>${quote ? `<blockquote class="ql-quote">${esc(quote)}</blockquote>` : ''}${it ? `<article class="md ql-md">${mdDoc(text)}</article>` : `<article class="md prose ql-brief" aria-label="Original request">${mdDoc(text)}</article>`}</div></li>`;
+  };
+  const moreH = (q, canReply) => `<div class="ql-more"${st.open.has(q.id) ? '' : ' hidden'}><ol class="ql-chat" aria-label="Conversation">${chatMessage(q, null, canReply)}${(q.items || []).map((it) => {
+    if (it.type === 'reply' && it.text) return chatMessage(q, it, canReply);
     const s = rqStop(it, q), open = s.kind === 'task' || s.kind === 'question' || s.kind === 'report';
-    // A reply's full text, as Markdown, the way task summaries render (the title above is its plain one-line cut).
-    const body = it.type === 'reply' && it.text ? `<article class="md ql-md">${mdDoc(it.text)}</article>` : '';
-    return row({ one: !s.sub, title: rqCut(mdPlain(s.label), 80), meta: [kindWord[it.type] || 'Item', s.sub, it.created_at ? ago(it.created_at) + ' ago' : ''].filter(Boolean).join(' · '), chev: open,
-      attrs: open ? { 'data-ql-open': s.kind === 'task' ? `task|${q.team_id}|${s.id}` : s.kind === 'question' ? `dec|${s.id}` : `tstatus|${q.team_id}` } : {} }) + body;
-  }).join('') : `<p class="meta ql-none">Nothing linked yet.</p>`}
+    return `<li class="ql-chat-event">${row({ one: !s.sub, title: rqCut(mdPlain(s.label), 80), meta: [kindWord[it.type] || 'Item', s.sub, it.created_at ? ago(it.created_at) + ' ago' : ''].filter(Boolean).join(' · '), chev: open,
+      attrs: open ? { 'data-ql-open': s.kind === 'task' ? `task|${q.team_id}|${s.id}` : s.kind === 'question' ? `dec|${s.id}` : `tstatus|${q.team_id}` } : {} })}</li>`;
+  }).join('')}</ol>
     ${isAdmin() ? `<div class="ql-acts">${q.state !== 'done' ? `<button type="button" class="btn sm" data-ql-close="${esc(q.id)}">${ic('check')}Close</button>` : q.team_ended ? `<button type="button" class="btn sm" data-ql-copy="${esc(q.id)}">${ic('copy')}Copy request</button>` : `<button type="button" class="btn sm" data-ql-reopen="${esc(q.id)}">${ic('rot')}Reopen</button>`}</div>` : ''}</div>`;
   // Dismiss (×) takes a request out of the list; it is never deleted (POST /asks/:id/dismiss), and Show dismissed brings it back.
   const xH = (q) => (isAdmin() ? `<button type="button" class="ibtn ql-x" data-ql-dismiss="${esc(q.id)}" aria-label="Dismiss this request" title="Dismiss">${ic('x')}</button>` : '');
@@ -338,11 +362,21 @@ export function createAsksView(ui) {
     return `<span class="meta ql-sent" title="${esc(`Sent to ${full}${q.team_name ? ', ' + q.team_name : ''}`)}">${esc(words)}</span>`;
   };
   const rowH = (q, showTeam) => {
-    const [tag, tone] = rqTag(q), exp = st.open.has(q.id);
-    return `<article class="ql-row ql-s-${esc(q.state)}" data-ql="${esc(q.id)}">
-      <div class="ql-hd" role="button" tabindex="0" aria-expanded="${exp}" data-ql-toggle="${esc(q.id)}"><p class="ql-text">${esc(mdPlain(q.text))}</p>
-        <span class="ql-meta">${sentH(q, showTeam)}<span class="pill ${tone}">${esc(tag)}</span><span class="meta" title="${esc(new Date(rqMoved(q)).toLocaleString())}">${esc(ago(rqMoved(q)))}</span>${xH(q)}</span></div>
-      ${lineH(q)}${answerH(q)}${waitH(q)}${viaH(q)}${moreH(q)}</article>`;
+    const [tag, tone] = rqTag(q), stamp = activityStamp(q);
+    const unread = !!stamp && !!ui.requestRead && ui.requestRead(q.id) !== stamp;
+    if (unread) st.open.add(q.id);
+    const exp = st.open.has(q.id), previous = followParts(q.text)?.previous, reply = previous && latestReply(q);
+    const compare = previous ? `<div class="ql-compare"><section><h4>Previous state</h4><p>${esc(previous)}</p></section><section><h4>Latest update</h4>${reply ? `<div class="md">${mdDoc(reply.text)}</div>` : `<p>${esc(tag)} · No reply yet</p>`}</section></div>` : '';
+    const canReply = isAdmin() && !q.team_ended && canSend({ team: q.team_id, agent: q.agent_id });
+    const follow = canReply ?
+      `<button type="button" class="btn sm ql-follow-btn" data-ql-follow="${esc(q.id)}">${ic('chat')}Follow up</button>` : '';
+    const activeTasks = q.state === 'working' && latestReply(q) ? (q.items || []).filter((it) => it.type === 'task' && !TASK_DONE.includes(it.status)) : [];
+    const queued = activeTasks.length && activeTasks.every((it) => it.phase === 'queued');
+    const work = activeTasks.length ? `<p class="ql-work-note">Reply received · ${queued ? activeTasks.length === 1 ? '1 linked task is queued' : `${activeTasks.length} linked tasks are queued` : 'Linked work is still open'}</p>` : '';
+    return `<article class="ql-row ql-request ql-s-${esc(q.state)}" data-ql="${esc(q.id)}">
+      <div class="ql-hd" role="button" tabindex="0" aria-expanded="${exp}" data-ql-toggle="${esc(q.id)}"><p class="ql-text">${esc(mdPlain(requestWords(q.text)))}</p>
+        <span class="ql-meta">${unread ? '<span class="pill info ql-unread">Unread</span>' : ''}${coordOnly ? '' : sentH(q, showTeam)}<span class="pill ${tone}">${esc(tag)}</span><span class="meta" title="${esc(new Date(rqMoved(q)).toLocaleString())}">${esc(ago(rqMoved(q)))}</span>${xH(q)}</span></div>
+      ${lineH(q)}${work}${answerH(q)}${waitH(q)}${viaH(q)}${compare}${follow ? `<div class="ql-follow-actions">${follow}</div>` : ''}${moreH(q, canReply)}${canReply ? '<div class="ql-follow-slot"></div>' : ''}</article>`;
   };
   /* A dismissed request: its words, team and when it was dismissed, with Restore. Nothing else, so the section stays quiet. */
   const disAgo = (t) => (t && Date.now() - t < 60000 ? 'Dismissed just now' : `Dismissed ${esc(ago(t))} ago`);
@@ -374,7 +408,7 @@ export function createAsksView(ui) {
     // While the Assistant is the To choice its conversation comes first, unfolded, as the chat it is.
     const shown = rqSort([...L, ...extraRows(team)].filter((q) => rqMatch(q, f) && rqWhoMatch(q, st.who))).sort((a, b) => (st.to?.asst ? (b.kind === 'asst') - (a.kind === 'asst') : 0));
     if (!st.hub) return none('warn', 'Requests need a newer hub: this hub has no requests yet.');
-    if (!shown.length) return none('chat', f || st.who ? 'No requests here' : team ? 'No requests to this team yet. Ask it something above.' : 'No requests yet. Ask a team something above.') + earlierH();
+    if (!shown.length) return none('chat', f || st.who ? 'No requests here' : coordOnly ? 'No messages with this coordinator yet.' : team ? 'No requests to this team yet. Ask it something above.' : 'No requests yet. Ask a team something above.') + earlierH();
     return shown.map((q) => (q.kind === 'asst' ? asstRowH(q) : rowH(q, !team))).join('') + earlierH();
   };
   /* Who: everyone, the Assistant, a team, or one agent (grouped under its team), from the teams and the requests there are. */
@@ -394,6 +428,7 @@ export function createAsksView(ui) {
 
   /* The recipient: a team and one of its agents, the coordinator by default (the team page's Ask picks that team). */
   const lead = (t) => t?.lead_id || t?.agent_ids?.[0] || null;
+  const coordinatorFor = (id) => teams().find((t) => t.id === id)?.lead_id || null;
   const okTeams = () => teams().filter((t) => ['running', 'paused'].includes(t.status)).sort((a, b) => (a.status === 'paused') - (b.status === 'paused'));
   function pickTo(team) {
     const L = okTeams(), saved = (() => { try { return JSON.parse(store?.get?.('ql-to') || 'null'); } catch { return null; } })();
@@ -427,7 +462,9 @@ export function createAsksView(ui) {
     return `<div class="ql-modes" role="group" aria-label="Mode"><button type="button" class="ql-mode" data-ql-mode="global" aria-pressed="${m === 'global'}" title="The whole hub, every project">Global</button>`
       + `<button type="button" class="ql-mode" data-ql-mode="page" aria-pressed="${m === 'page'}"${ctx ? ` title="${esc(`${ctx.label} goes with the message as context`)}"` : ' disabled title="This screen has no project, team or agent to give as context"'}><span>${esc(ctx ? `This page: ${ctx.label}` : 'This page')}</span></button></div>`;
   };
-  const footH = (to, team) => (to?.asst
+  const footH = (to, team) => (coordOnly
+    ? `<button type="submit" class="btn pri" id="rqGo" disabled>${ic('up')}Send</button>`
+    : to?.asst
     ? `<button type="button" class="ql-to" id="rqTo" aria-haspopup="dialog" aria-label="To the Assistant. Change" title="The Assistant">${ic('bot')}<small class="ql-to-k">To</small><span>Assistant</span>${ic('down')}</button>
       <button type="button" class="ibtn ql-amenu" id="rqAMenu" aria-haspopup="menu" aria-label="Assistant menu" title="Assistant menu">${ic('more')}</button>
       ${modesH()}<span class="ql-who${asstWhy() ? ' warn' : ''}" id="rqWho" aria-live="polite">${esc(asstWhy() || `The Assistant answers · ${rqModeWords({ mode: modeNow(), label: pageCtx()?.label })}`)}</span>
@@ -436,13 +473,13 @@ export function createAsksView(ui) {
     : `<button type="button" class="ql-to" id="rqTo" aria-haspopup="dialog" aria-label="${esc('To ' + toFull(to) + '. Change')}" title="${esc(toFull(to))}"${team ? ' data-team-fixed' : ''}>${ic('team')}<small class="ql-to-k">To</small><span>${esc(toWords(to))}</span>${ic('down')}</button>
       ${whoH(to)}
       <button type="submit" class="btn pri" id="rqGo" title="${esc(goTitle(to))}" disabled>${ic('up')}Ask</button>`);
-  const canSend = (to) => (to?.asst ? !asstWhy() : !!to?.agent && okTeams().some((t) => t.id === to.team && (t.agent_ids || []).includes(to.agent)));
+  const canSend = (to) => (to?.asst ? !asstWhy() : !!to?.agent && okTeams().some((t) => t.id === to.team && (t.agent_ids || []).includes(to.agent) && (!coordOnly || t.lead_id === to.agent)));
   /* One compose box: the text on top, and along its foot the To picker, who answers, and Ask. */
-  const askH = (to, team) => `<form class="pcard ql-ask" id="rqAsk" autocomplete="off">
-      <div class="ql-comp"><textarea class="inp ql-text-in" id="rqText" rows="1" maxlength="4000" placeholder="Ask in plain words, e.g. “Can we run the demo on the plant PC?”" aria-label="What to ask"></textarea>
+  const askH = (to, team) => `<form class="${coordOnly ? 'ql-ask ql-coord-ask' : 'pcard ql-ask'}" id="rqAsk" autocomplete="off">
+      <div class="ql-comp"><textarea class="inp ql-text-in" id="rqText" rows="1" maxlength="4000" placeholder="${coordOnly ? 'Message the coordinator…' : 'Ask in plain words, e.g. “Can we run the demo on the plant PC?”'}" aria-label="${coordOnly ? 'Message to coordinator' : 'What to ask'}"></textarea>
       <div class="ql-comp-ft" id="rqFt">${footH(to, team)}</div></div>
       <div id="rqPz">${to?.asst ? '' : pzH(to)}</div>
-      <div class="ql-why" id="rqSsh" hidden><span>Scoped SSH uses an on-demand task and needs approval on the assigned PC.</span><button type="button" class="btn sm" data-ql-ssh>Open SSH job</button></div></form>`;
+      ${coordOnly ? '' : '<div class="ql-why" id="rqSsh" hidden><span>Scoped SSH uses an on-demand task and needs approval on the assigned PC.</span><button type="button" class="btn sm" data-ql-ssh>Open SSH job</button></div>'}</form>`;
   /* The "Ask whom" picker: search first (focused), the last five picks on top, each team one row that opens its agents. */
   const RECENT_MAX = 5;
   const recentPicks = () => { try { return JSON.parse(store?.get?.('ql-recent') || '[]'); } catch { return []; } };
@@ -522,19 +559,25 @@ export function createAsksView(ui) {
   }
 
   async function load(team, active = () => true) {
+    const coordinator = coordOnly ? coordinatorFor(team) : null;
+    if (coordOnly && !coordinator) {
+      if (active()) { st.L = []; st.D = []; st.dn = 0; st.counts = null; }
+      return;
+    }
     try {
-      const tq = team ? '&team=' + encodeURIComponent(team) : '';
+      const tq = (team ? '&team=' + encodeURIComponent(team) : '') + (coordinator ? '&agent=' + encodeURIComponent(coordinator) : '');
       const r = await api(`/asks?limit=200${tq}`);
       if (!active()) return;
       const dismissed = st.showD ? ((await api(`/asks?limit=200&dismissed=1${tq}`)).requests || []) : [];
       if (!active()) return;
-      st.hub = true; st.L = r.requests || []; st.counts = r.counts || null; st.dn = r.dismissed || 0;
-      st.D = dismissed;
+      const inScope = (q) => !coordinator || (q.team_id === team && q.agent_id === coordinator);
+      st.hub = true; st.L = (r.requests || []).filter(inScope); st.counts = r.counts || null; st.dn = r.dismissed || 0;
+      st.D = dismissed.filter(inScope);
     } catch (e) {
       if (!active()) return;
       if (e.status === 404) { st.hub = false; st.L = []; st.counts = null; st.D = []; st.dn = 0; } else throw e;
     }
-    await loadAsst(active);
+    if (!coordOnly) await loadAsst(active);
   }
   /* The Assistant's role, its open conversation and that conversation's messages; the earlier chats only while Who is
      Assistant. An administrator's only: the console asks only when the Assistant module is on for this one. */
@@ -556,22 +599,25 @@ export function createAsksView(ui) {
   /* The screen: #asks/<filter> for every team, #treqs/<team>|<filter> for one. focus: the team page's Ask opened it. */
   async function view(arg, scoped = false) {
     const { team, f } = parse(arg, scoped);
+    const from = ui.openedFrom?.();
     await load(team);
     const t = team ? teams().find((x) => x.id === team) : null;
     // Where the popup opened decides the first choice: the Assistant icon (and the shortcut) the Assistant, a board's Ask its
     // team, anything else the last choice (pickTo).
-    const from = ui.openedFrom?.();
-    if (from === 'asst' && asstAvail() && !team) st.to = { asst: true };
+    if (coordOnly) st.to = t?.lead_id ? { team, agent: t.lead_id } : null;
+    else if (from === 'asst' && asstAvail() && !team) st.to = { asst: true };
     // Chat with coordinator: that team's coordinator, even if one of its agents was the last choice.
     else if (from === 'coord' && team) st.to = pickTo(team);
     else if (!st.to || (st.to.asst && (team || !asstAvail())) || (team && st.to.team !== team) || (!st.to.asst && !canSend(st.to))) st.to = pickTo(team);
     const c = countsNow(team);
     const typ = scoped ? 'treqs' : 'asks', argOf = (k) => (scoped ? `${team}${k ? '|' + k : ''}` : k);
+    const composer = isAdmin() && (!team || okTeams().some((x) => x.id === team)) && (!coordOnly || st.to);
     return {
       t: `${ic('chat')}Requests <span class="n">${c[''] ?? 0}</span>`,
       here: { label: 'Requests', meta: t ? t.name : '', team: team || undefined },
       dbar: { title: 'Requests' },
-      b: `<div class="ql">${isAdmin() && (!team || okTeams().some((x) => x.id === team)) ? askH(st.to, team) : ''}<div class="ql-filt">${chipsH(f, c)}${isAdmin() ? whoFH(team) : ''}</div><div class="ql-list" id="rqList">${listH(st.L, f, team)}</div><div id="rqDis">${disH(team)}</div></div>`,
+      ...(coordOnly ? { coordinator: { team: t?.name || 'Coordinator chat', name: t?.lead_id ? shortOf(t, t.lead_id) : '' } } : {}),
+      b: `<div class="ql">${composer ? askH(st.to, team) : ''}<div class="ql-filt">${chipsH(f, c)}${isAdmin() && !coordOnly ? whoFH(team) : ''}</div><div class="ql-list" id="rqList">${listH(st.L, f, team)}</div><div id="rqDis">${disH(team)}</div></div>`,
       after() { bind(typ, arg, f, team, argOf); },
     };
   }
@@ -580,9 +626,28 @@ export function createAsksView(ui) {
     list.innerHTML = listH(st.L, f, team);
     const dis = $('#rqDis'); if (dis) dis.innerHTML = disH(team);
     const chips = $('.ql-chips'); if (chips) chips.outerHTML = chipsH(f, countsNow(team));
+    observeUnread(list);
   };
+  let unreadObserver;
+  function observeUnread(list) {
+    unreadObserver?.disconnect();
+    if (!ui.requestRead || !list || typeof IntersectionObserver === 'undefined') return;
+    unreadObserver = new IntersectionObserver((entries, observer) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting || document.hidden || !entry.target.isConnected) continue;
+        const q = st.L.find((r) => r.id === entry.target.closest('[data-ql]')?.dataset.ql);
+        if (q) ui.requestRead(q.id, activityStamp(q));
+        observer.unobserve(entry.target);
+      }
+    }, { root: list.closest('.reqpop-body') });
+    list.querySelectorAll('.ql-unread').forEach((badge) => {
+      const card = badge.closest('[data-ql]');
+      const update = card.querySelector('.ql-compare section:last-child') || [...card.querySelectorAll('.ql-more .ql-md, .ql-more .lrow')].at(-1);
+      unreadObserver.observe(update || badge);
+    });
+  }
   /* Busy: an answer or a request is being typed, or a sheet is open; the poll then waits for the next round. */
-  const busy = () => !!document.activeElement?.closest?.('#rqWhoF, .ql-ans') || [...$$('.ql-free, #rqText')].some((x) => x.value.trim() && (document.activeElement === x || x.closest('.ql-ans'))) || !!document.querySelector('.ql-ans[aria-busy], .ql-ov:not([hidden]), .sheet[open], .sheet.on');
+  const busy = () => !!document.activeElement?.closest?.('#rqWhoF, .ql-ans') || [...$$('.ql-free, #rqText')].some((x) => x.value.trim() && (document.activeElement === x || x.closest('.ql-ans'))) || !!document.querySelector('.ql-follow-form, .ql-ans[aria-busy], .ql-ov:not([hidden]), .sheet[open], .sheet.on');
   const keyNow = () => JSON.stringify(st.L) + JSON.stringify(st.counts) + st.dn + JSON.stringify(st.D) + JSON.stringify(st.A.role) + JSON.stringify(st.A.conv) + JSON.stringify(st.A.reqs) + st.A.earlier.length;
   function poll(typ, arg, f, team) {
     clearInterval(st.timer);
@@ -598,6 +663,7 @@ export function createAsksView(ui) {
   }
   function bind(typ, arg, f, team, argOf) {
     const root = $('.ql'); if (!root) return;
+    observeUnread($('#rqList'));
     const form = $('#rqAsk'), txt = $('#rqText'), go = () => form?.querySelector('#rqGo');
     if (form) {
       let sending = false;
@@ -715,6 +781,8 @@ export function createAsksView(ui) {
         if (k === 'task') openD('task', `${a}|${b}`); else if (k === 'dec') openD('dec', a); else if (k === 'tstatus') openD('tstatus', a); else toggle(a, true);
         return;
       }
+      const follow = e.target.closest('[data-ql-follow]');
+      if (follow) { openFollow(follow, root, f, team); return; }
       const cf = e.target.closest('[data-ql-confirm]');
       if (cf) { settle(cf.closest('.ql-ans'), 'confirm', {}, f, team); return; }
       const ov = e.target.closest('[data-ql-overturn]');
@@ -755,8 +823,11 @@ export function createAsksView(ui) {
       const rs = e.target.closest('[data-ql-restore]');
       if (rs) { restore(rs, rs.dataset.qlRestore, false, f, team, st.D.find((q) => q.id === rs.dataset.qlRestore)?.dismissed_at); return; }
       if (e.target.closest('[data-ql-dis]')) { run(async () => { st.showD = !st.showD; await load(team); st.key = ''; redraw(f, team); }); return; }
+      if (e.target.closest('a,button,input,textarea,select,label,summary') || document.getSelection?.()?.type === 'Range') return;
       const hd = e.target.closest('[data-ql-toggle]');
-      if (hd && !e.target.closest('a,button,input,textarea')) toggle(hd.dataset.qlToggle);
+      if (hd) { toggle(hd.dataset.qlToggle); return; }
+      const card = e.target.closest('.ql-request');
+      if (card && !e.target.closest('.ql-more, .ql-follow-form')) toggle(card.dataset.ql);
     });
     root.addEventListener('keydown', (e) => { const hd = e.target.closest?.('[data-ql-toggle]'); if (hd && e.target === hd && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(hd.dataset.qlToggle); } });
     root.addEventListener('input', (e) => { if (e.target.matches('.ql-free')) e.target.nextElementSibling.disabled = !e.target.value.trim(); });
@@ -765,6 +836,72 @@ export function createAsksView(ui) {
       run(async () => { if (st.who === 'asst') await loadAsst(); st.key = ''; redraw(f, team); }); });
     root.addEventListener('submit', (e) => { const fm = e.target.closest('.ql-ans'); if (!fm) return; e.preventDefault(); const v = $('.ql-free', fm)?.value.trim(); if (v) answer(fm, { text: v }, f, team); });
     poll(typ, arg, f, team);
+  }
+
+  function openFollow(button, root, f, team) {
+    const q = st.L.find((r) => r.id === button.dataset.qlFollow);
+    if (!q) return;
+    const to = { team: q.team_id, agent: q.agent_id };
+    if (!canSend(to)) { toast('This recipient is no longer available.', true); return; }
+    const slot = button.closest('[data-ql]').querySelector('.ql-follow-slot');
+    const target = button.dataset.qlQuote;
+    const item = target ? (q.items || []).find((it) => it.type === 'reply' && it.id === target) : null;
+    if (target && !item) return;
+    const draftSuffix = target === undefined ? '' : ':' + (target || 'original');
+    const owner = ui.draftOwner?.(), key = 'follow:' + draftKey(to) + ':' + q.id + draftSuffix;
+    if (slot.firstElementChild && slot.dataset.draftKey === key) { slot.querySelector('textarea').focus(); return; }
+    if (slot.querySelector('textarea:disabled')) return;
+    slot.dataset.draftKey = key;
+    const plain = (value) => mdPlain(value).replace(/\s+/g, ' ').trim();
+    const quote = target === undefined ? '' : `${plain(item ? qlReplyAuthor(q, item) : 'Me')}: ${rqCut(plain(item ? item.text : requestWords(q.text)), 520)}`;
+    const prefix = followText(q, quote);
+    toggle(q.id, true);
+    slot.innerHTML = `<form class="ql-follow-form">
+      ${quote ? `<div class="ql-follow-context"><h4>Replying to</h4><blockquote class="ql-quote">${esc(quote)}</blockquote></div>` : `<div class="ql-follow-context"><h4>Previous state</h4><p>${esc(followSnapshot(q))}</p></div>`}
+      <textarea class="inp" rows="2" maxlength="${4000 - prefix.length}" aria-label="${quote ? 'Reply message' : 'Follow-up message'}" placeholder="${quote ? 'Write a reply…' : 'What changed since the last update?'}"></textarea>
+      <div class="ql-acts"><button type="button" class="btn sm" data-ql-follow-close>Close</button><button type="submit" class="btn pri sm">${quote ? 'Send reply' : 'Send follow-up'}</button></div></form>`;
+    const form = slot.firstElementChild, txt = form.querySelector('textarea'), send = form.querySelector('[type=submit]');
+    txt.value = readDraft(key)?.text || '';
+    const editable = () => !!txt.value.trim() && prefix.length + txt.value.trim().length <= 4000;
+    send.disabled = !editable();
+    txt.oninput = () => {
+      saveDraft(key, { text: txt.value, submission_key: readDraft(key)?.submission_key });
+      send.disabled = !editable();
+    };
+    form.querySelector('[data-ql-follow-close]').onclick = () => { slot.replaceChildren(); button.focus(); };
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const message = txt.value.trim();
+      if (send.disabled || !editable() || !canSend(to)) return;
+      const text = prefix + message, submission_key = readDraft(key)?.submission_key || newSubmissionKey();
+      send.disabled = true; txt.disabled = true;
+      saveDraft(key, { text: message, submission_key });
+      run(async () => {
+        try {
+          const { request } = await post('/asks', { team_id: to.team, agent_id: to.agent, text, submission_key, recover_existing: true });
+          if (!request?.id || typeof request.text !== 'string') throw new Error('Try again to check whether the hub received your follow-up.');
+          if (ui.draftOwner?.() !== owner) return;
+          if (request.text === text) {
+            saveDraft(key, null);
+            slot.replaceChildren();
+            st.open.add(request.id);
+            toast(quote ? 'Reply sent' : 'Follow-up sent');
+          } else {
+            saveDraft(key, { text: message });
+            toast('Original follow-up found. Your edit is still a draft.');
+          }
+          if (root.isConnected && request.text === text) {
+            await load(team, () => root.isConnected);
+            if (root.isConnected) {
+              st.key = '';
+              redraw(f, team);
+              root.querySelector(`.ql-request[data-ql="${CSS.escape(request.id)}"]`)?.scrollIntoView({ block: 'nearest' });
+            }
+          }
+        } finally { txt.disabled = false; send.disabled = !editable(); }
+      });
+    };
+    txt.focus();
   }
   /* The Assistant's menu (ADR-028, Clear): one item, Clear conversation, after the approved confirm. The hub starts a new
      conversation for every device and hides the old one; nothing is deleted, and requests to teams and agents stay. */

@@ -40,7 +40,8 @@ describe('Markdown on a PC', () => {
 
   it('shows the machine description as prose and uses a plain preview in the machine list', () => {
     expect(view('pc')).toContain('${prose(p.description)}');
-    expect(fn('pcRow')).toContain("mdText(p.description || 'No description')");
+    expect(fn('pcRow')).toContain('normalize(mdPlain(p.description)) !== normalize(p.name)');
+    expect(fn('pcRow')).toContain('mdText(description)');
   });
 });
 
@@ -238,13 +239,16 @@ describe('Usage and messages', () => {
     expect(u).toContain('${cnUseRows(u.total)}');
     expect(u).toContain("overline(team ? 'By agent' : 'By PC', L.length)");
     expect(view('ses')).toContain("S.me?.role === 'admin' ? api('/agents/' + u + '/usage')");
-    expect(view('ses')).toContain("card('pulse', 'Usage · 30 days', agentUsageChart(use) + cnUseH(use, 'pc')");
+    expect(view('ses')).toContain("card('pulse', 'Usage · 30 days'");
+    expect(view('ses')).toContain("(use.reported ? agentUsageChart(use) : '') + cnUseH(use, 'pc')");
     expect(view('team')).toContain("S.me?.role === 'admin' ? api(tp + '/usage')");
     // The team page has no 30-day card: its week line opens the same figures in a dialog.
     expect(view('team')).toContain('use: tmSwUse(WC?.teams[id], tUse)'); // the Teams popup's footer line
     expect(view('team')).not.toContain("sec('Usage · 30 days'");
     expect(view('team')).toContain("tmUseSheet(tUse, t.members.map((m) => m.agent_id))");
-    expect(fn('tmUseSheet')).toContain("openSheet({ title: 'Usage · 30 days', html: `<div class=\"kvc\" id=\"tmUse\">${cnUseH(u, 'agent', members)}</div><p class=\"hint\">${TM_USE_INFO}</p>` });");
+    expect(fn('tmUseSheet')).toContain("openSheet({ title: 'Usage · 30 days', html: `<div class=\"tm-use\" id=\"tmUse\">${tmUseChart(u, members)}</div><p class=\"hint\">${TM_USE_INFO}</p>` });");
+    expect(fn('tmUseChart')).toContain('cnUseH(u, \'agent\', members)');
+    expect(fn('tmUseChart')).toContain('cnTokenTotal(b) - cnTokenTotal(a)');
     expect(js).toContain(`const TM_USE_INFO = "Tokens, turns and cost at API list prices of the team's current members`);
   });
   it('a team lists the members with figures, counts the others in one line and leaves out an unknown cost', () => {

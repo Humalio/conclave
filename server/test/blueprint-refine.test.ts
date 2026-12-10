@@ -49,6 +49,7 @@ afterAll(async () => { await app?.close(); });
 describe('refine requirements with the coordinator', () => {
   const p = () => app.blueprint.projectOfTeam(teamId)!;
   const ver = () => p().version;
+  const refinementStatus = async () => (await api('GET', `/projects/${p().id}/refinements?team=${teamId}`)).body.refinements;
   const fr = (n: number) => ({ op: 'upsert', kind: 'fr', key: 'FR-INT-0' + n, parent_key: 'INT', title: 'Requirement ' + n, fields: { priority: 'must' } });
   const notice = (kind: string, agent: string) => (app.db.prepare('SELECT body FROM agent_notices WHERE agent_id=? AND kind=? ORDER BY seq DESC LIMIT 1').get(agent, kind) as { body: string } | undefined)?.body ?? '';
   const text = (r: Res) => JSON.stringify(r);
@@ -62,6 +63,7 @@ describe('refine requirements with the coordinator', () => {
     const r = await api('POST', `/teams/${teamId}/plan-request`, { note: 'Tighten the wording of FR-INT-01 to FR-INT-05.', scope: scope5, checks: { missing_ac: true } });
     expect(r.status).toBe(200);
     reqId = r.body.request_id;
+    expect(await refinementStatus()).toMatchObject([{ id: reqId, team_id: teamId, requirements: 5, proposal_id: null, answered_at: null }]);
     const n = notice('plan_request', coordId);
     expect(n).toContain('FR-INT-01, FR-INT-02, FR-INT-03, FR-INT-04, FR-INT-05');
     expect(n).toContain('Tighten the wording');
@@ -101,6 +103,7 @@ describe('refine requirements with the coordinator', () => {
     expect(r.isError, text(r)).toBeFalsy();
     expect(r.structuredContent.status).toBe('proposed');
     propId = pid(r);
+    expect(await refinementStatus()).toMatchObject([{ id: reqId, proposal_id: propId, answered_at: null }]);
     const pr = app.blueprint.proposal(propId)!;
     expect(pr.request_id).toBe(reqId);
     expect(pr.needs).toEqual([[1, 2], [0, 2], [0, 1], [1], []]);
@@ -119,6 +122,7 @@ describe('refine requirements with the coordinator', () => {
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
     expect(ver()).toBe(before + 1);
     expect(app.blueprint.proposal(propId)).toMatchObject({ status: 'applied', applied_ops: 4, declined: [{ index: 5, key: 'FR-INT-03' }] });
+    expect(await refinementStatus()).toMatchObject([{ id: reqId, proposal_id: propId, answered_at: expect.any(Number) }]);
     expect(app.blueprint.item(p().id, 'FR-INT-03')!.title).toBe('Requirement 3');
     expect(app.blueprint.item(p().id, 'FR-INT-02')!.status).toBe('dropped');
     const told = notice('bp_proposal', coordId);
@@ -157,6 +161,32 @@ describe('refine requirements with the coordinator', () => {
   it('an ordinary plan request and an ordinary coordinator write are unchanged', async () => {
     const r = await C('bp_write', { team_id: teamId, version: ver(), ops: [{ op: 'upsert', kind: 'fr', key: 'FR-INT-05', title: 'Requirement 5, direct' }] });
     expect(r.structuredContent.status).toBe('applied');
+  });
+
+  it('refines selected acceptance criteria independently of the team’s open requirements request', async () => {
+    const key = 'FR-INT-07/AC1';
+    const path = `/teams/${teamId}/plan-request`;
+    const read = async () => (await api('GET', `/projects/${p().id}/refinements?team=${teamId}&scope=criteria`)).body.refinements;
+    const requirements = await refinementStatus();
+    expect(requirements[0].answered_at).toBeNull();
+    const req = await api('POST', path, { note: 'Clarify the expected result.', scope: [key, 'FR-INT-07'], checks: { criteria: true } });
+    expect(req.status).toBe(200);
+    const id = req.body.request_id;
+    expect(id).not.toBe(requirements[0].id);
+    expect(await read()).toMatchObject([{ id, requirements: 1, proposal_id: null }]);
+    expect(await refinementStatus()).toEqual(requirements);
+    expect(notice('plan_request', coordId)).toContain('refine acceptance criteria');
+    const submit = (op: object) => C('bp_write', { team_id: teamId, version: ver(), request_id: id, ops: [op] });
+    const outside = await submit({ op: 'upsert', kind: 'fr', key: 'FR-INT-07', title: 'Outside scope', reason: 'Different item' });
+    expect(outside.isError).toBe(true);
+    const proposed = await submit({ op: 'upsert', kind: 'ac', key, title: 'Checks the merged text against expected output', reason: 'Makes the result explicit' });
+    expect(proposed.isError, text(proposed)).toBeFalsy();
+    const proposal = pid(proposed);
+    expect((await api('GET', `/projects/${p().id}/proposals?id=${proposal}`)).body.proposals).toMatchObject([{ criteria_refinement: true }]);
+    expect(await read()).toMatchObject([{ id, proposal_id: proposal, answered_at: null }]);
+    expect((await api('POST', `/proposals/${proposal}/apply`, { ops: [1] })).status).toBe(200);
+    expect(app.blueprint.item(p().id, key)?.title).toBe('Checks the merged text against expected output');
+    expect(await read()).toMatchObject([{ id, answered_at: expect.any(Number) }]);
   });
 
   it('a re-plan proposal is never applied in part', async () => {

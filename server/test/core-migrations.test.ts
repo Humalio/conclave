@@ -103,6 +103,15 @@ describe('the packaged core baseline', () => {
         expect.objectContaining({ module: '', version: 271, name: '0271_limited_run_access.sql' }),
         expect.objectContaining({ module: '', version: 272, name: '0272_context_history_rollups.sql' }),
         expect.objectContaining({ module: '', version: 273, name: '0273_agent_library.sql' }),
+        expect.objectContaining({ module: '', version: 274, name: '0274_library_required_guides.sql' }),
+        expect.objectContaining({ module: '', version: 275, name: '0275_task_followups.sql' }),
+        expect.objectContaining({ module: '', version: 276, name: '0276_task_architecture.sql' }),
+        expect.objectContaining({ module: '', version: 277, name: '0277_completed_board_restore.sql' }),
+        expect.objectContaining({ module: '', version: 278, name: '0278_task_question_replies.sql' }),
+        expect.objectContaining({ module: '', version: 279, name: '0279_project_budgets.sql' }),
+        expect.objectContaining({ module: '', version: 280, name: '0280_budget_managers.sql' }),
+        expect.objectContaining({ module: '', version: 281, name: '0281_project_external_ids.sql' }),
+        expect.objectContaining({ module: '', version: 282, name: '0282_project_budget_handoffs.sql' }),
       ]);
       db.exec("INSERT INTO machines(id,name,created_at) VALUES ('test-pc','Test PC',1)");
       migrate(db);
@@ -315,6 +324,15 @@ describe('a release 2.0.0 database', () => {
         expect.objectContaining({ module: '', version: 271 }),
         expect.objectContaining({ module: '', version: 272 }),
         expect.objectContaining({ module: '', version: 273 }),
+        expect.objectContaining({ module: '', version: 274 }),
+        expect.objectContaining({ module: '', version: 275 }),
+        expect.objectContaining({ module: '', version: 276 }),
+        expect.objectContaining({ module: '', version: 277 }),
+        expect.objectContaining({ module: '', version: 278 }),
+        expect.objectContaining({ module: '', version: 279 }),
+        expect.objectContaining({ module: '', version: 280 }),
+        expect.objectContaining({ module: '', version: 281 }),
+        expect.objectContaining({ module: '', version: 282 }),
         { module: 'orchard', version: 1, name: 'orchard/0001_notes.sql', checksum: 'a'.repeat(64) },
       ]);
       expect(db.prepare('SELECT id FROM machines').all()).toEqual([{ id: 'orchard-pc' }]);
@@ -356,11 +374,11 @@ describe('a release 2.0.0 database', () => {
       expect(rows.find((r) => r.id === 'task_orchard_backlog')).toMatchObject({ status: 'backlog', prep_stage: null, prep_rank: null, prep_stage_at: null });
       migrate(db);
       expect(schema(db)).toEqual(want);
-      expect(all()).toEqual(rows.map(({ idea_id: _, origin_owner_id: __, ...r }) => ({ ...r, request_id: null, required_artifacts: '[]', operator_brief: null })));
+      expect(all()).toEqual(rows.map(({ idea_id: _, origin_owner_id: __, ...r }) => ({ ...r, request_id: null, required_artifacts: '[]', operator_brief: null, follows_task_id: null, architecture_requested: 0, architecture_note: null, restored_to_board_at: null })));
       expect(rows.map((r) => r.adopt_rowid)).toEqual([1, 4, 3]);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1);
-      expect(db.prepare("SELECT version FROM schema_migrations WHERE module='' ORDER BY version").all()).toEqual(Array.from({ length: 44 }, (_, i) => ({ version: 230 + i })));
+      expect(db.prepare("SELECT version FROM schema_migrations WHERE module='' ORDER BY version").all()).toEqual(Array.from({ length: 53 }, (_, i) => ({ version: 230 + i })));
     } finally { db.close(); }
   });
 
@@ -368,7 +386,7 @@ describe('a release 2.0.0 database', () => {
     const db = release20({ moduleLedger: false });
     try {
       migrate(db);
-      expect((ledger(db) as { module: string; version: number }[]).map((r) => `${r.module}:${r.version}`)).toEqual(Array.from({ length: 44 }, (_, i) => `:${230 + i}`));
+      expect((ledger(db) as { module: string; version: number }[]).map((r) => `${r.module}:${r.version}`)).toEqual(Array.from({ length: 53 }, (_, i) => `:${230 + i}`));
     } finally { db.close(); }
   });
 
@@ -547,7 +565,7 @@ describe('core migration 0238', () => {
       expect(db.prepare("SELECT module, row_key, value FROM module_parking WHERE table_name='tasks' AND column_name='origin_owner_id' ORDER BY row_key").all())
         .toEqual([{ module: 'users', row_key: 'task_plant', value: 'adm_op' }, { module: 'users', row_key: 'task_prune', value: 'usr_robin' }]);
       // Every row as it was, less the column: the rows were copied with no trigger firing, so the backlog rank stays 99.
-      expect(all()).toEqual(rows.map(({ origin_owner_id: _, idea_id: __, ...r }) => ({ ...r, request_id: null, required_artifacts: '[]', operator_brief: null })));
+      expect(all()).toEqual(rows.map(({ origin_owner_id: _, idea_id: __, ...r }) => ({ ...r, request_id: null, required_artifacts: '[]', operator_brief: null, follows_task_id: null, architecture_requested: 0, architecture_note: null, restored_to_board_at: null })));
       const schema = (d: DatabaseSync) => d.prepare("SELECT type, name, sql FROM sqlite_master WHERE tbl_name='tasks' ORDER BY type, name").all();
       const fresh = new DatabaseSync(':memory:');
       migrate(fresh);

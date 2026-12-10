@@ -139,39 +139,16 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app.close(); });
 
-/* The team board's menu as the team page builds it, for one viewer; `did` records what each item opens. */
-const boardMenu = (t: any, { role = 'admin', canSwitch = true, discarded = 0 } = {}) => {
-  const page = fn('VIEWS.team = async'), code = page.slice(page.indexOf('const boardMenu = '), page.indexOf('const popRow = '));
-  const did: unknown[][] = [];
-  const items = new Function('t', 'S', 'canSwitch', 'dc', 'id', 'tp', 'waySheet', 'recordDoneSheet', 'openD', 'refresh', `${code}\nreturn boardMenu('the button');`)(
-    t, { me: { role } }, canSwitch, discarded, t.id, `/teams/${t.id}`, () => did.push(['way']), (tp: string, anchor: string) => did.push(['record', tp, anchor]), (...a: string[]) => did.push(['open', ...a]), async () => {}) as any[];
-  return { items, did, labels: items.map((m) => m.label) };
-};
-
 describe('the team page', () => {
-  it('holds the way of working in the board menu, only for who may switch, and in the Team popup', async () => {
-    const t = await makeTeam(), v = await view(t.id);
-    const mine = boardMenu(v, { discarded: 2 });
-    expect(mine.labels).toEqual(['Way of working', 'Log work…', 'Discarded']);
-    expect(mine.items.map((m) => m.val || '')).toEqual(['', '', '2']);
-    mine.items.forEach((m) => m.fn());
-    expect(mine.did).toEqual([['way'], ['record', `/teams/${t.id}`, 'the button'], ['open', 'tasks', `${t.id}|discarded`]]);
-    // Only what the viewer may use; with nothing left there is no button.
-    expect(boardMenu(v).labels).toEqual(['Way of working', 'Log work…']);
-    expect(boardMenu(v, { canSwitch: false }).labels).toEqual(['Log work…']);
-    expect(boardMenu(v, { role: 'member', canSwitch: false, discarded: 1 }).labels).toEqual(['Discarded']);
-    expect(boardMenu(v, { role: 'member', canSwitch: false }).labels).toEqual([]);
+  it('keeps logging and discarded work in the page menu and the workflow in team settings', () => {
     const page = fn('VIEWS.team = async');
-    // The board's header holds Ask and the menu, and no row sits over the page any more.
-    expect(page).toContain('<span class="bh-acts">');
-    expect(page).toContain(`\${boardMenu().length ? '<button type="button" class="btn sm ic" data-board-more aria-label="More board actions" aria-haspopup="dialog">' + ic('more') + '</button>' : ''}</span></div>`);
-    expect(page).toContain("$$('[data-board-more]').forEach((b) => (b.onclick = () => openMenu(boardMenu(b), b)));");
+    expect(page).toContain('<span class="bh-acts">${teamTaskActions}</span>');
+    expect(page).not.toContain('data-board-more');
+    expect(page).toContain("if (S.me?.role === 'admin') projectActions.push({ label: 'Log work…'");
+    expect(page).toContain("if (dc) projectActions.push({ label: 'Discarded'");
     expect(page).not.toMatch(/data-rec-done|data-dyn-change|bh-lists|>Record past work</);
     expect(js).not.toContain('function dynRow');
     expect(css).not.toMatch(/\.(dyn-way|bh-lists)\b/);
-    // On touch both are 44 px; the menu button is square.
-    expect(css).toContain('\n@media (pointer:coarse){.bh-acts .btn{height:var(--h-touch)}.bh-acts .btn.ic{width:var(--h-touch)}}\n');
-    expect(page).toContain("const canSwitch = S.me?.role === 'admin' && !!t.project_id && ['draft', 'running', 'paused'].includes(t.status);");
     // Way of working is the first row of the Team page's How it works and a card of its Overview, not of the Teams menu; both open the same sheet.
     expect(js).toContain("const teamWayRow = (t, id) => (teamCanSwitch(t) && t.dynamic ? row({ lead: ic('swap'), title: 'Way of working', meta: `${t.dynamic.label} · ${dynNote(t)}`, chev: true, attrs: { 'data-tdyn': id, title: 'Change the way of working' } }) : '');");
     expect(js).toContain("const teamCanSwitch = (t) => S.me?.role === 'admin' && !!t.project_id && ['draft', 'running', 'paused'].includes(t.status);");
@@ -184,12 +161,10 @@ describe('the team page', () => {
     await giveTask(t.tp, t.rel);
     await api(`${t.tp}/dynamic`, 'POST', { kind: 'research_develop', pace: 'balanced' });
     const writing = await view(t.id);
-    expect(boardMenu(writing).items[0].val).toBe('Switching');
     expect(con.dynNote(writing)).toBe('waiting for 1 handout, at most 10 minutes');
     app.teams.dynamics.sweep(Date.now() + 11 * 60_000);
     const held = await view(t.id);
     expect(con.dynNote(held)).toBe('1 on standby, 1 task held');
-    expect(boardMenu(held).items[0].val).toBe('');
     expect(con.dynNote({ ...held, dynamic: { ...held.dynamic, tuned_fields: ['close_on_approve', 'max_review_rounds'] } })).toBe('1 on standby, 1 task held · changed by hand: close on approval, review rounds');
   });
 });

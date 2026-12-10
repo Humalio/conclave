@@ -131,8 +131,13 @@ describe('review rounds', () => {
     expect(v).toContain('TA_G = [];');
     expect(v).toContain('taRounds(rounds, k.attachments?.rounds)');
     expect(v).toContain('taRoundH(k, av, r === lastR)');
+    expect(v).toContain('<section class="tk-rounds" aria-labelledby="tkRoundsTitle">');
+    expect(v).toContain('<ol class="rd-events" role="list"><li class="rd-sub">');
+    expect(v).toContain('<li class="rd-rev ${v[1]}">');
     expect(v).toContain('<div class="ta-rb"><div class="ta-rs">${body}</div>${att}</div>');
-    expect(v).toContain('${inShort}${taBrief}<section');
+    expect(v).toContain("${taskDecisions}${k.status === 'done' ? '' : `<section class=\"sec tk-lc\">");
+    expect(v).toContain('</section>`}${inShort}${taBrief}');
+    expect(v).toContain('${share}${archControl}${reviewControl}</div>');
     expect(css).toContain('@media (min-width:1180px){.ta-rb{grid-template-columns:minmax(0,1fr) minmax(0,1fr);');
     // A cancelled or discarded task no longer offers its old "Attached share · Open" row.
     expect(v).toContain("const share = k.share_id && !['cancelled', 'discarded'].includes(k.status) ? kv('Attached share'");

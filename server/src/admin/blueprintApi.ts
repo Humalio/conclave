@@ -17,6 +17,7 @@ import { adminOnly } from './scopes.js';
 import { Blueprint, type BpActor, type Item, type Op, type Proposal } from '../blueprint/blueprint.js';
 import { statusMeanings, MEANING_KINDS } from '../blueprint/blueprint.js';
 import { BlueprintViews } from '../blueprint/views.js';
+import { assignBudgetManager, budgetManager, budgetMilestones, budgetUpdate, readBudget, saveBudget } from '../blueprint/budget.js';
 import { browse, itemActions, paperDrop, paperStep, PAPER_DROP_NOTE, PAPER_STEPS, PAPER_STEP_NOTE, BROWSE_MAX, type PaperStep } from '../blueprint/browse.js';
 import { BlueprintArchive } from '../blueprint/archive.js';
 import { citedSources, issueText } from '../blueprint/plain.js';
@@ -27,7 +28,10 @@ import { DEFAULT_LIMITS, LIMIT_SETTINGS, MAX_OPS, MAX_BODY, milestoneLate, type 
 import { MAX_RESTORE_BODY, MAX_RESTORE_TEXT } from '../blueprint/restore.js';
 import { milestoneOpenWorkSql } from '../blueprint/milestones.js';
 import { parseSystems, refsOf, refUrl, SYSTEMS_MAX, TEMPLATE_MAX } from '../blueprint/external.js';
-import { anA, approvalsOf, capFirst, type TeamApprovals } from '../modules/people.js';
+import { projectExternalIds, projectExternalIdsUpdate } from '../blueprint/projectExternalIds.js';
+import { budgetHandoffs } from '../blueprint/budgetHandoffs.js';
+import { projectRoadmap } from '../blueprint/roadmap.js';
+import { anA, approvalsOf, capFirst, type People, type TeamApprovals } from '../modules/people.js';
 import { heldForAdmin, type BpRouting } from './bpRouting.js';
 import { Keywords } from '../teams/keywords.js';
 import { ProjectDelete } from '../blueprint/projectDelete.js';
@@ -35,7 +39,7 @@ import { writeDbBackup } from '../safety/resetBackup.js';
 import type { Config } from '../config.js';
 import { registerBlueprintViewsApi } from './blueprintViewsApi.js';
 
-export interface BlueprintApiDeps { /** Whether a Blueprint sub-feature is on (module settings); default: all on. */ featureOn?: (key: string) => boolean; db: Db; /** Where a project delete writes its backup and looks for vault files. */ modules?: readonly ModuleManifest[]; config?: Pick<Config, 'backupDir' | 'dataDir' | 'vaultDir'>; blueprint: Blueprint; teams?: Teams; approvals: TeamApprovals; bpRouting?: BpRouting; sources?: Sources; meetings?: Meetings }
+export interface BlueprintApiDeps { /** Whether a Blueprint sub-feature is on (module settings); default: all on. */ featureOn?: (key: string) => boolean; db: Db; /** Where a project delete writes its backup and looks for vault files. */ modules?: readonly ModuleManifest[]; config?: Pick<Config, 'backupDir' | 'dataDir' | 'vaultDir'>; blueprint: Blueprint; teams?: Teams; users?: People; approvals: TeamApprovals; bpRouting?: BpRouting; sources?: Sources; meetings?: Meetings }
 
 import type { Teams } from '../teams/teams.js';
 
@@ -143,6 +147,8 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
   // Audit only inserts into the append-only table, so an instance over the same db records exactly like the hub's.
   const audit = new Audit(db);
   const K = new Keywords(db);
+  const externalIds = projectExternalIds(db);
+  const handoffs = budgetHandoffs(db);
   // Console user ids in answers to members (item and revision labels, a proposal's decided_by) are replaced by plain
   // `operator` for every /api route, by the hook in api.ts.
   const op = (req: FastifyRequest): BpActor => { const a = actor(req); if (!isAdmin(a)) throw adminOnly(); return { kind: 'operator', id: a.id }; };
@@ -198,13 +204,78 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     if (keywords) setKw(req, p.id, keywords);
     return { project: projectOut(p) };
   });
+  api.get('/api/projects/:id/external-ids', async (req) => {
+    op(req);
+    return externalIds.read(project(req).id);
+  });
   api.patch('/api/projects/:id', async (req) => {
-    const { keywords, ...b } = body(z.object({ name: z.string().max(200).optional(), kind: z.enum(['implementation', 'research']).optional(), status: z.enum(['active', 'paused', 'closed']).optional(), review_policy: z.enum(['required', 'per_task', 'none']).optional(), task_intake: z.enum(['backlog', 'open']).optional(), prep_found_cap:z.number().int().min(0).max(20).optional(), board_shared: z.boolean().optional(), single_team: z.boolean().optional(), lead_team_id: z.string().max(100).nullable().optional(), parent_id: z.string().max(100).nullable().optional(), external_systems: systemsIn, keywords: kwList, status_meanings: meaningsBody }).strict(), req);
+    const { keywords, external_ids, ...b } = body(z.object({ name: z.string().max(200).optional(), kind: z.enum(['implementation', 'research']).optional(), status: z.enum(['active', 'paused', 'closed']).optional(), review_policy: z.enum(['required', 'per_task', 'none']).optional(), task_intake: z.enum(['backlog', 'open']).optional(), prep_found_cap:z.number().int().min(0).max(20).optional(), board_shared: z.boolean().optional(), single_team: z.boolean().optional(), lead_team_id: z.string().max(100).nullable().optional(), parent_id: z.string().max(100).nullable().optional(), external_systems: systemsIn, external_ids: projectExternalIdsUpdate.optional(), keywords: kwList, status_meanings: meaningsBody }).strict(), req);
     const id = project(req).id, a = op(req);
     if (keywords) K.valid(keywords); // refused before anything changes
-    const p = bp.updateProject(id, b, a);
-    if (keywords) setKw(req, id, keywords);
-    return { project: projectOut(p) };
+    return tx(db, () => {
+      if (external_ids) {
+        const state = externalIds.replace(id, external_ids);
+        if (state.revision !== external_ids.revision) {
+          audit.event(actor(req), 'project.external_ids', { kind: 'project', id }, { systems: [...new Set(state.refs.map((ref) => ref.system))] });
+        }
+      }
+      const p = bp.updateProject(id, b, a);
+      if (keywords) setKw(req, id, keywords);
+      return { project: projectOut(p) };
+    });
+  });
+  const canBudget = (req: FastifyRequest, id: string) => isAdmin(actor(req)) ||
+    (req.member?.has(id, 'blueprint') && req.member.userId === budgetManager(db, id));
+  const requireBudget = (req: FastifyRequest, id: string) => {
+    if (!canBudget(req, id)) throw new KeyError('budget_denied', 'Only the project’s Budget Manager or an administrator can use its budget.');
+  };
+  const budgetCandidates = (id: string) => {
+    const users = d.users;
+    if (!users) return [];
+    return users.projectPeople(id).filter((u) => {
+      if (u.role !== 'member') return false;
+      const person = users.row(u.id);
+      return !!person && users.memberScope(u.id, !!person.external).has(id, 'blueprint');
+    }).map(({ id, name }) => ({ id, name }));
+  };
+  api.get('/api/projects/:id/budget', async (req) => {
+    const p = project(req);
+    requireBudget(req, p.id);
+    const state = { project: pref(p), ...readBudget(db, p.id), milestones: budgetMilestones(db, p.id), handoffs: handoffs.list(p.id) };
+    if (!isAdmin(actor(req))) return state;
+    const eligible = budgetCandidates(p.id), managerId = budgetManager(db, p.id);
+    return { ...state, responsibility: { manager: eligible.find((u) => u.id === managerId) ?? null, inactive: !!managerId && !eligible.some((u) => u.id === managerId), eligible } };
+  });
+  api.post('/api/projects/:id/budget-handoffs/:handoff', async (req) => {
+    const { id } = project(req);
+    requireBudget(req, id);
+    const { handoff } = z.object({ handoff: z.uuid() }).parse(req.params);
+    const { action } = body(z.strictObject({ action: z.enum(['applied', 'dismissed']) }), req);
+    return tx(db, () => {
+      handoffs.decide(id, handoff, action);
+      audit.event(actor(req), 'project.budget_handoff', { kind: 'project', id }, { handoff, action });
+      return { status: action };
+    });
+  });
+  api.put('/api/projects/:id/budget', async (req) => {
+    const p = project(req);
+    return tx(db, () => {
+      requireBudget(req, p.id);
+      const state = saveBudget(db, p.id, body(budgetUpdate, req));
+      audit.event(actor(req), 'project.budget', { kind: 'project', id: p.id }, { revision: state.revision });
+      return state;
+    });
+  });
+  api.put('/api/projects/:id/budget-manager', async (req) => {
+    op(req);
+    const p = project(req), { user_id } = body(z.strictObject({ user_id: z.string().min(1).max(100).nullable() }), req);
+    return tx(db, () => {
+      const manager = user_id === null ? null : budgetCandidates(p.id).find((u) => u.id === user_id);
+      if (manager === undefined) throw new KeyError('invalid_argument', 'Choose an active person with access to the project’s Blueprint.');
+      assignBudgetManager(db, p.id, user_id);
+      audit.event(actor(req), 'project.budget_manager', { kind: 'project', id: p.id }, { user_id });
+      return { manager };
+    });
   });
   // Deleting a project that holds nothing (§3, Deleting a project): what holds it, then backup, delete and audit (admin only).
   const pdel = new ProjectDelete(db, d.config?.vaultDir, d.modules);
@@ -248,6 +319,11 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
   });
 
   // ───── reading the blueprint ─────
+  api.get('/api/projects/:id/roadmap', async (req) => {
+    op(req);
+    const p = project(req);
+    return { project: { ...pref(p), kind: p.kind }, ...projectRoadmap(db, p.id) };
+  });
   api.get('/api/projects/:id/blueprint', async (req) => {
     const q = z.object({
       section: z.coerce.number().int().min(1).max(6).optional(), track: z.string().max(60).optional(), team: z.string().max(100).optional(), kind: list(20), status: list(20),
@@ -294,6 +370,10 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     // Outside references (§2.2), each linked only through the operator's URL template for its system.
     const systems = parseSystems(p.external_systems);
     out['external'] = refsOf(it.fields).map((r) => ({ ...r, url: refUrl(r, systems) }));
+    const decisions = [...new Set((it.body ?? '').match(/\bADR-\d+\b/g) ?? [])].slice(0, 100);
+    if (decisions.length) out['inline_decisions'] = db.prepare(`SELECT key, title FROM bp_items
+      WHERE project_id=? AND kind='decision' AND deleted_at IS NULL AND key IN (SELECT value FROM json_each(?))`)
+      .all(p.id, JSON.stringify(decisions));
     if (req.member) forMember(db, out, req.member.userId, ownsItem(p.id, params(req).key!, req.member.userId));
     return out;
   });
@@ -730,7 +810,24 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     // Coverage's No task list counts only tasks this viewer may see: a member needs the `tasks` component (§6).
     const mine = req.member ? { only: new Set(req.member.projects('blueprint')), tasks: req.member.has(p.id, 'tasks') ? 'all' as const : null } : {};
     const summary = views.summary(p.id, q.team, Date.now(), { ...mine, shared: !!q.shared });
-    return req.member ? summary : { ...summary, capacity:bp.capacity(p.id) };
+    return req.member ? { ...summary, can_manage_budget: !!canBudget(req, p.id) } : { ...summary, capacity:bp.capacity(p.id) };
+  });
+  api.get('/api/projects/:id/refinements', async (req) => {
+    const p = project(req);
+    const { team, scope } = z.object({ team: z.string().max(100).optional(), scope: z.literal('criteria').optional() }).strict().parse(req.query ?? {});
+    const recent = Date.now() - 24 * 60 * 60_000;
+    const refinements = db.prepare(`WITH latest AS (
+      SELECT r.id, r.team_id, t.name AS team_name, r.requested_at, r.answered_at, r.proposal_id,
+        json_array_length(r.scope_keys) AS requirements, row_number() OVER (PARTITION BY r.team_id ORDER BY r.requested_at DESC, r.id DESC) AS position
+      FROM bp_report_requests r JOIN teams t ON t.id=r.team_id
+      WHERE r.project_id=? AND t.project_id=r.project_id AND r.kind='plan' AND r.scope_keys IS NOT NULL
+        AND COALESCE(json_extract(r.checks, '$.criteria'), 0)=?
+        AND (? IS NULL OR r.team_id=?) AND (r.answered_at IS NULL OR r.answered_at>=?)
+    )
+    SELECT id, team_id, team_name, requested_at, answered_at, proposal_id, requirements
+    FROM latest WHERE position=1 ORDER BY answered_at IS NOT NULL, requested_at DESC, id DESC`)
+      .all(p.id, scope === 'criteria' ? 1 : 0, team ?? null, team ?? null, recent);
+    return { refinements };
   });
   // Project settings (docs/blueprint.md §3): what a change of kind changes and keeps, before the save.
   api.get('/api/projects/:id/kind-effects', async (req) => {

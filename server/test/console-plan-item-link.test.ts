@@ -40,17 +40,16 @@ describe('console: For awareness rows open their own item', () => {
 });
 
 describe('console: a milestone with no body shows the reason from its latest change note', () => {
-  const note = new Function('it', 'd', `return ${line('    const msNote = ').trim().replace(/^const msNote = /, '').replace(/;$/, '')};`) as (it: unknown, d: unknown) => { note: string } | null;
+  const note = new Function('it', 'd', `const plain = d.plain || { summary: it.body }; return ${line('    const msNote = ').trim().replace(/^const msNote = /, '').replace(/;$/, '')};`) as (it: unknown, d: unknown) => { note: string } | null;
   const revs = [{ rev: 1, note: 'created' }, { rev: 4, note: 'changed' }, { rev: 3, note: '' }, { rev: 2, note: 'Missed: the gate review slipped a week' }];
   it('uses the newest revision that has a note when the body is empty', () => {
     expect(note({ kind: 'milestone', body: '' }, { plain: { summary: '' }, history: { revisions: revs } })?.note).toBe('Missed: the gate review slipped a week');
   });
-  it('keeps the body first, and leaves other kinds alone', () => {
+  it('keeps the milestone body first', () => {
     expect(note({ kind: 'milestone', body: 'Reason in the body' }, { plain: { summary: 'Reason in the body' }, history: { revisions: revs } })).toBeNull();
-    expect(note({ kind: 'fr', body: '' }, { plain: null, history: { revisions: revs } })).toBeNull();
   });
   it('the summary draws the note and drops "No summary written" for it', () => {
-    expect(js).toContain("it.kind === 'ac' || msNote ? '' : 'No summary written'");
+    expect(js).toContain('const summary = plain.summary || msNote?.note;');
     expect(js).toContain('From the latest change');
   });
 });

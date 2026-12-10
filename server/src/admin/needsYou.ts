@@ -61,7 +61,8 @@ export type NeedsDetail =
   | { kind: 'review'; summary: string | null; description: string | null; assignee: string | null; review_rounds: number }
   | { kind: 'folders'; pc: string; paths: { path: string; agent?: string }[] }
   /** A team's Ready tasks (Drafts & Backlog), the first three in the Planning page's order, with what its Start sends; total counts them all. */
-  | { kind: 'ready'; total: number; tasks: { id: string; title: string; version: number; project: string | null; found_from: string | null }[] };
+  | { kind: 'ready'; total: number; tasks: { id: string; title: string; version: number; project: string | null; found_from: string | null;
+    summary: string | null; effort: string | null; suggested_assignee: string | null }[] };
 /** Where the row opens: the source record, by kind and id. */
 export interface NeedsOpen { kind: string; id: string; team_id?: string | null; project_id?: string | null }
 /** An unclear requirement as its row carries it: what the answerer needs to read, and the revision they saw (for item_rev). */
@@ -605,7 +606,7 @@ export class NeedsYou {
         WHERE t.status='running' AND q.author_kind='operator' AND q.delivered_at IS NULL AND q.created_at < ?
           AND NOT EXISTS (SELECT 1 FROM audit_events a WHERE a.target_kind='team' AND a.target_id=t.id AND a.action='team.resume' AND a.created_at>=?)
           AND NOT EXISTS (SELECT 1 FROM task_question_seen s WHERE s.task_id=q.task_id AND s.agent_id=q.to_agent_id AND s.at>=q.created_at)
-          AND NOT EXISTS (SELECT 1 FROM task_questions r WHERE r.task_id=q.task_id AND r.author_kind='agent' AND r.author_id=q.to_agent_id AND r.created_at>q.created_at)
+          AND NOT EXISTS (SELECT 1 FROM task_questions r WHERE r.task_id=q.task_id AND r.author_kind='agent' AND r.author_id=q.to_agent_id AND (r.reply_to=q.id OR (r.reply_to IS NULL AND r.created_at>q.created_at)))
         GROUP BY q.task_id, q.to_agent_id`).all(cutoff, cutoff) as unknown as Q[]) {
       const who = this.agentName(m.to_agent_id);
       const why = (m.team_id && this.d.teams.dynamics.state(m.team_id, m.to_agent_id) ? QUESTION_WHY['standby'] : null)
@@ -705,9 +706,13 @@ export class NeedsYou {
         // The title names the team: Home lists several teams' rows side by side, and its compact row shows no team.
         title:'Drafts & Backlog · '+k.n+' ready in '+this.teamName(k.team_id),reason:this.teamName(k.team_id),open:{kind:'preparation',id:k.team_id,team_id:k.team_id},
         summary:'Cards ready to start',actions:[],at:k.since,
-        detail:{ kind:'ready', total:k.n, tasks:this.db.prepare(`SELECT k.id,k.title,k.version,p.name project,k.found_from FROM tasks k JOIN teams t ON t.id=k.team_id
-          LEFT JOIN projects p ON p.id=t.project_id WHERE k.team_id=? AND k.status='backlog' AND k.prep_stage='ready' AND k.postponed_at IS NULL
-          ORDER BY COALESCE(k.prep_rank,0),k.rowid LIMIT 3`).all(k.team_id) as { id:string; title:string; version:number; project:string|null; found_from:string|null }[] } });
+        detail:{ kind:'ready', total:k.n, tasks:(this.db.prepare(`SELECT k.id,k.title,k.version,p.name project,k.found_from,k.short_summary,k.description,
+          k.prep_size AS effort,a.label AS suggested_assignee FROM tasks k JOIN teams t ON t.id=k.team_id
+          LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN agents a ON a.id=k.prep_assignee
+          WHERE k.team_id=? AND k.status='backlog' AND k.prep_stage='ready' AND k.postponed_at IS NULL
+          ORDER BY COALESCE(k.prep_rank,0),k.rowid LIMIT 3`).all(k.team_id) as { id:string; title:string; version:number; project:string|null; found_from:string|null;
+            short_summary:string|null; description:string|null; effort:string|null; suggested_assignee:string|null }[])
+          .map(({short_summary, description, ...task}) => ({...task, summary:short_summary || hubShortSummary(description)})) } });
     }
     if (want('onboarding')) for (const q of (this.d.onboarding?.list('submitted') ?? []).filter((x) => x.kind !== 'checkout')) {
       out.push({ id: `onboarding:${q.id}`, kind: 'onboarding', source: { kind: 'onboarding_request', id: q.id, version: String(q.version) }, scope: scope(q.team_id ?? null),
@@ -1087,10 +1092,10 @@ export class NeedsYou {
         title: p.reason || `Blueprint change, ${p.ops.length} edit${p.ops.length === 1 ? '' : 's'}`, reason: 'Part of this needs the admin', open: { kind: 'proposal', id: p.id, project_id: p.project_id, team_id: p.team_id }, at: p.created_at });
     }
     // A refine request the coordinator has not answered yet: awareness only, the coordinator's proposal is what needs the operator.
-    for (const r of this.db.prepare("SELECT r.id, r.requested_at, r.team_id, t.project_id, t.name FROM bp_report_requests r JOIN teams t ON t.id=r.team_id WHERE r.kind='plan' AND r.scope_keys IS NOT NULL AND r.answered_at IS NULL AND r.proposal_id IS NULL").all() as { id: number; requested_at: number; team_id: string; project_id: string | null; name: string }[]) {
+    for (const r of this.db.prepare("SELECT r.id, r.requested_at, r.team_id, t.project_id, t.name, json_extract(r.checks, '$.criteria') AS criteria FROM bp_report_requests r JOIN teams t ON t.id=r.team_id WHERE r.kind='plan' AND r.scope_keys IS NOT NULL AND r.answered_at IS NULL AND r.proposal_id IS NULL").all() as { id: number; requested_at: number; team_id: string; project_id: string | null; name: string; criteria: number | null }[]) {
       if (!v.isAdmin && !(r.project_id && v.can(r.project_id, 'blueprint'))) continue;
       out.push({ id: `refine:${r.id}`, kind: 'refine_waiting', record: `refine:${r.id}`, episode: String(r.requested_at), scope: { project_id: r.project_id, team_id: r.team_id },
-        title: 'Refining requirements · waiting for the coordinator', reason: `The coordinator of ${r.name}`, open: { kind: 'team', id: r.team_id, team_id: r.team_id }, at: r.requested_at });
+        title: `Refining ${r.criteria ? 'acceptance criteria' : 'requirements'} · waiting for the coordinator`, reason: `The coordinator of ${r.name}`, open: { kind: 'team', id: r.team_id, team_id: r.team_id }, at: r.requested_at });
     }
     // Blocking work (docs/blueprint.md §6): one row per project and part whose open issues or questions block an open item.
     // Only blocking items come here, never every open question, and never Needs you: an outside answer is not the operator's

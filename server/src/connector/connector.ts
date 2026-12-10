@@ -867,7 +867,22 @@ export class Connector {
     const currentEpoch = this.taskRouteEpoch(team, agent);
     if ((route_epoch ?? 0) !== currentEpoch && (!order || route_epoch !== undefined)) return { state: 'stale' } as const;
     const current = this.heldTurn(task, agent);
-    if (!current || (prior && (order ? prior !== current.id : !this.sameAssignment(task, agent, prior, current)))) return { state: 'stale' } as const;
+    if (!current) {
+      // A walkthrough requested after completion is a separate metered wake, with no task turn or task-scoped key.
+      const requested = !prior && order && team && this.db.prepare(`SELECT 1 FROM pc_actions o JOIN tasks k ON k.id=? JOIN teams t ON t.id=k.team_id
+        WHERE t.status IN ('running','paused') AND o.id=? AND o.machine_id=? AND o.agent_id=? AND o.kind='deliver' AND o.state IN ('fetched','done','failed')
+        AND k.status='done' AND k.architecture_requested=1 AND k.architecture_note IS NULL
+        AND EXISTS (SELECT 1 FROM json_each(o.payload,'$.items') i WHERE json_extract(i.value,'$.task')=k.id
+          AND json_extract(i.value,'$.notice')='plan_request' AND json_extract(i.value,'$.turn') IS NULL
+          AND COALESCE(json_extract(i.value,'$.route_epoch'),0)=?)
+        AND EXISTS (SELECT 1 FROM agent_notices n WHERE n.agent_id=o.agent_id AND n.kind='task_architecture'
+          AND n.ref_id=k.id AND n.ref_state='done' AND n.created_at<=o.created_at)`).get(task, order, machineId, agent, currentEpoch);
+      if (!requested) return { state: 'stale' } as const;
+      if (this.wakeHold?.(agent)) return { state: 'held', reason: 'wake_held' } as const;
+      if (this.pauseHold?.(agent, task, team)) return { state: 'held', reason: 'team_paused' } as const;
+      return { state: 'ready', team_id: team, ...(currentEpoch ? { route_epoch: currentEpoch } : {}) } as const;
+    }
+    if (prior && (order ? prior !== current.id : !this.sameAssignment(task, agent, prior, current))) return { state: 'stale' } as const;
     if (order) {
       const row = this.db.prepare("SELECT payload, created_at FROM pc_actions WHERE id=? AND machine_id=? AND agent_id=? AND kind='deliver' AND state IN ('fetched','done','failed')")
         .get(order, machineId, agent) as { payload: string; created_at: number } | undefined;
@@ -894,8 +909,11 @@ export class Connector {
       if (ready.state !== 'ready') return { state: 'stale' } as const;
       const row = this.db.prepare('SELECT team_id,request_id FROM tasks WHERE id=?').get(b.task) as { team_id: string | null; request_id: string | null } | undefined;
       if (row?.team_id) {
-        task = b.task; request = row.request_id; team = row.team_id; scopedTeam = true;
-        taskScope = { turn: ready.turn, epoch: ready.route_epoch ?? 0 };
+        task = b.task; team = row.team_id; scopedTeam = true;
+        if ('turn' in ready && ready.turn) {
+          request = row.request_id;
+          taskScope = { turn: ready.turn, epoch: ready.route_epoch ?? 0 };
+        }
       }
     } else if (b.order) {
       const orderId = b.order;

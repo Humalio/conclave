@@ -34,7 +34,7 @@ function load(S: Any, DIR_PROJ: Any[]) {
     dirFirstLine: (b: string) => String(b).split('\n')[0], DIR_V: { list: null }, dirLiveTeams: () => S.teams,
   };
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  return new Function(...Object.keys(stubs), `${helpers}\n${lib}\nreturn { libArgs, libArgStr, libHere, libAt, libRow, libNodes, libWho, libReachLine, libScopeName, briefParts, briefState, briefCardBody, briefRoleRows };`)(...Object.values(stubs));
+  return new Function(...Object.keys(stubs), `${helpers}\n${lib}\nreturn { libArgs, libArgStr, libHere, libAt, libRow, libNodes, libWho, libReachLine, libScopeName, libGuideFields, briefParts, briefState, briefCardBody, briefRoleRows };`)(...Object.values(stubs));
 }
 const S = { teams: [{ id: 'tm_a', name: 'Case Command', project_id: 'prj_1', agent_ids: ['ag_1', 'ag_2'] }, { id: 'tm_b', name: 'Signals Lab', project_id: 'prj_2', agent_ids: ['ag_3'] }],
   agents: [{ id: 'ag_1', label: 'Quentin' }, { id: 'ag_2', label: 'Mira' }, { id: 'ag_3', label: 'Orla' }] };
@@ -51,14 +51,24 @@ describe('Library route', () => {
     expect(L.libArgs(L.libArgStr(f))).toEqual(f);
     for (const bad of ['k=directive', 'x=1', 'sc=agent:ag_1', 'k=role&s=gone', 'sc=team:']) expect(L.libArgs(bad), bad).toBeNull();
   });
-  it('is registered under Work, highlights the Library tab, and the Directives screen carries the kind filter unchanged', () => {
+  it('is registered under Work, highlights the Library tab, and renders controls in the Rules toolbar', () => {
     expect(js).toContain('library: (a) => !!libArgs(a), litem: (a) => RID.test(a),');
     expect(js).toContain("library: 'directives', litem: 'directives',");
     expect(js).toContain("'directives', 'directive', 'library', 'litem', 'ob'");
-    expect(js).toContain("b: libKindsHtml('directive', LK) + `<p class=\"dir-lede\">");
+    expect(js).toContain("b: (LK ? libToolbar('directive', LK, controls) : '') + (retired ? '' : dirInboxHtml())");
     expect(html).toContain('<button data-go="directives"><svg class="i"><use href="#i-book"/></svg>Library<i class="bdg" data-dir-badge hidden></i></button>');
     expect(html).toContain('<button type="button" role="tab" data-go="directives">Library<i class="bdg" data-dir-badge hidden></i></button>');
     expect(js).toContain("const lkind = t.closest('[data-lib-k]'); if (lkind) { e.preventDefault(); libGo(lkind.dataset.libK); return; }");
+  });
+});
+
+describe('Library editing', () => {
+  it('lets a role or subagent select required guides and keeps a retired selection visible', () => {
+    const fields = L.libGuideFields([{id:'lib_1',title:'Evidence and Claims',status:'active'}, {id:'lib_2',title:'Old guide',status:'retired'}, {id:'lib_3',title:'Unused retired guide',status:'retired'}], ['lib_2'], 'subagent');
+    expect(fields).toContain('Required guides');
+    expect(fields).toContain('value="lib_1"');
+    expect(fields).toContain('value="lib_2" checked');
+    expect(fields).not.toContain('lib_3');
   });
 });
 
@@ -109,7 +119,7 @@ describe('Reach: a count, names on a tap, never initials', () => {
     expect(L.libReachLine(['ag_1'], new Set(), '')).not.toContain('Brief +');
   });
   it('the item page heads its assignments with the agents reached, not a bare number read as rows', () => {
-    expect(js).toContain("sec(`Reaches${reach.size ? ' ' + plural(reach.size, 'agent') : ''}`, asg + kept)");
+    expect(js).toContain("sec(`Reaches${reach.size ? ' ' + plural(reach.size, 'agent') : ''}`, asg + inherited + kept)");
     expect(js).not.toContain("`Reaches${reach.size ? ' · ' + reach.size : ''}`");
   });
   it('no initials avatars anywhere in the library, the Brief card or the sheets', () => {

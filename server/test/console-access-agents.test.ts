@@ -57,7 +57,11 @@ describe('one list: agents with their keys, then the other sections', () => {
 
   it('an agent with no key reads "No key", and Expired and revoked opens only with Show (x=1 in the address)', () => {
     const view = cut('VIEWS.sessions = async (arg) => {', '\n};');
-    expect(js).toContain("row({ title: 'No key', one: true, cls: 'acc-key acc-none' })");
+    const render = cut('const accAgent = ', '\n};');
+    expect(render).toContain('<span class="meta acc-no-key">No key</span>');
+    expect(render).toContain('data-key="${esc(only.id)}"');
+    expect(render).toContain('data-acc-keys="${esc(s.agent.id)}"');
+    expect(render).not.toContain('keyRow');
     expect(view).toContain("(f.x ? sec('Expired and revoked', P.gone.length, P.gone.map((k) => keyRow(k)).join(''), show) : `<section class=\"sec acc-sec\">${overline('Expired and revoked', P.gone.length, show)}</section>`)");
     expect(view).toContain('go({ ...f, x: f.x ? \'\' : \'1\' })');
   });

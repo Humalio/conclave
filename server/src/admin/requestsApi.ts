@@ -31,7 +31,9 @@ export function registerRequestsApi(api: FastifyInstance, d: { requests: Request
     return { enabled };
   });
   api.get('/api/asks', async (req) => {
-    const q = z.object({ state: z.enum(['done_today', 'waiting', 'sent', 'seen', 'working', 'needs_you', 'done']).optional(), team: z.string().max(100).optional(), limit: z.coerce.number().int().min(1).max(500).optional(), dismissed: z.enum(['0', '1']).optional() }).parse(req.query ?? {});
+    const q = z.object({ state: z.enum(['done_today', 'waiting', 'sent', 'seen', 'working', 'needs_you', 'done']).optional(),
+      team: z.string().max(100).optional(), agent: z.string().min(1).max(100).optional(),
+      limit: z.coerce.number().int().min(1).max(500).optional(), dismissed: z.enum(['0', '1']).optional() }).parse(req.query ?? {});
     return requests.list({ ...q, dismissed: q.dismissed === '1', teams: seen(req) });
   });
   api.get('/api/asks/:id', async (req) => ({ request: requests.get(idOf(req), seen(req)) }));

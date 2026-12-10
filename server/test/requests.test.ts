@@ -863,6 +863,124 @@ describe('requests', () => {
     expect(await get(r.id)).toMatchObject({ state: 'waiting', reason: 'task_overdue', waiting_task_id: overdue });
   });
 
+  it('requires the approving reviewer to supply a requested walkthrough and lets them fill legacy gaps', async () => {
+    const X = await team();
+    const pc = bindAll(X.all.map((m) => m.cred));
+    app.db.prepare('UPDATE connector_reports SET usage_opt_in=1 WHERE machine_id=?').run(pc);
+    const prepare = async (title: string) => {
+      const { task } = ok(await X.c.call('task_create', { team_id: X.id, title, reviewer: X.r.id }));
+      ok(await X.c.call('task_assign', { task_id: task.id, agent_id: X.w.id }));
+      ok(await X.w.call('task_start', { task_id: task.id }));
+      const url = '/teams/' + X.id + '/tasks/' + task.id;
+      const detail = (await api('GET', url)).body.task;
+      expect(detail).toMatchObject({ architecture_requested: false, architecture_note: null });
+      const enabled = await api('PUT', url + '/architecture', { enabled: true, version: detail.version });
+      expect(enabled.status, JSON.stringify(enabled.body)).toBe(200);
+      expect(enabled.body.task.architecture_requested).toBe(true);
+      expect((await api('PUT', url + '/architecture', { enabled: false, version: detail.version })).status).toBe(409);
+      return { id: task.id, url };
+    };
+    const submit = async (id: string, extra: Record<string, unknown> = {}) => {
+      const { task } = ok(await X.w.call('task_submit', { task_id: id, summary: 'Updated and checked the export.', ...extra }));
+      expect((await api('GET', '/teams/' + X.id + '/tasks/' + id)).body.task.architecture_note).toBeNull();
+      return { task_id: id, decision: 'approve', comments: 'Verified.', version: task.version };
+    };
+    const withNote = await prepare('Explain the export');
+    const note = '## System context\n\n```mermaid\nflowchart LR\n  App --> Export\n```';
+    expect(notices(X.w.id, 'task_architecture').some((body) => body.includes(withNote.id))).toBe(true);
+    const review = await submit(withNote.id, { architecture: 'Draft from the worker', attachments: [{ path: 'README.md', content: '# Export' }] });
+    const read = ok(await X.r.call('task_list', { task_id: withNote.id }));
+    expect(read.tasks[0].architecture_note).toBe('Draft from the worker');
+    expect((await X.r.call('task_review', review)).isError).toBe(true);
+    expect(app.teams.task(withNote.id)?.status).toBe('in_review');
+    ok(await X.r.call('task_review', { ...review, architecture: note }));
+    if (app.teams.task(withNote.id)?.status === 'approved') ok(await X.c.call('task_complete', { task_id: withNote.id }));
+    const finished = (await api('GET', withNote.url)).body.task;
+    expect(finished).toMatchObject({ status: 'done', architecture_requested: true, architecture_note: note });
+    expect((await api('PUT', withNote.url + '/architecture', { enabled: false, version: finished.version })).status).toBe(409);
+    const completed = '/teams/' + X.id + '/completed';
+    ok(await X.c.call('task_create', { team_id: X.id, title: 'Unfinished work' }));
+    expect((await api('GET', completed)).body.tasks).toMatchObject([{ id: withNote.id, hidden: false, done_at: expect.any(Number) }]);
+    expect((await api('POST', withNote.url + '/dismiss', { dismissed: true })).status).toBe(200);
+    expect((await api('GET', completed)).body.tasks[0]).toMatchObject({ id: withNote.id, hidden: true });
+    const restore = await api('POST', withNote.url + '/dismiss', { dismissed: false });
+    expect(restore.body.task).toMatchObject({ status: 'done', dismissed_at: null, restored_to_board_at: expect.any(Number) });
+
+    // A task approved under the old flow, before the walkthrough was requested.
+    app.db.prepare('UPDATE teams SET close_on_approve=0 WHERE id=?').run(X.id);
+    const { task: old } = ok(await X.c.call('task_create', { team_id: X.id, title: 'Explain the index', reviewer: X.r.id }));
+    ok(await X.c.call('task_assign', { task_id: old.id, agent_id: X.w.id }));
+    ok(await X.w.call('task_start', { task_id: old.id }));
+    ok(await X.r.call('task_review', await submit(old.id)));
+    const late = { id: old.id, url: '/teams/' + X.id + '/tasks/' + old.id };
+    expect((await api('PUT', late.url + '/architecture', { enabled: true, version: app.teams.task(late.id)!.version })).status).toBe(200);
+    ok(await X.c.call('task_complete', { task_id: late.id }));
+    const waiting = (await api('GET', late.url)).body.task;
+    expect(waiting).toMatchObject({ status: 'done', architecture_requested: true, architecture_note: null });
+    expect(waiting.architecture_reviewer).toBe(X.r.label);
+    expect(notices(X.r.id, 'task_architecture').some((body) => body.includes(late.id))).toBe(true);
+    app.db.prepare("UPDATE agent_notices SET created_at=? WHERE kind='task_architecture' AND ref_id=?").run(Date.now() - 70_000, late.id);
+    const retry = await api('POST', late.url + '/architecture', {});
+    expect(retry.body).toEqual({ reviewer: X.r.id });
+    expect(orders(X.r.id).flat()).toContainEqual(expect.objectContaining({ notice: 'plan_request', task: late.id }));
+    expect((await api('POST', late.url + '/architecture', {})).status).toBe(409);
+    const order = app.connector.fetchOrders(pc).find((row) => row.kind === 'deliver' && row.payload.agent_id === X.r.id &&
+      row.payload.items?.some((i: { notice: string; task?: string }) => i.notice === 'plan_request' && i.task === late.id))!;
+    const wake = { agent_id: X.r.id, task: late.id, run: 'walkthrough-usage-test', order: order.id };
+    expect(app.connector.admitWake(pc, { ...wake, order: undefined })).toEqual({ state: 'stale' });
+    expect(app.connector.admitWake(pc, { ...wake, agent_id: X.w.id })).toEqual({ state: 'stale' });
+    const admission = app.connector.admitWake(pc, wake);
+    expect(admission.state).toBe('admitted');
+    expect(admission).not.toHaveProperty('task_token');
+    const update = { task_id: late.id, version: waiting.version, architecture: '## System context\n\nThe new index serves the export.' };
+    expect((await X.w.call('task_update', update)).isError).toBe(true);
+    expect((await X.c.call('task_update', update)).isError).toBe(true);
+    ok(await X.r.call('task_update', update));
+    expect((await api('GET', late.url)).body.task).toMatchObject({ status: 'done', architecture_note: update.architecture, walkthrough_tokens_missing: true });
+    app.connector.settleWake(pc, { agent_id: X.r.id, run: wake.run, counters: { input: 50, output: 100, cache_read: 200, cache_write: 10, reasoning: null } });
+    expect((await api('GET', late.url)).body.task).toMatchObject({ recorded_tokens: 360, walkthrough_tokens_missing: false });
+  });
+
+  it('filters open decisions by specific task before limiting the list', async () => {
+    const X = await team();
+    const make = async (title: string) => {
+      const { task } = ok(await X.c.call('task_create', { team_id: X.id, title }));
+      const decision = ok(await X.c.call('team_ask', { team_id: X.id, task_id: task.id, question: 'What should we do about ' + title + '?' }));
+      return { id: task.id, decision: decision.decision_id };
+    };
+    await make('the first task');
+    const selected = await make('the second task');
+    const result = await api('GET', '/decisions?' + new URLSearchParams({ team: X.id, task: selected.id, status: 'open', limit: '1' }));
+    expect(result.status).toBe(200);
+    expect(result.body.decisions).toMatchObject([{ id: selected.decision, task_id: selected.id, status: 'open', blocks_task: true }]);
+  });
+
+  it('traces an open follow-up back to the original request and forward from the first task', async () => {
+    const X = await team();
+    bindAll(X.all.map((m) => m.cred));
+    const r = await ask(X.id, 'Ship the export, then document it.');
+    const first = ok(await X.c.call('task_create', { team_id: X.id, title: 'Build export', request_id: r.id })).task.id;
+    const parallel = ok(await X.c.call('task_create', { team_id: X.id, title: 'Check sample data', request_id: r.id })).task.id;
+    const after = ok(await X.c.call('task_create', { team_id: X.id, title: 'Document export', follows: first })).task.id;
+    const latest = ok(await X.c.call('task_create', { team_id: X.id, title: 'Publish docs', follows: after })).task.id;
+    expect(linked('tasks', after)).toBeNull();
+    const detail = await api('GET', `/teams/${X.id}/tasks/${after}`);
+    expect(detail.status).toBe(200);
+    expect(detail.body.task.lineage).toMatchObject({
+      truncated: false, requests: [{ id: r.id, text: 'Ship the export, then document it.' }],
+      tasks: expect.arrayContaining([
+        expect.objectContaining({ id: first, request_id: r.id, follows: null }),
+        expect.objectContaining({ id: parallel, request_id: r.id, follows: null }),
+        expect.objectContaining({ id: after, follows: first, request_id: null }),
+        expect.objectContaining({ id: latest, follows: after }),
+      ]),
+    });
+    expect(app.requests.taskLineage(first)?.tasks.map((t) => t.id)).toContain(latest);
+    expect(app.requests.taskLineage(first, [])).toBeNull();
+    const other = await team();
+    expect((await other.c.call('task_create', { team_id: other.id, title: 'Unrelated', follows: first })).isError).toBe(true);
+  });
+
   it('links a task, a question and a report given request_id; the state follows: working, needs you, done', async () => {
     const X = await team();
     bindAll(X.all.map((m) => m.cred));

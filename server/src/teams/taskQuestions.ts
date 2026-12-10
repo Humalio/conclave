@@ -13,7 +13,7 @@ export const MAX_QUESTION = 4000;
 export const MAX_THREAD = 100;
 /** The notice that wakes the agent; it carries no task reference, so it never touches the task's own delivery turn. */
 export const QUESTION_NOTICE = 'task_question';
-export interface QuestionRow { id: string; task_id: string; to_agent_id: string; author_kind: 'operator' | 'agent'; author_id: string | null; body: string; created_at: number; wake_why: string | null; delivered_at: number | null; delivery_reason: string | null }
+export interface QuestionRow { id: string; task_id: string; to_agent_id: string; author_kind: 'operator' | 'agent'; author_id: string | null; body: string; created_at: number; wake_why: string | null; delivered_at: number | null; delivery_reason: string | null; reply_to: string | null }
 export interface QuestionStatus { state: 'sent' | 'delivered' | 'seen' | 'working' | 'answered'; agent: string | null; at: number; why?: string }
 export interface QuestionLive { pcOnline(agentId: string): boolean | null; wake(agentId: string): { state: string; updated_at: number } | null }
 export const QUESTION_WHY: Record<string, string> = {
@@ -51,15 +51,21 @@ export class TaskQuestions {
   private rows(taskId: string): QuestionRow[] { return this.db.prepare('SELECT * FROM task_questions WHERE task_id=? ORDER BY created_at, rowid').all(taskId) as unknown as QuestionRow[]; }
 
   /** The operator asks `agentId` about the task: stored, the agent is woken, the audit records who asked whom (never the text). */
-  ask(actor: Actor, taskId: string, agentId: string, body: string): { id: string; task: string; agent: string } {
+  ask(actor: Actor, taskId: string, agentId: string, body: string, replyTo?: string): { id: string; task: string; agent: string } {
     const t = this.teams.task(taskId);
     if (!t) throw err('not_found', 'task not found');
     const b = this.body(body);
     if (!this.addressees(t).some((x) => x.agent_id === agentId)) throw err('invalid_argument', 'Ask the assignee, the reviewer or the creator of this task.');
-    if (this.rows(taskId).length >= MAX_THREAD) throw err('limit', `The questions on this task are full (${MAX_THREAD} messages).`);
+    const thread = this.rows(taskId);
+    if (replyTo) {
+      const parent = thread.find((m) => m.id === replyTo);
+      if (!parent || (parent.author_kind === 'agent' ? parent.author_id : parent.to_agent_id) !== agentId)
+        throw err('invalid_argument', 'Choose an earlier message with this agent on this task.');
+    }
+    if (thread.length >= MAX_THREAD) throw err('limit', `The questions on this task are full (${MAX_THREAD} messages).`);
     const id = `taskq_${randomToken(10)}`, now = Date.now();
     tx(this.db, () => {
-      this.db.prepare("INSERT INTO task_questions(id,task_id,to_agent_id,author_kind,author_id,body,created_at) VALUES (?,?,?,'operator',?,?,?)").run(id, taskId, agentId, actor.id ?? null, b, now);
+      this.db.prepare("INSERT INTO task_questions(id,task_id,to_agent_id,author_kind,author_id,body,created_at,reply_to) VALUES (?,?,?,'operator',?,?,?,?)").run(id, taskId, agentId, actor.id ?? null, b, now, replyTo ?? null);
       this.audit.event(actor, 'task.question', { kind: 'task', id: taskId }, { agent: agentId });
     });
     const closed = ['done', 'cancelled'].includes(t.status) ? `; the task is ${t.status}` : '';
@@ -71,7 +77,7 @@ export class TaskQuestions {
   thread(taskId: string, viewerId?: string | null) {
     const rows = this.rows(taskId);
     return rows.map((m) => ({
-      id: m.id, at: m.created_at, to: { id: m.to_agent_id, label: this.label(m.to_agent_id) },
+      id: m.id, at: m.created_at, ...(m.reply_to ? { reply_to: m.reply_to } : {}), to: { id: m.to_agent_id, label: this.label(m.to_agent_id) },
       author: m.author_kind === 'operator' ? { kind: 'operator', label: viewerId && m.author_id === viewerId ? 'Me' : 'Operator' } : { kind: 'agent', id: m.author_id, label: this.label(m.author_id) }, body: m.body,
       ...(m.author_kind === 'operator' ? { status: this.statusOf(m, rows) } : {}),
     }));
@@ -79,7 +85,7 @@ export class TaskQuestions {
   /** The furthest step a question reached (docs/task-questions.md, "Status of a question"). */
   statusOf(m: QuestionRow, thread: QuestionRow[]): QuestionStatus {
     const agent = m.to_agent_id, who = this.label(agent);
-    const reply = thread.find((x) => x.author_kind === 'agent' && x.author_id === agent && x.created_at > m.created_at);
+    const reply = thread.find((x) => x.author_kind === 'agent' && x.author_id === agent && (x.reply_to ? x.reply_to === m.id : x.created_at > m.created_at));
     if (reply) return { state: 'answered', agent: who, at: reply.created_at };
     const seen = (this.db.prepare('SELECT at FROM task_question_seen WHERE task_id=? AND agent_id=? AND at>=?').get(m.task_id, agent, m.created_at) as { at: number } | undefined)?.at ?? null;
     // On standby in the task's team, the agent cannot answer, however far the question got: the status says so.
@@ -103,15 +109,17 @@ export class TaskQuestions {
     return { task: this.teams.taskView(t), thread: this.thread(taskId) };
   }
   /** An agent answers: its words join the thread, which turns every earlier question to it Answered. */
-  reply(agentId: string, taskId: string, body: string): { id: string; task: string } {
+  reply(agentId: string, taskId: string, body: string, replyTo?: string): { id: string; task: string } {
     const t = this.teams.task(taskId);
     if (!t || !this.mayUse(t, agentId)) throw err('not_found', 'task not found');
     const b = this.body(body);
     const asked = this.rows(taskId);
     if (!asked.some((x) => x.author_kind === 'operator' && x.to_agent_id === agentId)) throw err('invalid_state', 'Nobody asked you a question on this task.');
+    if (replyTo && !asked.some((m) => m.id === replyTo && m.author_kind === 'operator' && m.to_agent_id === agentId))
+      throw err('invalid_argument', 'Choose an operator question addressed to you on this task.');
     if (asked.length >= MAX_THREAD) throw err('limit', `The questions on this task are full (${MAX_THREAD} messages).`);
     const id = `taskq_${randomToken(10)}`;
-    this.db.prepare("INSERT INTO task_questions(id,task_id,to_agent_id,author_kind,author_id,body,created_at) VALUES (?,?,?,'agent',?,?,?)").run(id, taskId, agentId, agentId, b, Date.now());
+    this.db.prepare("INSERT INTO task_questions(id,task_id,to_agent_id,author_kind,author_id,body,created_at,reply_to) VALUES (?,?,?,'agent',?,?,?,?)").run(id, taskId, agentId, agentId, b, Date.now(), replyTo ?? null);
     return { id, task: taskId };
   }
   /** The connector's delivery report: the agent's PC took the wake, or says why not. */

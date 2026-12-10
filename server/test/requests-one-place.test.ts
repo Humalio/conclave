@@ -55,6 +55,13 @@ describe('a request to one agent', () => {
     const r = (await ok('POST', '/asks', { team_id: team, agent_id: worker.id, text: 'Check the build' })).request;
     expect(r).toMatchObject({ agent_id: worker.id, team_id: team });
   });
+  it('filters a team history and its counts by recipient before applying the limit', async () => {
+    const coordinator = (await ok('POST', '/asks', { team_id: team, text: 'Coordinator history entry' })).request;
+    await ok('POST', '/asks', { team_id: team, agent_id: worker.id, text: 'Worker history entry' });
+    const history = await ok('GET', `/asks?team=${team}&agent=${lead.id}&limit=1`);
+    expect(history.requests.map((request: { id: string }) => request.id)).toEqual([coordinator.id]);
+    expect(history.counts.all).toBe(1);
+  });
   it('is refused, in plain words, while the team is paused; the coordinator still takes it and reads it on resume', async () => {
     app.teams.pause(team, 'test', sys);
     const r = await api('POST', '/asks', { team_id: team, agent_id: worker.id, text: 'Check the build' });

@@ -292,7 +292,7 @@ const addPc: UndoRoute = {
 
 // ───── the agent library (docs/agent-library.md): undone through its own service, from the stored state ─────
 const libraryOf = (kit: UndoKit): Library => { if (!kit.library) throw new KeyError('unavailable', 'The agent library is not running on this hub.'); return kit.library; };
-const itemState = (db: Db, id: string) => row(db, 'SELECT status, version, kind, title, body, name, description, model, category, tags FROM library_items WHERE id=?', id) ?? null;
+const itemState = (db: Db, id: string) => row(db, 'SELECT status, version, kind, title, body, name, description, model, category, tags, required_guides FROM library_items WHERE id=?', id) ?? null;
 /** An assignment or exemption reads as whether it is still in force, and its item's status. */
 const libraryPartState = (db: Db, target: string) => {
   const [kind, item, part] = target.split(':');
@@ -315,9 +315,9 @@ const updateLibraryItem = libraryRoute({
   plan(kit, c) { libraryOf(kit); parse(LIBRARY_BODY.update, c.body); const id = c.params['id']!; return { target: `library_item:${id}`, before: mustItem(kit, id), after: c.body }; },
   done: (kit, _c, p) => ({ target: p.target, after: itemState(kit.db, idOf(p.target)), undo: { id: idOf(p.target) } }),
   undo: (kit, _t, before, u) => {
-    const b = before as { kind: string; title: string; body: string; name: string | null; description: string | null; model: string | null; category: string | null; tags: string };
+    const b = before as { kind: string; title: string; body: string; name: string | null; description: string | null; model: string | null; category: string | null; tags: string; required_guides?: string };
     const sub = b.kind === 'subagent' ? { name: b.name!, description: b.description, model: b.model } : {};
-    return [{ run: (actor) => void libraryOf(kit).update(String(u['id']), { title: b.title, body: b.body, ...sub, category: b.category, tags: JSON.parse(b.tags || '[]'), note: 'Undone' }, actor) }];
+    return [{ run: (actor) => void libraryOf(kit).update(String(u['id']), { title: b.title, body: b.body, ...sub, category: b.category, tags: JSON.parse(b.tags || '[]'), required_guides: JSON.parse(b.required_guides || '[]'), note: 'Undone' }, actor) }];
   },
 });
 const retireLibraryItem = libraryRoute({

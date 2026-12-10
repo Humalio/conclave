@@ -19,17 +19,17 @@ export function registerQuestionTools(reg: Reg, d: { teams: Teams; ToolError: To
     { task_id: z.string().max(100) }, true, async (ctx, a) => run(() => {
       const r = qs().read(ctx.session.agent.id, a.task_id);
       const t = r.task as unknown as { id: string; title: string; status: string; description: string | null; summary: string | null; review_comments: string | null; assignee: string | null; reviewer: string | null };
-      const thread = r.thread.map((m) => `  ${m.author.label}${m.author.kind === 'operator' ? ` → ${m.to.label ?? m.to.id}` : ''}: ${m.body}`).join('\n') || '  —';
+      const thread = r.thread.map((m) => `  [${m.id}${m.reply_to ? ' replying to ' + m.reply_to : ''}] ${m.author.label}${m.author.kind === 'operator' ? ` → ${m.to.label ?? m.to.id}` : ''}: ${m.body}`).join('\n') || '  —';
       return {
-        text: `Task ${t.id} [${t.status}] "${t.title}"\nAssignee: ${t.assignee ?? '—'} · Reviewer: ${t.reviewer ?? '—'}\nBrief (L2): ${t.description || '—'}\nSummary (L2): ${t.summary || '—'}${t.review_comments ? `\nReview comments (L2): ${t.review_comments}` : ''}\nQuestions (L2):\n${thread}\nAnswer with task_question_reply.`,
+        text: `Task ${t.id} [${t.status}] "${t.title}"\nAssignee: ${t.assignee ?? '—'} · Reviewer: ${t.reviewer ?? '—'}\nBrief (L2): ${t.description || '—'}\nSummary (L2): ${t.summary || '—'}${t.review_comments ? `\nReview comments (L2): ${t.review_comments}` : ''}\nQuestions (L2):\n${thread}\nAnswer with task_question_reply and pass the question id as reply_to.`,
         data: { task: r.task, thread: r.thread },
       };
     }));
 
-  reg('task_question_reply', `Answer the operator's question about a task. Your words join the task's Questions thread, where the operator reads them; every question put to you before it shows as Answered. Write it for the operator: plain language, the answer first, at most ${MAX_QUESTION} characters. ${NOTE}`,
-    { task_id: z.string().max(100), body: z.string().max(MAX_QUESTION) }, true, async (ctx, a) => run(() => {
+  reg('task_question_reply', `Answer the operator's question about a task. Your words join the task's Questions thread, where the operator reads them; Pass reply_to to answer a particular question. Without it, earlier questions to you show as Answered. Write it for the operator: plain language, the answer first, at most ${MAX_QUESTION} characters. ${NOTE}`,
+    { task_id: z.string().max(100), body: z.string().max(MAX_QUESTION), reply_to: z.string().min(1).max(100).optional() }, true, async (ctx, a) => run(() => {
       d.charge?.(ctx.session.cred.id);
-      const r = qs().reply(ctx.session.agent.id, a.task_id, a.body);
+      const r = qs().reply(ctx.session.agent.id, a.task_id, a.body, a.reply_to);
       return { text: `Posted ${r.id} in the questions on ${a.task_id}.`, data: r };
     }));
 }

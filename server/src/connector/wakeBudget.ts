@@ -59,6 +59,14 @@ export class WakeBudget {
     return row.tokens;
   }
 
+  /** A separately published walkthrough may come from an already-open chat with no metered task run. */
+  walkthroughTokensMissing(team: string, task: string): boolean {
+    return !!this.db.prepare(`WITH latest AS (SELECT actor_id,created_at FROM audit_events
+      WHERE action='task.architecture_published' AND target_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1)
+      SELECT 1 FROM latest a WHERE NOT EXISTS (SELECT 1 FROM wake_token_runs w WHERE w.team_id=? AND w.task_id=? AND w.agent_id=a.actor_id
+        AND w.opened_at<=a.created_at AND w.ended_at>=a.created_at AND w.counters IS NOT NULL)`).get(task, team, task);
+  }
+
   currentHold(team: string, optedIn: boolean): HoldReason | null {
     return this.hold(team, this.config(team), optedIn, dayOf(this.clock()));
   }

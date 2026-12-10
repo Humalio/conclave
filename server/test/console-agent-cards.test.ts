@@ -1,10 +1,7 @@
 /**
- * Agent page card order as data (console-systems NAVAGENTS-4, §4.5 F, D-31; SPEC-AGENT-01 and 02): the overview of
- * `#ses/<agent>|overview` is built from AG_CARDS. Desktop: column 1 Role, Team playbooks, Directives; column 2 Tell the
- * agent, Inbox, then Status. Below 1180 px one column in `narrow` order (Status, Tell the agent, Inbox, Role, Team
- * playbooks, Directives), drawn in that DOM order so Tab and screen readers follow it. The Inbox lists the hub's
- * notices with sender, subject, time and acknowledgement state; a long playbook folds under an accessible button.
- * Static checks on the console source, like console-tell.test.ts.
+ * Agent navigation, card order, and activity states. Work and Activity draw their
+ * cards in DOM order for the current layout so keyboard and screen-reader order
+ * follow the display.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -35,20 +32,22 @@ const agLay = (() => {
 })();
 
 describe('Agent page tabs', () => {
-  it('has Overview, Permissions, Work, Messages, Activity and Keys, and old links open the tab that holds the content now', () => {
-    expect(js).toContain("const SES_TABS = [['overview', 'Overview', 'user'], ['permissions', 'Permissions', 'shield'], ['work', 'Work', 'team'], ['messages', 'Messages', 'chat'], ['activity', 'Activity', 'pulse'], ['keys', 'Keys', 'key']];");
-    expect(js).toContain("const SES_TAB_MOVED = { teams: 'work', chats: 'messages', links: 'messages', perm: 'permissions' };");
+  it('has four agent tabs, with legacy links mapped to the sections that now contain their content', () => {
+    expect(js).toContain("const SES_TABS = [['overview', 'Overview', 'user'], ['permissions', 'Permissions', 'shield'], ['work', 'Work', 'team'], ['activity', 'Activity', 'pulse']];");
+    expect(js).toContain("const SES_TAB_MOVED = { teams: 'work', chats: 'activity', links: 'activity', messages: 'activity', keys: 'overview', perm: 'permissions' };");
     expect(sesView()).toContain('want = SES_TAB_MOVED[tab0] || tab0');
   });
 
-  it('the overview is four one-line rows, each linking to its tab: Now, Context, Usage, Attention', () => {
+  it('the overview puts the agent metrics after the current work card', () => {
     const v = block(sesView(), '    overview: () => {', '\n    permissions: () => ({');
-    for (const t of ["title: 'Now'", "title: 'Context'", "title: 'Usage · 30 days'", "title: 'Attention'"]) expect(v).toContain(t);
-    expect(v.match(/row\(\{/g)).toHaveLength(6); // four lines, and the Tasks line twice (more in Work, No open tasks)
-    expect(v.match(/attrs: go\('/g)).toHaveLength(6);
-    // Context and Usage come from admin-only calls: without them the row says Not shared.
-    expect(v).toContain("const cxMeta = !cx ? 'Not shared'");
-    expect(v).toContain("const useMeta = !use ? 'Not shared'");
+    expect(v).toContain("AGC.card('team', 'Current work'");
+    expect(v).toContain("title: 'Now'");
+    expect(v).toContain("n ? row({ lead: ic('note'), title: 'Attention'");
+    expect(v.indexOf('data-ag-overview')).toBeLessThan(v.indexOf("+ AGC.OVERVIEW_CARDS +"));
+    expect(overview()).toContain("const OVERVIEW_CARDS = S.me?.role !== 'admin' ? ''");
+    expect(overview()).toContain("agentUsageOverview(use)");
+    expect(overview()).toContain("cxCardH(cx)");
+    expect(css).toContain('.ag-overview [data-agc="usage"]{grid-column:1/-1}');
   });
 
   it('the header names the state, PC, model, team and project, with Tell and Reset as buttons', () => {
@@ -56,7 +55,7 @@ describe('Agent page tabs', () => {
     expect(v).toContain('const head = ');
     expect(v).toContain('id="agTellBtn"');
     expect(v).toContain('id="agReset"');
-    expect(v).toContain('b: tabsH + head + v.b,');
+    expect(v).toContain('b: head + tabsH + v.b,');
     expect(v).toContain("[pcName, a.model_label, groups.length ? groups.map((g) => g.name).join(', ') : '', a.project]");
   });
 
@@ -97,31 +96,27 @@ describe('Agent page tabs', () => {
     expect(set('WORK_CARDS').map((x) => x.key)).toContain('tasks');
   });
 
-  it('keeps every card of the old overview: Brief, Role, Playbooks, Roles, Subagents, Directives, Teams in Work; Inbox, Messages, Chats, Links in Messages; Context, Usage in Activity; Status on Keys', () => {
+  it('includes Runtime and Session keys alongside Current work, Context and Usage in Overview', () => {
     expect(set('WORK_CARDS').map((x) => x.key)).toEqual(['brief', 'role', 'playbooks', 'lroles', 'subagents', 'directives', 'tasks']);
     expect(set('MSG_CARDS').map((x) => x.key)).toEqual(['inbox', 'msgs', 'chats', 'links']);
-    expect(set('CONN_CARDS').map((x) => x.key)).toEqual(['status']);
-    expect(overview()).toContain("key: 'usage'");
-    expect(overview()).toContain("key: 'context'");
+    expect(overview()).toContain('data-agc="usage"');
+    expect(overview()).toContain('data-agc="context"');
     const v = sesView();
     expect(v).toContain('work: () => ({');
     expect(v).toContain('b: agLay(AGC.WORK_CARDS)');
-    expect(v).toContain('b: agLay(AGC.MSG_CARDS)');
-    expect(v).toContain('agLay([...AGC.ACT_CARDS,');
-    expect(v).toContain("AGC.CONN_CARDS[0].html('data-agc=\"status\"')");
+    expect(v).toContain('AGC.OVERVIEW_CARDS + AGC.runtime + AGC.access');
+    expect(overview()).toContain("overline('Session keys', d.session_keys.length)");
   });
 
-  it('the Activity tab puts Files and Calls inside the column layout, and an empty Context is one quiet line', () => {
+  it('the Activity tab keeps Files and Calls in the column layout', () => {
     const v = sesView();
-    expect(v).toContain("agLay([...AGC.ACT_CARDS, { key: 'files', col: 1, narrow: 3,");
-    expect(v).toContain("{ key: 'calls', col: 2, narrow: 4,");
+    expect(v).toContain("activityBody([{ key: 'files', col: 1, narrow: 1,");
+    expect(v).toContain("{ key: 'calls', col: 2, narrow: 2,");
+    expect(v).toContain('Messages and connections</h3>${agLay(AGC.MSG_CARDS)}');
     expect(v).not.toContain("sec('Files · '");
     expect(v).not.toContain("sec('Calls · '");
-    expect(v).toContain("'not reported yet by its PC'");
-    expect(v).toContain('class="meta ag-quiet"');
-    // Only a Context with numbers is a card; usage fills the first column when there is none.
-    expect(overview()).toContain('...(cx?.shared ? [{ key: \'context\'');
-    expect(overview()).toContain("col: cx?.shared ? 2 : 1, narrow: 2");
+    expect(block(v, '    activity: async () => {', '\n  };')).not.toContain('OVERVIEW_CARDS');
+    expect(overview()).toContain("CX_WHY[cx.why]");
   });
 
   it('the Files and Calls cards count the problems they list, in the singular and plural (A7)', () => {
@@ -172,9 +167,9 @@ describe('Agent page tabs', () => {
     expect(css).not.toContain('.ag-col{display:contents}');
   });
 
-  it('Status is a normal card with a header; no kvc status card remains', () => {
+  it('Runtime uses the shared card header and structured fields', () => {
     const o = overview();
-    expect(o).toMatch(/const status = card\('pulse', 'Status', `<div class="ag-kvs">/);
+    expect(o).toMatch(/const runtime = card\('pulse', 'Runtime', `<div class="ag-kvs">/);
     expect(o).toContain("<div class=\"ag-kvs\">${kv('State', ");
     expect(o).not.toContain('kvc');
     expect(js).not.toMatch(/class="agc kvc"/);

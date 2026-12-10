@@ -12,6 +12,8 @@ import { registerFileReadTools } from '../mcp/fileReadTools.js';
 import { registerFileWriteTools } from '../mcp/fileTools.js';
 import { registerShareTools } from '../mcp/shareTools.js';
 import { registerBlueprintTools } from '../mcp/blueprintTools.js';
+import { projectExternalIds } from '../blueprint/projectExternalIds.js';
+import { budgetHandoffs } from '../blueprint/budgetHandoffs.js';
 import { registerGraphTools } from '../mcp/graphTools.js';
 import { registerFeedbackTools } from '../mcp/feedbackTools.js';
 import { Sources } from '../blueprint/sources.js';
@@ -93,12 +95,17 @@ export const BLUEPRINT = defineModule({
       instructions: [{ text: 'Coordinators file a status report with bp_report only when something moved.', roles: ['coordinator'] }], offLine: 'status reports' },
   },
   summary: 'Projects with their requirements, proposals, status reports, plans, meetings and papers.',
-  tables: ['projects', 'bp_*'],
+  tables: ['projects', 'bp_*', 'project_budgets', 'project_budget_managers', 'project_external_ids', 'project_budget_handoffs'],
+  setup: ({ db }) => {
+    const { list, findProjects } = projectExternalIds(db);
+    const { queue, workItem, readForAgent, propose } = budgetHandoffs(db);
+    return { services: { projectExternalIds: { list, findProjects }, budgetHandoffs: { queue, workItem, readForAgent, propose } } };
+  },
   tools: [{ stage: 'work', register: (k) => registerBlueprintTools(k.reg, { blueprint: k.deps.blueprint, teams: k.deps.teams, ToolError: k.ToolError, messageBudget: k.charge, lockdown: k.deps.lockdown, sources: new Sources(k.deps.db, k.deps.vault), ownerScope: k.deps.ownerScope, requests: k.deps.requests }) }],
   routes: {
     admin: ({ api, d, actor }) => {
       const sources = new Sources(d.db, d.vault);
-      registerBlueprintApi(api, { featureOn: (key) => d.modules?.featureOn('blueprint', key) ?? true, db: d.db, config: d.config, modules: d.modules?.all, blueprint: d.blueprint, teams: d.teams, approvals: d.approvals, bpRouting: d.bpRouting, sources, meetings: new Meetings(d.db, d.vault, sources) }, actor);
+      registerBlueprintApi(api, { featureOn: (key) => d.modules?.featureOn('blueprint', key) ?? true, db: d.db, config: d.config, modules: d.modules?.all, blueprint: d.blueprint, teams: d.teams, users: d.users, approvals: d.approvals, bpRouting: d.bpRouting, sources, meetings: new Meetings(d.db, d.vault, sources) }, actor);
     },
   },
   console: { nav: [{ id: 'projects', label: 'Projects' }], screens: ['blueprint', 'bp', 'projects', 'replan'] },

@@ -47,7 +47,7 @@ describe('HOME-1: the team list on any route, its state in #home', () => {
 
   it('ROUTE_OK.home is tmArgs, and restoreRoute passes a valid #home argument on (5.A3)', () => {
     expect(take(/^const ROUTE_OK = /m)).toMatch(/\bhome: tmArgs\b/);
-    expect(take(/^function restoreRoute\(/m)).toContain("homeOpen(ROUTE_OK.home(a) ? a : '', false)");
+    expect(take(/^async function restoreRoute\(/m)).toContain("homeOpen(ROUTE_OK.home(a) ? a : '', false)");
     expect(take(/^function go\(/m)).toContain('homeOpen(arg, true)');
   });
 
@@ -404,7 +404,7 @@ describe('HOME-2: declared Home layout and card registry', () => {
     expect(h.indexOf('TM_UI.reorder = false;')).toBeLessThan(h.indexOf('closeD();'));
     expect(h.indexOf('TL.args.home = ')).toBeLessThan(h.indexOf('closeD();'));
     // The other ways back to the overview (restoreRoute's home(), showLogin) turn Reorder off too.
-    for (const fn of [take(/^function restoreRoute\(/m), take(/^function showLogin\(/m)]) {
+    for (const fn of [take(/^async function restoreRoute\(/m), take(/^function showLogin\(/m)]) {
       const at = fn.indexOf('TM_UI.reorder = false;'); expect(at).toBeGreaterThan(-1); expect(at).toBeLessThan(fn.indexOf('closeD();'));
     }
     // The list is mounted once into Home's Teams card, its state in the Home route; pins redraw only the mounted list.

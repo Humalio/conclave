@@ -69,7 +69,7 @@ describe('one-row page header', () => {
     const run = (need: number, link = true, { pill = false, teams = false } = {}) => {
       const on = new Set<string>(stages);
       const end = { getBoundingClientRect: () => ({ right: stages.filter((c) => on.has(c)).length >= need ? 100 : 140 }), parentElement: { getBoundingClientRect: () => ({ right: 100 }) } };
-      const has: Record<string, unknown> = { '#dT .tm-bl': link ? end : null, '#dT .pill': pill ? end : null, '[data-tm-pop="team"]': teams ? {} : null };
+      const has: Record<string, unknown> = { '#dT .tm-bl': link ? end : null, '#dT .pill': pill ? end : null, '[data-tm-pop="project"]': teams ? {} : null };
       const h = { hidden: false, classList: { add: (c: string) => on.add(c), remove: (...c: string[]) => c.forEach((x) => on.delete(x)), contains: (c: string) => c === 'one' }, querySelector: (sel: string) => has[sel] ?? null };
       new Function('$', '$$', `${fnSrc('function fitHeader(')}\n}\nfitHeader();`)(() => h, () => []);
       return [...on];
@@ -88,7 +88,7 @@ describe('one-row page header', () => {
     expect(css).toContain('\n.dh.one.tight h2>svg,.dh.one.tight h2 .tmeta:not(.tm-bl),.dh.one.tighter .dcrumbs{display:none}\n');
     // tightest: ‹ drops the origin's name, and Teams ▾ shows the team icon in place of its words (its name stays).
     expect(rule('.dh.one.tightest .dback-up span')).toBe('display:none');
-    expect(rule('.dh.one.tightest .dact>:is([data-tm-pop=team],[data-tm-pop=briefings])')).toBe('gap:var(--s1);font-size:0');
+    expect(rule('.dh.one.tightest .dact>[data-tm-pop=project]')).toBe('gap:var(--s1);font-size:0');
     expect(rule('.dact .tm-ic')).toBe('display:none');
     expect(rule('.dh.one.tightest .dact .tm-ic')).toBe('display:block');
   });

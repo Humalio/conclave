@@ -153,6 +153,23 @@ describe('the status of a question', () => {
     expect(await status(0, t)).toMatchObject({ state: 'answered' });
     expect((await thread(t)).at(-1)).toMatchObject({ author: { kind: 'agent' }, body: 'On track.' });
   });
+  it('links replies and follow-ups only to messages with the same agent on this task', async () => {
+    const t = fresh();
+    app.teams.assign(who(coord), { task_id: t, agent_id: worker.id, reviewer: reviewer.id });
+    const first = (await ask(worker.id, 'First question', t)).body.id;
+    const second = (await ask(worker.id, 'Second question', t)).body.id;
+    const send = (agent_id: string, reply_to: string) => call(admin, 'POST', path(t), { agent_id, reply_to, body: 'Follow-up' });
+    expect((await send(reviewer.id, first)).status).toBe(400);
+    expect((await worker.S('task_question_reply', { task_id: t, body: 'Second answer', reply_to: 'taskq_missing' })).isError).toBe(true);
+    expect((await worker.S('task_question_reply', { task_id: t, body: 'First answer', reply_to: first })).isError).toBeFalsy();
+    const messages = await thread(t);
+    expect(messages.find((m: any) => m.id === second)?.status.state).not.toBe('answered');
+    const answer = messages.at(-1);
+    expect(answer).toMatchObject({ reply_to: first, body: 'First answer' });
+    const follow = await send(worker.id, answer.id);
+    expect(follow.status).toBe(200);
+    expect((await thread(t)).at(-1)).toMatchObject({ reply_to: answer.id, body: 'Follow-up' });
+  });
   it('an answer from another agent does not answer a question to this one; a later question starts again at sent', async () => {
     const t = fresh();
     app.teams.assign(who(coord), { task_id: t, agent_id: worker.id, reviewer: reviewer.id });
@@ -265,18 +282,19 @@ describe('the console', () => {
   it('puts a Message button on the assignee, reviewer and creator rows, for the operator only', () => {
     expect(view).toContain("const canAsk = (aid) => S.me?.role === 'admin' && !!aid && (TQ.people || []).some((x) => x.agent_id === aid);");
     expect(view).toContain('data-tq="${esc(aid)}"');
-    expect(view).toContain("trail: askBtn(aid) })"); // the person rows
-    expect(view).toContain("kv('Created by', esc(k.created_by_label) + askBtn(k.created_by))");
+    expect(view).toContain("trail: edit + askBtn(aid) })"); // the person rows
+    expect(view).toContain("person(k.created_by, 'Created by', k.created_by_label)");
   });
-  it('opens the composer in place, prefilled with "About <title>:", and sends to the question route', () => {
-    expect(view).toContain('const lead = `About ${k.title}:`;');
-    expect(view).toContain("qm.value = lead + '\\n'");
-    expect(view).toContain('post(`${tp}/tasks/${encodeURIComponent(taskId)}/questions`, { agent_id: qf.dataset.to, body })');
-    expect(view).toContain('<h4>Questions');
+  it('offers replies and follow-ups with a linked message in the chat composer', () => {
+    expect(view).toContain('data-tq-reply');
+    expect(view).toContain("'Follow up' : 'Reply'");
+    expect(view).toContain('questionQuote(message)');
+    expect(view).toContain('post(questionPath, { agent_id: to, body, ...(replyTo ? { reply_to: replyTo } : {}) })');
+    expect(view).toContain('class="ql-chat tk-qthr"');
   });
   it('shows each question with the idea status line and refreshes it every 5 seconds', () => {
     expect(view).toContain('m.status ? deliveryLine(m)');
-    expect(js).toContain('function taskQLive(arg, path, count)');
+    expect(js).toContain('function taskQLive(arg, path, update)');
     expect(js).toMatch(/tqLiveT = setInterval\(async \(\) => \{[\s\S]*?\}, 5000\);/);
   });
   it('has a Needs you kind for it', () => {

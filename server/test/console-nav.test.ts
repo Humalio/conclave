@@ -10,14 +10,21 @@ import { join } from 'node:path';
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const block = (name: string) => { const i = js.indexOf(`const ${name} = {\n`); expect(i, name).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n};\n', i)); };
 
-it('restores a registered module route with a hyphen and keeps its decoded argument', () => {
-  const start = js.indexOf('function restoreRoute()');
+it('waits for the restored module route and keeps its decoded argument', async () => {
+  const start = js.indexOf('async function restoreRoute()');
   const render = new Function('location', 'VIEWS', 'BP_REDIRECT', 'ROUTE_OK', 'openD',
     js.slice(start, js.indexOf('\n}', start) + 2) + '\nreturn restoreRoute();');
   const type = 'workday-connections', arg = 'state=example&code=example';
   const opened: unknown[] = [];
-  expect(render({ hash: '#' + type + '/' + encodeURIComponent(arg) }, { [type]: true }, {}, { [type]: (a: string) => a === arg },
-    (...args: unknown[]) => opened.push(args))).toBe(true);
+  let release!: () => void;
+  const pending = render({ hash: '#' + type + '/' + encodeURIComponent(arg) }, { [type]: true }, {}, { [type]: (a: string) => a === arg },
+    (...args: unknown[]) => { opened.push(args); return new Promise<void>((resolve) => { release = resolve; }); });
+  let ready = false;
+  pending.then(() => { ready = true; });
+  await Promise.resolve();
+  expect(ready).toBe(false);
+  release();
+  expect(await pending).toBe(true);
   expect(opened).toEqual([[type, arg, false, true]]);
 });
 

@@ -147,6 +147,7 @@ export interface Proposal {
   via?: string;
   /** The refine request it answers, the ops the operator left out of a partial apply (index and key), and how many were written. */
   request_id: number | null; declined: { index: number; key: string | null }[] | null; applied_ops: number | null;
+  criteria_refinement?: boolean;
   /** Per op: the indices of the ops it needs (parent staged in the batch, link to a new key, same group, earlier op on the same key). */
   needs?: number[][];
   /** What the proposer was told of each op when the batch was filed: whom it was proposed to, and why. */
@@ -1119,9 +1120,9 @@ export class Blueprint {
   requestRefine(teamId: string, a: { note: string; keys: string[]; checks: RefineChecks }, actor: BpActor): { id: number; edited: boolean } {
     const p = this.projectOfTeam(teamId);
     if (!p) throw err('invalid_state', 'The team is not in a project.');
-    const live = new Set(this.items(p.id).map((i) => i.key));
+    const live = new Set(this.items(p.id, a.checks.criteria ? { kinds: ['ac'] } : {}).map((i) => i.key));
     const keys = [...new Set(a.keys)].filter((k) => live.has(k));
-    if (!keys.length) throw err('invalid_argument', 'Pick at least one requirement that exists.');
+    if (!keys.length) throw err('invalid_argument', a.checks.criteria ? 'Pick at least one acceptance criterion that exists.' : 'Pick at least one requirement that exists.');
     const note = a.note.trim();
     if (!note || note.length > 2000) throw err('invalid_argument', 'Say what should change, in 1 to 2000 characters.');
     return atomic(this.db, () => {
@@ -1132,13 +1133,13 @@ export class Blueprint {
     });
   }
   /** The team's open refine request, if any. */
-  openRefineOf(teamId: string): RequestRow | undefined {
-    return openRequests(this.db, teamId, 'plan').find((r) => r.scope_keys !== null);
+  openRefineOf(teamId: string, criteria = false): RequestRow | undefined {
+    return openRequests(this.db, teamId, 'plan').find((r) => r.scope_keys !== null && !!refineChecks(r).criteria === criteria);
   }
   /**
    * A refine proposal's rules (enforced at filing): only the request's own team may answer it; every op says why (at most
    * 200 characters); nothing is deleted (a requirement is dropped by status); an op touches only keys in the request's
-   * scope or items it adds; existing acceptance criteria are never edited; new ones only when that check was asked for.
+   * scope or items it adds. A criteria request edits its existing criteria; a requirements request may add criteria only when asked.
    */
   private checkRefine(p: ProjectRow, team: { id: string }, role: BpRole, req: RequestRow, ops: Op[]): void {
     if (role !== 'coordinator') throw err('denied', 'Only the coordinator of the team answers a refine request.');
@@ -1152,6 +1153,15 @@ export class Blueprint {
       const at = `op ${i + 1}`;
       if (!o.reason?.trim()) throw err('invalid_argument', `${at}: a refine proposal gives a reason on every op (at most 200 characters).`);
       if (o.reason.length > 200) throw err('invalid_argument', `${at}: the reason is at most 200 characters.`);
+      if (checks.criteria) {
+        const criterion = (key: string) => scope.has(key) && live.get(key)?.kind === 'ac';
+        const editsCriterion = o.op === 'upsert' && o.kind === 'ac' && criterion(o.key)
+          && (o.parent_key === undefined || o.parent_key === live.get(o.key)?.parent_key)
+          && (o.team_id === undefined || o.team_id === live.get(o.key)?.team_id) && o.position === undefined;
+        const linksCriterion = (o.op === 'link' || o.op === 'unlink') && (criterion(o.from) || criterion(o.to));
+        if (!editsCriterion && !linksCriterion) throw err('denied', `${at}: edits must stay within the existing acceptance criteria named in this request.`);
+        return;
+      }
       if (o.op === 'remove') throw err('denied', `${at}: a refine proposal never deletes. Drop a requirement with an upsert of status dropped (for a merge, name the target in the reason).`);
       if (o.op === 'upsert') {
         const cur = live.get(o.key);
@@ -2688,8 +2698,9 @@ export class Blueprint {
   /** A proposal with its "via <delegate>" label, when its agent proposed it while delegated. */
   private withVia(p: Proposal): Proposal {
     const via = this.viaAt(p.agent_id, p.created_at);
-    const q = p.type === 'ops' && p.status === 'open' && p.ops.length > 1 ? { ...p, needs: this.opNeeds(p.project_id, p.ops) } : p;
-    return via ? { ...q, via } : q;
+    const req = p.request_id === null ? undefined : requestById(this.db, p.request_id);
+    return { ...p, ...(p.type === 'ops' && p.status === 'open' && p.ops.length > 1 ? { needs: this.opNeeds(p.project_id, p.ops) } : {}),
+      ...(via ? { via } : {}), ...(req && refineChecks(req).criteria ? { criteria_refinement: true } : {}) };
   }
   /**
    * What each op of a proposal needs, by index (docs/blueprint.md §2.6), worked out by the hub and never taken from the

@@ -24,13 +24,16 @@ const team = { id: 'team_1', name: 'Analysis <x>' };
 const row = (id: string, kind: string, team_id = 'team_1', actions: { id: string; label: string }[] = []) => ({ id, kind, title: id, scope: { team_id }, actions });
 
 describe('the pills on a team row', () => {
-  it('names a kind each and renders as a button that opens the sheet', () => {
+  it('routes the backlog badge to the whole team backlog and the other badges to attention', () => {
     const p = L.tmPills({ asks: 2, blocked: 1, stalled: 1, backlog: 3 });
     expect(p.map((x: string[]) => [x[1], x[2]])).toEqual([['2 waiting on you', 'asks'], ['1 blocked', 'blocked'], ['1 stalled', 'stalled'], ['3 in backlog', 'backlog']]);
     const b = L.tmPillBtn(team, p[3]);
     expect(b).toMatch(/^<button type="button" class="pill info pill-btn tl-pb" data-tm-pill="team_1\|backlog"/);
     expect(b).toContain('aria-label="3 in backlog: Analysis &lt;x&gt;"');
+    expect(b).not.toContain('aria-haspopup');
+    expect(L.tmPillBtn(team, p[0])).toContain('aria-haspopup="dialog"');
     expect(js).toContain("const tpb = t.closest('[data-tm-pill]'); if (tpb)");
+    expect(js).toContain("if (k === 'backlog') openD('tasks', id + '|backlog'); else tmSheet(id, k);");
     // The pill handler runs before the row's own: the row still opens the team.
     expect(js.indexOf("t.closest('[data-tm-pill]')")).toBeLessThan(js.indexOf("const tmm = t.closest('[data-team]')"));
   });
@@ -52,7 +55,7 @@ describe('the "waiting on you" sheet', () => {
     expect(h).toContain('data-ny="b1|accept">Accept');
     expect(h).toContain('data-ny="b1|reject">Reject');
     expect(h).toContain('data-ny-filter="team=team_1"');
-    expect(h).toContain('data-team="team_1" data-sheet-close>Open team');
+    expect(h).not.toContain('Open team');
   });
   it('draws a stalled member as the For awareness card with Dismiss, and the stalled pill lists it first', () => {
     const rows = L.tmSheetRows(ny, 'team_1', 'stalled');
@@ -69,7 +72,8 @@ describe('the "waiting on you" sheet', () => {
   it('says "Nothing waits on you here" when the list is empty, and still offers Open team', () => {
     const h = L.tmSheetHtml(team, []);
     expect(h).toContain('Nothing waits on you here');
-    expect(h).toContain('Open team');
+    expect(slice('function tmSheet(', '\n}\n')).toContain('headerActions:');
+    expect(slice('function tmSheet(', '\n}\n')).toContain('data-sheet-close>Open team');
     expect(h).not.toContain('data-ny=');
   });
   it('is the wide dialog, redraws after an action and closes itself when empty, full screen on a phone', () => {
@@ -91,7 +95,8 @@ describe('the sheet uses a large screen', () => {
     expect(css2).not.toContain('.sheet.wide{width:');
   });
   it('lays the cards in two columns from 1100 px and three from 1600 px; one column below, the empty note across', () => {
-    expect(css2).toContain('@media (min-width:1100px){.tm-ny{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}.tm-ny>.empty{grid-column:1/-1}}');
+    expect(css2).toContain('@media (min-width:1100px){.tm-ny{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))');
+    expect(css2).toContain(':has(.tm-ny-context[open])){grid-column:1/-1}');
     expect(css2).toContain('@media (min-width:1600px){.tm-ny{grid-template-columns:repeat(3,minmax(0,1fr))}}');
     expect(css2).toContain('.tm-ny{display:flex;flex-direction:column;gap:var(--s3)');
     expect(css2).toContain('@media (max-width:767.98px){.sheet.tm-nysh{top:0;max-height:none;height:100dvh');

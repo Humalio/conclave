@@ -102,7 +102,9 @@ describe('observed execution on the console', () => {
     expect(list.find((k: { id: string }) => k.id === id).turn.execution.state).toBe('running');
 
     app.db.prepare('UPDATE wake_runs_by_pc SET updated_at=? WHERE agent_id=? AND machine_id=?').run(Date.now() - 180_000, X.w.id, pc);
-    expect((await state()).turn.execution.state).toBe('unknown');
+    expect((await state()).turn).toMatchObject({ execution: { state: 'unknown' }, activity: { tool: 'task_start', at: expect.any(Number) } });
+    ok(await X.w.call('task_progress', { task_id: id, note: 'Recorded a checkpoint.' }));
+    expect((await state()).turn.activity).toMatchObject({ tool: 'task_progress', at: expect.any(Number) });
     app.connector.wakeReport(pc, { ...admission, state: 'running' });
     app.db.prepare('UPDATE connector_reports SET last_check_in_at=? WHERE machine_id=?').run(Date.now() - 180_000, pc);
     expect((await state()).turn.execution.state).toBe('unknown');

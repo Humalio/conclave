@@ -91,31 +91,30 @@ describe("Needs you cards lead with the item's title", () => {
     expect(card({ ...blocked, summary: 'Waits for the brief.' })).toContain('<p class="ny-sum">Waits for the brief.</p>');
   });
 
-  it("a team's Ready tasks get their own card: what it is, a question, the tasks inside and Start on each", () => {
+  it('shows each ready task with its decision context, an openable title and its own Start action', () => {
     const k = (n: number, extra = {}) => ({ id: 'k' + n, title: 'Task ' + n, version: n + 1, project: 'Conclave', found_from: null, ...extra });
     const ready = { ...other, id: 'backlog:team_a', kind: 'backlog', title: 'Drafts & Backlog · 1 ready in Conclave Developers', reason: 'Conclave Developers', summary: 'Cards ready to start',
-      actions: [], open: { kind: 'preparation', id: 'team_a', team_id: 'team_a' }, detail: { kind: 'ready', total: 1, tasks: [k(1, { title: 'Photograph the **dump-resistor** bay', found_from: 'team' })] } };
+      actions: [], open: { kind: 'preparation', id: 'team_a', team_id: 'team_a' }, detail: { kind: 'ready', total: 1, tasks: [k(1, { title: 'Photograph the **dump-resistor** bay', summary: 'Capture the cable labels.', suggested_assignee: 'Ana', effort: 'S', found_from: 'team' })] } };
     const one = card(ready);
-    expect(one).toContain('<span>Ready to start · Conclave Developers · 2m ago</span>');
-    expect(one).not.toMatch(/New brief|Preparation|Drafts &amp; Backlog|Cards ready to start/);
-    expect(one).toContain('<h3 class="ny-msg">Start this task?</h3>');
-    expect(one).toContain('data-task="team_a|k1">Photograph the dump-resistor bay</button>');
-    expect(one).toContain('<p class="prep-meta"><span>Conclave</span><span aria-hidden="true">·</span><span>Found by the team</span></p>');
-    // One Start, the Planning page's (team, task and version), as the card's main button; ⋯ keeps Pin to top and Later.
-    expect(acts(one)).toContain('<button type="button" class="btn pri" data-ny-start="team_a|k1|2" aria-label="Start implementation: Photograph the dump-resistor bay">Start</button>');
+    expect(one).toContain('<h3>1 task ready to start</h3>');
+    expect(one).toContain('Conclave · Conclave Developers · 2m ago');
+    expect(one).toContain('data-task="team_a|k1">Photograph the dump-resistor bay');
+    expect(one).toContain('Capture the cable labels.');
+    expect(one).toContain('Suggested assignee: Ana');
+    expect(one).toContain('Small effort');
+    expect(one).toContain('data-ny-start="team_a|k1|2" aria-label="Start implementation: Photograph the dump-resistor bay"');
     expect(one.match(/data-ny-start=/g)).toHaveLength(1);
     expect(one).toContain('>Pin to top</button>');
     expect(one).toContain('>Later</button>');
     const many = card({ ...ready, detail: { kind: 'ready', total: 5, tasks: [k(1), k(2), k(3)] } });
-    expect(many).toContain('<h3 class="ny-msg">5 tasks waiting to start</h3>');
+    expect(many).toContain('<h3>5 tasks ready to start</h3>');
     expect(many.match(/class="btn sm pri" data-ny-start="team_a\|k\d\|\d"/g)).toHaveLength(3);
-    expect(acts(many)).toContain('<button type="button" class="btn ghost" data-go="prep" data-arg="team=team_a">See all 5 in Planning</button>');
-    // The tasks sit in the Planning page's row look.
-    expect(many.match(/<div class="prep-card ny-ready-row"><div class="prep-main"><button type="button" class="prep-title"/g)).toHaveLength(3);
-    // Start sends what the Planning page's Start sends, and says the same.
+    expect(acts(many)).toContain('<button type="button" class="btn sm ghost" data-go="prep" data-arg="team=team_a">View all 5 in Planning</button>');
+    expect(many.match(/<li class="ny-ready-row">/g)).toHaveLength(3);
+    expect(many).toContain('Coordinator assigns after Start');
     const start = part('const nyStart = ', '\n});\n');
     expect(start).toContain("post('/teams/' + encodeURIComponent(team) + '/preparation/go', { cards: [{ id, version: Number(version) }] })");
-    expect(start).toContain("toast(result.cards?.find((item) => item.note)?.note || 'Task opened')");
+    expect(start).toContain('coordinator will assign it');
     expect(js).toContain("'/preparation/go',\n      {cards:items.map(({id,version})=>({id,version}))");
   });
 

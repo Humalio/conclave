@@ -28,14 +28,14 @@ const helpers = ['const esc = ', 'const plural = ', 'const pill = ', 'const cap 
   'const overline = ', 'const REQ_ST = ', 'const MS_ST = ', 'const PRI = ', 'const BP_ST = ', 'const bpSt = ', 'const bpLabel = ', 'const bpK = ', 'const bpT = ', 'const bpUn = ',
   'const bpTM = ', 'const bpItemArg = ', 'const BP_KIND = ', 'const BP_REL = ', 'const bpReady = ', 'const BP_PARTS = ', 'function bpBody(', 'const bpRec = ', 'const bpStand = ',
   'function bpCheck(', 'const bpPh = ', 'function bpSources(', 'function refChips(', 'const trunc = ', 'function mdText(',
-  'const BP_STEP = ', 'const BP_FINISHED = ', 'const bpStepNote = '].map(decl).join('\n');
+  'const BP_STEP = ', 'const BP_FINISHED = ', 'const bpStepNote = ', 'function dayTimelineRows(', 'const bpRevRow = '].map(decl).join('\n');
 // The item screen both consoles share (bpItemScreen) and the admin's frame around it (VIEWS.bp).
 const view = block('async function bpItemScreen(', '\n}\n') + block('VIEWS.bp = async (arg) => {', '\n};');
 
 /* Every name the screen uses that is not one of the helpers above is a stub that renders nothing, except these few. */
 const STUBS: Record<string, unknown> = {
   ic: () => '', prose: (t: string, cls = '') => `<div class="prose ${cls}">${String(t)}</div>`, planDate: () => '15 Jan', dt: () => '3 Nov', vlHref: (p: string) => '#vault' + p,
-  agLabel: (x: string) => x, bpWho: (x: string) => x, bpP: () => '/projects/prj/blueprint', moreBtn: () => '', admBpOlder: () => '',
+  agLabel: (x: string) => x, bpWho: (x: string) => x, bpP: () => '/projects/prj/blueprint', moreBtn: () => '', admBpOlder: () => '', auTime: () => '<time>09:00</time>',
   // Titles, row meta and tooltips are Plain text (mdText → mdPlain), so the screen gets md.js's own mdPlain.
   mdPlain,
 };
@@ -66,7 +66,7 @@ const paper = (over: Record<string, unknown> = {}) => ({
 });
 const render = async (d: unknown) => (await load(d).VIEWS.bp('prj|PAP-1')).b;
 const between = (s: string, a: string, b: string) => { const i = s.indexOf(a); expect(i, a).toBeGreaterThan(-1); const j = b ? s.indexOf(b, i) : s.length; return s.slice(i, j < 0 ? s.length : j); };
-const mainCol = (b: string) => [between(b, '<div class="bp-col">', '</div><div class="bp-col">'), b.slice(b.indexOf('</div><div class="bp-col">'))] as const;
+const mainCol = (b: string) => [between(b, '<div class="bp-col">', b.includes('<div class="bp-col bp-tail">') ? '</div><div class="bp-col bp-tail">' : '</div><div class="bp-col">'), b.slice(b.indexOf('</div><div class="bp-col">'))] as const;
 
 describe('paper screen', () => {
   it('opens with one summary card (head, readiness, summary), then Claims by part, Sources and Records', async () => {
@@ -78,13 +78,13 @@ describe('paper screen', () => {
     expect(main).toContain('<section class="sec bp-sec bp-pcard" aria-label="Paper summary">');
     expect(main).not.toContain('bp-acc');
     expect(readFileSync(join(process.cwd(), 'public', 'style.css'), 'utf8')).not.toContain('bp-acc');
-    // The standing line sits in the summary card, under readiness, and Records longer than 600 characters start folded.
+    // The standing line sits in the summary card under readiness.
     expect(between(main, 'aria-label="Paper summary"', '</section>')).toContain('Not ready: C3 is contradicted.');
     expect(main).not.toContain('<h4>Summary</h4>');
-    // Records come last, in their own column: under the left one on desktop, after the side cards on a phone.
-    expect(b).toContain('<div class="bp-grid bp-g3">');
-    expect(between(b, '<div class="bp-col bp-tail">', '')).toMatch(/<details class="task-brief bp-rec">/);
-    expect(main).not.toContain('Records</summary>');
+    // Records sit below the main stack on desktop and follow the side cards on a phone.
+    expect(b).toContain('<div class="bp-grid"><div class="bp-col bp-main-stack">');
+    expect(between(b, '<div class="bp-col bp-tail">', '')).toContain('<h4>Records</h4><div class="bp-rec-body">');
+    expect(main).not.toContain('<h4>Records</h4>');
   });
 
   it('lists at most 5 claims holding it back, worst first, then "and 2 more"; the outline lists all 12 once', async () => {
@@ -154,18 +154,28 @@ describe('paper screen', () => {
     }
   });
 
-  it('lists the milestones that deliver it, by short name, joined by " · ", with the full title in the tooltip; without a short name the title is cut off with an ellipsis', async () => {
+  it('lists the full titles of delivering milestones as separate links', async () => {
     const long = 'Pre-registration of the removal-plan study';
     const d = paper({ links: { out: [], in: [
       { key: 'M3', title: 'Paper submitted to the journal', short: 'Submission', kind: 'milestone', rel: 'delivers', status: 'planned' },
       { key: 'M4', title: long, kind: 'milestone', rel: 'delivers', status: 'planned' },
       { key: 'M5', title: 'Prototype', kind: 'milestone', rel: 'delivers', status: 'planned' }] } });
     const [main] = mainCol(await render(d));
-    const dl = between(main, '<span class="bp-hk">Delivers</span>', 'class="bp-rd"');
-    expect(dl).toContain('<button type="button" class="bp-inl" data-bp="prj|M3" title="Paper submitted to the journal">Submission</button> · ');
-    expect(dl).toContain(`title="${long}">Pre-registration of the…</button>`);
-    expect(dl).toContain('data-bp="prj|M5" title="Prototype">Prototype</button>');
-    expect(long.slice(0, 23).trimEnd() + '…').toBe('Pre-registration of the…');
+    const dl = between(main, '<div class="bp-delivers">', '</ul>');
+    expect(dl).toContain('<li><button type="button" class="bp-inl" data-bp="prj|M3"><span>Paper submitted to the journal</span>');
+    expect(dl).toContain(`data-bp="prj|M4"><span>${long}</span>`);
+    expect(dl).toContain('data-bp="prj|M5"><span>Prototype</span>');
+  });
+
+  it('groups revisions by day and keeps the time and revision on each row', async () => {
+    const at = new Date(2026, 11, 10, 12).getTime();
+    const b = await render(paper({ history: { revisions: [
+      { rev: 3, at }, { rev: 2, at: at - 1000 }, { rev: 1, at: at - 86_400_000 },
+    ], total: 3 } }));
+    const history = between(b, 'id="admBpH">', '</section>');
+    expect(history.match(/class="overline"/g)).toHaveLength(2);
+    expect(history.match(/<time>/g)).toHaveLength(3);
+    expect(history).toContain('rev 3');
   });
 
   it('leaves out the Delivers line when no milestone delivers the paper, and the Manuscript line when it has none', async () => {

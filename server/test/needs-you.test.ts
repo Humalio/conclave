@@ -511,6 +511,7 @@ describe('Needs you follow-ups (review of slice 4a)', () => {
     const a = app.teams.create_task(who(coord2), { operator_request: { source: 'Fixture request', start_now: true }, team_id:two,title:'First Ready'});
     const b = app.teams.create_task(who(coord2), { operator_request: { source: 'Fixture request', start_now: true }, team_id:two,title:'Second Ready'});
     for (const card of [other,a,b]) app.db.prepare("UPDATE tasks SET status='backlog',prep_stage='ready',version=version+1 WHERE id=?").run(card.id);
+    app.db.prepare("UPDATE tasks SET short_summary='Reason to start the first task', prep_size='S' WHERE id=?").run(a.id);
     const visible=(await needs(admin,'?team='+two)).items.filter((item:any)=>item.kind==='backlog');
     expect(visible).toHaveLength(1);
     expect(visible[0]).toMatchObject({id:'backlog:'+two,open:{kind:'preparation',team_id:two},actions:[]});
@@ -521,7 +522,8 @@ describe('Needs you follow-ups (review of slice 4a)', () => {
     const project=(app.db.prepare('SELECT p.name FROM teams t JOIN projects p ON p.id=t.project_id WHERE t.id=?').get(two) as {name:string}|undefined)?.name ?? null;
     const version=(id:string)=>app.teams.task(id)!.version;
     expect(visible[0].detail).toEqual({kind:'ready',total:2,tasks:[
-      {id:a.id,title:'First Ready',version:version(a.id),project,found_from:null},{id:b.id,title:'Second Ready',version:version(b.id),project,found_from:null}]});
+      {id:a.id,title:'First Ready',version:version(a.id),project,found_from:null,summary:'Reason to start the first task',effort:'S',suggested_assignee:null},
+      {id:b.id,title:'Second Ready',version:version(b.id),project,found_from:null,summary:null,effort:null,suggested_assignee:null}]});
     app.db.prepare('UPDATE tasks SET prep_rank=-1 WHERE id=?').run(b.id);
     const ranked=(await needs(admin,'?team='+two)).items.find((item:any)=>item.kind==='backlog');
     expect(ranked.detail.tasks.map((k:any)=>k.title)).toEqual(['Second Ready','First Ready']);

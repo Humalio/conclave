@@ -72,9 +72,9 @@ describe('console: the Requirements summary view', () => {
     expect(r).not.toContain('Verified');
     expect(r).toContain('1 of 2 decided');
   });
-  it('opens on the summary only with no filter: no segment is pressed, and the folds are remembered per project', () => {
+  it('opens the summary with no filter, selects Overview in Show, and remembers folds per project', () => {
     expect(js).toContain("const sumMode = tab === '2' && !filtered;");
-    expect(js).toContain("!sumOk && s === (f.sel || 'all')");
+    expect(js).toContain('id="bpShow">${sumOk ? \'<option value="" selected disabled>Overview</option>\'');
     expect(js).toContain("'bp-sum-fold:' + pid");
     expect(js).not.toContain('bp-ov-fold');
   });

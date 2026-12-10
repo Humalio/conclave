@@ -184,4 +184,20 @@ describe('the console request card', () => {
     });
     expect((await view('grants')).b).toContain('fs.write is not an action: no effect');
   });
+
+  it('keeps the complete resource and decision in each recent request row', async () => {
+    const request = { ...req(['fs.read'], []), status: 'approved', agent_label: 'Release manager',
+      resource: 'path:/vault/Projects/2026/notes & results.md' };
+    const { view } = createRequestsView({ ...tools, api: async () => ({ requests: [request] }),
+      pendingCount: () => 0, vtools: String, subTabs: () => '', raw: String, none: String,
+      esc: (s: string) => s.replaceAll('&', '&amp;'),
+      overline: String, stPill: String,
+      row: ({ title, meta, trail }: { title: string; meta: string; trail: string }) => `<div>${title}${meta}${trail}</div>`,
+    });
+    const html = (await view('req')).b;
+    expect(html).toContain('class="pcard rq-recent"');
+    expect(html).toContain('title="path:/vault/Projects/2026/notes &amp; results.md"');
+    expect(html).toContain('Release manager');
+    expect(html).toContain('approved');
+  });
 });

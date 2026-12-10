@@ -43,7 +43,7 @@ describe('console: the Blueprint Status select', () => {
     expect(h).toContain('>Status: All</button>');
     expect(lib.bpStatus({}, lib.bpFilt(''), '')).toBe('');
     // The screen puts it after the Show segment, before Gaps and Filters, and no chip row is drawn any more.
-    expect(js).toContain("`\n      + bpStatus(lst, f, stx)\n      + (gapL ?");
+    expect(js).toContain("`\n      + bpStatus(lst, f, stx)\n      + `<button");
     expect(js).not.toContain('${bpStRow(');
     expect(js).not.toContain('data-bp-stc');
     // The sheet: All first, then one checkbox per status with its count, and nothing ticked means All.

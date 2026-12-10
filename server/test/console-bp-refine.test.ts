@@ -38,21 +38,44 @@ describe('console: refine review ticks', () => {
 
 describe('console: refine surfaces', () => {
   it('renders the proposal reason as a document and the checkbox reason as inline text without links', () => {
-    const render = new Function('esc', 'mdText', 'rowLine', 'prose', 'bpPropTeam', 'viaTxt', 'plural', 'ago', 'bpSt', 'BP_DIFF_MAX', 'bpK', 'bpOpVerdict',
-      `${fn('function bpProposal(')}\n${line('const bpRfBy = ')}\n${line('const bpRfKind = ')}\n${fn('function bpRfRow(')}\nreturn { bpProposal, bpRfRow };`)(
-      esc, (text: string) => esc(mdPlain(text)), (text: string) => mdInline(text, { links: false }), mdRender, () => '', () => '', () => '', () => '', () => '', 20, String, () => '');
-    const proposal = render.bpProposal({ reason: 'Reason\n\n- **Check** output', ops: [], status: 'done' }, new Map());
+    const render = new Function('esc', 'mdText', 'rowLine', 'prose', 'bpPropTeam', 'viaTxt', 'plural', 'ago', 'bpSt', 'BP_DIFF_MAX', 'bpK', 'bpOpVerdict', 'ic',
+      `${fn('function bpProposal(')}\n${line('const bpRfNeed = ')}\n${line('const bpRfBy = ')}\n${line('const bpRfKind = ')}\n${line('const bpRfSel = ')}\n${fn('function bpRfRow(')}\n${fn('function bpRefineReview(')}\nreturn { bpProposal, bpRfRow, bpRefineReview };`)(
+      esc, (text: string) => esc(mdPlain(text)), (text: string) => mdInline(text, { links: false }), mdRender, () => '', () => '', () => '', () => '', esc, 20, String, () => '', () => '');
+    const proposal = render.bpProposal({ reason: 'Reason\n\n- **Check** output', ops: [
+      { op: 'upsert', key: 'FR-1', body: 'Proposed wording', status: 'agreed' },
+    ], status: 'open', id: 'proposal' }, new Map([['FR-1', { title: 'First requirement', status: 'draft' }]]));
     expect(proposal).toContain('<li><strong>Check</strong> output');
+    expect(proposal).toContain('<h3>Proposal review</h3>');
+    expect(proposal).toContain('<h5 class="bp-rf-subject">FR-1 <strong>First requirement</strong>');
+    expect(proposal).toContain('<details class="bp-rf-detail" data-bp-change="proposal|0"><summary>Compare text</summary>');
+    expect(proposal).toContain('data-bp-rf-current="FR-1"');
+    expect(proposal).toContain('Apply proposal');
+    expect(proposal).not.toContain('data-rfk=');
     const reason = render.bpRfRow({ op: 'upsert', key: 'FR-1', reason: '**Keep** [the link](https://example.test)' }, 0, null, false, [], null);
     expect(reason).toContain('<strong>Keep</strong> the link');
     expect(reason).not.toContain('<a ');
+    const refinement = render.bpRefineReview({ id: 'refine', reason: 'One summary', ops: [
+      { op: 'upsert', key: 'FR-1', body: 'Proposed wording', status: 'agreed' },
+      { op: 'upsert', key: 'FR-2', status: 'dropped' },
+    ], needs: [[], [0]] }, new Map([
+      ['FR-1', { title: 'First requirement', status: 'draft' }],
+      ['FR-2', { title: 'Second requirement', status: 'agreed' }],
+    ]));
+    for (const label of ['Coordinator’s summary', 'Status changes', 'Dropped', 'Compare text', 'Proposed wording', 'Needed by FR-2', 'Requires FR-1', 'Apply 2 of 2']) expect(refinement).toContain(label);
+    expect(refinement.match(/data-rfk=/g)).toHaveLength(2);
   });
   it('has the accent button just before ⋯ in the header on desktop, in the ⋯ menu on a phone, and the sheet fields', () => {
     expect(line('+ `<button type="button" class="btn sm bp-fbtn" id="bpFilt"')).not.toContain('bpRefine');
-    expect(js).toContain(`a: (!emptyTeamPlan && tab === '2' && (sum.parts || []).length ? '<button type="button" class="btn sm pri only-d" id="bpRefine" aria-haspopup="dialog">Refine with coordinator</button>' : '')
+    expect(js).toContain(`a: (canRefine ? '<button type="button" class="btn sm pri only-d" id="bpRefine" aria-haspopup="dialog">Refine with coordinator</button>' : '')
       + (chatTeam ? '<button type="button" class="btn sm pri only-d" id="bpChat" aria-haspopup="dialog">Chat with coordinator</button>' : '') + moreBtn(),`);
-    expect(js).toContain("!emptyTeamPlan && !wide && tab === '2' && (sum.parts || []).length ? { label: 'Refine with coordinator'");
-    for (const t of ['What should change', 'Which requirements', 'The ones shown', 'Consistency', 'Duplicates', 'Missing acceptance criteria', 'Send to coordinator']) expect(js, t).toContain(t);
+    expect(js).toContain("canRefine && !wide ? { label: 'Refine with coordinator'");
+    expect(js).toContain("const acceptanceCriteria = tab0 === '2' && bpFilt(filt0).kind === 'ac'");
+    expect(js).toContain("const secLabel = acceptanceCriteria ? 'Acceptance criteria'");
+    expect(js).toContain("const canRefine = tab === '2' &&");
+    expect(js).toContain("acceptanceCriteria ? { scope: 'criteria' }");
+    expect(js).toContain("bpRfKeys(pid, criteria ? { ...q, kind: 'ac' } : q)");
+    expect(js).toContain('if (criteria) checks.criteria = true');
+    for (const t of ['What should change', "Which ${criteria ? 'acceptance criteria' : 'requirements'}", 'The ones shown', 'Consistency', 'Duplicates', 'Missing acceptance criteria', 'Send to coordinator']) expect(fn('function prjRefineSheet('), t).toContain(t);
     expect(js).toMatch(/data-bprfc="\$\{k\}"\$\{on \? ' checked' : ''\}/);
     expect(js).toContain("maxlength=\"${max}\"");
     expect(js).toMatch(/fbArea\('bpRfN', 'What should change', 2000/);
@@ -61,6 +84,6 @@ describe('console: refine surfaces', () => {
     expect(js).toContain("refine_waiting: ['Refining requirements'");
     expect(js).toContain('Apply ${sel.size} of ${pr.ops.length}');
     expect(js).toMatch(/\/apply`, \{ ops \}/);
-    expect(js).toContain('needed by ${by.map');
+    expect(js).toContain('Needed by ${names(by)}');
   });
 });

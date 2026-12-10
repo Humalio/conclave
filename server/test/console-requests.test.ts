@@ -224,6 +224,18 @@ describe('a reply on the line', () => {
     expect(v.b).toContain(`<article class="md ql-md">${'<p>' + text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')}</p></article>`);
     expect(v.b).not.toContain('**');
   });
+  it('distinguishes messages from queued work and gives each message its own reply action', async () => {
+    const request = req({ id: 'req_worker', state: 'working', text: 'Follow-up to req_origin\n\nReplying to:\nCoordinator: Still testing.\n\nPrevious state:\nStatus: Waiting\n\nFollow-up:\nAny progress?',
+      items: [{ type: 'task', id: 'task_one', title: 'Run checks', status: 'assigned', phase: 'queued' },
+        { type: 'reply', id: 'reply_one', text: 'Checks are queued.', agent_label: 'Coordinator', final: true, created_at: now }] });
+    const v = await createAsksView(stubUi([request])).asks('');
+    expect(v.b).toContain('Reply received · 1 linked task is queued');
+    expect(v.b).not.toContain('final reply');
+    expect(v.b).toContain('class="ql-message ql-message-me"');
+    expect(v.b).toContain('data-ql-quote="reply_one"');
+    expect(v.b).toContain('<blockquote class="ql-quote">Coordinator: Still testing.</blockquote>');
+    expect(v.b).toContain('class="ql-chat-event"');
+  });
 });
 
 describe('the filters and their counts', () => {
@@ -958,4 +970,21 @@ describe('the Backlog screen: its title and Chat with coordinator', () => {
       expect(p.els['#rqText'].value).toBe('');
     } finally { clearInterval(p.view.state.timer); }
   });
+});
+
+it('keeps coordinator chat on one recipient and expands unread follow-up replies with their earlier state', async () => {
+  const updated = req({ id: 'req_followup', agent_id: 'agt_lead', state: 'working',
+    text: 'Follow-up to req_original\n\nPrevious state:\nStatus: Waiting on testing\n\nFollow-up:\nWhat changed?',
+    items: [{ type: 'reply', id: 'rep_1', text: 'Testing passed.', created_at: now, updated_at: now }] });
+  const urls: string[] = [];
+  const ui = { ...stubUi(), coordinatorOnly: true, requestRead: () => null,
+    api: async (url: string) => { urls.push(url); return { requests: [updated, req({ id: 'req_other', agent_id: 'agt_dev', text: 'Unrelated' })] }; } };
+  const view = await createAsksView(ui).treqs('team_a');
+  expect(urls).toEqual(['/asks?limit=200&team=team_a&agent=agt_lead']);
+  expect(view.coordinator).toMatchObject({ team: 'Builders', name: 'lead' });
+  expect(view.b).toContain('aria-expanded="true" data-ql-toggle="req_followup"');
+  expect(view.b).toContain('Previous state');
+  expect(view.b).toContain('Testing passed.');
+  expect(view.b).toContain('Follow up');
+  expect(view.b).not.toMatch(/Unrelated|id="rqTo"|id="rqWhoF"/);
 });

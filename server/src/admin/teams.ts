@@ -6,6 +6,7 @@ import type { Db } from '../db/db.js';
 import type { Keys } from '../keys/keys.js';
 import type { Actor } from '../audit/audit.js';
 import type { Teams, TaskRow } from '../teams/teams.js';
+import type { Requests } from '../teams/requests.js';
 import { tagFilter, parseTags, parseTagList } from '../teams/teams.js';
 import { wakeText } from '../teams/turns.js';
 import { SHORT_SUMMARY_MAX } from '../teams/shortSummary.js';
@@ -33,6 +34,7 @@ export interface TeamsDeps {
   /** Start team (docs/connector.md, "Reason orders"): one check-in turn per member, woken by its PC's connector. */
   teamStart?: TeamStart;
   connector?: Connector;
+  requests?: Requests;
 }
 
 /** At most this many pinned teams per operator. */
@@ -113,6 +115,14 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     const v = teams.turns.views(ids), rounds = new Map<string, number>();
     type Run = { task_id: string; agent_id: string; machine_id: string; turn_id: string; route_epoch: number; state: 'running' | 'waiting'; updated_at: number };
     const now = Date.now(), running = new Map<string, { state: Run['state']; at: number }>();
+    type Activity = { task_id: string; tool: 'task_start' | 'task_progress'; at: number };
+    // Agent task events also exist for work done in a session the connector did not launch.
+    const activity = new Map((v.size ? d.db.prepare(`SELECT u.task_id, e.tool, e.created_at AS at
+      FROM task_turns u JOIN task_events e ON e.id=(
+        SELECT last.id FROM task_events last WHERE last.task_id=u.task_id AND last.actor_id=u.holder_agent_id
+          AND last.created_at>=u.opened_at AND last.tool IN ('task_start','task_progress') ORDER BY last.id DESC LIMIT 1
+      ) WHERE u.closed_at IS NULL AND u.phase!='queued' AND u.task_id IN (SELECT value FROM json_each(?))`)
+      .all(JSON.stringify([...v.keys()])) as Activity[] : []).map(({ task_id, tool, at }) => [task_id, { tool, at }]));
     if (v.size && d.connector) {
       // Bind fresh connector reports to a named launch, then reuse the check that accepts the current assignment.
       const observed = d.db.prepare(`SELECT w.task_id, w.agent_id, w.machine_id, l.turn_id, l.route_epoch, w.state, w.updated_at
@@ -140,6 +150,7 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
       return x ? { phase: x.phase, holder: x.holder, holder_label: d.keys.agent(x.holder)?.label ?? x.holder, since: x.since, seen_at: x.seen_at, due_at: x.due_at,
         delivered_at: x.delivered_at, delivery_reason: x.delivery_reason, access_wait_at: x.access_wait_at ?? null,
         execution: running.get(id) ?? { state: 'unknown', at: null },
+        activity: activity.get(id) ?? null,
         ...(x.delivered_at || x.seen_at ? { pc_offline_since: null, waiting_behind: null } : deliveryWhy(d.db, x.holder, id)),
         // A turn its holder has not seen while the holder's wakes fail (Claude Code signed out on its PC) says so, even when delivered.
         wake_block: x.seen_at === null ? wakeBlock(d.db, x.holder) : null,
@@ -303,6 +314,23 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     return { team: teams.view(teams.mustTeam(p(req).id)) };
   });
   api.get('/api/teams/:id/handoff', async (req) => teams.handoff(teams.mustTeam(p(req).id)));
+  api.get('/api/teams/:id/completed', async (req) => {
+    const t = visibleTeam(req, p(req).id, 'tasks');
+    // Keep the list small enough to browse even after years of work. Full text and lineage are read when a task is selected.
+    const tasks = (d.db.prepare(`SELECT id, title, dismissed_at, plan_refs, assignee_agent_id,
+        COALESCE((SELECT created_at FROM task_events e WHERE e.task_id=k.id AND e.to_status='done' ORDER BY e.id DESC LIMIT 1), updated_at) AS done_at
+      FROM tasks k WHERE team_id=? AND status='done' ORDER BY done_at DESC, k.id`).all(t.id) as unknown as (TaskRow & { done_at: number })[])
+      .map((k) => ({ id: k.id, title: k.title, done_at: k.done_at, hidden: !!k.dismissed_at,
+        assignee: k.assignee_agent_id ? d.keys.agent(k.assignee_agent_id)?.label ?? null : null,
+        refs: teams.refsOf(k) }));
+    const refs = [...new Set(tasks.flatMap((k) => k.refs))];
+    const project = t.project_id && (!req.member || req.member.has(t.project_id, 'blueprint')) ? t.project_id : null;
+    const items = refs.length && project
+      ? d.db.prepare(`SELECT key, kind, title FROM bp_items WHERE project_id=? AND deleted_at IS NULL
+          AND key IN (SELECT value FROM json_each(?))`).all(project, JSON.stringify(refs))
+      : [];
+    return { tasks, items, team: t.name, project_id: project };
+  });
   api.get('/api/teams/:id/tasks/:taskId', async (req) => {
     const t = teams.task(p(req).taskId!);
     // Out of a member's grant reads like a task that does not exist.
@@ -311,9 +339,14 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     // A member sees no console user id: the operator's events carry a null actor id.
     // A member gets the count only here; an approver reads the files through the review's routes while the task waits for them.
     const count = d.attachments?.count(t.id) ?? 0;
-    if (req.member) return { task: { ...teams.taskView(t), attachments_count: count }, events: events.map((e) => (e.actor_kind === 'admin' ? { ...e, actor_id: null } : e)) };
+    const lineage = d.requests?.taskLineage(t.id, req.member?.teams('tasks')) ?? null;
+    const architecture_note = t.status === 'done' ? t.architecture_note ?? null : null;
+    const architectureReviewer = t.architecture_requested && !architecture_note ? teams.architectureReviewer(t) : null;
+    const architecture_reviewer = architectureReviewer ? d.keys.agent(architectureReviewer)?.label ?? null : null;
+    if (req.member) return { task: { ...teams.taskView(t), attachments_count: count, lineage, architecture_note, architecture_reviewer }, events: events.map((e) => (e.actor_kind === 'admin' ? { ...e, actor_id: null } : e)) };
     const recorded_tokens = t.status === 'done' ? d.connector?.wakeBudget.recordedTaskTokens(t.team_id, t.id) ?? null : null;
-    return { task: { ...teams.taskView(t), operator_brief: t.operator_brief ?? null, attachments_count: count, attachments: d.attachments?.consoleView(t.id) ?? { brief: null, rounds: [] }, turn: turnsOf([t.id])(t.id), module_panels:teams.taskPanel?.(t.id) ?? [], recorded_tokens }, events };
+    const walkthrough_tokens_missing = t.status === 'done' && !!architecture_note && (d.connector?.wakeBudget.walkthroughTokensMissing(t.team_id, t.id) ?? false);
+    return { task: { ...teams.taskView(t), people_changes: teams.taskPeopleChanges(t), operator_brief: t.operator_brief ?? null, attachments_count: count, attachments: d.attachments?.consoleView(t.id) ?? { brief: null, rounds: [] }, turn: turnsOf([t.id])(t.id), module_panels:teams.taskPanel?.(t.id) ?? [], recorded_tokens, walkthrough_tokens_missing, lineage, architecture_note, architecture_reviewer }, events };
   });
   // Questions about a task (docs/task-questions.md): the thread for whoever sees the task; asking is the operator's (it wakes an agent).
   const taskOf = (req: FastifyRequest) => {
@@ -331,8 +364,8 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     if (req.member) throw new KeyError('denied', 'Only the operator asks an agent a question.');
     const t = taskOf(req);
     if (!t || !teams.questions) throw new KeyError('not_found', 'task not found');
-    const b = body(z.object({ agent_id: z.string().min(1).max(100), body: z.string().max(4000) }).strict(), req);
-    return teams.questions.ask(actor(req), t.id, b.agent_id, b.body);
+    const b = body(z.object({ agent_id: z.string().min(1).max(100), body: z.string().max(4000), reply_to: z.string().min(1).max(100).optional() }).strict(), req);
+    return teams.questions.ask(actor(req), t.id, b.agent_id, b.body, b.reply_to);
   });
   // The operator's Attach: images and HTML mockups added to the brief as its next version (a path given again replaces
   // that file). At most 1 MB of files a call, the task's version guards a stale screen, and every limit is the hub's.
@@ -553,10 +586,18 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     const b = body(z.object({ short_summary: z.string().max(SHORT_SUMMARY_MAX).nullable(), version: z.number().int().min(1).optional() }).strict(), req);
     return { task: teams.taskView(teams.adminSetShortSummary(p(req).id, p(req).taskId!, b.short_summary, b.version, actor(req))) };
   });
+  api.post('/api/teams/:id/tasks/:taskId/architecture', async (req) => teams.adminRequestArchitecture(p(req).id, p(req).taskId!, actor(req)));
+  api.put('/api/teams/:id/tasks/:taskId/architecture', async (req) => {
+    const b = body(z.object({ enabled: z.boolean(), version: z.number().int().min(1) }).strict(), req);
+    return { task: teams.taskView(teams.adminSetArchitecture(p(req).id, p(req).taskId!, b.enabled, b.version, actor(req))) };
+  });
   // Reassign (one delivery model: nothing returns to open by itself): a task waiting on or started by its worker goes to another.
   api.post('/api/teams/:id/tasks/:taskId/reassign', async (req) => {
-    const b = body(z.object({ agent_id: z.string().min(1).max(100) }).strict(), req);
-    return { task: teams.taskView(teams.adminReassign(p(req).id, p(req).taskId!, b.agent_id, actor(req))) };
+    const agent_id = z.string().min(1).max(100);
+    const b = body(z.union([z.object({ agent_id }).strict(), z.object({
+      agent_id, role: z.enum(['assignee', 'reviewer']), version: z.number().int().min(1),
+    }).strict()]), req);
+    return { task: teams.taskView(teams.adminReassign(p(req).id, p(req).taskId!, b.agent_id, actor(req), 'role' in b ? b : undefined)) };
   });
   // Lift a block (F-34): the task returns to the status it was blocked from.
   api.post('/api/teams/:id/tasks/:taskId/unblock', async (req) => {
@@ -578,7 +619,7 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     // With `scope` (the keys, frozen at send time) it is a refine request: `note` (what should change) is required, up to 2000 characters.
     const b = body(z.object({
       note: z.string().trim().max(2000).optional(), scope: z.array(z.string().max(60)).min(1).max(1000).optional(),
-      checks: z.object({ consistency: z.boolean().optional(), duplicates: z.boolean().optional(), missing_ac: z.boolean().optional() }).strict().optional(),
+      checks: z.object({ consistency: z.boolean().optional(), duplicates: z.boolean().optional(), missing_ac: z.boolean().optional(), criteria: z.boolean().optional() }).strict().optional(),
     }).strict(), req);
     if (b.scope) {
       const checks = { consistency: true, duplicates: true, missing_ac: false, ...b.checks };

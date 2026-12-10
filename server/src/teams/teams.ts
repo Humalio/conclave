@@ -172,6 +172,10 @@ export interface TaskRow {
   recorded_by_kind?: 'admin' | 'agent' | null; recorded_by_id?: string | null; recorded_at?: number | null;
   /** The earlier, done task of the same project that this task fixes (migration 0163). */
   fixes_task_id?: string | null;
+  follows_task_id?: string | null;
+  restored_to_board_at?: number | null;
+  architecture_requested?: number;
+  architecture_note?: string | null;
 }
 /**
  * Task tags (the directives tag model, docs/specification.md): at most 2 per task, lowercase, each 1-24 characters. A
@@ -185,6 +189,8 @@ export const WORK_NEXT_WAIT_S = 25, WORK_NEXT_MAX_WAIT_S = 45;
 /** An unconfirmed item outside a team comes back to the same login as a repeat for this long (a team uses its lease_minutes). */
 export const REPEAT_LEASE_MS = 30 * 60_000;
 /** The work item kinds core itself queues; any other kind is a module's, with its payload in Teams.itemKinds. */
+const ARCHITECTURE_BRIEF = 'Start with where the change fits in the system, then explain the components changed, how the logic or algorithms work, and the integration points. Use a Mermaid diagram when it clarifies the flow. Ground the walkthrough in what shipped and name any limitations.';
+
 export const CORE_ITEM_KINDS: ReadonlySet<string> = new Set(['notice', 'review_requested', 'changes_requested', 'task_assigned', 'message', 'channel_offer', 'share_feedback', 'channel_event']);
 /** A channel_event older than this is old news: it is dropped when picked and counts for no wake (docs/transfers.md). */
 export const CHANNEL_EVENT_MS = 3600_000;
@@ -235,7 +241,7 @@ export const BP_RULE_WORKER = 'The operator reads what you write to the blueprin
 /** The hand-off line in coordinator and worker playbooks (docs/proposals/console-systems.md §8.4, D-21); migration 0107
     appends it to unedited copies and to the polling defaults. */
 /** What a coordinator does on a refine request (docs/blueprint.md §2.6): the end of the L0 notice that announces one. */
-export const REFINE_LINE = "On a refine request (a notice naming a request id), read its scope and note, run the checks it asks for, and file ONE proposal with bp_write {request_id}, giving a reason of at most 200 characters on each op; it is always a proposal, only the requirements in scope may change, and nothing is deleted (drop a requirement with status dropped, naming the merge target in the reason).";
+export const REFINE_LINE = "On a refine request (a notice naming a request id), read its scope and note, run the requested checks, and file ONE proposal with bp_write {request_id}, giving a reason of at most 200 characters for each change. For requirements, drop a requirement by status and name the merge target if any. For acceptance criteria, edit only the existing criteria named in the notice and cite evidence for any proposed result. Do not delete items.";
 /** The stale-questions rule in the coordinator playbook (docs/decisions.md, "When a question goes stale"); migration 0244 adds it to existing copies. */
 export const STALE_QUESTIONS_LINE = 'When task_list shows open questions for the operator, read them with team_decisions and withdraw any that finished work already settled or that no longer fits the plan, with team_ask_update {withdraw: true, reason} and a one-line reason: never leave a stale question for the operator to find.';
 const LEGACY_HANDOFF_LINE = 'After task_submit or task_assign, if the result names a hand-off to an on-demand member, end your turn by passing its wake line to whoever runs you.';
@@ -523,6 +529,8 @@ export class Teams {
       recorded: this.recordedView(t),
       // The fix link, both ways: the done task this one fixes, and the tasks that fix this one.
       fixes: t.fixes_task_id ? this.taskBrief(t.fixes_task_id) : null,
+      follows_task_id: t.follows_task_id ?? null, restored_to_board_at: t.restored_to_board_at ?? null,
+      architecture_requested: !!t.architecture_requested,
       fixed_by: (this.db.prepare('SELECT id, title, status FROM tasks WHERE fixes_task_id=? ORDER BY created_at, rowid').all(t.id) as { id: string; title: string; status: string }[]),
     };
   }
@@ -1240,7 +1248,7 @@ export class Teams {
     }
     const asked = (this.db.prepare(`SELECT COUNT(DISTINCT q.task_id) n FROM task_questions q JOIN tasks k ON k.id=q.task_id WHERE k.team_id=? AND q.to_agent_id=? AND q.author_kind='operator'
       AND NOT EXISTS (SELECT 1 FROM task_question_seen s WHERE s.task_id=q.task_id AND s.agent_id=q.to_agent_id AND s.at>=q.created_at)
-      AND NOT EXISTS (SELECT 1 FROM task_questions r WHERE r.task_id=q.task_id AND r.author_kind='agent' AND r.author_id=q.to_agent_id AND r.created_at>q.created_at)`).get(t.id, agentId) as { n: number }).n;
+      AND NOT EXISTS (SELECT 1 FROM task_questions r WHERE r.task_id=q.task_id AND r.author_kind='agent' AND r.author_id=q.to_agent_id AND (r.reply_to=q.id OR (r.reply_to IS NULL AND r.created_at>q.created_at)))`).get(t.id, agentId) as { n: number }).n;
     if (asked) { lines.push(`the operator's question on ${asked === 1 ? 'a task' : `${asked} tasks`} (task_question_read)`); items.push({ notice: 'task_question' }); }
     if (coordinator && this.statusRequest(t.id)) { lines.push('an update request from the operator (answer it with bp_report)'); items.push({ notice: 'status_request' }); }
     const detail = (this.db.prepare("SELECT COUNT(*) n FROM decisions WHERE team_id=? AND agent_id=? AND status='needs_info'").get(t.id, agentId) as { n: number }).n;
@@ -1574,10 +1582,12 @@ export class Teams {
    * accepts it, or `open`. A coordinator who relays the operator's own request (operator_request {source}) opens it at
    * once; that is kept as relayed (L1) and shown as such, and the operator may demote it.
    */
-  create_task(w: Who, a: { team_id: string; title: string; description?: string; short_summary?: string; claimable?: boolean; reviewer?: string; refs?: string[]; notes?: string[]; review?: TaskReview; required_artifacts?: string[]; operator_request?: { source: string; start_now?: boolean }; found_from?: FindingSource; found_ref?: string; changes?: boolean; tags?: string[]; fixes?: string }): TaskRow {
+  create_task(w: Who, a: { team_id: string; title: string; description?: string; short_summary?: string; claimable?: boolean; reviewer?: string; refs?: string[]; notes?: string[]; review?: TaskReview; required_artifacts?: string[]; operator_request?: { source: string; start_now?: boolean }; found_from?: FindingSource; found_ref?: string; changes?: boolean; tags?: string[]; fixes?: string; follows?: string }): TaskRow {
     const team = this.mustTeam(a.team_id);
     this.act(w, team, 'task.create');
     const fixes = a.fixes ? this.checkFixes(team, a.fixes) : null;
+    const follows = a.follows ? this.task(a.follows) : null;
+    if (a.follows && follows?.team_id !== team.id) throw err('invalid_argument', 'follows must name an existing task on this team.');
     const tags = this.checkTaskTags(team.id, a.tags ?? []);
     const source = a.operator_request ? a.operator_request.source?.trim().slice(0, 200) : undefined;
     const role = this.roleOf(team.id, w.agentId)!;
@@ -1617,8 +1627,8 @@ export class Teams {
     tx(this.db, () => {
       this.db.prepare('INSERT INTO tasks(id,team_id,title,description,short_summary,status,claimable,reviewer_agent_id,created_by_agent,created_at,updated_at,plan_refs,pending_refs,review,operator_request_source,operator_request_by,operator_request_at,tags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
         .run(id, team.id, a.title, a.description ?? null, normShortSummary(a.short_summary), status, a.claimable ? 1 : 0, a.reviewer ?? null, w.agentId, now, now, refs.live, refs.pending, review, source ?? null, source ? w.agentId : null, source ? now : null, JSON.stringify(tags));
-      this.db.prepare('UPDATE tasks SET prep_stage=?, found_from=?, found_ref=?, required_artifacts=? WHERE id=?')
-        .run(status === 'backlog' ? stage : null, a.found_from ?? null, a.found_ref?.trim() || null, JSON.stringify(required), id);
+      this.db.prepare('UPDATE tasks SET prep_stage=?, found_from=?, found_ref=?, required_artifacts=?, follows_task_id=? WHERE id=?')
+        .run(status === 'backlog' ? stage : null, a.found_from ?? null, a.found_ref?.trim() || null, JSON.stringify(required), follows?.id ?? null, id);
       if (a.notes?.length) this.setNotes(w, id, status, undefined, a.notes);
       // The originating owner: the creating agent's owner, as it is now (an admin's agents and unowned ones record theirs or null).
       // While delegated, the person it runs for wrote the text (docs/checkout.md §9 F1): the task is labelled with them.
@@ -1928,8 +1938,13 @@ export class Teams {
     if (role === 'coordinator' && team.recruiting && team.recruiting !== 'off') acts.push('team.recruit');
     return adjustActions(acts, role, appliedOf(team)?.def, agentId ? memberKeys(role, this.keys.agent(agentId)) : undefined);
   }
-  update_task(w: Who, a: { task_id: string; version: number; title?: string; description?: string; short_summary?: string; refs?: string[]; notes?: string[]; reviewer?: string; review?: TaskReview; reason?: string; tags?: string[]; fixes?: string | null; stage?:PrepStage; size?:'S'|'M'|'L'; review_ref?:string; suggest_drop?:string; suggested_assignee?:string|null }): TaskRow {
+  update_task(w: Who, a: { task_id: string; version: number; title?: string; description?: string; short_summary?: string; refs?: string[]; notes?: string[]; reviewer?: string; review?: TaskReview; reason?: string; tags?: string[]; fixes?: string | null; stage?:PrepStage; size?:'S'|'M'|'L'; review_ref?:string; suggest_drop?:string; suggested_assignee?:string|null; architecture?: string }): TaskRow {
     const { t, team } = this.mustTask(a.task_id);
+    if (a.architecture !== undefined) {
+      if (Object.entries(a).some(([key, value]) => !['task_id', 'version', 'architecture'].includes(key) && value !== undefined))
+        throw err('invalid_argument', 'Publish the architecture walkthrough in a separate task_update.');
+      return this.publishArchitecture(w, t, team, a.architecture, a.version);
+    }
     if (this.isOperatorDraft(t)) throw err('denied', 'This draft is still with the operator in Drafts & Backlog.');
     if (a.stage !== undefined || a.size !== undefined || a.review_ref !== undefined || a.suggest_drop !== undefined || a.suggested_assignee !== undefined) {
       if ([a.title,a.description,a.short_summary,a.refs,a.notes,a.reviewer,a.review,a.reason,a.tags,a.fixes].some((value) => value !== undefined)) throw err('invalid_argument','Save Preparation fields separately from other task changes.');
@@ -2138,6 +2153,83 @@ export class Teams {
       const r = this.db.prepare('UPDATE tasks SET short_summary=?, version=version+1, updated_at=? WHERE id=? AND version=?').run(next, Date.now(), t.id, t.version);
       if (r.changes === 0) throw err('conflict', 'The task changed first. Reload it.');
       this.audit.event(actor, 'task.short_summary', { kind: 'task', id: t.id }, { team: team.id, title: t.title.slice(0, 200), cleared: next === null });
+    });
+    return this.task(t.id)!;
+  }
+  architectureReviewer(t: TaskRow): string | null {
+    if (!t.team_id) return null;
+    if (t.status === 'in_review') return t.reviewer_agent_id;
+    const approval = this.db.prepare("SELECT actor_id, actor_kind, tool FROM task_events WHERE task_id=? AND to_status='approved' AND from_status<>'approved' ORDER BY id DESC LIMIT 1")
+      .get(t.id) as { actor_id: string | null; actor_kind: string; tool: string } | undefined;
+    if (approval?.actor_kind !== 'agent' || approval.tool !== 'task_review' || !approval.actor_id) return null;
+    const member = this.members(t.team_id).find((m) => m.agent_id === approval.actor_id);
+    const credential = member ? this.keys.credential(member.credential_id) : null;
+    return member && credential && this.keys.effectiveStatus(credential) === 'active' && this.canReview(this.mustTeam(t.team_id), member.agent_id)
+      ? member.agent_id : null;
+  }
+
+  private notifyArchitecture(t: TaskRow): string | null {
+    const reviewer = this.architectureReviewer(t);
+    const ref = { task: t.id, state: t.status };
+    const body = 'The operator requested an Architecture & implementation walkthrough for task ' + t.id + '. ';
+    if (reviewer) {
+      const action = t.status === 'in_review'
+        ? 'Include your verified walkthrough in task_review (architecture) when approving. You can use the draft from the assignee from task_list as a starting point. '
+        : 'You approved this task. Publish your verified walkthrough using task_update with task_id, version and architecture. ';
+      this.keys.notify(reviewer, 'task_architecture', body + action + ARCHITECTURE_BRIEF, ref);
+    } else if (t.team_id) {
+      this.notifyMembers(t.team_id, 'task_architecture', body + 'Publish it using task_update with task_id, version and architecture. ' + ARCHITECTURE_BRIEF, ['coordinator'], ref);
+    }
+    return reviewer;
+  }
+
+  adminRequestArchitecture(teamId: string, taskId: string, actor: Actor): { reviewer: string | null } {
+    const { t, team } = this.mustTask(taskId);
+    if (team.id !== teamId) throw err('not_found', 'task not found');
+    if (t.status !== 'done' || !t.architecture_requested || t.architecture_note)
+      throw err('invalid_state', 'This task has no outstanding finished walkthrough.');
+    return tx(this.db, () => {
+      const recent = this.db.prepare("SELECT 1 FROM agent_notices WHERE ref_id=? AND kind='task_architecture' AND ref_state='done' AND created_at>?")
+        .get(t.id, Date.now() - 60_000);
+      if (recent) throw err('conflict', 'A walkthrough was requested in the last minute.');
+      const reviewer = this.notifyArchitecture(t);
+      this.audit.event(actor, 'task.architecture_requested', { kind: 'task', id: t.id }, { team: team.id, reviewer });
+      return { reviewer };
+    });
+  }
+
+  private publishArchitecture(w: Who, t: TaskRow, team: TeamRow, text: string, version: number): TaskRow {
+    const reviewer = this.architectureReviewer(t);
+    this.act(w, team, reviewer ? 'task.review' : 'task.create', 'publish an architecture walkthrough');
+    if (reviewer && reviewer !== w.agentId) throw err('denied', 'The reviewer who approved this task owns its architecture walkthrough.');
+    if (!t.architecture_requested || !['approved', 'done'].includes(t.status))
+      throw err('invalid_state', 'The operator must request a walkthrough and the task must be approved before publishing separately.');
+    const note = scrub(text.trim());
+    if (!note || note.length > 12000) throw err('invalid_argument', 'Write a walkthrough between 1 and 12000 characters.');
+    tx(this.db, () => {
+      const r = this.db.prepare('UPDATE tasks SET architecture_note=?, version=version+1 WHERE id=? AND version=?').run(note, t.id, version);
+      if (!r.changes) throw err('conflict', 'The task changed. Re-read it with task_list.');
+      this.audit.event(this.ag(w.agentId), 'task.architecture_published', { kind: 'task', id: t.id }, { team: team.id });
+    });
+    return this.task(t.id)!;
+  }
+
+  adminSetArchitecture(teamId: string, taskId: string, enabled: boolean, version: number, actor: Actor): TaskRow {
+    const { t, team } = this.mustTask(taskId);
+    if (team.id !== teamId) throw err('not_found', 'task not found');
+    if (TERMINAL.includes(t.status)) throw err('invalid_state', 'The task has already ended.');
+    if (version !== t.version) throw err('conflict', 'The task changed. Reload it.');
+    if (!!t.architecture_requested === enabled) return t;
+    tx(this.db, () => {
+      const r = this.db.prepare('UPDATE tasks SET architecture_requested=?, architecture_note=NULL, version=version+1 WHERE id=? AND version=?')
+        .run(Number(enabled), t.id, version);
+      if (!r.changes) throw err('conflict', 'The task changed. Reload it.');
+      this.audit.event(actor, 'task.architecture_requested', { kind: 'task', id: t.id }, { team: team.id, enabled });
+      if (enabled && ['in_review', 'approved'].includes(t.status)) {
+        this.notifyArchitecture(this.task(t.id)!);
+      } else if (enabled && t.assignee_agent_id) {
+        this.keys.notify(t.assignee_agent_id, 'task_architecture', 'The operator requested an Architecture & implementation walkthrough for task ' + t.id + '. Read the current request with task_list and include the walkthrough in task_submit (architecture). ' + ARCHITECTURE_BRIEF, { task: t.id, state: t.status });
+      }
     });
     return this.task(t.id)!;
   }
@@ -2358,14 +2450,48 @@ export class Teams {
   private tellReassigned(t: TaskRow, from: string, to: string): void {
     this.keys.notify(from, 'task_released', `Task ${l2(t.title)} (${t.id}) was reassigned to ${this.keys.agent(to)?.label ?? to}. Stop working on it; tell the coordinator where any unsubmitted work is.`, { task: t.id, state: 'released' });
   }
+  /** Eligible replacements for the People card. Null means the role is locked in this phase. */
+  taskPeopleChanges(t: TaskRow, team = this.mustTeam(t.team_id!)) {
+    const mayAssign = t.status === 'open' || t.status === 'assigned';
+    const mayReview = (mayAssign || t.status === 'in_progress' || t.status === 'changes_requested') && this.effectiveReview(t) !== 'none';
+    const members = mayAssign || mayReview ? this.members(team.id).filter((m) => {
+      const key = this.keys.credential(m.credential_id);
+      return !!key && this.keys.effectiveStatus(key) === 'active' && !this.awayNow(m);
+    }) : [];
+    return {
+      assignee: mayAssign ? members.filter((m) => m.agent_id !== t.assignee_agent_id && ['worker', 'coordinator'].includes(m.role)).map((m) => m.agent_id) : null,
+      reviewer: mayReview ? members.filter((m) => m.agent_id !== t.reviewer_agent_id && m.agent_id !== t.assignee_agent_id
+        && (!t.found_from || m.agent_id !== t.created_by_agent) && this.canReview(team, m.agent_id) && !this.delegatedTo(m.agent_id)).map((m) => m.agent_id) : null,
+    };
+  }
   /**
    * The operator reassigns a task (POST /api/teams/:id/tasks/:taskId/reassign; Needs you, Reassign): the same checks and
    * hand-off as task_assign, keeping its reviewer unless that is the new assignee. Audited.
    */
-  adminReassign(teamId: string, taskId: string, agentId: string, actor: Actor): TaskRow {
+  adminReassign(teamId: string, taskId: string, agentId: string, actor: Actor, edit?: { role: 'assignee' | 'reviewer'; version: number }): TaskRow {
     this.tick();
     const { t, team } = this.mustTask(taskId);
     if (team.id !== teamId) throw err('not_found', 'task not found');
+    if (edit) {
+      const candidates = this.taskPeopleChanges(t, team)[edit.role];
+      if (!candidates) throw err('invalid_state', edit.role === 'reviewer'
+        ? 'The reviewer can change only before the task enters review.'
+        : 'The assignee can change here only before work starts.');
+      if (edit.version !== t.version) throw err('conflict', 'This task changed. Reload it before changing who is assigned.');
+      if (!candidates.includes(agentId)) throw err('invalid_argument', 'Choose an eligible team member for this role.');
+      if (edit.role === 'reviewer') {
+        this.checkNamedReviewer(team.id, agentId, t.assignee_agent_id, t.found_from ? t.created_by_agent : null);
+        tx(this.db, () => {
+          this.db.prepare('UPDATE tasks SET reviewer_agent_id=?, version=version+1, updated_at=? WHERE id=?').run(agentId, Date.now(), t.id);
+          this.event(t.id, t.status, t.status, actor, 'admin_reviewer', agentId);
+          this.audit.event(actor, 'task.reassign', { kind: 'task', id: t.id }, { team: team.id, role: 'reviewer', from: t.reviewer_agent_id, to: agentId, status: t.status });
+          if (t.reviewer_agent_id && this.roleOf(team.id, t.reviewer_agent_id)) {
+            this.keys.notify(t.reviewer_agent_id, 'review_cancelled', `You are no longer the reviewer of ${l2(t.title)} (${t.id}). No verdict is due from you.`, { task: t.id, state: t.status });
+          }
+        });
+        return this.task(t.id)!;
+      }
+    }
     if (t.status === 'backlog' || t.status === 'discarded') throw err('invalid_state', BACKLOG_HINT(t));
     const prev = this.checkReassign(t, agentId);
     this.checkAssignee(team.id, agentId);
@@ -2548,8 +2674,10 @@ export class Teams {
       throw err('invalid_state', `The current submission is missing required files: ${missing.map((path) => JSON.stringify(path)).join(', ')}. Submit those files for review.`);
     }
   }
-  submit(w: Who, a: { task_id: string; summary: string; share_id?: string; share_version?: number; refs?: string[] }): TaskRow {
+  submit(w: Who, a: { task_id: string; summary: string; share_id?: string; share_version?: number; refs?: string[]; architecture?: string }): TaskRow {
     const { t, team } = this.assigneeTask(w, a.task_id, ['in_progress', 'in_review']);
+    const architecture = t.architecture_requested && a.architecture ? scrub(a.architecture.trim()) || null : null;
+    if (architecture && architecture.length > 12000) throw err('invalid_argument', 'The architecture walkthrough is too long.');
     // Refs the work served are checked before anything changes, and written with the submission.
     const add = this.refsToAdd(t, team.id, a.refs);
     a = { ...a, ...this.submittedShare(w, a) };
@@ -2558,14 +2686,14 @@ export class Teams {
       if (this.reviewRoute(t, team, w.agentId) !== t.reviewer_agent_id) {
         throw err('invalid_state', 'The current reviewer cannot take this submission. Ask the coordinator to change the reviewer with task_update before replacing it.');
       }
-      return this.replaceSubmission(w, t, team, a, add);
+      return this.replaceSubmission(w, t, team, a, architecture, add);
     }
     // No review (policy or task): straight to approved, no reviewer and no review request; the summary stays in the history.
     if (this.effectiveReview(t) === 'none') {
       const now = Date.now();
       tx(this.db, () => {
-        this.db.prepare('UPDATE tasks SET summary=?, share_id=?, share_version=?, version=version+1, submitted_version=version+1, updated_at=? WHERE id=?')
-          .run(a.summary, a.share_id ?? null, a.share_version ?? null, now, t.id);
+        this.db.prepare('UPDATE tasks SET summary=?, architecture_note=?, share_id=?, share_version=?, version=version+1, submitted_version=version+1, updated_at=? WHERE id=?')
+          .run(a.summary, architecture, a.share_id ?? null, a.share_version ?? null, now, t.id);
         this.event(t.id, 'in_progress', 'in_progress', this.ag(w.agentId), 'task_submit', a.summary);
         this.putAddedRefs(w, t, add, 'task_submit', false);
         this.approveWithoutReview({ ...t, version: t.version + 1 }, team, this.ag(w.agentId), w, this.reviewPolicy(team.id) === 'none' && t.review === 'none' ? 'policy' : 'task');
@@ -2575,8 +2703,8 @@ export class Teams {
     const reviewer = this.reviewRoute(t, team, w.agentId);
     const now = Date.now();
     tx(this.db, () => {
-      this.db.prepare("UPDATE tasks SET status='in_review', summary=?, reviewer_agent_id=?, share_id=?, share_version=?, lease_expires_at=NULL, progress_until=NULL, overdue_at=NULL, version=version+1, submitted_version=version+1, updated_at=? WHERE id=?")
-        .run(a.summary, reviewer, a.share_id ?? null, a.share_version ?? null, now, t.id);
+      this.db.prepare("UPDATE tasks SET status='in_review', summary=?, architecture_note=?, reviewer_agent_id=?, share_id=?, share_version=?, lease_expires_at=NULL, progress_until=NULL, overdue_at=NULL, version=version+1, submitted_version=version+1, updated_at=? WHERE id=?")
+        .run(a.summary, architecture, reviewer, a.share_id ?? null, a.share_version ?? null, now, t.id);
       this.event(t.id, 'in_progress', 'in_review', this.ag(w.agentId), 'task_submit', a.summary); // the whole summary: each version stays in the history
       this.putAddedRefs(w, t, add, 'task_submit', false);
       // A person's review is no agent's turn: the work turn just closes.
@@ -2704,11 +2832,11 @@ export class Teams {
    * replacement is not a review round. The review turn re-opens (src/teams/turns.ts): the reviewer has not seen the new
    * submission, and its review deadline counts from now.
    */
-  private replaceSubmission(w: Who, t: TaskRow, team: TeamRow, a: { summary: string; share_id?: string; share_version?: number }, add: AddedRefs = null): TaskRow {
+  private replaceSubmission(w: Who, t: TaskRow, team: TeamRow, a: { summary: string; share_id?: string; share_version?: number }, architecture: string | null, add: AddedRefs = null): TaskRow {
     const now = Date.now();
     tx(this.db, () => {
-      const r = this.db.prepare("UPDATE tasks SET summary=?, share_id=?, share_version=?, version=version+1, submitted_version=version+1, updated_at=? WHERE id=? AND status='in_review' AND version=?")
-        .run(a.summary, a.share_id ?? null, a.share_version ?? null, now, t.id, t.version);
+      const r = this.db.prepare("UPDATE tasks SET summary=?, architecture_note=?, share_id=?, share_version=?, version=version+1, submitted_version=version+1, updated_at=? WHERE id=? AND status='in_review' AND version=?")
+        .run(a.summary, architecture, a.share_id ?? null, a.share_version ?? null, now, t.id, t.version);
       if (r.changes === 0) throw err('conflict', 'The task changed while you replaced the submission. Call task_list for the current state.');
       // The replaced summary stays in the history as the note of the event that submitted it; this one records the new one.
       this.event(t.id, 'in_review', 'in_review', this.ag(w.agentId), 'task_submit', a.summary);
@@ -2737,7 +2865,7 @@ export class Teams {
     });
     return this.task(t.id)!;
   }
-  review(w: Who, a: { task_id: string; decision: 'approve' | 'request_changes'; comments: string; version: number; reason?: 'evidence_unreadable' }): TaskRow {
+  review(w: Who, a: { task_id: string; decision: 'approve' | 'request_changes'; comments: string; version: number; reason?: 'evidence_unreadable'; architecture?: string }): TaskRow {
     this.tick();
     const { t, team } = this.mustTask(a.task_id);
     if (t.found_from && w.agentId === t.created_by_agent) throw err('denied','A finding’s creator cannot review it.');
@@ -2757,6 +2885,9 @@ export class Teams {
     // A verdict names the task version the reviewer read. One older than the current submission is refused: the assignee replaced it.
     if (!Number.isInteger(a.version)) throw err('invalid_argument', 'Pass version, the task version you read with task_list.');
     if (t.submitted_version != null && a.version < t.submitted_version) throw err('conflict', 'The submission changed; re-read it with task_list.');
+    const architecture = t.architecture_requested && a.decision === 'approve' ? scrub(a.architecture?.trim() || '') : null;
+    if (architecture === '' || (architecture && architecture.length > 12000))
+      throw err('invalid_argument', 'The operator requested an Architecture & implementation walkthrough. Read the task and include your verified walkthrough in task_review (architecture) when approving.');
     if (a.decision === 'approve') this.checkRequiredArtifacts(t, t.share_id, t.share_version);
     // A submission is L2 and may tell the reviewer to paste a secret into the verdict. A Conclave key is refused before this
     // (the leak guard); third-party tokens, private key blocks and URL user parts go through the vault copy's filter, and the
@@ -2770,7 +2901,7 @@ export class Teams {
     if (a.decision === 'approve') {
       tx(this.db, () => {
         this.onTaskApproved?.(t, w.agentId, w);
-        this.db.prepare("UPDATE tasks SET status='approved', review_comments=?, version=version+1, updated_at=? WHERE id=?").run(a.comments, now, t.id);
+        this.db.prepare("UPDATE tasks SET status='approved', review_comments=?, architecture_note=?, version=version+1, updated_at=? WHERE id=?").run(a.comments, architecture, now, t.id);
         this.event(t.id, 'in_review', 'approved', this.ag(w.agentId), 'task_review', a.comments.slice(0, 500));
         this.turns.close(t.id, 'acted', now, this.ag(w.agentId));
         if (!team.close_on_approve) {
@@ -2969,6 +3100,10 @@ export class Teams {
     tx(this.db, () => {
       this.db.prepare("UPDATE tasks SET status='done', approval_requested=0, version=version+1, updated_at=? WHERE id=?").run(Date.now(), t.id);
       this.event(t.id, t.status, 'done', actor, tool, note);
+      const finished = this.task(t.id)!;
+      if (t.team_id && finished.architecture_requested && !finished.architecture_note) {
+        this.notifyArchitecture(finished);
+      }
     });
   }
   /** Administrator approval of a checkpoint (task done). */
@@ -2986,7 +3121,9 @@ export class Teams {
     const { t, team } = this.mustTask(taskId);
     if (team.id !== teamId) throw err('not_found', 'task not found');
     if (dismissed && !TERMINAL.includes(t.status)) throw err('invalid_state', `Only a done, cancelled or discarded task can be hidden (this one is ${t.status}).`);
-    this.db.prepare('UPDATE tasks SET dismissed_at=? WHERE id=?').run(dismissed ? Date.now() : null, t.id);
+    const now = Date.now();
+    this.db.prepare('UPDATE tasks SET dismissed_at=?, restored_to_board_at=? WHERE id=?')
+      .run(dismissed ? now : null, dismissed ? null : t.dismissed_at && t.status === 'done' ? now : t.restored_to_board_at ?? null, t.id);
     this.audit.event(actor, dismissed ? 'task.dismiss' : 'task.restore', { kind: 'task', id: taskId }, { team: teamId, title: t.title });
     return this.task(taskId)!;
   }
@@ -3512,13 +3649,14 @@ export class Teams {
    * Refine requirements (docs/blueprint.md, "Refine with the coordinator"): a plan request with the frozen scope and the
    * checks. The coordinator is told in hub words (L0), with the operator's note and the request id to pass to bp_write.
    */
-  requestRefine(teamId: string, a: { note: string; keys: string[]; checks: { consistency: boolean; duplicates: boolean; missing_ac: boolean } }, actor: Actor): { team: TeamRow; request_id: number } {
+  requestRefine(teamId: string, a: { note: string; keys: string[]; checks: { consistency: boolean; duplicates: boolean; missing_ac: boolean; criteria?: boolean } }, actor: Actor): { team: TeamRow; request_id: number } {
     const t = this.mustTeam(teamId);
     const r = this.bp().requestRefine(t.id, a, reqBy(actor));
-    const checks = [a.checks.consistency && 'consistency', a.checks.duplicates && 'duplicates', a.checks.missing_ac && 'missing acceptance criteria'].filter(Boolean).join(', ') || 'none';
-    const keys = this.bp().openRefineOf(t.id);
+    const checks = [a.checks.consistency && 'consistency', a.checks.duplicates && 'duplicates', !a.checks.criteria && a.checks.missing_ac && 'missing acceptance criteria'].filter(Boolean).join(', ') || 'none';
+    const keys = this.bp().openRefineOf(t.id, !!a.checks.criteria);
     const scope = keys?.scope_keys ? (JSON.parse(keys.scope_keys) as string[]) : a.keys;
-    this.notifyMembers(t.id, 'plan_request', `The administrator asks you to refine requirements of team "${t.name}" (${t.id}), request ${r.id}${r.edited ? ' (updated)' : ''}. Requirements in scope (${scope.length}): ${scope.join(', ')}. Checks asked for: ${checks}. What should change: ${a.note.trim()} ${REFINE_LINE.replace("{request_id}", `{request_id: ${r.id}}`)}`, ['coordinator']);
+    const target = a.checks.criteria ? 'acceptance criteria' : 'requirements';
+    this.notifyMembers(t.id, 'plan_request', `The administrator asks you to refine ${target} of team "${t.name}" (${t.id}), request ${r.id}${r.edited ? ' (updated)' : ''}. Items in scope (${scope.length}): ${scope.join(', ')}. Checks asked for: ${checks}. What should change: ${a.note.trim()} ${REFINE_LINE.replace("{request_id}", `{request_id: ${r.id}}`)}`, ['coordinator']);
     this.audit.event(actor, 'team.refine_request', { kind: 'team', id: t.id }, { request: r.id, keys: scope.length });
     return { team: this.team(t.id)!, request_id: r.id };
   }

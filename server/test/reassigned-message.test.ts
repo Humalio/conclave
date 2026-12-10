@@ -28,7 +28,7 @@ async function session(secret: string): Promise<Call> {
 }
 let n = 0;
 /** A running team: coordinator, two workers and a reviewer, each logged in. */
-async function team() {
+async function team(withAlternateReviewer = false) {
   const name = `RM${++n}`;
   const agent = async (label: string) => {
     const a = app.keys.createAgent(`${name}-${label}`, null, sys);
@@ -37,10 +37,12 @@ async function team() {
     return { id: a.id, cred: k.credential.id, label: `${name}-${label}`, call: await session(k.secret) };
   };
   const [c, w, w2, r] = [await agent('coord'), await agent('worker'), await agent('worker2'), await agent('rev')];
+  const alternate = withAlternateReviewer ? await agent('reviewer2') : null;
   const id = app.teams.create({ name, goal: 'g', members: [{ agent_id: c.id, role: 'coordinator', credential_id: c.cred }, { agent_id: w.id, role: 'worker', credential_id: w.cred },
-    { agent_id: w2.id, role: 'worker', credential_id: w2.cred }, { agent_id: r.id, role: 'reviewer', credential_id: r.cred }] }, sys).id;
+    { agent_id: w2.id, role: 'worker', credential_id: w2.cred }, { agent_id: r.id, role: 'reviewer', credential_id: r.cred },
+    ...(alternate ? [{ agent_id: alternate.id, role: 'reviewer', credential_id: alternate.cred }] : [])] }, sys).id;
   app.teams.start(id, sys);
-  return { id, c, w, w2, r };
+  return { id, c, w, w2, r, alternate };
 }
 type T = Awaited<ReturnType<typeof team>>;
 const started = async (X: T, who = X.w) => {
@@ -83,6 +85,38 @@ beforeAll(async () => {
 afterAll(async () => { await app?.close(); });
 
 describe('a worker whose task was reassigned', () => {
+  it('lets the operator edit each People role only before its work starts', async () => {
+    const X = await team(true);
+    const alternate = X.alternate!;
+    const { id } = ok(await X.c.call('task_create', { team_id: X.id, title: 'Versioned role changes', reviewer: X.r.id })).task;
+    const path = `${base}/api/teams/${X.id}/tasks/${id}`;
+    const headers = { 'content-type': 'application/json', cookie, 'x-csrf-token': csrf };
+    const getTask = async () => (await (await fetch(path, { headers })).json()).task;
+    const change = (role: string, agent_id: string, version: number) => fetch(path + '/reassign', {
+      method: 'POST', headers, body: JSON.stringify({ role, agent_id, version }),
+    });
+    const open = await getTask();
+    expect(open.people_changes.reviewer).toEqual([alternate.id]);
+    expect((await change('assignee', X.w2.id, open.version)).status).toBe(200);
+    const assigned = await getTask();
+    expect(assigned.assignee).toBe(X.w2.id);
+    expect((await change('reviewer', alternate.id, open.version)).status).toBe(409);
+    ok(await X.w2.call('task_start', { task_id: id }));
+    const startedTask = await getTask();
+    expect(startedTask.people_changes.assignee).toBeNull();
+    expect((await change('assignee', X.w.id, startedTask.version)).ok).toBe(false);
+    expect((await change('reviewer', X.w2.id, startedTask.version)).ok).toBe(false);
+    const updated = await change('reviewer', alternate.id, startedTask.version);
+    expect(updated.status, await updated.text()).toBe(200);
+    const changed = await getTask();
+    expect(changed).toMatchObject({ status: 'in_progress', reviewer: alternate.id, assignee: X.w2.id });
+    expect(changed.turn.holder).toBe(startedTask.turn.holder);
+    ok(await X.w2.call('task_submit', { task_id: id, summary: 'Ready to review.' }));
+    const review = await getTask();
+    expect(review.status).toBe('in_review');
+    expect(review.people_changes.reviewer).toBeNull();
+    expect((await change('reviewer', X.r.id, review.version)).ok).toBe(false);
+  });
   it('is told where the task went when it submits, starts or reports on it, whatever state the task is in', async () => {
     const X = await team();
     const id = await started(X);

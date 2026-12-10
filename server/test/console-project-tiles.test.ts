@@ -93,7 +93,7 @@ describe('the Delivery card', () => {
   it('shows three tiles with the counts, and bars that match them', () => {
     const html = built.teamDeliveryCard(summary(), 'tm_a');
     expect(html).not.toContain('<h3>Delivery</h3>');
-    expect(html).toContain('<section class="sec tm-project-card" aria-label="Delivery"><div class="kd-h tm-go-row"><a class="btn sm tm-go" href="#blueprint/prj_1%7C2%7Ctm_a" aria-label="Requirements">Requirements</a><a class="btn sm tm-go" href="#blueprint/prj_1%7Cdes%7Ctm_a" aria-label="Backlog">Backlog</a>');
+    expect(html).toContain('<section class="tm-delivery" aria-label="Delivery"><div class="kd-h tm-go-row"><a class="btn sm tm-go" href="#blueprint/prj_1%7C2%7Ctm_a" aria-label="Requirements">Requirements</a><a class="btn sm tm-go" href="#blueprint/prj_1%7Cdes%7Ctm_a" aria-label="Backlog">Backlog</a>');
     expect(html).not.toContain('ghost');
     const [req, ac, ms] = tiles(html);
     expect(tiles(html)).toHaveLength(3);
@@ -130,7 +130,7 @@ describe('the Delivery card', () => {
     expect(tiles(html)).toHaveLength(0);
     expect(html).toContain('aria-label="Requirements">Requirements</a><a class="btn sm tm-go" href="#blueprint/prj_1%7Cdes%7Ctm_a" aria-label="Backlog">Backlog</a>');
     expect(html).toContain('<b>Plan delivery</b>');
-    expect(html).toContain('Add requirements, acceptance criteria and a milestone, and this card tracks them.');
+    expect(html).toContain('Add requirements, acceptance criteria and a milestone to track progress.');
     // Add requirement, plus the header's Requirements and Backlog.
     expect(html.match(/class="btn/g)).toHaveLength(3);
     expect(html).toContain('<a class="btn sm" href="#blueprint/prj_1%7C2%7Ctm_a%7C%7Ckind%3Dfr%2Cnfr%26sel%3Dlive"><i-plus>Add requirement</a>');

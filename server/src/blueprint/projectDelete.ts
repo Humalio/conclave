@@ -31,6 +31,7 @@ const HOLDERS: { what: string; sql: string; one: string; many?: string }[] = [
   { what: 'agents', sql: 'SELECT COUNT(*) n FROM agents WHERE lower(trim(project)) IN (lower(trim(?2)), lower(trim(?3)))', one: 'agent' },
   { what: 'task_history', sql: 'SELECT COUNT(DISTINCT task_id) n FROM task_events WHERE project_id=?', one: 'task in its history', many: 'tasks in its history' },
   { what: 'decisions', sql: 'SELECT COUNT(*) n FROM decisions WHERE project_id=?', one: 'decision' },
+  { what: 'budget_expenses', sql: "SELECT COALESCE(SUM(json_array_length(plan,'$.expenses')),0) n FROM project_budgets WHERE project_id=?", one: 'budget expense' },
   // Optional module data is checked at this same point in the hold list.
   { what: 'restores', sql: 'SELECT COUNT(*) n FROM bp_restores WHERE project_id=?', one: 'Blueprint restore', many: 'Blueprint restores' },
   { what: 'rules', sql: "SELECT COUNT(*) n FROM directives WHERE status='active' AND scope_kind='project' AND scope_ref=?", one: 'project rule' },

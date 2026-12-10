@@ -48,7 +48,9 @@ describe('the task screen', () => {
     reportAt.setHours(9, 5, 0, 0);
     const unknown = { state: 'unknown', at: null };
     const detail = (patch: Record<string, unknown> = {}) => delivLine({ id: 'task_1', status: 'in_progress', turn: turn(patch) }, 'team_1');
-    expect(detail({ phase: 'work', seen_at: 1, execution: unknown })).toContain('Execution · Last execution unknown');
+    expect(detail({ phase: 'work', seen_at: 1, execution: unknown })).toContain('Read by assignee');
+    expect(detail({ phase: 'work', activity: { tool: 'task_start', at: reportAt.getTime() }, execution: unknown })).toContain('Task started 09:05');
+    expect(detail({ phase: 'work', activity: { tool: 'task_progress', at: reportAt.getTime() }, execution: unknown })).toContain('Progress reported 09:05');
     expect(detail({ phase: 'work', seen_at: 1, execution: { state: 'running', at: reportAt.getTime() } })).toContain('Running on its PC · reported 09:05');
     expect(detail({ phase: 'queued', seen_at: 1, execution: unknown })).toContain('Read by assignee');
     expect(detail({ phase: 'queued', delivered_at: reportAt.getTime(), execution: unknown })).toContain('Delivered, unread');
@@ -56,13 +58,13 @@ describe('the task screen', () => {
     expect(between('function taskCard(', '\nfunction boardHtml')).toContain('tkExecution(k.turn)');
     expect(between('function taskRow(', '\nconst memberRow')).toContain('tkExecution(k.turn)');
   });
-  it('shows who holds it and "Not delivered yet", with Reassign for the operator', () => {
+  it('shows who holds it and "Not delivered yet", with Wake again and Stop for the operator', () => {
     S.me = { role: 'admin' };
     const h = delivLine({ id: 'task_1', status: 'assigned', turn: turn() }, 'team_1');
     expect(h).toContain('Developer 2 · ');
     expect(h).toContain('<span class="warn-t">Not delivered yet</span>');
-    expect(h).toContain('data-reassign="team_1|task_1"');
-    expect(h).toContain('Reassign</button>');
+    expect(h).toContain('data-wakeagain="ag_w|task_1"');
+    expect(h).toContain('data-tkstop="team_1|task_1"');
   });
   it('offers no Reassign to a viewer, nor on a task in review; shows nothing once delivered and read for a viewer', () => {
     S.me = { role: 'viewer' };
@@ -76,6 +78,7 @@ describe('the task screen', () => {
   });
   it('is rendered under the task\'s progress, and styled to wrap on a phone', () => {
     expect(js).toContain('${lifecycle(k, t, events)}${delivLine(k, t.id)}');
+    expect(js).toContain("['done', 'backlog'].includes(k.status) ? '' : `<section class=\"sec tk-lc\">");
     expect(css).toMatch(/\.tk-deliv\{[^}]*flex-wrap:wrap[^}]*white-space:normal/);
   });
   it('a waiting review on the board says it in the same words', () => {

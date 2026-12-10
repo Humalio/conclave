@@ -44,11 +44,12 @@ describe('the timeline rows stay inside their card', () => {
   });
   it('a row that opens keeps the divider between rows, but not first in the list or under a day', () => {
     expect(css).toContain('.tk-tle>summary>.lrow:first-child{border-top:1px solid var(--line)}');
-    expect(css).toContain('.tk-tlr>.tk-tle:first-child>summary>.lrow,.tk-tlr>.overline+.tk-tle>summary>.lrow{border-top:0}');
+    expect(css).toContain('.event-timeline>.overline+.tk-tle>summary>.lrow{border-top:0}');
   });
   it('opens a note a phone cannot show on its line, and gives every row its title as a tooltip', () => {
-    const from = js.indexOf('  const days = new Set(events.map'), to = js.indexOf('  const fold = (cls, label, body', from);
-    const rowsOf = new Function('events', 'row', 'raw', 'esc', 'overline', 'planDate', 'auTime', 'proseLine', 'prose', 'agLabel', 'nm', 'evActor', 'TE_LABEL', `${js.slice(from, to)}\nreturn tlRows;`);
+    const from = js.indexOf('  const tlRows = dayTimelineRows('), to = js.indexOf('  const fold = (cls, label, body', from);
+    const grouping = js.slice(js.indexOf('function dayTimelineRows('), js.indexOf('const bpRevRow = '));
+    const rowsOf = new Function('events', 'row', 'raw', 'esc', 'overline', 'planDate', 'auTime', 'proseLine', 'prose', 'agLabel', 'nm', 'evActor', 'TE_LABEL', `${grouping}\n${js.slice(from, to)}\nreturn tlRows;`);
     const seen: { chev: boolean; attrs: { title: string } }[] = [];
     const ev = (note: string, actor_kind = 'agent') => ({ tool: 'task_progress', note, actor_kind, actor_id: 'agent-a', created_at: 0 });
     const same = (t: unknown) => String(t);

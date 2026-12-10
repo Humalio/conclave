@@ -10,7 +10,7 @@ import { join } from 'node:path';
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const line = (head: string) => { const i = js.indexOf(head); expect(i, head).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n', i)); };
 const bpFilt = new Function(`${line('const BP_FK = ')}\n${line('const bpFilt = ')}\nreturn bpFilt;`)() as (s: string) => { q: string; kind: string; sel: string; at: string };
-const section = js.slice(js.indexOf('// One row of filters (docs/design-guidelines.md'), js.indexOf('bpFilters = { f, st: stx, kept: kept.length > 0, fq, goF'));
+const section = js.slice(js.indexOf('const fA = bpFilt(filt0);'), js.indexOf('bpFilters = { f, st: stx, kept: kept.length > 0, fq, goF'));
 
 describe('console: Blueprint sections open on Open', () => {
   it('reads sel=all as an explicit choice and still drops values it does not know', () => {
@@ -31,8 +31,8 @@ describe('console: Blueprint sections open on Open', () => {
     expect(js).toContain('(+tab === 6 && mine.plain?.undefined_codes?.length)');
   });
 
-  it('Open is a filtered (paged) list, All is the grouped cards, and All asks the hub for no selection', () => {
-    expect(section).toContain("const filtered = !!(stN || f.q || f.kind || (f.sel && f.sel !== 'all') || (la && (laSet || f.g || f.s || f.x)));");
+  it('uses the paged list for Open and explicit analysis selections, and sends All without a selection', () => {
+    expect(section).toContain("(f.sel && (la || f.sel !== 'all'))");
     expect(section).toContain("sel: f.sel === 'all' ? '' : f.sel");
   });
 

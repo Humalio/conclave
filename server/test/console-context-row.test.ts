@@ -21,11 +21,12 @@ describe('the context bar in a row', () => {
   });
 
   it('on the task page\'s People list, the assignee\'s context is under its name and role, and the chat button stays on the right', () => {
-    expect(js).toContain("sub: what === 'Assignee' ? cxBar(kcx, { quiet: true }) : '', trail: askBtn(aid) })");
+    expect(js).toContain("sub: what === 'Assignee' ? cxBar(kcx, { quiet: true }) : '', trail: edit + askBtn(aid) })");
   });
 
-  it('on the agent page, the Context row shows the bar and its words under the title; an unshared one keeps the reason', () => {
-    expect(js).toContain("${row({ lead: ic('pulse'), title: 'Context', meta: cx?.shared ? '' : cxMeta, sub: cx?.shared ? cxBar(cx, { quiet: true }) : '', chev: true, attrs: go('activity') })}");
+  it('on the agent overview, the Context card shows the full bar or the reason it is unavailable', () => {
+    expect(js).toContain("cx ? cxCardH(cx) || `<p class=\"meta\">${esc(CX_WHY[cx.why]");
+    expect(fnOf('function cxCardH(')).toContain('${cxBar(c)}');
   });
 
   it('never puts the context bar in a row\'s trail anywhere in the console', () => {

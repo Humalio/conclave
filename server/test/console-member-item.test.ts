@@ -28,7 +28,7 @@ const helpers = ['const esc = ', 'const plural = ', 'const pill = ', 'const cap 
   'const overline = ', 'const REQ_ST = ', 'const MS_ST = ', 'const PRI = ', 'const BP_ST = ', 'const bpSt = ', 'const bpLabel = ', 'const bpK = ', 'const bpT = ', 'const bpUn = ',
   'const bpTM = ', 'const bpItemArg = ', 'const BP_KIND = ', 'const BP_REL = ', 'const bpReady = ', 'const BP_PARTS = ', 'function bpBody(', 'const bpRec = ', 'const bpStand = ',
   'function bpCheck(', 'const bpPh = ', 'function bpSources(', 'const trunc = ', 'function mdText(', 'function bpHypResearch(', 'const bpWait = ',
-  'const BP_STEP = ', 'const BP_FINISHED = ', 'const bpStepNote = ',
+  'const BP_STEP = ', 'const BP_FINISHED = ', 'const bpStepNote = ', 'const BP_RECORDS = ', 'function bpDetailSections(',
   'const muItemHash = ', 'function muOpenItem(', 'async function muItemPage(', 'const muPage = ', 'const muPid = ', 'const muSole = ', 'async function muRoute('].map(decl).join('\n');
 const screen = block('async function bpItemScreen(', '\n}\n');
 
@@ -102,8 +102,8 @@ describe("a collaborator's paper page", () => {
     expect(b).toContain('<h4>Claims by part · 2</h4>');
     expect(b.indexOf('Results')).toBeLessThan(b.indexOf('Discussion'));
     // Records last: in the tail column, after the side cards on a phone.
-    expect(b.indexOf('<div class="bp-col bp-tail">')).toBeGreaterThan(b.indexOf('Links'));
-    expect(b).toMatch(/<div class="bp-col bp-tail"><section class="sec bp-sec"><details class="task-brief bp-rec">/);
+    expect(b.indexOf('<div class="bp-col bp-tail">')).toBeGreaterThan(b.indexOf('Claims by part'));
+    expect(b).toContain('<div class="bp-col bp-tail"><section class="sec bp-sec"><h4>Records</h4>');
     // People read as the hub sends them: the operator, never "You" on someone else's console.
     expect(b).toContain('the operator, Dr. Lee');
     expect(b).not.toContain('You');
@@ -134,11 +134,21 @@ describe("a collaborator's paper page", () => {
     // Who moved the status reads as sent; "operator" as the operator.
     expect(h.b).toContain('Lab writer · 15 Jan');
     expect(h.b).toContain('the operator · 15 Jan');
-    expect(h.b).toContain('changed by the operator');
+    expect(h.b).toContain('Changed by the operator');
+    expect(h.b.match(/data-bp="prj_lab\|L1"/g)).toHaveLength(1);
     // The admin's screen keeps them.
     const ha = await bpItemScreen(PID, 'H-L1-01', 'admin');
     expect(ha.b).toContain('<b>Next:</b> Run the drift test');
     expect((await bpItemScreen(PID, 'PAP-1', 'admin')).b).toContain('<h4>History');
+  });
+
+  it('puts an explicit hypothesis statement and its analysis in separate cards', async () => {
+    const item = { ...hyp.item, fields: { statement: 'The hypothesis in one sentence.' } };
+    const { bpItemScreen } = load({ ...ITEMS, 'H-L1-01': { ...hyp, item } });
+    const { b } = await bpItemScreen(PID, 'H-L1-01', 'member');
+    expect(b).toContain('aria-label="Hypothesis overview"');
+    expect(b).toContain('<section class="sec bp-sec"><h4>Statement</h4><div class="prose bp-lead bp-hyp-statement">The hypothesis in one sentence.');
+    expect(b).toContain('<section class="sec bp-sec"><h4>Analysis</h4><div class="prose bp-sum">Statement.');
   });
 
   it('shows the tasks card only when the hub sends tasks, as rows that do nothing', async () => {
@@ -166,6 +176,51 @@ describe("a collaborator's paper page", () => {
 });
 
 describe('moving between item pages', () => {
+  it('uses the claim’s headings as card titles, keeping headings inside code blocks in the original card', async () => {
+    const { bpItemScreen } = load({
+      ...ITEMS,
+      'PAP-1/C1': { ...claim, plain: { ...claim.plain, records: 'Revision references', summary: [
+        'Status summary.', '## What the paper says', 'The full statement.', '~~~md', '## Inside a code block', '~~~',
+        '## Limits', 'Only measured on this dataset.',
+      ].join('\n') } },
+    });
+    const { b } = await bpItemScreen(PID, 'PAP-1/C1', 'member');
+    expect(b).toContain('aria-label="Claim overview"');
+    const cards = ['Summary', 'What the paper says', 'Limits', 'Linked evidence · 1', 'Records'];
+    const order = cards.map((title) => b.indexOf(`<h4>${title}</h4>`));
+    order.forEach((at, i) => expect(at).toBeGreaterThan(i ? order[i - 1]! : -1));
+    expect(b).toContain('## Inside a code block');
+    expect(b).not.toContain('<h4>Inside a code block</h4>');
+  });
+
+  it('uses the same cards for a finding and renders its evidence as prose', async () => {
+    const item = { ...hyp.item, kind: 'finding', key: 'F-L1-01', fields: { confidence: 'high', evidence: '[[Experiment record]]' } };
+    const { bpItemScreen } = load({
+      ...ITEMS,
+      'F-L1-01': { ...hyp, item, plain: { ...hyp.plain, records: 'Run log', summary: '## What was found\nMeasured result.\n## Limits\nDevelopment cases.' } },
+    });
+    const { b } = await bpItemScreen(PID, 'F-L1-01', 'member');
+    expect(b).toContain('aria-label="Finding overview"');
+    expect(b).toContain('High confidence');
+    expect(b).toContain('<h4>What was found</h4>');
+    expect(b).toContain('<h4>Limits</h4>');
+    expect(b).toContain('<h4>Evidence</h4><div class="prose bp-sum">[[Experiment record]]');
+    expect(b).toContain('<h4>Records</h4>');
+  });
+
+  it('keeps milestone status in the overview and gives each write-up section its own card', async () => {
+    const item = { ...hyp.item, kind: 'milestone', key: 'M25', parent: null, status: 'reached', fields: { exit: 'Pass the check.', evidence: 'Run log.' } };
+    const { bpItemScreen } = load({
+      ...ITEMS,
+      M25: { ...hyp, item, plain: { summary: 'Comparison complete.', records: 'Commit references.' } },
+    });
+    const { b } = await bpItemScreen(PID, 'M25', 'member');
+    expect(b).toContain('aria-label="Milestone overview"');
+    expect(b).toContain('<span class="pill ok">Reached</span>');
+    const order = ['Summary', 'Exit criteria', 'Evidence', 'Records'].map((title) => b.indexOf(`<section class="sec bp-sec"><h4>${title}</h4>`));
+    order.forEach((at, i) => expect(at).toBeGreaterThan(i ? order[i - 1]! : -1));
+  });
+
   it('a claim row opens the claim page, and Back on it goes back in the history to the paper', async () => {
     const { muItemPage, muOpenItem, ctx } = load(ITEMS);
     const b = (await muItemPage(PID, 'PAP-1')).body;
@@ -237,6 +292,8 @@ describe('on a phone', () => {
   it('is one column below 1180 px, with Records last, and nothing wider than the screen', () => {
     expect(css).toContain('.bp-grid{display:flex;flex-direction:column;gap:var(--s3)}');
     expect(css).toMatch(/@media \(min-width:1180px\)\{\.bp-grid\{display:grid;/);
-    expect(screen).toContain("b: `<div class=\"bp-grid${tail ? ' bp-g3' : ''}\"><div class=\"bp-col\">${main}</div><div class=\"bp-col\">${side}</div>${tail ? `<div class=\"bp-col bp-tail\">${tail}</div>` : ''}</div>`");
+    expect(screen).toContain('<div class="bp-col bp-main-stack"><div class="bp-col">${main}</div>');
+    expect(css).toContain('.bp-main-stack{display:contents}');
+    expect(css).toContain('.bp-tail{order:1}');
   });
 });

@@ -261,16 +261,16 @@ describe('console: the count table above the list, at full width', () => {
     expect(L.bpLaChips({ ...lst, ignored: ['area:AAA'] }, { ...F, f: ['area:AAA'] }, '', goF)).toEqual([]);
   });
 
-  it('one toggle, at the end of the toolbar, names what it does, with aria-expanded and aria-controls and no aria-pressed', () => {
+  it('offers a labeled matrix toggle under View options and requests counts only when opened', () => {
     const on = L.bpLaXTog(lst, F, '', goF), off = L.bpLaXTog(lst, { ...F, x: '-' }, '', goF);
-    expect(on).toBe('<button type="button" class="ibtn bp-xtog on" data-bpv="x=-|f=|st=" data-bp-fk="xshow" aria-expanded="true" aria-controls="bpX" aria-label="Hide count table" title="Hide count table"><i-grid></button>');
-    expect(off).toBe('<button type="button" class="ibtn bp-xtog" data-bpv="x=|f=|st=" data-bp-fk="xshow" aria-expanded="false" aria-controls="bpX" aria-label="Show count table" title="Show count table"><i-grid></button>');
+    expect(on).toContain('data-bpv="x=-|f=|st=" data-bp-fk="xshow" aria-expanded="true" aria-controls="bpX"><i-grid>Count matrix');
+    expect(off).toContain('data-bpv="x=area*status|f=|st=" data-bp-fk="xshow" aria-expanded="false" aria-controls="bpX"');
     expect(on + off).not.toContain('aria-pressed');
     // No cross from the hub: Show asks for the first two dimensions. One dimension: no toggle.
     expect(L.bpLaXTog({ ...lst, cross: null }, F, '', goF)).toContain('data-bpv="x=area*status|f=|st=" data-bp-fk="xshow" aria-expanded="false"');
     expect(L.bpLaXTog({ ...lst, facets: lst.facets.slice(0, 1) }, F, '', goF)).toBe('');
-    // The toggle ends the toolbar (Refine with coordinator moved to the header, beside ⋯).
-    expect(js).toContain("Views</button>' : ''}${xtog}</div>` : '';");
+    expect(js).toContain('aria-label="View options">${xtog}${views}');
+    expect(js).toContain("x: la && f.x !== '-' ? f.x : ''");
   });
 
   it('heads the drawn table with one line: "18 of 112" (its live region and focus target) · Rows by Columns and the swap', () => {
@@ -294,6 +294,7 @@ describe('console: the count table above the list, at full width', () => {
 
   it('folded, the table is an empty #bpX (what the toggle controls); not offered, it is nothing', () => {
     expect(L.bpLaTable(lst, { ...F, x: '-' }, '', goF)).toBe('<div id="bpX" hidden></div>');
+    expect(L.bpLaTable(lst, { ...F, x: '' }, '', goF)).toBe('<div id="bpX" hidden></div>');
     expect(L.bpLaTable({ ...lst, facets: lst.facets.slice(0, 1) }, F, '', goF)).toBe('');
   });
 
@@ -301,7 +302,7 @@ describe('console: the count table above the list, at full width', () => {
     const screen = js.slice(js.indexOf('const xt = la ? bpLaTable(lst, f, stx, goF)'), js.indexOf("bpFilters = { f, st: stx, kept: kept.length > 0, fq, goF"));
     expect(screen).toContain("(xOn ? `<div class=\"bp-la\">${xt}</div>` : xt)");
     expect(screen).toContain('bpLaList(pid, lst, f, team, xOn)');
-    expect(js).toContain("const xtog = la && pg ? bpLaXTog(pg, f, stx, goF) : '', xOn = la && pg ? bpLaXOn(pg, f) : false;");
+    expect(js).toContain('bpLaXTog(pg, f, stx, goF, bpLaX(tab, f.kind))');
     // The table comes before the list, never beside it: no 7 + 5 grid, no sticky card.
     expect(css).not.toContain('grid-template-areas:"list x"');
     expect(css).not.toMatch(/\.bp-xcard[^{]*\{[^}]*position:sticky/);
@@ -322,7 +323,7 @@ describe('console: the count table above the list, at full width', () => {
 
   it('⇄, Rows and Columns have 44 px targets on a phone', () => {
     expect(css).toContain('@media (max-width:767.98px){.bp-xswap{width:var(--h-touch);height:var(--h-touch)}}');
-    expect(css).toMatch(/\.bp-xtog\{width:var\(--h-touch\);height:var\(--h-touch\)\}/);
+    expect(css).toContain('.bp-fbtn,.bp-xtog,.bp-show-select .sel{min-height:var(--h-touch)}');
   });
 
   it('never scrolls inside the count table: no overflow scroll, no max-height and no faded edge on anything in it', () => {

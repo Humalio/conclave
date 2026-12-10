@@ -42,5 +42,14 @@
   "0270_solo_hermes_model.sql": "acf5b945a4ce9a40c1543a0a5c4743be0d1f4d9e950b530023cd983222bcdffe",
   "0271_limited_run_access.sql": "5190173d8cf08046872c1ce0a484d4c3fdb3ae8c9ac5f4155c8a5714581e8ca4",
   "0272_context_history_rollups.sql": "23e6c35a23fae66c51408af705b770d22d62d4f6d153da9feb795e709dd5c6ca",
-  "0273_agent_library.sql": "2d7ccaff59ad81804854de6d3468e734792bb98b1e240e8f703f84cecce924a5"
+  "0273_agent_library.sql": "2d7ccaff59ad81804854de6d3468e734792bb98b1e240e8f703f84cecce924a5",
+  "0274_library_required_guides.sql": "a82b7c4e8db0f37385f08f71954c9563c6c427b1365a9509856ada761776b520",
+  "0275_task_followups.sql": "2705af01586172522c33822d5473e7beab07f442c4a95a831d245a252bb6b7b9",
+  "0276_task_architecture.sql": "0913433d8b769ee6b45d809b88d179215d0c355ebe700ed6cfe69185c08e340d",
+  "0277_completed_board_restore.sql": "d3e874fbc1c1abaa22249fb108f365130bda729f011c23a67ddfccd9dbdeff56",
+  "0278_task_question_replies.sql": "2fc0db0d9123558996f7cbfc4a857931d06558597ad697ce366f8998f6ee7263",
+  "0279_project_budgets.sql": "5c3813653e91241a6e523f7fce4d1125d9d85cb25e73a78dde74e28096461326",
+  "0280_budget_managers.sql": "a113c2ff5e1cdcc5fe078a07d7c6479e5c02d24d28becd6f9412deb8d22bafdb",
+  "0281_project_external_ids.sql": "e279d748981d9f69ed3e3911637558f6f87d21858874184760ad015802ab7741",
+  "0282_project_budget_handoffs.sql": "b638e15e5bea04da685d81f77b53eeaf746b5c9d17c7bb1507e3dc6e99e0d051"
 }

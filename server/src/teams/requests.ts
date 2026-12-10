@@ -290,12 +290,13 @@ export class Requests {
   }
 
   /** The operator's list: newest activity first, with counts per state (the filter does not change the counts). */
-  list(o: { teams?: string[]; team?: string; state?: RequestState | 'done_today'; limit?: number; dismissed?: boolean } = {}): { requests: (RequestView & { items: RequestItem[] })[]; counts: Record<string, number>; teams: Record<string, { paused: boolean }>; dismissed: number } {
+  list(o: { teams?: string[]; team?: string; agent?: string; state?: RequestState | 'done_today'; limit?: number; dismissed?: boolean } = {}): { requests: (RequestView & { items: RequestItem[] })[]; counts: Record<string, number>; teams: Record<string, { paused: boolean }>; dismissed: number } {
     const counts: Record<string, number> = Object.fromEntries(['all', ...REQUEST_STATES, 'done_today'].map((k) => [k, 0]));
     if (o.teams && !o.teams.length) return { requests: [], counts, teams: {}, dismissed: 0 };
     const where: string[] = [], args: string[] = [];
     if (o.teams) { where.push(`team_id IN (${o.teams.map(() => '?').join(',')})`); args.push(...o.teams); }
     if (o.team) { where.push('team_id=?'); args.push(o.team); }
+    if (o.agent) { where.push('agent_id=?'); args.push(o.agent); }
     // The list and its counts leave dismissed requests out; dismissed: true lists only those (Show dismissed).
     const dismissed = (this.db.prepare(`SELECT COUNT(*) n FROM requests WHERE ${[...where, 'dismissed_at IS NOT NULL'].join(' AND ')}`).get(...args) as { n: number }).n;
     where.push(o.dismissed ? 'dismissed_at IS NOT NULL' : 'dismissed_at IS NULL');
@@ -327,6 +328,52 @@ export class Requests {
     const r = this.must(id);
     if (teams && !teams.includes(r.team_id)) throw fail('not_found', 'request not found');
     return { ...this.view(r), items: this.items(r) };
+  }
+
+  /** Follow only recorded request, follow-up and fix links through tasks the viewer can see. */
+  taskLineage(taskId: string, teams?: string[]) {
+    const limit = 500;
+    const nodes = this.db.prepare(`WITH RECURSIVE
+      access(teams) AS (VALUES (?)),
+      visible AS NOT MATERIALIZED (
+        SELECT t.* FROM tasks t, access a WHERE a.teams IS NULL OR t.team_id IN (SELECT value FROM json_each(a.teams))
+      ),
+      linked(kind,id) AS (
+        SELECT 'task',id FROM visible WHERE id=?
+        UNION SELECT 'request',r.id FROM linked l JOIN visible t ON l.kind='task' AND t.id=l.id
+          JOIN requests r ON r.id=t.request_id AND r.team_id=t.team_id
+        UNION SELECT 'task',t.id FROM linked l JOIN requests r ON l.kind='request' AND r.id=l.id
+          JOIN visible t ON t.request_id=r.id AND t.team_id=r.team_id
+        UNION SELECT 'task',p.id FROM linked l JOIN visible t ON l.kind='task' AND t.id=l.id
+          JOIN visible p ON p.id IN (t.follows_task_id,t.fixes_task_id)
+        UNION SELECT 'task',t.id FROM linked l JOIN visible t ON l.kind='task' AND t.follows_task_id=l.id
+        UNION SELECT 'task',t.id FROM linked l JOIN visible t ON l.kind='task' AND t.fixes_task_id=l.id
+        LIMIT ?
+      )
+      SELECT l.kind,l.id,t.team_id,t.title,t.status,t.created_at,t.request_id,t.follows_task_id,t.fixes_task_id
+      FROM linked l LEFT JOIN visible t ON l.kind='task' AND t.id=l.id`)
+      .all(teams ? JSON.stringify(teams) : null, taskId, limit + 1) as unknown as {
+        kind: 'task' | 'request'; id: string; team_id: string; title: string; status: string; created_at: number;
+        request_id: string | null; follows_task_id: string | null; fixes_task_id: string | null;
+      }[];
+    if (nodes.length <= 1) return null;
+    const tasks = nodes.filter((n) => n.kind === 'task');
+    const taskIds = new Set(tasks.map((t) => t.id));
+    const requests = nodes.filter((n) => n.kind === 'request').flatMap(({ id }) => {
+      const request = this.row(id), activity = this.activities('id=?', [id])[0];
+      if (!request || !activity) return [];
+      const status = this.status(activity, this.now());
+      const final = this.db.prepare('SELECT text,created_at FROM request_replies WHERE request_id=? AND final=1 AND created_at>=? ORDER BY created_at DESC,id DESC LIMIT 1')
+        .get(id, request.reopened_at ?? 0) as { text: string; created_at: number } | undefined;
+      return [{ id, text: request.text, created_at: request.created_at, state: status.state,
+        done_at: status.done_at, final: final ?? null }];
+    });
+    const requestIds = new Set(requests.map((r) => r.id));
+    return { truncated: nodes.length > limit, requests, tasks: tasks.map(({ kind: _kind, request_id, follows_task_id, fixes_task_id, ...task }) => ({
+      ...task, request_id: request_id && requestIds.has(request_id) ? request_id : null,
+      follows: follows_task_id && taskIds.has(follows_task_id) ? follows_task_id : null,
+      fixes: fixes_task_id && taskIds.has(fixes_task_id) ? fixes_task_id : null,
+    })) };
   }
 
   isDone(id: string): boolean {

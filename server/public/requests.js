@@ -39,7 +39,9 @@ export function createRequestsView(ui) {
     return {
       t: `${ic('clock')}Requests <span class="n">${P.length}</span>`,
       b: seg + (P.length ? P.map((request) => renderPendingRequest(request, ui)).join('') : `<div class="pcard">${none('clock', 'No pending requests')}</div>`)
-        + (D.length ? `<div class="pcard">${overline('Recent', D.length)}${D.map((r) => row({ title: r.agent_label || '—', meta: `${r.actions.join(', ')} · ${midTrunc(r.resource, 36)}`, metaId: true, trail: `${stPill(r.status)}<span>${ago(r.decided_at || r.created_at)}</span>` })).join('')}</div>` : ''),
+        + (D.length ? `<div class="pcard rq-recent">${overline('Recent', D.length)}${D.map((r) => row({ title: r.agent_label || '—',
+          meta: raw(`<span title="${esc(r.resource)}">${esc(r.actions.join(', '))} · ${esc(r.resource)}</span>`),
+          metaId: true, trail: `${stPill(r.status)}<span>${ago(r.decided_at || r.created_at)}</span>` })).join('')}</div>` : ''),
       after() {
         $$('.rqc', $('#dB')).forEach((c) => {
           const id = c.dataset.rq, dur = c.querySelector('[data-dur]');

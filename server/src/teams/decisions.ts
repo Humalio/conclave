@@ -105,9 +105,10 @@ export class Decisions {
   }
 
   /** The console's list: open questions first (oldest first), then the log (newest first). */
-  list(f: { team?: string; teams?: string[]; status?: 'open' | 'closed' | 'all'; limit?: number } = {}): DecisionView[] {
+  list(f: { team?: string; teams?: string[]; task?: string; status?: 'open' | 'closed' | 'all'; limit?: number } = {}): DecisionView[] {
     const where: string[] = [], args: (string | number)[] = [];
     if (f.team) { where.push('team_id=?'); args.push(f.team); }
+    if (f.task) { where.push('task_id=?'); args.push(f.task); }
     // Only these teams (a member's view): an empty list means none.
     if (f.teams) { where.push('team_change IS NULL'); where.push(f.teams.length ? `team_id IN (${f.teams.map(() => '?').join(',')})` : '0'); args.push(...f.teams); }
     if (f.status === 'open') where.push("status IN ('open','needs_info')");

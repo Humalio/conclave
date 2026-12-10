@@ -188,7 +188,7 @@ describe('Paused, said plainly', () => {
     expect(b).toContain("${paused ? `<i class=\"pinb-ic\" aria-hidden=\"true\">${ic('pause')}</i>` : ''}");
     expect(b).not.toContain('<i class="dot warn" aria-hidden="true"></i>');
     expect(block('const pinTeamItem = ', '\n')).toContain("label: t.name + (t.status === 'paused' ? ' (paused)' : '')");
-    expect(block('function pinProjectMenu(', '\n}\n')).toContain('.map(pinTeamItem)');
+    expect(block('function pinProjectMenu(', '\n}\n')).toContain('const item = pinTeamItem(t);');
     expect(css).toMatch(/\.pinbar \.pinb\.pinb-paused\{[^}]*background:transparent/);
     expect(css).toMatch(/\.pinbar \.pinb\.pinb-paused\{[^}]*border-style:dashed/);
   });

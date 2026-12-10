@@ -305,7 +305,7 @@ describe('Directives screen: the switch and the page', () => {
     expect(view).toContain('id="dlQ" placeholder="Search rules"');
     expect(view).toContain('id="dlRetired"');
     expect(view).toContain('id="dirNew"');
-    expect(view).toContain('<p class="dir-lede">The rules agents follow, where they apply and who has read them.</p>');
+    expect(view).not.toContain('dir-lede');
     expect(js).toContain("const dirNew = (anchor) => dirSheet({ anchor, scope: DIR_V.main?.scope || null,");
     expect(js).toContain('async function dirSheet({ title = \'New directive\', d = null, anchor, onDone, scope = null }) {');
   });

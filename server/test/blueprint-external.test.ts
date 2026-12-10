@@ -86,6 +86,13 @@ beforeAll(async () => {
 afterAll(async () => { await app?.close(); });
 
 describe('the external field (§2.2)', () => {
+  it('resolves existing decision keys mentioned in the requirement body', async () => {
+    put([{ op: 'upsert', kind: 'fr', key: 'FR-FLD-02', body: '## Records\n\nSee ADR-001 and ADR-999.' }]);
+    const r = await api('GET', `/projects/${P}/items/FR-FLD-02`);
+    expect(r.status).toBe(200);
+    expect(r.body.inline_decisions).toEqual([{ key: 'ADR-001', title: 'One field model' }]);
+  });
+
   it('every kind takes {system, id}; a url, a bad system, a long id or a pair named twice is refused', () => {
     expect(ext('FR-PWR-01')).toEqual([{ system: 'tracker', id: '90048' }]);
     const w = (external: unknown) => code(() => put([{ op: 'upsert', kind: 'fr', key: 'FR-FLD-01', fields: { external } }]));
