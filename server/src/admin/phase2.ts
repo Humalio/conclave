@@ -106,7 +106,7 @@ export function registerPhase2(api: FastifyInstance, d: Phase2Deps, actor: (r: F
       owner: ((o) => o ? { id: o.id, label: o.display_name || o.username, status: o.status } : null)(db.prepare('SELECT id, username, display_name, status FROM admin_users WHERE id=?').get(peopleOf(db).agentOwner(id) ?? '') as { id: string; username: string; display_name: string | null; status: string } | undefined),
       // Standing instructions from teams: the playbook of each team role this agent holds (agents read it with team_info).
       playbooks: db.prepare(`SELECT t.id team_id, t.name team_name, t.status team_status, m.role, r.playbook FROM team_members m JOIN teams t ON t.id=m.team_id
-        LEFT JOIN team_roles r ON r.team_id=m.team_id AND r.role=m.role WHERE m.agent_id=? ORDER BY t.name`).all(id),
+        LEFT JOIN team_roles r ON r.team_id=m.team_id AND r.role=m.role WHERE m.agent_id=? AND m.removed_at IS NULL ORDER BY t.name`).all(id),
     };
   });
   /** Send the agent a directive or a message. It arrives as a notice with the agent's next hub call; the agent confirms it with session_ack. */

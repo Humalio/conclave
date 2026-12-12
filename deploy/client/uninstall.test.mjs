@@ -465,6 +465,13 @@ describe('only what the connector started, guarded text files, unregistered entr
     assert.deepEqual(killed, [101, 102]);
   });
 
+  test('when the OS refuses part of a disconnect, only the surviving process stays recorded for retry', opts, () => {
+    const s = setup();
+    for (const pid of [101, 102]) recordStarted(s.home, { pid, image: 'node.exe', what: 'turn' });
+    assert.throws(() => stopStarted(s.home, { kind: 'all' }, { runningAs: () => true, killTree: pid => pid === 101 }), /could not stop.*102/);
+    assert.deepEqual(rj(processesPath(s.home)).processes.map(p => p.pid), [102]);
+  });
+
   test('uninstall ends a process the connector started and leaves one it did not', opts, async () => {
     const s = setup();
     const keep = ['-e', 'setTimeout(() => {}, 60000)'];

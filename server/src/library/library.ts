@@ -9,7 +9,7 @@
  *   each file it lists (briefVersion). It is kept per agent in agent_briefs; a change is audited as `brief.changed` and the
  *   agent gets the notice "Your brief changed".
  * - The connector fetches it (GET /connector/v1/brief/:agent) when the version in the check-in manifest differs from the
- *   one on disk, and reports the version it wrote when a run starts: that run counts as having read every directive it shows in full.
+ *   one on disk, and reports the version it wrote when a run starts. Explicit reads record directive acknowledgements.
  */
 import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
@@ -22,13 +22,25 @@ import { CATEGORY_IDS, normTags } from '../directives/directives.js';
 import { randomToken, sha256Hex } from '../util/crypto.js';
 import { FEEDBACK_HABIT, WRITING } from '../mcp/writing.js';
 import { goalHasRules } from '../onboarding/teamStart.js';
+import type { LeakGuard } from '../guard/leakGuard.js';
+import { l2Block } from '../notices/l2.js';
 
 /** The brief's size budget in bytes (§5.2): Codex stops reading instruction files at 32 KiB by default. */
 export const BRIEF_BUDGET = 24 * 1024;
 /** The connector takes at most 32 files per brief (agent-library.md §10). */
 export const MAX_BRIEF_FILES = 32;
-export const LIBRARY_KINDS = ['role', 'guide', 'subagent'] as const;
+export const LIBRARY_KINDS = ['role', 'guide', 'subagent', 'resource'] as const;
 export type LibraryKind = typeof LIBRARY_KINDS[number];
+export const WEB_RESOURCE_TYPES = ['app', 'prototype', 'demo'] as const;
+export type WebResourceType = typeof WEB_RESOURCE_TYPES[number];
+export const RESOURCE_TYPES = { mcp: 'MCP server', git: 'Git repository', other: 'Other resource', app: 'App', prototype: 'Prototype', demo: 'Demo' } as const;
+export const RESOURCE_ACCESS = { public: 'No sign-in required', configured: 'Use existing access', request: 'Request access first' } as const;
+export interface LibraryResource {
+  type: keyof typeof RESOURCE_TYPES;
+  location: string;
+  access: keyof typeof RESOURCE_ACCESS;
+  instructions?: string;
+}
 export const ASSIGN_KINDS = ['hub', 'project', 'team', 'team_role', 'agent'] as const;
 export type AssignKind = typeof ASSIGN_KINDS[number];
 /** The warning on saving a role or guide that reads like rules (§4), the check onboarding applies to a team goal. */
@@ -44,8 +56,11 @@ const VAULT_ROLE = 'vault_agent';
 /** Most specific first, as directives (SCOPE_RANK). */
 const RANK: Record<AssignKind, number> = { agent: 0, team_role: 1, team: 2, project: 3, hub: 4 };
 
+export type BriefMode = 'inline' | 'reference';
 export interface LibraryItem {
+  brief_mode: BriefMode;
   id: string; kind: LibraryKind; title: string; body: string; name: string | null; description: string | null; model: string | null;
+  resource: LibraryResource | null;
   version: number; status: 'active' | 'retired'; category: string | null; tags: string[]; required_guides: string[]; created_by: string | null; created_at: number; updated_at: number;
 }
 export interface Assignment { id: string; item_id: string; scope_kind: AssignKind; scope_ref: string | null; created_at: number }
@@ -54,14 +69,15 @@ export interface BlockedLibraryItem { id: string; kind: LibraryKind; title: stri
 export interface BriefFile { kind: 'subagent'; name: string; content: string; sha256: string }
 export interface BriefItem { id: string; kind: 'directive' | LibraryKind; title: string; version: number }
 export interface Brief {
+  profile_additions: Record<string, string>;
   agent_id: string; version: string; text: string; files: BriefFile[]; size: number; budget: number;
   /** Items in the brief, in order; `shortened` names the ones cut to fit the budget. */
-  items: BriefItem[]; shortened: BriefItem[]; blocked?: BlockedLibraryItem[];
+  items: BriefItem[]; shortened: BriefItem[]; referenced: BriefItem[]; procedure_only: BriefItem[]; blocked?: BlockedLibraryItem[];
 }
 /** Who the agent is, as the role file says it (Onboarding.roleIdentity). */
 export interface BriefIdentity { label: string; role: string; teamRole: string; job: string; team: TeamRow; project: string }
 export interface LibraryDeps {
-  db: Db; keys: Keys; teams: Teams; directives: Directives; audit: Audit;
+  db: Db; keys: Keys; teams: Teams; directives: Directives; audit: Audit; guard: LeakGuard;
   identity: (agentId: string) => BriefIdentity | null;
   /** The skills installed for the agent (the skills module); none when no module says. */
   skills?: (agentId: string) => { name: string; description: string }[];
@@ -73,10 +89,26 @@ const strings = (json: string | undefined): string[] => {
   try { const list: unknown = JSON.parse(json || '[]'); return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []; }
   catch { return []; }
 };
-const parse = (r: any): LibraryItem => ({ ...r, tags: strings(r.tags), required_guides: strings(r.required_guides) });
+const parseResource = (raw: unknown): LibraryResource | null => typeof raw === 'string' ? JSON.parse(raw) as LibraryResource : null;
+const parse = (r: any): LibraryItem => ({ ...r, kind: r.resource ? 'resource' : r.kind, resource: parseResource(r.resource), tags: strings(r.tags), required_guides: strings(r.required_guides) });
+const resourceJSON = (resource: LibraryResource | null) => resource ? JSON.stringify(resource) : null;
+const resourceLocationOk = (location: string, type: LibraryResource['type']): boolean => {
+  if (!location || /[\u0000-\u001f\u007f<>`]/.test(location)) return false;
+  if (type === 'other' && /^(?:\/[^/]|[a-z]:\\|\\\\[^\\])/i.test(location)) return true;
+  if (/[\s?#]/.test(location)) return false;
+  if ((type === 'mcp' || type === 'other') && /^[a-z\d][a-z\d_.-]*$/i.test(location)) return true;
+  if (type === 'git' && /^[\w.-]+@[a-z\d][a-z\d.-]*:[\w./~+-]+$/i.test(location)) return true;
+  try {
+    const url = new URL(location);
+    if (!url.hostname || url.password || location.includes('\\')) return false;
+    const userInfo = /^[a-z]+:\/\/([^/]*@)/.exec(location)?.[1];
+    if (location.startsWith('https://')) return !userInfo && !url.username;
+    return type === 'git' && location.startsWith('ssh://') && (!userInfo || /^[\w.-]+@$/.test(userInfo));
+  } catch { return false; }
+};
 const toScope = (kind: AssignKind, ref: string | null): Scope => ({ kind: kind === 'team_role' ? 'role' : kind, ref });
 const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
-const firstLine = (s: string) => { const l = s.split(/\r?\n/).map((x) => x.trim()).find(Boolean) ?? ''; return l.length > 200 ? `${l.slice(0, 199)}…` : l; };
+const firstLine = (s: string) => { const l = s.trimStart().split(/\r?\n/, 1)[0] ?? ''; return l.length > 200 ? `${l.slice(0, 199)}…` : l; };
 
 /** The brief version (§3): SHA-256 over the body (the text after the first line), then one line `kind/name/sha256` per file, cut to 12 hex. */
 export function briefVersion(body: string, files: readonly { kind: string; name: string; sha256: string }[]): string {
@@ -92,10 +124,12 @@ export function subagentFile(i: { name: string; description: string | null; mode
 export class Library {
   private readonly db: Db; private readonly keys: Keys; private readonly teams: Teams; private readonly directives: Directives; private readonly audit: Audit;
   private readonly identity: LibraryDeps['identity'];
+  private readonly guard: LeakGuard;
   skills?: LibraryDeps['skills'];
   private timer: ReturnType<typeof setTimeout> | null = null;
   constructor(d: LibraryDeps) {
     this.db = d.db; this.keys = d.keys; this.teams = d.teams; this.directives = d.directives; this.audit = d.audit; this.identity = d.identity; this.skills = d.skills;
+    this.guard = d.guard;
   }
 
   // ───── items ─────
@@ -109,7 +143,24 @@ export class Library {
   }
   /** The warnings on saving (§4): a role or guide that reads like rules. Saving goes ahead. */
   warnings(kind: LibraryKind, body: string): { code: 'reads_like_rules'; message: string }[] {
-    return kind !== 'subagent' && goalHasRules(body) ? [{ code: 'reads_like_rules', message: RULES_WARNING }] : [];
+    return (kind === 'role' || kind === 'guide') && goalHasRules(body) ? [{ code: 'reads_like_rules', message: RULES_WARNING }] : [];
+  }
+  preparePublication(title: string, body: string, resource: LibraryResource): LibraryResource {
+    return this.checkResource('resource', resource, title, body)!;
+  }
+  private checkResource(kind: LibraryKind, resource: LibraryResource | null, title: string, body: string): LibraryResource | null {
+    if (kind !== 'resource') {
+      if (resource) throw err('invalid_argument', 'Resource details belong on a Library resource.');
+      return null;
+    }
+    if (!resource || !Object.hasOwn(RESOURCE_TYPES, resource.type) || !Object.hasOwn(RESOURCE_ACCESS, resource.access))
+      throw err('invalid_argument', 'Choose a resource type and how the agent gets access.');
+    const { type, access } = resource, location = resource.location.trim(), instructions = resource.instructions?.trim();
+    if (!resourceLocationOk(location, type)) throw err('invalid_argument', 'Use a location without credentials or URL parameters. Git supports HTTPS and SSH remotes.');
+    if (!instructions && access !== 'public') throw err('invalid_argument', 'Explain which existing access to use or who can grant it.');
+    if (this.guard.scan([title, body, location, instructions]) || /\b(?:github_pat_[\w]+|gh[pousr]_[\w]{20,}|glpat-[\w-]{15,}|Bearer [\w./+=-]{20,})\b/i.test([title, body, location, instructions].join('\n')))
+      throw err('invalid_argument', 'Use a credential reference instead of pasting keys or tokens.');
+    return { type, location, access, ...(instructions ? { instructions } : {}) };
   }
   private checkFields(kind: LibraryKind, a: { name?: string | null; description?: string | null; model?: string | null }, id?: string): void {
     if (kind !== 'subagent') {
@@ -120,20 +171,25 @@ export class Library {
     if (a.name && this.db.prepare("SELECT 1 FROM library_items WHERE name=? AND status='active' AND id IS NOT ?").get(a.name, id ?? null)) throw err('conflict', `A subagent named "${a.name}" already exists.`);
     if (a.description !== undefined && !a.description?.trim()) throw err('invalid_argument', 'A subagent needs a description: it is how the agent knows when to start it.');
   }
+  private briefMode(kind: LibraryKind, mode: BriefMode = 'inline'): BriefMode {
+    if (!['inline', 'reference'].includes(mode) || (mode === 'reference' && kind !== 'guide' && kind !== 'resource'))
+      throw err('invalid_argument', 'Only guides and resources can be delivered by reference.');
+    return mode;
+  }
   private checkGuides(kind: LibraryKind, ids: readonly string[]): string[] {
-    if (kind === 'guide' && ids.length) throw err('invalid_argument', 'Only a role or subagent can require guides.');
+    if ((kind === 'guide' || kind === 'resource') && ids.length) throw err('invalid_argument', 'Only a role or subagent can require guides.');
     const required = [...new Set(ids)].sort();
     if (required.length > MAX_BRIEF_FILES) throw err('invalid_argument', 'Choose up to 32 required guides.');
     for (const id of required) if (this.row(id)?.kind !== 'guide') throw err('invalid_argument', 'Choose required guides from the Library.');
     return required;
   }
   private version(i: LibraryItem, note: string | null, by: string | null, at: number): void {
-    this.db.prepare('INSERT INTO library_item_versions(item_id,version,title,body,description,model,change_note,changed_by,created_at,required_guides) VALUES (?,?,?,?,?,?,?,?,?,?)')
-      .run(i.id, i.version, i.title, i.body, i.description, i.model, note, by, at, JSON.stringify(i.required_guides));
+    this.db.prepare('INSERT INTO library_item_versions(item_id,version,title,body,description,model,change_note,changed_by,created_at,required_guides,resource,brief_mode) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(i.id, i.version, i.title, i.body, i.description, i.model, note, by, at, JSON.stringify(i.required_guides), resourceJSON(i.resource), i.brief_mode);
   }
   list(o: { kind?: LibraryKind; status?: 'active' | 'retired' | 'all' } = {}) {
     const st = o.status ?? 'active';
-    const rows = (this.db.prepare(`SELECT * FROM library_items WHERE (?='all' OR status=?) AND (? IS NULL OR kind=?) ORDER BY kind, title`).all(st, st, o.kind ?? null, o.kind ?? null)).map(parse);
+    const rows = this.db.prepare("SELECT * FROM library_items WHERE (?='all' OR status=?) AND (? IS NULL OR CASE WHEN resource IS NULL THEN kind ELSE 'resource' END=?) ORDER BY kind, title").all(st, st, o.kind ?? null, o.kind ?? null).map(parse);
     const coverage = this.coverage();
     return rows.map((i) => ({ ...i, assignments: this.assignments(i.id).map((a) => ({ ...a, label: this.scopeLabel(a) })), exemptions: this.exemptions(i.id).map((x) => ({ ...x, label: this.directives.targetLabel(x.target_kind, x.target_ref) })),
       reach: coverage.get(i.id)?.length ?? 0 }));
@@ -146,8 +202,8 @@ export class Library {
       required_guides: i.required_guides.flatMap((id) => { const guide = this.row(id); return guide ? [{ id, title: guide.title, status: guide.status }] : []; }),
       inherited,
       blocked,
-      versions: this.db.prepare('SELECT version,title,body,description,model,change_note,changed_by,created_at,required_guides FROM library_item_versions WHERE item_id=? ORDER BY version DESC').all(id)
-        .map((v) => ({ ...v, required_guides: strings(String(v.required_guides)) })),
+      versions: this.db.prepare('SELECT version,title,body,description,model,change_note,changed_by,created_at,required_guides,resource,brief_mode FROM library_item_versions WHERE item_id=? ORDER BY version DESC').all(id)
+        .map((v) => ({ ...v, resource: parseResource(v.resource), required_guides: strings(String(v.required_guides)) })),
       assignments: this.assignments(id).map((a) => ({ ...a, label: this.scopeLabel(a) })),
       exemptions: this.exemptions(id).map((x) => ({ ...x, label: this.directives.targetLabel(x.target_kind, x.target_ref) })),
       reach: reached,
@@ -175,15 +231,17 @@ export class Library {
       .run(id, owner, JSON.stringify(sources));
     return sources;
   }
-  create(a: { kind: LibraryKind; title: string; body: string; name?: string | null; description?: string | null; model?: string | null; category?: string | null; tags?: string[]; required_guides?: string[]; scope?: { kind: AssignKind; ref?: string | null } }, actor: Actor) {
+  create(a: { kind: LibraryKind; title: string; body: string; name?: string | null; description?: string | null; model?: string | null; category?: string | null; tags?: string[]; brief_mode?: BriefMode; required_guides?: string[]; resource?: LibraryResource; scope?: { kind: AssignKind; ref?: string | null } }, actor: Actor) {
     if (!LIBRARY_KINDS.includes(a.kind)) throw err('invalid_argument', `Kind is one of: ${LIBRARY_KINDS.join(', ')}. Directives are made on the Directives screen.`);
     if (a.kind === 'subagent' && a.name === undefined) throw err('invalid_argument', 'A subagent needs a name.');
     this.checkFields(a.kind, { name: a.name, description: a.kind === 'subagent' ? a.description ?? '' : a.description, model: a.model });
     const category = this.category(a.category), tags = normTags(a.tags ?? []), guides = this.checkGuides(a.kind, a.required_guides ?? []);
+    const mode = this.briefMode(a.kind, a.brief_mode);
+    const resource = this.checkResource(a.kind, a.resource ?? null, a.title, a.body);
     const now = Date.now(), id = `lib_${randomToken(10)}`;
     tx(this.db, () => {
-      this.db.prepare('INSERT INTO library_items(id,kind,title,body,name,description,model,version,status,category,tags,created_by,created_at,updated_at,required_guides) VALUES (?,?,?,?,?,?,?,1,\'active\',?,?,?,?,?,?)')
-        .run(id, a.kind, a.title.trim(), a.body, a.name ?? null, a.description?.trim() || null, a.model?.trim() || null, category, JSON.stringify(tags), actor.id, now, now, JSON.stringify(guides));
+      this.db.prepare('INSERT INTO library_items(id,kind,title,body,name,description,model,version,status,category,tags,created_by,created_at,updated_at,required_guides,resource,brief_mode) VALUES (?,?,?,?,?,?,?,1,\'active\',?,?,?,?,?,?,?,?)')
+        .run(id, a.kind === 'resource' ? 'guide' : a.kind, a.title.trim(), a.body, a.name ?? null, a.description?.trim() || null, a.model?.trim() || null, category, JSON.stringify(tags), actor.id, now, now, JSON.stringify(guides), resourceJSON(resource), mode);
       this.version(this.must(id), null, actor.id, now);
       this.audit.event(actor, 'library.create', { kind: 'library_item', id }, { kind: a.kind, title: a.title.slice(0, 200) });
       if (a.scope) this.assign(id, a.scope, actor);
@@ -191,20 +249,23 @@ export class Library {
     this.schedule();
     return { item: this.must(id), warnings: this.warnings(a.kind, a.body) };
   }
-  update(id: string, a: { title?: string; body?: string; name?: string; description?: string | null; model?: string | null; note?: string | null; category?: string | null; tags?: string[]; required_guides?: string[] }, actor: Actor) {
+  update(id: string, a: { expected_version?: number; title?: string; body?: string; name?: string; description?: string | null; model?: string | null; note?: string | null; category?: string | null; tags?: string[]; brief_mode?: BriefMode; required_guides?: string[]; resource?: LibraryResource }, actor: Actor) {
     const i = this.must(id);
     if (i.status !== 'active') throw err('invalid_state', 'A retired item cannot be edited. Restore it first.');
+    if (a.expected_version !== undefined && a.expected_version !== i.version) throw err('conflict', 'The shared item changed. Reopen it to review the current version.');
     this.checkFields(i.kind, { name: a.name, description: a.description, model: a.model }, id);
     const guides = a.required_guides === undefined ? i.required_guides : this.checkGuides(i.kind, a.required_guides);
     const next = { ...i, title: a.title?.trim() ?? i.title, body: a.body ?? i.body, name: a.name ?? i.name,
       description: a.description === undefined ? i.description : a.description?.trim() || null, model: a.model === undefined ? i.model : a.model?.trim() || null,
       category: a.category === undefined ? i.category : this.category(a.category), tags: a.tags ? normTags(a.tags) : i.tags };
-    const textChanged = next.title !== i.title || next.body !== i.body || next.name !== i.name || next.description !== i.description || next.model !== i.model || JSON.stringify(guides) !== JSON.stringify(i.required_guides);
+    const resource = resourceJSON(this.checkResource(i.kind, a.resource ?? i.resource, next.title, next.body));
+    const mode = this.briefMode(i.kind, a.brief_mode ?? i.brief_mode);
+    const textChanged = mode !== i.brief_mode || next.title !== i.title || next.body !== i.body || next.name !== i.name || next.description !== i.description || next.model !== i.model || JSON.stringify(guides) !== JSON.stringify(i.required_guides) || resource !== resourceJSON(i.resource);
     const now = Date.now();
     tx(this.db, () => {
       const v = textChanged ? i.version + 1 : i.version;
-      this.db.prepare('UPDATE library_items SET title=?,body=?,name=?,description=?,model=?,category=?,tags=?,version=?,updated_at=?,required_guides=? WHERE id=?')
-        .run(next.title, next.body, next.name, next.description, next.model, next.category, JSON.stringify(next.tags), v, now, JSON.stringify(guides), id);
+      this.db.prepare('UPDATE library_items SET title=?,body=?,name=?,description=?,model=?,category=?,tags=?,version=?,updated_at=?,required_guides=?,resource=?,brief_mode=? WHERE id=?')
+        .run(next.title, next.body, next.name, next.description, next.model, next.category, JSON.stringify(next.tags), v, now, JSON.stringify(guides), resource, mode, id);
       if (textChanged) this.version(this.must(id), a.note?.trim() || null, actor.id, now);
       this.audit.event(actor, 'library.update', { kind: 'library_item', id }, { version: v, text: textChanged });
     });
@@ -308,17 +369,12 @@ export class Library {
         const ranks = (assignments.get(i.id) ?? []).filter((s) => allowed(i.id, toScope(s.scope_kind, s.scope_ref))).map((s) => RANK[s.scope_kind]);
         if (ranks.length) assigned.set(i.id, { i, rank: Math.min(...ranks) });
       }
-      let files = 0;
       for (const { i, rank } of [...assigned.values()].sort(compare)) {
         const required = i.required_guides.map((id) => ({ id, guide: byId.get(id) }));
         const unavailable = required.filter(({ id, guide }) => guide?.status !== 'active' || !allowed(id, { kind: 'hub', ref: null }));
         if (unavailable.length) {
           assigned.delete(i.id);
           blocked.push({ id: i.id, kind: i.kind, title: i.title, guides: unavailable.map(({ id, guide }) => guide?.title ?? id) });
-          continue;
-        }
-        if (i.kind === 'subagent' && ++files > MAX_BRIEF_FILES) {
-          assigned.delete(i.id);
           continue;
         }
         for (const { id, guide } of required) {
@@ -357,13 +413,41 @@ export class Library {
     const agent = this.keys.agent(agentId);
     return agent ? this.reachResolver(test)(agent).items : [];
   }
-  private itemPrompt(item: LibraryItem, items: ReadonlyMap<string, LibraryItem>): string {
-    if (!item.required_guides.length) return item.body;
+  private profileAdditions(agentId: string, roles: LibraryItem[]): Record<string, string> {
+    const ids = new Set(roles.filter(r => r.kind === 'role').map(r => r.id));
+    if (!ids.size) return {};
+    const rows = this.db.prepare('SELECT item_id,body FROM seat_profile_additions WHERE agent_id=? ORDER BY item_id').all(agentId) as { item_id: string; body: string }[];
+    return Object.fromEntries(rows.filter(r => ids.has(r.item_id)).map(r => [r.item_id, r.body]));
+  }
+  setProfileAddition(agentId: string, itemId: string, value: string, expected: string, actor: Actor) {
+    tx(this.db, () => {
+      const roles = this.itemsFor(agentId);
+      if (!roles.some(r => r.kind === 'role' && r.id === itemId)) throw err('not_found', 'This seat does not receive that job profile.');
+      const current = this.profileAdditions(agentId, roles)[itemId] ?? '';
+      const next = value.trim();
+      if (current === next) return;
+      if (current !== expected) throw err('conflict', 'Seat instructions changed. Reopen this profile to review the current text.');
+      if (next) this.db.prepare('INSERT INTO seat_profile_additions(agent_id,item_id,body) VALUES(?,?,?) ON CONFLICT(agent_id,item_id) DO UPDATE SET body=excluded.body').run(agentId, itemId, next);
+      else this.db.prepare('DELETE FROM seat_profile_additions WHERE agent_id=? AND item_id=?').run(agentId, itemId);
+      this.audit.event(actor, 'library.seat_profile', { kind: 'agent', id: agentId }, { item_id: itemId });
+    });
+    return this.view(agentId);
+  }
+  private itemPrompt(item: LibraryItem, items: ReadonlyMap<string, LibraryItem>, addition?: string): string {
+    if (item.resource) {
+      const { type, location, access, instructions } = item.resource;
+      if (WEB_RESOURCE_TYPES.some(web => web === type)) {
+        return `**${RESOURCE_TYPES[type]}** · ${RESOURCE_ACCESS[access]}\n\n${l2Block([location, item.body.trim(), ...(instructions ? [instructions] : [])])}`;
+      }
+      return `**${RESOURCE_TYPES[type]}** · ${RESOURCE_ACCESS[access]}\n\nLocation: \`${location}\`${instructions ? `\n\nAccess: ${instructions}` : ''}\n\n${item.body.trim()}`;
+    }
+    const body = addition ? item.body.trimEnd() + '\n\n**Seat instructions**\n\n' + addition : item.body;
+    if (!item.required_guides.length) return body;
     const refs = item.required_guides.map((id) => {
       const guide = items.get(id)!;
       return `- ${guide.title} (v${guide.version}). Read with \`brief_read {item: "${id}"}\`.`;
     }).join('\n');
-    return item.body.trim()+'\n\n**Required guides**\n\n'+refs;
+    return body.trim()+'\n\n**Required guides**\n\n'+refs;
   }
 
   // ───── the brief ─────
@@ -373,40 +457,66 @@ export class Library {
   }
   /** The agent's brief as things stand now (§5); null for an agent that gets none. Nothing is written. */
   build(agentId: string): Brief | null {
+    return this.buildWithReach(agentId, this.reachResolver());
+  }
+  private buildWithReach(agentId: string, resolve: ReturnType<Library['reachResolver']>): Brief | null {
     const a = this.keys.agent(agentId);
     if (!this.briefed(a)) return null;
-    const who = this.identity(agentId), { items, blocked } = this.reachResolver()(a), dirs = this.directives.forAgent(agentId);
+    const who = this.identity(agentId), { items, blocked } = resolve(a), dirs = this.directives.forAgent(agentId);
     const byId = new Map(items.map((i) => [i.id, i]));
     const roles = items.filter((i) => i.kind === 'role'), guides = items.filter((i) => i.kind === 'guide'), subs = items.filter((i) => i.kind === 'subagent');
     const skills = this.skills?.(agentId) ?? [];
-    const files: BriefFile[] = subs.map((s) => { const content = subagentFile({ name: s.name!, description: s.description, model: s.model, body: this.itemPrompt(s, byId) }); return { kind: 'subagent', name: s.name!, content, sha256: sha256Hex(content) }; });
+    const files: BriefFile[] = [], procedureOnly: BriefItem[] = [];
+    const prompts = new Map(subs.map((s) => [s.id, this.itemPrompt(s, byId)]));
+    for (const s of subs) {
+      const content = subagentFile({ name: s.name!, description: s.description, model: s.model, body: prompts.get(s.id)! });
+      if (files.length < MAX_BRIEF_FILES && bytes(content) <= 64 * 1024)
+        files.push({ kind: 'subagent', name: s.name!, content, sha256: sha256Hex(content) });
+      else procedureOnly.push({ id: s.id, kind: s.kind, title: s.title, version: s.version });
+    }
+    const installed = new Set(files.map((f) => f.name));
 
     // Each shortenable block: the item, its full text and its short form (§5.2).
-    type Block = { item: BriefItem; full: string; short: string; cut: boolean };
-    const block = (item: BriefItem, heading: string, body: string): Block => ({ item, cut: false,
+    type Block = { item: BriefItem; full: string; short: string; cut: boolean; reference: boolean; omitted: boolean };
+    const block = (item: BriefItem, heading: string, body: string, reference = false): Block => ({ item, cut: false, reference, omitted: false,
       full: `### ${heading}\n\n${body.trim()}`,
-      short: `### ${heading}\n\n${firstLine(body)}\n\n_Shortened to fit the brief: read the full text with \`brief_read {item: "${item.id}"}\`._` });
-    const roleBlocks = roles.map((r) => block({ id: r.id, kind: 'role', title: r.title, version: r.version }, r.title, this.itemPrompt(r, byId)));
+      short: reference ? `### ${heading}\n\nRead the full text with \`brief_read {item: "${item.id}"}\` (v${item.version}).` : `### ${heading}\n\n${firstLine(body)}\n\n_Shortened to fit the brief: read the full text with \`brief_read {item: "${item.id}"}\`._` });
+    const profile_additions = this.profileAdditions(agentId, roles);
+    const roleBlocks = roles.map((r) => block({ id: r.id, kind: 'role', title: r.title, version: r.version }, r.title, this.itemPrompt(r, byId, profile_additions[r.id])));
     const ruleBlocks = dirs.map((d) => block({ id: d.id, kind: 'directive', title: d.title, version: d.version }, `${d.title} (\`${d.id}\` v${d.version}, for ${this.directives.scopeLabel(d)})`, d.body));
-    const guideBlocks = [...guides.map((g) => block({ id: g.id, kind: 'guide', title: g.title, version: g.version }, g.title, g.body)),
+    const guideBlocks = [...guides.map((g) => block({ id: g.id, kind: 'guide', title: g.title, version: g.version }, g.title, g.body, g.brief_mode === 'reference')),
       // Codex and Hermes have no subagent files in v1 (§6.2): every client's brief carries the prompt as a procedure, so the text stays the same.
-      ...subs.map((s) => block({ id: s.id, kind: 'subagent', title: s.title, version: s.version }, `Subagent ${s.name}: ${s.title}`, `Follow this as a procedure when your client cannot start the subagent \`conclave-${s.name}\` itself.\n\n${this.itemPrompt(s, byId)}`))];
+      ...subs.map((s) => block({ id: s.id, kind: 'subagent', title: s.title, version: s.version }, `Subagent ${s.name}: ${s.title}`, `Follow this as a procedure when your client cannot start the subagent \`conclave-${s.name}\` itself.\n\n${prompts.get(s.id)}`))];
 
-    const render = (): string => {
-      const pick = (b: Block) => (b.cut ? b.short : b.full);
+    const resourceBlocks = items.filter((i) => i.kind === 'resource').map((i) =>
+      block({ id: i.id, kind: i.kind, title: i.title, version: i.version }, `${i.title} (v${i.version})`, this.itemPrompt(i, byId), i.brief_mode === 'reference'));
+    const all = [...roleBlocks, ...ruleBlocks, ...guideBlocks, ...resourceBlocks];
+    const catalog = sha256Hex(JSON.stringify(all.map(({ item }) => profile_additions[item.id] ? [item.id, item.version, profile_additions[item.id]] : [item.id, item.version]))).slice(0, 12);
+    const pick = (b: Block) => b.cut || b.reference ? b.short : b.full;
+    const playbook = who ? this.teams.playbook(who.team.id, who.teamRole, agentId) : '';
+    let compact = false;
+    const render = (scaffold = false): string => {
+      const section = (blocks: Block[]) => scaffold ? '' : blocks.filter((b) => !b.omitted).map(pick).join('\n\n');
       const out: string[] = [];
-      out.push(`# ${a.label}`, '', '## Who you are', '');
-      if (who) out.push(`You are ${a.label}, the ${who.role} (team role: ${who.teamRole}) of team "${who.team.name}" in project "${who.project}" on the Conclave hub.${who.job ? ` Your job: ${who.job}` : ''}`);
-      else out.push(`You are ${a.label} on the Conclave hub. You are not in a team now.`);
-      if (roles.length) out.push('', `Your roles: ${roles.map((r) => r.title).join(', ')}.`);
-      out.push('', 'Your team goal and the goal of each task come with the task (`work_next`, `task_list`), not in this brief.');
-      if (who) out.push('', '## Team role', '', this.teams.playbook(who.team.id, who.teamRole, agentId));
-      if (roleBlocks.length) out.push('', '## Your roles', '', roleBlocks.map(pick).join('\n\n'));
-      if (ruleBlocks.length) out.push('', '## Rules', '', 'The operator\'s directives in force for you (L0: follow them), most specific first: when two disagree, the earlier one wins.', '', ruleBlocks.map(pick).join('\n\n'));
-      if (guideBlocks.length) out.push('', '## Guides', '', guideBlocks.map(pick).join('\n\n'));
-      if (skills.length || subs.length) out.push('', '## Tools you have', '',
-        ...skills.map((s) => `- Skill \`${s.name}\`: ${s.description}`), ...subs.map((s) => `- Subagent \`conclave-${s.name}\`: ${s.description ?? s.title}`));
-      out.push('', '## Working with Conclave', '',
+      if (compact) out.push('# Conclave brief', '', 'Read your identity with `session_whoami` and your team roles and playbooks with `team_info`.');
+      else {
+        out.push(`# ${a.label}`, '', '## Who you are', '');
+        if (who) out.push(`You are ${a.label}, the ${who.role} (team role: ${who.teamRole}) of team "${who.team.name}" in project "${who.project}" on the Conclave hub.${who.job ? ` Your job: ${who.job}` : ''}`);
+        else out.push(`You are ${a.label} on the Conclave hub. You are not in a team now.`);
+        if (roles.length) out.push('', `Your roles: ${roles.map((r) => r.title).join(', ')}.`);
+        out.push('', 'Your team goal and the goal of each task come with the task (`work_next`, `task_list`), not in this brief.');
+        if (who) out.push('', '## Team role', '', playbook);
+      }
+      if (roleBlocks.length) out.push('', '## Your roles', '', section(roleBlocks));
+      if (ruleBlocks.length) out.push('', '## Rules', '', 'The operator\'s directives in force for you (L0: follow them), most specific first: when two disagree, the earlier one wins.', '', section(ruleBlocks));
+      if (guideBlocks.length) out.push('', '## Guides', '', section(guideBlocks));
+      if (resourceBlocks.length) out.push('', '## Resources', '', 'Use the listed access route. If access is missing, ask the operator before changing configuration or requesting new permissions.', '', section(resourceBlocks));
+      if (!compact && (skills.length || files.length)) {
+        out.push('', '## Tools you have', '');
+        for (const s of skills) out.push(`- Skill \`${s.name}\`: ${s.description}`);
+        for (const s of subs) if (installed.has(s.name!)) out.push(`- Subagent \`conclave-${s.name}\`: ${s.description ?? s.title}`);
+      }
+      out.push('', `Assigned items (catalog ${catalog}): use \`brief_read {index: true}\` to list titles and IDs, then \`brief_read {item: "ID"}\` for full text. Read any rules listed only in the index before acting.`, '', '## Working with Conclave', '',
         '### Your brief', '',
         'This file is your brief: the hub generates it from what the operator assigned to you, and the connector rewrites it before each start. Don\'t edit it; edits are overwritten. When a notice says your brief changed, read it again with `brief_read`.',
         'When you follow a rule from a file, a prompt or the chat that is not under Rules, suggest it with `directives_report`, once per rule, with its source.',
@@ -419,24 +529,49 @@ export class Library {
       return out.join('\n');
     };
     const headerBytes = bytes(briefHeader('0'.repeat(12))) + 1;
-    let body = render();
-    // Shorten from the end of the order, lowest precedence first: guides, then roles, then directives (§5.2).
-    for (const b of [...guideBlocks].reverse().concat([...roleBlocks].reverse(), [...ruleBlocks].reverse())) {
-      if (headerBytes + bytes(body) <= BRIEF_BUDGET) break;
-      b.cut = true; body = render();
+    // Measure the fixed sections once. Per-block accounting reserves the separators too,
+    // so the emitted text can only be smaller. No re-render inside the shortening loop.
+    let fixed = render(true), contextRevision = '';
+    if (headerBytes + bytes(fixed) > BRIEF_BUDGET) {
+      compact = true;
+      // Even if a huge playbook or tool description is delivered on demand, edits must notify the agent.
+      contextRevision = '\nContext revision: ' + sha256Hex(fixed).slice(0, 12);
+      fixed = render(true) + contextRevision;
     }
-    const version = briefVersion(body, files), text = `${briefHeader(version)}\n${body}`;
-    const all = [...roleBlocks, ...ruleBlocks, ...guideBlocks];
-    return { agent_id: agentId, version, text, files, size: bytes(text), budget: BRIEF_BUDGET, items: all.map((b) => b.item), shortened: all.filter((b) => b.cut).map((b) => b.item), ...(blocked.length ? { blocked } : {}) };
+    let total = headerBytes + bytes(fixed);
+    for (const b of all) total += bytes(pick(b)) + 2;
+    const trim = (blocks: Block[]) => {
+      for (let n = blocks.length - 1; n >= 0 && total > BRIEF_BUDGET; n--) {
+        const b = blocks[n]!;
+        if (b.reference) continue;
+        const saved = bytes(b.full) - bytes(b.short);
+        if (saved > 0) { b.cut = true; total -= saved; }
+      }
+    };
+    const omit = (blocks: Block[]) => {
+      for (let n = blocks.length - 1; n >= 0 && total > BRIEF_BUDGET; n--) {
+        const b = blocks[n]!;
+        total -= bytes(pick(b)) + 2;
+        b.omitted = b.cut = true;
+      }
+    };
+    for (const group of [resourceBlocks, guideBlocks, roleBlocks]) trim(group);
+    for (const group of [resourceBlocks, guideBlocks, roleBlocks]) omit(group);
+    trim(ruleBlocks);
+    omit(ruleBlocks);
+    const body = render() + contextRevision, version = briefVersion(body, files), text = `${briefHeader(version)}\n${body}`;
+    return { agent_id: agentId, version, text, files, size: bytes(text), budget: BRIEF_BUDGET, items: all.map((b) => b.item),
+      shortened: all.filter((b) => b.cut).map((b) => b.item), referenced: all.filter((b) => b.reference && !b.omitted).map((b) => b.item),
+      procedure_only: procedureOnly, profile_additions, ...(blocked.length ? { blocked } : {}) };
   }
-  /** One item's full text, for `brief_read {item}`: a role, guide, subagent or directive in the agent's brief. */
+  /** One item's full text for `brief_read {item}`, including access details for resources. */
   itemText(agentId: string, itemId: string): { id: string; kind: BriefItem['kind']; title: string; version: number; text: string } {
     const d = this.directives.forAgent(agentId).find((x) => x.id === itemId);
     if (d) return { id: d.id, kind: 'directive', title: d.title, version: d.version, text: d.body };
     const agent = this.keys.agent(agentId), items = agent ? this.reachResolver()(agent).items : [];
     const i = items.find((x) => x.id === itemId);
     if (!i) throw err('not_found', 'No such item in your brief.');
-    return { id: i.id, kind: i.kind, title: i.title, version: i.version, text: this.itemPrompt(i, new Map(items.map((item) => [item.id, item]))) };
+    return { id: i.id, kind: i.kind, title: i.title, version: i.version, text: this.itemPrompt(i, new Map(items.map((item) => [item.id, item])), this.profileAdditions(agentId, [i])[i.id]) };
   }
   /**
    * `brief_read {item}`: one item's full text. A directive read this way counts as read at its version (§8), which is how
@@ -450,8 +585,9 @@ export class Library {
 
   // ───── keeping it fresh (§7) ─────
   private stored(agentId: string) {
-    return this.db.prepare('SELECT * FROM agent_briefs WHERE agent_id=?').get(agentId) as
-      { agent_id: string; version: string; built_at: number; delivered_version: string | null; delivered_at: number | null; size: number; shortened: string; items: string; seen_version: string | null; seen_at: number | null } | undefined;
+    return this.db.prepare(`SELECT agent_id, version, built_at, delivered_version, delivered_at, size, shortened, items,
+      seen_version, seen_at, explicit_full_read FROM agent_briefs WHERE agent_id=?`).get(agentId) as
+      { agent_id: string; version: string; built_at: number; delivered_version: string | null; delivered_at: number | null; size: number; shortened: string; items: string; seen_version: string | null; seen_at: number | null; explicit_full_read: number } | undefined;
   }
   /**
    * Build and store the briefs of these agents (default: every agent). A version that changed is audited as
@@ -461,30 +597,40 @@ export class Library {
   refresh(agentIds?: readonly string[]): Record<string, string> {
     const ids = agentIds ?? (this.db.prepare('SELECT id FROM agents').all() as { id: string }[]).map((r) => r.id);
     const out: Record<string, string> = {};
-    for (const id of ids) {
-      const b = this.build(id), was = this.stored(id);
-      if (!b) { if (was) this.db.prepare('DELETE FROM agent_briefs WHERE agent_id=?').run(id); continue; }
-      out[id] = b.version;
-      const cut = new Set(b.shortened.map((x) => x.id));
-      // Only directives shown in full count as read at start or by brief_read (§8); a shortened one stays unread until read in full.
-      const dirItems = JSON.stringify(b.items.filter((x) => x.kind === 'directive' && !cut.has(x.id)).map((x) => ({ id: x.id, version: x.version })));
-      const now = Date.now();
-      if (was?.version === b.version) {
-        if (was.size !== b.size) this.db.prepare('UPDATE agent_briefs SET size=? WHERE agent_id=?').run(b.size, id);
-        continue;
-      }
-      tx(this.db, () => {
-        this.db.prepare(`INSERT INTO agent_briefs(agent_id,version,built_at,size,shortened,items) VALUES (?,?,?,?,?,?)
-          ON CONFLICT(agent_id) DO UPDATE SET version=excluded.version, built_at=excluded.built_at, size=excluded.size, shortened=excluded.shortened, items=excluded.items`)
-          .run(id, b.version, now, b.size, JSON.stringify(b.shortened.map((x) => x.id)), dirItems);
-        if (was) {
-          this.audit.event(sys, 'brief.changed', { kind: 'agent', id }, { agent: id, from: was.version, to: b.version });
-          // Not dispatched: a brief change wakes no one and never answers a waiting work_next (§7.5); the next call carries it.
-          this.keys.notify(id, 'brief_changed', briefChangedLine(was.version, b.version), { kind: 'brief', id, state: b.version }, undefined, false);
-        }
-      });
+    const resolve = this.reachResolver();
+    for (const id of new Set(ids)) {
+      const b = this.buildWithReach(id, resolve);
+      this.storeCurrent(id, b);
+      if (b) out[id] = b.version;
     }
     return out;
+  }
+  current(agentId: string): Brief | null {
+    const b = this.build(agentId);
+    this.storeCurrent(agentId, b);
+    return b;
+  }
+  private storeCurrent(id: string, b: Brief | null): void {
+    const was = this.stored(id);
+    if (!b) { if (was) this.db.prepare('DELETE FROM agent_briefs WHERE agent_id=?').run(id); return; }
+    const cut = new Set(b.shortened.map((x) => x.id));
+    // Only directives shown in full are acknowledged by an explicit full brief read (§8); a shortened one stays unread until read in full.
+    const dirItems = JSON.stringify(b.items.filter((x) => x.kind === 'directive' && !cut.has(x.id)).map((x) => ({ id: x.id, version: x.version })));
+    const now = Date.now();
+    if (was?.version === b.version) {
+      if (was.size !== b.size) this.db.prepare('UPDATE agent_briefs SET size=? WHERE agent_id=?').run(b.size, id);
+      return;
+    }
+    tx(this.db, () => {
+      this.db.prepare(`INSERT INTO agent_briefs(agent_id,version,built_at,size,shortened,items) VALUES (?,?,?,?,?,?)
+        ON CONFLICT(agent_id) DO UPDATE SET version=excluded.version, built_at=excluded.built_at, size=excluded.size, shortened=excluded.shortened, items=excluded.items`)
+        .run(id, b.version, now, b.size, JSON.stringify(b.shortened.map((x) => x.id)), dirItems);
+      if (was) {
+        this.audit.event(sys, 'brief.changed', { kind: 'agent', id }, { agent: id, from: was.version, to: b.version });
+        // Not dispatched: a brief change wakes no one and never answers a waiting work_next (§7.5); the next call carries it.
+        this.keys.notify(id, 'brief_changed', briefChangedLine(was.version, b.version), { kind: 'brief', id, state: b.version }, undefined, false);
+      }
+    });
   }
   /** Recompute every brief soon (debounced): called on every change that may move one (app.ts, audit events). */
   schedule(): void {
@@ -501,38 +647,57 @@ export class Library {
       ON CONFLICT(directive_id,agent_id) DO UPDATE SET version=excluded.version, acked_at=excluded.acked_at WHERE excluded.version>directive_acks.version`);
     for (const d of L) if (this.db.prepare('SELECT 1 FROM directives WHERE id=?').get(d.id)) up.run(d.id, agentId, d.version, now);
   }
-  /**
-   * A run started with this version on disk (§8, the start report). Recorded as delivered; when it is the current version,
-   * the agent counts as having read every directive it shows in full. Another version is recorded but confirms nothing.
-   */
+  /** Keep the latest fetched text so a launch after a hub edit can still confirm the exact revision. */
+  forConnector(agentId: string): Brief | null {
+    const b = this.current(agentId);
+    if (b) this.db.prepare('UPDATE agent_briefs SET served_version=?, served_text=? WHERE agent_id=? AND served_version IS NOT ?')
+      .run(b.version, b.text, agentId, b.version);
+    return b;
+  }
+  /** A launch report establishes which version was on the PC. */
   delivered(agentId: string, version: string): void {
     if (!BRIEF_VERSION_RE.test(version)) return;
-    this.refresh([agentId]);
-    const was = this.stored(agentId); if (!was) return;
-    tx(this.db, () => {
-      this.db.prepare('UPDATE agent_briefs SET delivered_version=?, delivered_at=? WHERE agent_id=?').run(version, Date.now(), agentId);
-      if (version === was.version) this.ackDirectives(agentId, was.items);
-    });
+    const b = this.current(agentId);
+    this.db.prepare(`UPDATE agent_briefs SET delivered_text=CASE WHEN served_version=? THEN served_text
+      WHEN delivered_version=? AND delivered_text IS NOT NULL THEN delivered_text ELSE ? END,
+      delivered_version=?, delivered_at=? WHERE agent_id=?`).run(version, version, b?.version === version ? b.text : null, version, Date.now(), agentId);
   }
   /** `brief_read {ack: true}`: the current brief, recorded as seen; its directives count as read. */
   seen(agentId: string): Brief | null {
-    this.refresh([agentId]);
-    const b = this.build(agentId), was = this.stored(agentId);
+    const b = this.current(agentId), was = this.stored(agentId);
     if (!b || !was) return b;
     tx(this.db, () => {
-      this.db.prepare('UPDATE agent_briefs SET seen_version=?, seen_at=? WHERE agent_id=?').run(was.version, Date.now(), agentId);
+      this.db.prepare('UPDATE agent_briefs SET seen_version=?, seen_at=?, explicit_full_read=1 WHERE agent_id=?').run(was.version, Date.now(), agentId);
       this.ackDirectives(agentId, was.items);
     });
     return b;
   }
   /** The versions for the check-in manifest (§7.2): the PC's agents that get a brief, freshly built. */
   versions(agentIds: readonly string[]): Record<string, string> { return this.refresh(agentIds); }
+  private playbookTeams(agentId: string) {
+    return this.db.prepare(`SELECT t.id,t.name FROM teams t JOIN team_members m ON m.team_id=t.id
+      WHERE m.agent_id=? AND m.removed_at IS NULL AND t.status NOT IN ('done','stopped') ORDER BY t.name,t.id`)
+      .all(agentId) as { id: string; name: string }[];
+  }
+  setPlaybookTeam(agentId: string, teamId: string | null, actor: Actor) {
+    if (!this.keys.agent(agentId)) throw err('not_found', 'Agent not found.');
+    if (teamId && !this.playbookTeams(agentId).some((t) => t.id === teamId)) throw err('invalid_argument', 'Choose an active team this agent belongs to.');
+    tx(this.db, () => {
+      this.db.prepare('UPDATE agents SET brief_team_id=? WHERE id=?').run(teamId, agentId);
+      this.audit.event(actor, 'agent.brief_team', { kind: 'agent', id: agentId }, { team_id: teamId });
+    });
+    return this.view(agentId);
+  }
   /** The agent page's Brief card (§9): the brief now, and what the PC last wrote and when. */
   view(agentId: string) {
     if (!this.keys.agent(agentId)) throw err('not_found', 'Agent not found.');
-    this.refresh([agentId]);
-    const b = this.build(agentId), s = this.stored(agentId);
+    const b = this.current(agentId), s = this.stored(agentId);
     if (!b) return { agent_id: agentId, brief: null };
-    return { agent_id: agentId, brief: { ...b, built_at: s?.built_at ?? null, delivered_version: s?.delivered_version ?? null, delivered_at: s?.delivered_at ?? null, seen_version: s?.seen_version ?? null, seen_at: s?.seen_at ?? null } };
+    const teams = this.playbookTeams(agentId);
+    const pref = this.db.prepare('SELECT brief_team_id FROM agents WHERE id=?').get(agentId) as { brief_team_id: string | null };
+    const receipt = s?.delivered_version && s.delivered_version !== b.version
+      ? this.db.prepare('SELECT delivered_text FROM agent_briefs WHERE agent_id=?').get(agentId) as { delivered_text: string | null } : null;
+    return { agent_id: agentId, brief: { ...b, playbook_teams: teams, preferred_team: teams.find((t) => t.id === pref.brief_team_id)?.id ?? null,
+      playbook_team: this.identity(agentId)?.team.id ?? null, built_at: s?.built_at ?? null, delivered_version: s?.delivered_version ?? null, delivered_at: s?.delivered_at ?? null, delivered_text: receipt?.delivered_text ?? null, explicit_full_read: Boolean(s?.explicit_full_read), seen_version: s?.seen_version ?? null, seen_at: s?.seen_at ?? null } };
   }
 }

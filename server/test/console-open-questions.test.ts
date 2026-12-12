@@ -15,7 +15,7 @@ const q = (key: string, asked_to: string | null, kind = 'question') => ({ key, k
 describe('console: Questions view stakeholder blocks', () => {
   it('a stakeholder whose only open question blocks work still gets a block and a Copy button', () => {
     expect(bpQWho([], [q('Q-BOOK-01', 'SH-1')])).toEqual(['SH-1']);
-    const fn = js.slice(js.indexOf('async function bpQuestions('), js.indexOf('\n}', js.indexOf('async function bpQuestions(')));
+    const fn = js.slice(js.indexOf('async function bpQuestionsContent('), js.indexOf('\n}', js.indexOf('async function bpQuestionsContent(')));
     expect(fn).toContain('const who = bpQWho(wait, block);');
     expect(fn).toContain("(who.length ? bpQCard('Waiting on someone',");
   });
@@ -25,4 +25,11 @@ describe('console: Questions view stakeholder blocks', () => {
     expect(bpQWho(wait, block)).toEqual(['SH-1', 'SH-2', 'SH-3']);
     expect(bpQWho([], [q('I40', 'SH-9', 'issue')])).toEqual([]);
   });
+});
+
+it('puts open blockers ahead of question filters and omits the filter bar with one status', () => {
+  const fn = js.slice(js.indexOf('async function bpQuestionsContent('), js.indexOf('\n}', js.indexOf('async function bpQuestionsContent(')));
+  expect(fn).toContain("visibleStatuses.length > 1 ? seg('Question status', chips)");
+  expect(fn).toContain("'<div class=\"bp-questions\">' + blockers".replaceAll('\\', ''));
+  expect(fn).not.toContain('block work</span>');
 });

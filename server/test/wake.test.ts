@@ -191,6 +191,13 @@ describe('a run the connector started', () => {
     const [held] = await rows();
     expect(held).toMatchObject({ title: "refused worker's runs wait for its folder to be allowed again" });
     expect(held.reason).toContain(changed);
+    const repair = { agent_id: a, state: 'needs_approval', denial: { tool: 'WorkPermissions', remote_control: false } };
+    await cn('POST', '/wake/report', w.appKey, repair);
+    const [damaged] = await rows();
+    expect(damaged.reason).toContain('Restore work-access.json on wake-refused-pc');
+    const beforeRepeat = audits(a, 'connector.wake_needs_approval');
+    await cn('POST', '/wake/report', w.appKey, repair);
+    expect(audits(a, 'connector.wake_needs_approval')).toBe(beforeRepeat);
     expect(held.reason).toContain("wake-refused-pc's connector screen");
     await cn('POST', '/wake/report', w.appKey, { agent_id: a, state: 'running', task: 'task_r2', session_id: 's-r2' });
     expect(await rows()).toEqual([]);
@@ -249,7 +256,8 @@ describe('a run the connector started', () => {
       AND json_extract(i.value,'$.task')=? AND json_extract(i.value,'$.notice')='plan_request'`).get(w.pc, coordinator, task.id)).toBeTruthy();
     const row = async () => ((await api('GET', '/needs-you?limit=200')).body.awareness.items as any[])
       .find(r => r.kind === 'run_refused' && r.record === `runrefused:${worker}:${w.pc}`);
-    expect(await row()).toMatchObject({ open: { kind: 'task', id: task.id, team_id: team } });
+    expect(await row()).toMatchObject({ open: { kind: 'work_permission_question', team_id: team } });
+    expect(app.connector.workPermissionQuestions(team)).toEqual(expect.arrayContaining([expect.objectContaining({ task_id: task.id, agent_id: worker })]));
     app.teams.assign(who, { task_id: task.id, agent_id: coordinator });
     expect(await row()).toBeUndefined();
     expect(app.teams.start_task(who, task.id)).toMatchObject({ status: 'in_progress', assignee_agent_id: coordinator });
@@ -543,7 +551,7 @@ describe('the delivery queue and pending operator requests', () => {
       const orders = (await cn('GET', '/orders', w.appKey)).body.orders;
       const batches = orders.map((o: { payload: { items: { notice: string; task?: string }[] } }) => o.payload.items) as { notice: string; task?: string }[][];
       const inbox = batches.filter((batch) => !batch[0]?.task);
-      expect(inbox.map((batch) => batch.length)).toEqual([20, 1]);
+      expect(inbox.map((batch) => batch.length)).toEqual([20, kinds.length - 20]);
       expect(inbox.flat().map((item) => item.notice)).toEqual(kinds);
       expect(batches.filter((batch) => batch[0]?.task)).toEqual(tasks.map((task) => [{ notice: 'task_assigned', task }]));
     } finally { app.connector.contrib = previous; }

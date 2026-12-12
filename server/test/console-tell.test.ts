@@ -78,7 +78,7 @@ describe('Tell the agent', () => {
 
   it('sends from one place: a kept directive to /directives, anything else as one notice', () => {
     expect(count("'/notices'")).toBe(1);
-    expect(count("scope: { kind: 'agent'")).toBe(1);
+    expect(js.match(/post\('\/directives', \{[^\n]*scope: \{ kind: 'agent'/g)).toHaveLength(1);
     const bind = block('function bindTell(root, agentId', '\n}\n');
     // Keep ticked on a directive: one hub record scoped to this agent. Otherwise: a notice of the chosen kind.
     expect(bind).toMatch(/if \(nk === 'directive' && [^\n]*\[data-tell-keep\][^\n]*\.checked\) \{[^\n]*post\('\/directives', \{[^\n]*scope: \{ kind: 'agent', ref: agentId \}/);

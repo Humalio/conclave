@@ -10,6 +10,7 @@ export const BASE_TOOLS = ['session_logout', 'session_whoami', 'session_describe
 export const DEFAULT_TOOLS = ['feedback_find', 'feedback_file', 'feedback_read', 'feedback_add', 'directives_list', 'directives_read', 'directives_report', 'brief_read',
   // Without the channel grants it answers only for the caller's own uploads from its PC (task files, share_upload) (docs/transfers.md); any other channel needs
   // tool:channel_status and channel.use, as before.
+  'challenge_setup', 'challenge_create', 'challenge_list', 'challenge_read', 'challenge_reply', 'challenge_choices', 'challenge_update',
   'channel_status'] as const;
 
 /** Tools that need an explicit `tool.invoke` grant on `tool:<name>`. */

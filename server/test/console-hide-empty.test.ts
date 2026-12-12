@@ -9,7 +9,7 @@ const from = (a: string, n = 1800) => { const i = js.indexOf(a); expect(i, a).to
 
 describe('empty sections are hidden', () => {
   it('a module\'s details show Tools, Agents, Screens and Data only when it has some', () => {
-    const d = from("box.innerHTML = `<p class=\"mod-sum\">");
+    const d = from("box.innerHTML = `\${d.folder ? kv('Version'");
     expect(d).toContain("${d.tools.length ? `${overline('Tools', d.tools.length)}");
     expect(d).toContain("${d.agents.length ? overline('Agents using it, last 7 days', d.agents.length)");
     expect(d).toContain("${d.records ? kv('Data'");

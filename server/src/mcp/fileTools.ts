@@ -68,7 +68,8 @@ export function registerFileWriteTools(reg: Reg, d: FileToolDeps): void {
         for (const p of paths) {
           // At commit: the key's current rules, the app key's cap and the owner ceilings as they are now.
           const appCap = keys.rulesFor(ctx.app.id), cap = d.ownerScope ? d.ownerScope.cap(s.agent.id, appCap) : appCap;
-          const dec = authorize(keys.rulesFor(s.cred.id), cap, action, `path:${p}`, { isPaused: teams.isPaused });
+          const dec = authorize(keys.rulesFor(s.cred.id), cap, action, `path:${p}`, { isPaused: teams.policyHold });
+          if (dec.source === 'lockdown') throw new ToolError('lockdown', dec.reason);
           if (!dec.allowed) throw dec.source === 'paused' ? new ToolError('paused', 'The team is paused.') : new VaultError('denied', DENIED);
         }
       },

@@ -1514,10 +1514,10 @@ describe('directives: standing rules with scope, versions and read tracking', ()
     const base = await tv();
     // The tests share one hub: retire what this test makes even when an assertion fails.
     try {
-      // A copy: w1's own rule says what the team rule says (same normalised title); w2's differs.
+      // A copy: w1's own rule says what the team rule says (same text and normalised title); w2's differs.
       const own = await mk_({ title: 'Run the linter', body: 'Lint before review.', scope: { kind: 'team', ref: X.tid } });
-      const copy = await mk_({ title: 'run the LINTER.', body: 'Lint first.', scope: { kind: 'agent', ref: X.w1.id } });
-      const solo = await mk_({ title: 'Keep notes', body: 'Notes in the vault.', scope: { kind: 'agent', ref: X.w2.id } });
+      const copy = await mk_({ title: 'run the LINTER.', body: 'Lint before review.', scope: { kind: 'agent', ref: X.w1.id } });
+      const solo = await mk_({ title: 'Run the linter', body: 'Skip lint before review.', scope: { kind: 'agent', ref: X.w2.id } });
       let v = await tv();
       expect(row(v, copy.id)).toMatchObject({ tab: 'members', copy_of: { id: own.id, title: 'Run the linter', scope_kind: 'team', scope_label: expect.stringMatching(/^team /) } });
       expect(row(v, solo.id)).toMatchObject({ tab: 'members', copy_of: null });

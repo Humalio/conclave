@@ -4,6 +4,28 @@ A team's **way of working** (its dynamic) is what the operator switches when the
 
 A dynamic is a named set of settings the hub already has, plus which members are active and the wording each role gets. It adds no second rights system: a member's rights are written from the same place as before, with the dynamic's changes applied.
 
+## Cross-team challenges
+
+A challenge is a shared discussion between a requesting project and an invited team. It has its own participants, provider limits and way of working. Other work continues under each team's existing settings.
+
+1. In the host team's **Team settings → Challenge defaults**, enable hosting, choose permitted providers and set the starting dynamic.
+2. On each participating seat's **Effective setup** page, confirm the provider used by its connector route. Check the actual client configuration on the PC, including any proxy. This confirmation governs which seats the hub can deliver challenge material to. The hub cannot identify upstream services behind a privately configured gateway.
+3. In the requesting team's **Project Management → Bring a challenge**, enter a question. Narrow the providers if needed, choose seats or delegate invitations to the host coordinator, and review who receives the question before starting.
+4. Use **Edit setup** to change the panel or dynamic as the discussion progresses. **Brainstorm** ends with a shortlist and a recommendation. **Challenge the direction** identifies the evidence that would decide between competing plans. **Prototype to decide** tests one agreed uncertainty using the participants' existing project permissions.
+5. Record the recommendation or experiment result in the discussion and close the challenge. Continue delivery through the source project's usual planning and approval process.
+
+A requesting coordinator can start and participate from its agent session using `challenge_setup`, `challenge_create`, `challenge_read` and `challenge_reply`. Provider and membership checks apply again when agents read and reply. Removing a seat prevents subsequent access through the hub. A seat may already have read earlier messages.
+
+When a challenge reaches a decision and its requesting coordinator has already asked the same question, choose **Link coordinator question**. Needs You shows one decision. Answering it from either screen closes the challenge and delivers the answer to the coordinator. Linking alone leaves the decision open.
+
+### Give a challenge a lead
+
+Choose a lead when the discussion needs a recommendation from a particular person or agent. The lead opens, the other participants contribute evidence in turn, and the lead receives the floor again to make the recommendation. The operator then records the decision. For example, a Solution Designer can lead a challenge with a project coordinator as its sole contributor.
+
+The challenge records whose turn it is between sessions. An agent reads the discussion and its current turn before replying. A delayed or repeated reply cannot advance the same turn twice. Returning the floor uses the connector's existing delivery and session-resume settings. If a new session is needed, the challenge thread retains the earlier contributions.
+
+The final recommendation appears in **Needs you**. Open it to review the evidence and record your decision. For an existing discussion where the lead already replied after another participant, you can select that reply as the recommendation and move directly to the decision.
+
 ## Kind of work and pace
 
 The operator picks a **kind of work** and a **pace**, or a copy saved for the project.

@@ -4,6 +4,7 @@
  * agent as a notice (L0, it is the operator's word), the task returns to its assignee, and the answered question
  * stays in the team's decision log. Optionally the answer is also appended to a vault note.
  */
+import { linkedChallenge, settleChallengeQuestion, type ExpectedChallenge } from './linkedChallengeQuestion.js';
 import { l2 } from '../notices/l2.js';
 import { NOT_ALLOWED } from '../policy/engine.js';
 import type { Db } from '../db/db.js';
@@ -18,12 +19,14 @@ import { VaultError } from '../vault/vault.js';
 import { randomToken, sha256Hex } from '../util/crypto.js';
 import { NO_BLUEPRINT_FOR_DECISIONS, type DecisionsBlueprint } from '../modules/fallbacks.js';
 import { requestSettlementTime } from './requests.js';
+import { RESOURCE_TYPES, RESOURCE_ACCESS, type Library, type LibraryResource } from '../library/library.js';
 
 export type DecisionStatus = 'open' | 'needs_info' | 'answered' | 'declined' | 'withdrawn';
 /** A relayed answer: recorded by the coordinator (L1) until the operator confirms it (L0) or overturns it. */
 export type RelayState = 'pending' | 'confirmed' | 'overturned';
 export type TeamChange = { kind: 'goal'; goal: string } | { kind: 'role'; role: string; playbook: string };
-type TeamChangeProposal = { change: TeamChange; before: string | null };
+export type ResourcePublication = { kind: 'library_resource'; title: string; summary: string; resource: LibraryResource };
+type TeamChangeProposal = { change: TeamChange | ResourcePublication; before: string | null };
 export interface DecisionOption { key: string; label: string; effect?: string | null }
 /** A question a Blueprint write opens for a requirement it marks unclear (Decisions.askForItem, docs/blueprint.md §2.7). */
 export interface ItemAsk { id: string; team_id: string; agent_id: string; key: string; question: string; options?: DecisionOption[]; recommended?: string; context?: string | null; dry: boolean; capped: boolean }
@@ -71,6 +74,7 @@ export class Decisions {
    * Blueprint module off it is the null fallback (src/modules/fallbacks.ts): decisions are kept in the hub only.
    */
   blueprint: DecisionsBlueprint = NO_BLUEPRINT_FOR_DECISIONS;
+  library?: Library;
   constructor(private readonly db: Db, private readonly keys: Keys, private readonly teams: Teams, private readonly audit: Audit,
     private readonly store: VaultStore, private readonly vault: Vault) {}
   /** Told after a question is settled (answered, declined, confirmed or overturned): the vault copy rewrites Decisions.md. */
@@ -195,8 +199,26 @@ export class Decisions {
     return this.get(id);
   }
   /** Propose a team setting without changing it. The operator reviews the full old and new values in the Decisions flow. */
-  proposeTeamChange(w: Who, teamId: string, change: TeamChange, reason?: string): DecisionView {
+  proposeTeamChange(w: Who, teamId: string, change: TeamChange | ResourcePublication, reason?: string): DecisionView {
     const team = this.teams.checkAsk(w, teamId);
+    if (change.kind === 'library_resource') {
+      if (!this.library) throw err('invalid_state', 'The Library is unavailable.');
+      this.checkOpenCap(w.agentId);
+      const { title, summary } = change;
+      const resource = this.library.preparePublication(title, [summary, reason].filter(Boolean).join('\n\n'), change.resource);
+      const { question, options } = this.checkQuestion({
+        question: 'Publish this ' + RESOURCE_TYPES[resource.type].toLowerCase() + ' in Library Resources?',
+        options: [{ key: 'approve', label: 'Publish to Library' }, { key: 'reject', label: 'Decline publication' }],
+      });
+      const details = [title, summary, resource.location, resource.instructions, reason].filter(Boolean).join('\n\n');
+      const boundary = '~'.repeat(Math.max(2, ...(details.match(/~+/g) ?? []).map(run => run.length)) + 1);
+      const context = ['**Team resource** · ' + RESOURCE_ACCESS[resource.access], boundary + '\n' + details + '\n' + boundary].join('\n\n');
+      const id = 'dec_' + randomToken(10);
+      this.insert(id, team, w.agentId, w.credId, { question, options, context, refs: [], project_id: team.project_id ?? null,
+        team_change: { change: { ...change, resource }, before: null } });
+      this.audit.event({ kind: 'agent', id: w.agentId }, 'decision.ask', { kind: 'decision', id }, { team: team.name, setting: 'library resource' });
+      return this.get(id);
+    }
     if (this.teams.roleOf(teamId, w.agentId) !== 'coordinator') throw err('denied', 'Only this team’s coordinator can propose team changes.');
     this.checkOpenCap(w.agentId);
     const goal = change.kind === 'goal';
@@ -231,6 +253,15 @@ export class Decisions {
     const { change, before } = JSON.parse(d.team_change!) as TeamChangeProposal;
     const team = this.teams.mustTeam(d.team_id);
     const author = this.teams.members(team.id).find((m) => m.agent_id === d.agent_id);
+    if (change.kind === 'library_resource') {
+      if (!this.library || team.status === 'done' || team.status === 'stopped' || !author ||
+           author.credential_id !== d.credential_id || this.keys.agent(d.agent_id)?.status === 'archived') {
+        throw err('conflict', 'The team, proposer, or Library changed. Ask for a fresh proposal.');
+      }
+      this.library.create({ kind: 'resource', title: change.title, body: change.summary, resource: change.resource,
+        scope: { kind: 'team', ref: team.id } }, actor);
+      return;
+    }
     if (team.status === 'done' || team.status === 'stopped' || author?.role !== 'coordinator' || author.credential_id !== d.credential_id || this.keys.agent(d.agent_id)?.status === 'archived') {
       throw err('conflict', 'The team or coordinator changed. Keep current settings and ask the team for a fresh proposal.');
     }
@@ -292,7 +323,9 @@ export class Decisions {
   update(w: Who, a: { decision_id: string; context?: string; withdraw?: boolean; reason?: string; relayed_answer?: string; chosen?: string; source?: string; options?: DecisionOption[]; recommended?: string }): DecisionView {
     const d = this.must(a.decision_id);
     if (d.team_change) {
-      if (this.teams.roleOf(d.team_id, w.agentId) !== 'coordinator') throw err('not_found', NOT_ALLOWED);
+      const publication = (JSON.parse(d.team_change) as TeamChangeProposal).change.kind === 'library_resource';
+      if (this.teams.roleOf(d.team_id, w.agentId) !== 'coordinator' && !(publication && d.agent_id === w.agentId)) throw err('not_found', NOT_ALLOWED);
+      if (publication && (!a.withdraw || a.context !== undefined)) throw err('invalid_argument', 'Withdraw and propose again to change a publication.');
       if ([a.relayed_answer, a.chosen, a.source, a.options, a.recommended].some((value) => value !== undefined)) {
         throw err('invalid_argument', 'Only the operator can decide a team change. Withdraw and propose again to change it.');
       }
@@ -384,6 +417,7 @@ export class Decisions {
    * it; Blueprint decisions it would record or accept wait for that confirmation.
    */
   private relay(w: Who, d: DecisionRow, a: { relayed_answer?: string; chosen?: string; source?: string; context?: string; withdraw?: boolean }): DecisionView {
+    if (linkedChallenge(this.db,d.id)) throw err('denied','This linked recommendation needs the operator’s decision.');
     if (this.teams.roleOf(d.team_id, w.agentId) !== 'coordinator') throw err('denied', 'Only the coordinator of the team that asked can relay an answer.');
     // Team state, pause and the grant, as for any other team action: a paused or ended team cannot relay.
     this.teams.checkAsk(w, d.team_id);
@@ -415,7 +449,7 @@ export class Decisions {
   }
 
   /** Decisions of the caller's team, for agents: the log, or only open ones. */
-  forAgent(w: Who, teamId: string, status: 'open' | 'closed' | 'all' = 'all', limit = 50, decisionId?: string): DecisionView[] {
+  forAgent(w: Pick<Who, 'agentId'>, teamId: string, status: 'open' | 'closed' | 'all' = 'all', limit = 50, decisionId?: string): DecisionView[] {
     const role = this.teams.roleOf(teamId, w.agentId);
     if (!role) throw err('denied', NOT_ALLOWED);
     if (decisionId) {
@@ -428,7 +462,11 @@ export class Decisions {
   }
 
   // ───── the operator side ─────
-  async answer(id: string, a: { option?: string | null; text?: string | null; item_rev?: number | null; options_version?: number | null; reject?: boolean }, actor: Actor & { kind: 'admin' }): Promise<DecisionView> {
+  challengeDesign(questionId: string) {
+    const d = this.must(questionId);
+    return this.blueprint.proposedDesign(d.team_id, JSON.parse(d.refs) as string[]);
+  }
+  async answer(id: string, a: { option?: string | null; text?: string | null; item_rev?: number | null; options_version?: number | null; reject?: boolean }, actor: Actor & { kind: 'admin' }, expectedChallenge?: ExpectedChallenge & { design?: { key: string; rev: number } }): Promise<DecisionView> {
     const d = this.must(id);
     if (!OPEN.includes(d.status)) throw err('invalid_state', `The question is already ${d.status}.`);
     // Answered from a screen that showed older options: refused, so the console reloads the question first.
@@ -436,7 +474,7 @@ export class Decisions {
     const options = JSON.parse(d.options) as DecisionOption[], text = a.text?.trim() || null, option = a.option || null;
     if (option && !options.some((o) => o.key === option)) throw err('invalid_argument', 'Unknown option.');
     if (d.team_change && !isAdmin(actor)) throw err('denied', 'Only the operator can decide a team change.');
-    if (d.team_change && option !== 'approve' && option !== 'reject') throw err('invalid_argument', 'Choose Approve change or Keep current settings.');
+    if (d.team_change && option !== 'approve' && option !== 'reject') throw err('invalid_argument', 'Choose one of the two proposal options.');
     if (!option && !text) throw err('invalid_argument', 'Choose an option or write an answer.');
     // Reject (a design the operator turns down): no option, a reason, and a proposed decision item the question names.
     if (a.reject && (option || !text)) throw err('invalid_argument', 'Reject a design with a reason and no option.');
@@ -445,25 +483,32 @@ export class Decisions {
     const answerLine = a.reject ? `Rejected: ${text}` : [label, text].filter(Boolean).join(' — ');
     let cleared: string | null = null;
     tx(this.db, () => {
+      const current = this.must(id);
+      if (!OPEN.includes(current.status) || current.updated_at !== d.updated_at) throw err('conflict','The question changed. Read it again before answering.');
+      const proposed = linkedChallenge(this.db, d.id) ? this.challengeDesign(d.id) : null;
+      if (expectedChallenge ? proposed?.key !== expectedChallenge.design?.key || proposed?.rev !== expectedChallenge.design?.rev : proposed && a.reject === undefined)
+        throw err('conflict', 'Read the current linked design and choose whether to accept or reject it.');
+      settleChallengeQuestion(this.db,d.id,answerLine,actor,now,expectedChallenge);
       if (d.team_change && option === 'approve') this.applyTeamChange(d, actor);
       // An unclear requirement's question: the answer clears the mark in the same step, by the answerer (the item's revision records who).
       cleared = this.clarified(d, text, actor, a.item_rev ?? null);
       this.db.prepare("UPDATE decisions SET status='answered', answer_option=?, answer_text=?, answered_by=?, answered_at=?, delivered_at=NULL, blocks_task=0, updated_at=? WHERE id=?").run(option, text, actor.id, now, now, d.id);
       if (d.task_id && d.blocks_task) this.teams.unblockAfterDecision(d.task_id, d.id, `answered: ${answerLine}`, actor);
+      const adr = d.team_change ? null : this.recordInBlueprint(d.id, actor, a.reject ? { reason: text! } : undefined);
+      if (proposed && adr !== proposed.key) throw err('conflict', 'The design decision could not be recorded. The question and challenge are still open.');
+      const task = d.task_id ? this.teams.task(d.task_id) : null;
+      const mine = task?.assignee_agent_id === d.agent_id, holder = task?.assignee_agent_id ? this.keys.agent(task.assignee_agent_id)?.label ?? task.assignee_agent_id : null;
+      // The task went back to the status it was blocked from, not always to assigned.
+      const back = task && d.blocks_task ? ` Task ${l2(task.title)} (${task.id}) is ${mine || task.status === 'open' ? whereNow(task.status) : task.status === 'assigned' ? `assigned to ${holder} again` : `back with ${holder} (${task.status.replace('_', ' ')})`}.` : '';
+      const rec = (adr ? ` Recorded as ${adr} in the blueprint.` : '') + (cleared ? ` ${cleared} is no longer marked unclear.` : '');
+      this.keys.notify(d.agent_id, 'decision', `The operator answered your question ${d.id} (${l2(d.question)}): ${answerLine}.${rec}${back}`);
+      this.teams.notifyCoordinators(d.team_id, 'decision_update', `The operator answered ${d.id} (${l2(d.question)}): ${answerLine}.${rec}`, d.agent_id);
+      // The worker of the blocked task hears it too when someone else (usually the coordinator) asked for it.
+      if (task && task.assignee_agent_id && task.assignee_agent_id !== d.agent_id && this.teams.roleOf(d.team_id, task.assignee_agent_id) !== 'coordinator') {
+        this.keys.notify(task.assignee_agent_id, 'decision', `The operator answered ${d.id} about your task ${l2(task.title)}: ${answerLine}.${d.blocks_task ? ` The task is ${whereNow(task.status)}.` : ''}`);
+      }
+      this.audit.event(actor, 'decision.answer', { kind: 'decision', id: d.id }, { option, text: text?.slice(0, 500) ?? null, ...(a.reject ? { rejected: true } : {}) });
     });
-    const adr = d.team_change ? null : this.recordInBlueprint(d.id, actor, a.reject ? { reason: text! } : undefined);
-    const task = d.task_id ? this.teams.task(d.task_id) : null;
-    const mine = task?.assignee_agent_id === d.agent_id, holder = task?.assignee_agent_id ? this.keys.agent(task.assignee_agent_id)?.label ?? task.assignee_agent_id : null;
-    // The task went back to the status it was blocked from, not always to assigned.
-    const back = task && d.blocks_task ? ` Task ${l2(task.title)} (${task.id}) is ${mine || task.status === 'open' ? whereNow(task.status) : task.status === 'assigned' ? `assigned to ${holder} again` : `back with ${holder} (${task.status.replace('_', ' ')})`}.` : '';
-    const rec = (adr ? ` Recorded as ${adr} in the blueprint.` : '') + (cleared ? ` ${cleared} is no longer marked unclear.` : '');
-    this.keys.notify(d.agent_id, 'decision', `The operator answered your question ${d.id} (${l2(d.question)}): ${answerLine}.${rec}${back}`);
-    this.teams.notifyCoordinators(d.team_id, 'decision_update', `The operator answered ${d.id} (${l2(d.question)}): ${answerLine}.${rec}`, d.agent_id);
-    // The worker of the blocked task hears it too when someone else (usually the coordinator) asked for it.
-    if (task && task.assignee_agent_id && task.assignee_agent_id !== d.agent_id && this.teams.roleOf(d.team_id, task.assignee_agent_id) !== 'coordinator') {
-      this.keys.notify(task.assignee_agent_id, 'decision', `The operator answered ${d.id} about your task ${l2(task.title)}: ${answerLine}.${d.blocks_task ? ` The task is ${whereNow(task.status)}.` : ''}`);
-    }
-    this.audit.event(actor, 'decision.answer', { kind: 'decision', id: d.id }, { option, text: text?.slice(0, 500) ?? null, ...(a.reject ? { rejected: true } : {}) });
     await this.mirror(d.id);
     return this.get(d.id);
   }
@@ -472,12 +517,16 @@ export class Decisions {
    * new one when the question asked for it. Best effort, like the vault mirror: the answer stands if this fails.
    */
   private recordInBlueprint(id: string, actor: Actor, rejected?: { reason: string }): string | null {
-    const d = this.get(id);
+    const d = this.get(id), nested = this.db.isTransaction;
+    // Keep best-effort Blueprint writes isolated if the outer answer transaction continues after a failure.
+    if (nested) this.db.exec('SAVEPOINT decision_blueprint');
     try {
       const key = this.blueprint.recordDecision({ ...d, make_decision: d.make_decision }, { kind: 'operator', id: actor.id }, rejected);
       if (key) this.db.prepare('UPDATE decisions SET bp_key=? WHERE id=?').run(key, id);
+      if (nested) this.db.exec('RELEASE decision_blueprint');
       return key;
     } catch (e) {
+      if (nested) this.db.exec('ROLLBACK TO decision_blueprint; RELEASE decision_blueprint');
       this.audit.event({ kind: 'system', id: null }, 'blueprint.decision_failed', { kind: 'decision', id }, { error: (e as Error).message.slice(0, 300) });
       return null;
     }
@@ -544,14 +593,18 @@ export class Decisions {
     const d = this.must(id);
     if (!OPEN.includes(d.status)) throw err('invalid_state', `The question is already ${d.status}.`);
     const now = requestSettlementTime(this.db, d.request_id);
-    this.db.prepare("UPDATE decisions SET status='declined', answer_text=?, answered_by=?, answered_at=?, blocks_task=0, updated_at=? WHERE id=?").run(note?.trim() || null, actor.id, now, now, d.id);
-    const task = d.task_id && d.blocks_task ? this.teams.task(d.task_id) : null;
-    const stillBlocked = task && task.status === 'blocked' && task.blocked_by_decision === d.id;
-    const message = `The operator declined to decide your question ${d.id} (${l2(d.question)})${note?.trim() ? `: ${note.trim()}` : '.'} `
-      + (stillBlocked ? `Task ${task.id} stays blocked. Resolve the prerequisite before unblocking it, or cancel the task.` : 'Decide within your role, or ask the coordinator.');
-    this.keys.notify(d.agent_id, 'decision', message);
-    if (stillBlocked) this.teams.notifyCoordinators(d.team_id, 'decision', message, d.agent_id);
-    this.audit.event(actor, 'decision.decline', { kind: 'decision', id: d.id }, { note: note?.slice(0, 500) ?? null });
+    tx(this.db, () => {
+      if (!OPEN.includes(this.must(id).status)) throw err('conflict','The question was already settled.');
+      settleChallengeQuestion(this.db,d.id,['Declined',note?.trim()].filter(Boolean).join(' — '),actor,now);
+      this.db.prepare("UPDATE decisions SET status='declined', answer_text=?, answered_by=?, answered_at=?, blocks_task=0, updated_at=? WHERE id=?").run(note?.trim() || null, actor.id, now, now, d.id);
+      const task = d.task_id && d.blocks_task ? this.teams.task(d.task_id) : null;
+      const stillBlocked = task && task.status === 'blocked' && task.blocked_by_decision === d.id;
+      const message = `The operator declined to decide your question ${d.id} (${l2(d.question)})${note?.trim() ? `: ${note.trim()}` : '.'} `
+        + (stillBlocked ? `Task ${task.id} stays blocked. Resolve the prerequisite before unblocking it, or cancel the task.` : 'Decide within your role, or ask the coordinator.');
+      this.keys.notify(d.agent_id, 'decision', message);
+      if (stillBlocked) this.teams.notifyCoordinators(d.team_id, 'decision', message, d.agent_id);
+      this.audit.event(actor, 'decision.decline', { kind: 'decision', id: d.id }, { note: note?.slice(0, 500) ?? null });
+    });
     await this.mirror(d.id);
     return this.get(d.id);
   }

@@ -1,0 +1,2 @@
+ALTER TABLE agents ADD COLUMN brief_team_id TEXT REFERENCES teams(id) ON DELETE SET NULL;
+ALTER TABLE agent_briefs ADD COLUMN explicit_full_read INTEGER NOT NULL DEFAULT 0;

@@ -20,6 +20,7 @@ import { askVault } from './connector/vaultclient.mjs';
 import { startVault, publicView, PICKUP_REFS_MAX } from './connector/vault.mjs';
 import { installVault, uninstallVault, vaultSpec, g6aProbe, serviceHome, handBack, HOST_SOURCE } from './connector/vaultservice.mjs';
 import { connect, request, openStream } from './connector/hubclient.mjs';
+import { runningAgents } from './connector/run.mjs';
 import { startBroker, askBroker } from './connector/broker.mjs';
 import { registerFolder } from './connector/register.mjs';
 import { approveFolderByConnector, pendingList, approvePickup } from './connector/approvals.mjs';
@@ -188,6 +189,52 @@ describe('G6(a): can a process of the PC user read an agent key?', () => {
 });
 
 describe('turn tokens through the service', () => {
+  test('shutdown revokes a token whose issue was already in flight', async () => {
+    const hub = await stubHub(), p = pc(hub);
+    const { resolveFolder } = await import('./connector/registry.mjs');
+    approveFolderByConnector(p.home, p.folder, resolveFolder(p.home, p.folder).binding);
+    let release, entered, ended;
+    const issued = new Promise((ok) => { release = ok; }), started = new Promise((ok) => { entered = ok; });
+    const broker = await startBroker({ home: p.home, deps: { request: async (_hub, _method, path, o) => {
+      if (path.endsWith('/revoke')) { ended = o.body.token; return { status: 200, json: { ended: true } }; }
+      entered(); await issued;
+      return { status: 200, json: { token: 'test-turn', agent_id: 'agent-1' } };
+    } } });
+    try {
+      const turn = askBroker(p.home, { op: 'turn', folder: p.folder, pid: process.pid });
+      await started;
+      const closing = broker.close();
+      release();
+      await Promise.all([closing, turn]);
+      assert.equal(ended, 'test-turn');
+      assert.equal(broker.runs.size, 0);
+    } finally { release(); await hub.close(); }
+  });
+
+  test('the original relay signs in again after its broker restarts with a new token and the same agent', async () => {
+    const hub = await stubHub(), p = pc(hub);
+    const { resolveFolder } = await import('./connector/registry.mjs');
+    approveFolderByConnector(p.home, p.folder, resolveFolder(p.home, p.folder).binding);
+    let broker;
+    const turn = { op: 'turn', folder: p.folder, pid: process.pid, program: process.execPath, script: process.argv[1] };
+    try {
+      broker = await startBroker({ home: p.home });
+      const first = await askBroker(p.home, turn);
+      assert.equal(first.ok, true, first.reason);
+      assert.ok(hub.issued.has(first.token));
+      await broker.close(); broker = null;
+      assert.ok(!hub.issued.has(first.token));
+      assert.ok(runningAgents(p.home, p.hubKey).some(r => r.agent_id === first.agent_id));
+      broker = await startBroker({ home: p.home });
+      const next = await askBroker(p.home, turn);
+      assert.equal(next.agent_id, first.agent_id);
+      assert.notEqual(next.token, first.token);
+      assert.deepEqual([...hub.issued], [next.token]);
+      assert.equal(broker.runs.get(process.pid)?.agentId, first.agent_id);
+      await askBroker(p.home, { op: 'end', pid: process.pid });
+      assert.equal(runningAgents(p.home, p.hubKey).length, 0);
+    } finally { await broker?.close(); await hub.close(); }
+  });
   test('the broker, the push stream and a revoke work with placeholders only; the hub sees the real keys', async () => {
     const hub = await stubHub();
     try {

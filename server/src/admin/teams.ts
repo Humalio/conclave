@@ -11,18 +11,20 @@ import { tagFilter, parseTags, parseTagList } from '../teams/teams.js';
 import { wakeText } from '../teams/turns.js';
 import { SHORT_SUMMARY_MAX } from '../teams/shortSummary.js';
 import { KeyError } from '../keys/keys.js';
-import type { Component } from '../modules/people.js';
+import type { Component, PersonScope } from '../modules/people.js';
 import { approvalsOf, type TeamApprovals } from '../modules/people.js';
 import { Keywords } from '../teams/keywords.js';
-import { Audit } from '../audit/audit.js';
+import { isAdmin, Audit } from '../audit/audit.js';
 import { deliveryWhy, wakeBlock } from '../connector/deliveryWhy.js';
 import { sniff, type TaskAttachments } from '../shares/taskAttachments.js';
 import { ONLINE_MS, type Connector } from '../connector/connector.js';
 import type { TeamStart } from '../teams/teamStart.js';
+import { registerChallenges } from './challengesApi.js';
+import { registerChallengeIdentityApi } from './challengeIdentityApi.js';
 import { registerDynamics } from './dynamicsApi.js';
 
 export interface TeamsDeps {
-  db: Db; keys: Keys; teams: Teams; approvals: TeamApprovals;
+  db: Db; keys: Keys; teams: Teams; approvals: TeamApprovals; decisions?: import('../teams/decisions.js').Decisions;
   /** Opens a new team's Blueprint part (ADR-001, docs/blueprint.md §4): the operator creating a team approves it. */
   openPart?: (teamId: string, actor: Actor, o: { moreTeams: boolean }) => void;
   /** The setup record of the onboarding request that created the team (docs/onboarding.md#setup-progress), for its page. */
@@ -31,6 +33,7 @@ export interface TeamsDeps {
   waitingOf?: (agentIds: string[]) => unknown[];
   /** Task attachments (docs/specification.md, "Task attachments"): counts on the board, the sets on the operator's task screen, and Attach. */
   attachments?: TaskAttachments;
+  knowledge?: import('../teams/taskKnowledge.js').TaskKnowledge;
   /** Start team (docs/connector.md, "Reason orders"): one check-in turn per member, woken by its PC's connector. */
   teamStart?: TeamStart;
   connector?: Connector;
@@ -71,6 +74,8 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
   const body = <T extends z.ZodType>(s: T, req: FastifyRequest): z.infer<T> => s.parse(req.body ?? {});
   const p = (req: FastifyRequest) => req.params as { id: string; taskId?: string; agentId?: string; role?: string };
   registerDynamics(api, teams, actor);
+  registerChallenges(api, d, actor);
+  registerChallengeIdentityApi(api, d, actor);
 
   /**
    * A member's view of a team (see the optional module documentation): with the tasks component, the summary, members (agent labels and
@@ -89,11 +94,17 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
   // The board's paperclip: how many files a task carries, for the operator and members alike (never a name or a file).
   const withCounts = <T extends { id: string }>(L: T[]) => { const c = d.attachments?.counts(L.map((k) => k.id)); return L.map((k) => ({ ...k, attachments: c?.get(k.id) ?? 0 })); };
   const memberBrief = (t: ReturnType<typeof teams.mustTeam>) => ({ id: t.id, name: t.name, status: t.status, project_id: t.project_id ?? null, tasks: false });
-  const memberView = (t: ReturnType<typeof teams.mustTeam>) => {
+  const memberTaskNotes = <T extends { notes: string[] }>(task: T, member: PersonScope): T =>
+    ({ ...task, notes: d.knowledge?.memberNotes(task.notes, member) ?? [] });
+  const taskFor = (req: FastifyRequest, task: TaskRow) => {
+    const view = teams.taskView(task);
+    return req.member ? memberTaskNotes(view, req.member) : view;
+  };
+  const memberView = (t: ReturnType<typeof teams.mustTeam>, member: PersonScope) => {
     const v = teams.view(t);
     return { ...memberSummary(t), checkpoints: v.checkpoints, close_on_approve: v.close_on_approve,
       members: v.members.map((m) => ({ agent_id: m.agent_id, label: m.label, role: m.role, joined_at: m.joined_at, last_activity_at: m.last_activity_at, stalled: m.stalled, standby: m.standby, standby_stopping: m.standby_stopping, standby_deadline: m.standby_deadline, standby_since: m.standby_since, held_tasks: m.held_tasks })),
-      board: withCounts(v.board), status_report: v.status_report, status_requested_at: v.status_requested_at, plan: v.plan };
+      board: withCounts(v.board.map(k => memberTaskNotes(k, member))), status_report: v.status_report, status_requested_at: v.status_requested_at, plan: v.plan };
   };
   /** A team the member may not see answers exactly like an unknown team. */
   const visibleTeam = (req: FastifyRequest, id: string, ...cs: Component[]) => {
@@ -259,9 +270,9 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
   });
   /** The actor for a routed act on this team, as the team approvals record it: an active approver, or the admin. */
   const routed = (req: FastifyRequest, teamId: string) => (d.approvals ? d.approvals.act(actor(req), req.member, teamId, 'team not found') : actor(req));
-  const teamOut = (req: FastifyRequest, t: ReturnType<typeof teams.mustTeam>) => (req.member ? memberView(t) : { ...teams.view(t), stall_warnings: stallWarnings(t.id) });
+  const teamOut = (req: FastifyRequest, t: ReturnType<typeof teams.mustTeam>) => (req.member ? memberView(t, req.member) : { ...teams.view(t), stall_warnings: stallWarnings(t.id) });
   api.get('/api/teams/:id', async (req) => {
-    if (req.member) return { team: memberView(visibleTeam(req, p(req).id, 'tasks')) };
+    if (req.member) return { team: memberView(visibleTeam(req, p(req).id, 'tasks'), req.member) };
     const t = teams.mustTeam(p(req).id), setup = d.setupOf?.(t.id) ?? null;
     const waiting = d.waitingOf?.(teams.members(t.id).map((m) => m.agent_id)) ?? [];
     return { team: { ...adminView(t), placed_recruits: d.connector?.placedRecruits(t.id) ?? [] }, ...(setup ? { setup } : {}), ...(waiting.length ? { waiting_for: waiting } : {}) };
@@ -339,14 +350,25 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     // A member sees no console user id: the operator's events carry a null actor id.
     // A member gets the count only here; an approver reads the files through the review's routes while the task waits for them.
     const count = d.attachments?.count(t.id) ?? 0;
+    const completion: { criteria?: unknown[] } = {};
+    if (t.status === 'done') {
+      const project = teams.mustTeam(t.team_id).project_id;
+      const refs = teams.refsOf(t);
+      if (project && refs.length && (!req.member || req.member.has(project, 'blueprint'))) {
+        completion.criteria = d.db.prepare(`WITH refs(key) AS (SELECT value FROM json_each(?))
+          SELECT key,title,status FROM bp_items WHERE project_id=? AND kind='ac' AND archived=0 AND deleted_at IS NULL
+          AND (key IN refs OR parent_key IN refs) ORDER BY parent_key,position,key`).all(JSON.stringify(refs), project);
+      }
+    }
+    const relevant_knowledge = d.knowledge?.console(t.id,t.team_id,req.member,d.approvals) ?? [];
     const lineage = d.requests?.taskLineage(t.id, req.member?.teams('tasks')) ?? null;
     const architecture_note = t.status === 'done' ? t.architecture_note ?? null : null;
     const architectureReviewer = t.architecture_requested && !architecture_note ? teams.architectureReviewer(t) : null;
     const architecture_reviewer = architectureReviewer ? d.keys.agent(architectureReviewer)?.label ?? null : null;
-    if (req.member) return { task: { ...teams.taskView(t), attachments_count: count, lineage, architecture_note, architecture_reviewer }, events: events.map((e) => (e.actor_kind === 'admin' ? { ...e, actor_id: null } : e)) };
+    if (req.member) return { relevant_knowledge, task: { ...taskFor(req, t), ...completion, attachments_count: count, lineage, architecture_note, architecture_reviewer }, events: events.map((e) => (e.actor_kind === 'admin' ? { ...e, actor_id: null } : e)) };
     const recorded_tokens = t.status === 'done' ? d.connector?.wakeBudget.recordedTaskTokens(t.team_id, t.id) ?? null : null;
     const walkthrough_tokens_missing = t.status === 'done' && !!architecture_note && (d.connector?.wakeBudget.walkthroughTokensMissing(t.team_id, t.id) ?? false);
-    return { task: { ...teams.taskView(t), people_changes: teams.taskPeopleChanges(t), operator_brief: t.operator_brief ?? null, attachments_count: count, attachments: d.attachments?.consoleView(t.id) ?? { brief: null, rounds: [] }, turn: turnsOf([t.id])(t.id), module_panels:teams.taskPanel?.(t.id) ?? [], recorded_tokens, walkthrough_tokens_missing, lineage, architecture_note, architecture_reviewer }, events };
+    return { relevant_knowledge, task: { ...teams.taskView(t), ...completion, people_changes: teams.taskPeopleChanges(t), operator_brief: t.operator_brief ?? null, attachments_count: count, attachments: d.attachments?.consoleView(t.id) ?? { brief: null, rounds: [] }, turn: turnsOf([t.id])(t.id), module_panels:teams.taskPanel?.(t.id) ?? [], recorded_tokens, walkthrough_tokens_missing, lineage, architecture_note, architecture_reviewer }, events };
   });
   // Questions about a task (docs/task-questions.md): the thread for whoever sees the task; asking is the operator's (it wakes an agent).
   const taskOf = (req: FastifyRequest) => {
@@ -354,6 +376,23 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     if (!t || t.team_id !== p(req).id || (req.member && !req.member.team(t.team_id, 'tasks'))) return null;
     return t;
   };
+  const knowledgeTask = (req: FastifyRequest) => {
+    if (req.member || !isAdmin(actor(req))) throw new KeyError('denied','Only the operator can edit task knowledge.');
+    const task = taskOf(req);
+    if (!task || !d.knowledge) throw new KeyError('not_found','Task not found.');
+    return { task, team:p(req).id, knowledge:d.knowledge };
+  };
+  api.post('/api/teams/:id/tasks/:taskId/knowledge', async req => {
+    const { task, team, knowledge } = knowledgeTask(req);
+    const input = body(z.object({kind:z.enum(['note','decision']),source:z.string().trim().min(1).max(1024),reason:z.string().trim().min(1).max(500),section:z.string().trim().max(200).optional()}).strict(),req);
+    await knowledge.attach(task.id,team,input);
+    return { relevant_knowledge:knowledge.console(task.id,team,undefined,d.approvals) };
+  });
+  api.delete('/api/teams/:id/tasks/:taskId/knowledge/:referenceId', async req => {
+    const { task, team, knowledge } = knowledgeTask(req);
+    knowledge.remove(task.id,(req.params as {referenceId:string}).referenceId);
+    return { relevant_knowledge:knowledge.console(task.id,team,undefined,d.approvals) };
+  });
   api.get('/api/teams/:id/tasks/:taskId/questions', async (req) => {
     const t = taskOf(req), q = teams.questions;
     if (!t || !q) return { thread: [], people: [] };
@@ -387,11 +426,16 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     const k = teams.task(t.id)!;
     return { task: { ...teams.taskView(k), attachments_count: A.count(k.id), attachments: A.consoleView(k.id) } };
   });
-  api.post('/api/teams/:id/tasks/:taskId/approve', async (req) => ({ task: teams.taskView(teams.approve(p(req).id, p(req).taskId!, routed(req, p(req).id))) }));
+  api.post('/api/teams/:id/tasks/:taskId/approve', async (req) => ({ task: taskFor(req, teams.approve(p(req).id, p(req).taskId!, routed(req, p(req).id))) }));
+  api.post('/api/teams/:id/tasks/:taskId/close', async (req) => {
+    const b = body(z.strictObject({ version: z.number().int().positive(), note: z.string().trim().min(1).max(1000) }), req);
+    const { id, taskId } = p(req);
+    return { task: teams.taskView(teams.adminClose(id, taskId!, b, actor(req))) };
+  });
   // A person's verdict on a submitted task that no agent reviews (see the optional module documentation).
   api.post('/api/teams/:id/tasks/:taskId/verdict', async (req) => {
     const b = z.object({ decision: z.enum(['approve', 'request_changes']), comments: z.string().max(8000).default(''), version: z.number().int().min(1) }).strict().parse(req.body ?? {});
-    return { task: teams.taskView(teams.personReview(p(req).id, p(req).taskId!, b, routed(req, p(req).id))) };
+    return { task: taskFor(req, teams.personReview(p(req).id, p(req).taskId!, b, routed(req, p(req).id))) };
   });
   // Whether a task needs review (review policy): required or none, with the reason, audited. In review → none approves it.
   api.post('/api/teams/:id/tasks/:taskId/review', async (req) => {
@@ -573,7 +617,7 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     for (const k of L) for (const g of parseTags(k.tags)) counts.set(g, (counts.get(g) ?? 0) + 1);
     const out = tag ? L.filter((k) => parseTags(k.tags).includes(tag)) : L;
     const turn = req.member ? null : turnsOf(out.map((k) => k.id));
-    return { tasks: out.map((k) => ({ ...teams.taskView(k), ...(turn ? { turn: turn(k.id) } : {}) })), total: out.length, tag: tag ?? null,
+    return { tasks: out.map((k) => ({ ...taskFor(req, k), ...(turn ? { turn: turn(k.id) } : {}) })), total: out.length, tag: tag ?? null,
       tags: named([...counts].map(([g, n]) => ({ tag: g, n })).sort((a, b) => b.n - a.n || a.tag.localeCompare(b.tag))) };
   });
   // The operator files a task: replace its tags (1 or 2 from the project list, else at most 2; [] clears them), on a task in any status. Audited.
@@ -602,7 +646,7 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
   // Lift a block (F-34): the task returns to the status it was blocked from.
   api.post('/api/teams/:id/tasks/:taskId/unblock', async (req) => {
     const b = z.object({ note: z.string().max(2000).nullable().optional() }).parse(req.body ?? {});
-    return { task: teams.taskView(teams.adminUnblock(p(req).id, p(req).taskId!, b.note?.trim() || null, routed(req, p(req).id))) };
+    return { task: taskFor(req, teams.adminUnblock(p(req).id, p(req).taskId!, b.note?.trim() || null, routed(req, p(req).id))) };
   });
   // Recruit requests from coordinators in teams set to 'propose'. Approving creates the agent; its key waits for pickup on the coordinator's PC and is never returned.
   api.get('/api/recruits', async (req) => ({ requests: teams.recruitRequests(undefined, (req.query as { status?: string }).status) }));
@@ -619,7 +663,7 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     // With `scope` (the keys, frozen at send time) it is a refine request: `note` (what should change) is required, up to 2000 characters.
     const b = body(z.object({
       note: z.string().trim().max(2000).optional(), scope: z.array(z.string().max(60)).min(1).max(1000).optional(),
-      checks: z.object({ consistency: z.boolean().optional(), duplicates: z.boolean().optional(), missing_ac: z.boolean().optional(), criteria: z.boolean().optional() }).strict().optional(),
+      checks: z.object({ consistency: z.boolean().optional(), duplicates: z.boolean().optional(), missing_ac: z.boolean().optional(), criteria: z.boolean().optional(), roadmap: z.boolean().optional() }).strict().optional(),
     }).strict(), req);
     if (b.scope) {
       const checks = { consistency: true, duplicates: true, missing_ac: false, ...b.checks };
@@ -643,10 +687,10 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
   // Many at once: the board's "Hide all" in the Done column, and its undo. Same rules as one task; all or nothing.
   api.post('/api/teams/:id/tasks/dismiss', async (req) => {
     const b = body(z.object({ task_ids: z.array(z.string().max(100)).min(1).max(500), dismissed: z.boolean() }), req);
-    return { tasks: teams.dismissMany(p(req).id, b.task_ids, b.dismissed, routed(req, p(req).id)).map((t) => teams.taskView(t)) };
+    return { tasks: teams.dismissMany(p(req).id, b.task_ids, b.dismissed, routed(req, p(req).id)).map((t) => taskFor(req, t)) };
   });
   api.post('/api/teams/:id/tasks/:taskId/dismiss', async (req) => {
     const b = body(z.object({ dismissed: z.boolean() }), req);
-    return { task: teams.taskView(teams.dismiss(p(req).id, p(req).taskId!, b.dismissed, routed(req, p(req).id))) };
+    return { task: taskFor(req, teams.dismiss(p(req).id, p(req).taskId!, b.dismissed, routed(req, p(req).id))) };
   });
 }

@@ -33,8 +33,15 @@ describe('every item the hub puts into a delivery order, the connector knows', (
       .toMatch(/a question was asked about a task\. Call task_question_read \(session_whoami lists the notice that names the task\) for the details/);
   });
 
+  it('distinguishes task pickup from project planning and points both to their notices', () => {
+    expect(deliveryLine([{ notice: 'task_undelivered', task: 'task_x1' }])).toBe(
+      'Conclave: waiting for you: 1 task pickup to check. Check `task_list {task_id: "task_x1"}` and `session_whoami`.',
+    );
+    expect(deliveryLine([{ notice: 'plan_request' }])).toContain('Check `session_whoami`.');
+  });
+
   it('sends an update request and a request for more detail to an older connector as kinds it knows', () => {
-    expect(NOTICE_WIRE).toEqual({ status_request: 'plan_request', decision_needs_info: 'decision', request: 'plan_request' });
+    expect(NOTICE_WIRE).toMatchObject({ status_request: 'plan_request', decision_needs_info: 'decision', request: 'plan_request', task_undelivered: 'plan_request' });
     expect(compareVersions(CONNECTOR_VERSION, NOTICE_NATIVE_FROM)).toBeGreaterThanOrEqual(0);
     for (const [hub, wire] of Object.entries(NOTICE_WIRE)) {
       expect(TURN_NOTICES.has(hub), hub).toBe(true);

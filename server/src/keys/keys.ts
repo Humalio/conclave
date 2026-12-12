@@ -74,7 +74,7 @@ export const TOKEN_IDLE_MS = 60 * 60 * 1000;
 /** A turn token lives this long unless the connector renews it (docs/connector.md, "Isolation levels"). */
 export const TURN_TOKEN_MS = 15 * 60 * 1000;
 /** What a notice is about (agent_notices.ref_kind, 0106): its settler says when it stops describing the current state. */
-export type NoticeRefKind = 'task' | 'feedback' | 'directive' | 'directive_stop' | 'checkout' | 'request' | 'brief';
+export type NoticeRefKind = 'task' | 'feedback' | 'directive' | 'directive_stop' | 'checkout' | 'request' | 'brief' | 'budget_handoff';
 /** notify()'s ref: the one shape, or the two older ones (`{task, state}`, `{feedback, rev}`) that callers still pass. */
 export type NoticeRef = { kind: NoticeRefKind; id: string; state?: string | number | null } | { task: string; state: string } | { feedback: string; rev: number };
 /**
@@ -105,6 +105,7 @@ export const NOTICE_SETTLERS: Record<NoticeRefKind, string> = {
   // "Stop taking new work" (checkout_requested) holds only until the move starts: a restored agent never gets it again.
   checkout: "EXISTS (SELECT 1 FROM checkouts c WHERE c.id=n.ref_id AND c.status IN ('collecting','ready','rendered'))",
   request: CURRENT_REQUEST_NOTICE_SQL,
+  budget_handoff: "EXISTS (SELECT 1 FROM project_budget_handoffs h JOIN team_members m ON m.team_id=h.team_id AND m.agent_id=h.agent_id WHERE h.id=n.ref_id AND h.agent_id=n.agent_id AND h.status='queued' AND m.role='coordinator' AND m.removed_at IS NULL)",
   // "Your brief changed" (docs/agent-library.md §7.5) holds while that version is the current one and the agent has
   // neither read it (brief_read {ack: true}) nor started a run with it on disk.
   brief: `EXISTS (SELECT 1 FROM agent_briefs b WHERE b.agent_id=n.agent_id AND b.version=n.ref_state

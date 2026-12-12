@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { validateOrder, wasHandled, markHandled, ORDER_REASONS } from './connector/orders.mjs';
 import { pendingResults, queueResult, sendResult, flushOutbox } from './connector/outbox.mjs';
 import { runWorker } from './connector/worker.mjs';
+import { activeRestores, beginRestore } from './connector/restore.mjs';
 import { putHub, putAgentKey, caFingerprint } from './connector/keyfile.mjs';
 import { connect, openStream } from './connector/hubclient.mjs';
 import { recordDelivery, takeFor, waiting, deliveryLine } from './connector/deliveries.mjs';
@@ -112,6 +113,8 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
   let jobPlan = null, repeatOrders = false, answerPlan = null, rejectFirstAdmission = false, withholdUpdate = false;
   let legacySshRefusal = false;
   let stopOnlyOrders = false;
+  let restoredOrders = [], uncertain = [];
+  let restorePermit, restoreChecks = 0;
   let generation = 0;
   const approvals = new Map(), approvalPolls = [];
   const workerKey = (app) => `${app}_${generation}`;
@@ -127,6 +130,10 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
       const app = key === APP || key === workerKey(APP) ? APP : key === workerKey(SECOND_APP) ? SECOND_APP : null;
       if (!app) return json(401, { error: 'unauthorized' });
       const url = new URL(req.url, 'https://x');
+      if (url.pathname === '/connector/v1/orders/pca_checkout_resume/progress') {
+        restoreChecks++;
+        return json(restorePermit.status, restorePermit.body);
+      }
       if (url.pathname === '/connector/v1/check-in') { s.checkIns++; return json(200, { ok: true, orders: jobPlan || repeatOrders ? queue.length : 0, ignored_agents: 0, ...(stopOnlyOrders ? { stop_only_orders: true } : {}), ...(jobPlan ? { solo_jobs: true } : {}), ...(jobPlan?.ssh_evidence ? { solo_ssh_evidence: true } : {}), ...(jobPlan?.additional_source ? { solo_additional_source: true } : {}), ...(jobPlan?.model ? { solo_hermes_job_model: true } : {}), ...(measureOnly ? { measure_only: true } : {}) }); }
       if (url.pathname === '/connector/v1/solo-job/plan' && jobPlan) {
         if (legacySshRefusal) return json(409, { error: 'invalid_state', message: 'This order requires a connector with SSH job support.' });
@@ -148,6 +155,8 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
         s.streams.push(res);
         return;
       }
+      const unresolved = /^\/connector\/v1\/orders\/(pca_[\w-]+)\/uncertain$/.exec(url.pathname);
+      if (unresolved) { uncertain.push(unresolved[1]); return json(200, {ok:true}); }
       if (url.pathname === '/connector/v1/orders') {
         const onlyStop = stopOnlyOrders && url.searchParams.get('stop_only') === '1';
         const isStop = o => o.kind === 'deliver' && o.payload?.reason === 'stop';
@@ -164,13 +173,13 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
             if (res.destroyed || res.writableEnded) return;
             // A stopped worker may still have an HTTP long poll outstanding. Its timer must not take the next fixture's orders.
             if (entered !== generation) return json(200, { orders: [] });
-            if (queue.length || Date.now() - t0 > 400) return json(200, { orders: take() });
+            if (queue.length || Date.now() - t0 > 400) return json(200, { orders: take(), ...(req.headers['x-conclave-order-replay']==='1' ? {rehanded:restoredOrders} : {}) });
             setTimeout(tick, 20);
           };
           return tick();
         }
         s.plain++;
-        return json(200, { orders: take() });
+        return json(200, { orders: take(), ...(req.headers['x-conclave-order-replay']==='1' ? {rehanded:restoredOrders} : {}) });
       }
       const m = /^\/connector\/v1\/orders\/([^/]+)\/result$/.exec(url.pathname);
       if (m) {
@@ -192,7 +201,7 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
     });
   });
   const ping = () => { for (const r of s.streams) { try { r.write('event: orders\ndata: {}\n\n'); } catch { /* closed */ } } };
-  const reset = () => { generation++; for (const r of s.streams) { try { r.end(); } catch { /* closed */ } } retryAfter = 0; Object.assign(s, { tokenAsks: [], openTimes: [], streams: [], opens: 0, checkIns: 0, polls: 0, results: [], installs: new Set(), plain: 0 }); queue = []; mode = 'stream'; measureOnly = repeatOrders = rejectFirstAdmission = withholdUpdate = legacySshRefusal = stopOnlyOrders = false; jobPlan = answerPlan = null; approvals.clear(); approvalPolls.length = 0; };
+  const reset = () => { generation++; for (const r of s.streams) { try { r.end(); } catch { /* closed */ } } retryAfter = 0; Object.assign(s, { tokenAsks: [], openTimes: [], streams: [], opens: 0, checkIns: 0, polls: 0, results: [], installs: new Set(), plain: 0 }); queue = []; restoredOrders = []; uncertain = []; mode = 'stream'; measureOnly = repeatOrders = rejectFirstAdmission = withholdUpdate = legacySshRefusal = stopOnlyOrders = false; jobPlan = answerPlan = null; approvals.clear(); approvalPolls.length = 0; };
 
   before(async () => {
     pki = makePki('stream-test-ca'); other = makePki('another-ca');
@@ -528,6 +537,48 @@ describe('the stream against a stub hub over HTTPS', { skip: OPENSSL ? false : '
       assert.deepEqual(pendingResults(home, hubKey), []);
       await w.stop();
     } finally { resultStatus = 200; }
+  });
+
+  test('a journaled checkout waits through a hold or unreachable hub and resumes only with an open order', async () => {
+    reset();
+    const home = freshHome(), hubKey = 'hub-stream@' + caFingerprint(pki.ca);
+    const order = { id: 'pca_checkout_resume', kind: 'restore', payload: { checkout_id: 'cko_test', destination_id: 'dst_test' } };
+    beginRestore(home, hubKey, order);
+    markHandled(home, hubKey, order.id);
+    let runs = 0;
+    for (const [status, body] of [[404, { error: 'not_found' }], [503, {}], [200, {}], [200, { ok: true }]]) {
+      restoreChecks = 0;
+      restorePermit = { status, body };
+      queue = [order];
+      restoredOrders = [order.id];
+      const worker = run(home, { runRestore: async () => { runs++; return { phase: 'waiting' }; } });
+      try {
+        assert.ok(await waitFor(() => restoreChecks > 0 && s.plain > 0));
+      } finally { await worker.stop(); }
+      assert.equal(runs, body.ok ? 1 : 0);
+      assert.deepEqual(uncertain, []);
+      assert.equal(activeRestores(home, hubKey)[0].order_id, order.id);
+    }
+  });
+
+  test('an explicit rehand after restart replays the saved receipt and holds unknown outcomes', async () => {
+    reset();
+    const home = freshHome(), hubKey = 'hub-stream@'+caFingerprint(pki.ca);
+    const known = 'pca_known_restore', missing = 'pca_missing_restore';
+    await sendResult({home,hubKey,request:async()=>({status:200,json:{ok:true}})},known,'done',{code:'open_session'});
+    markHandled(home,hubKey,known);
+    const worker=run(home);
+    try {
+      assert.ok(await waitFor(()=>s.streams.length===1 && s.plain>=1));
+      restoredOrders=[known,missing];
+      queue=[deliver(known),deliver(missing)];
+      ping();
+      assert.ok(await waitFor(()=>uncertain.includes(missing) && s.results.some(r=>r.id===known)));
+      assert.equal(s.results.filter(r=>r.id===known).length,1);
+      assert.equal(s.results.find(r=>r.id===known).result.code,'open_session');
+      assert.ok(!s.results.some(r=>r.id===missing));
+      assert.equal(wasHandled(home,hubKey,missing),false);
+    } finally { await worker.stop(); }
   });
 
   test('an order handed out again (the hub does so until a result arrives) runs once; one cut short before it ran runs on the next fetch', async () => {

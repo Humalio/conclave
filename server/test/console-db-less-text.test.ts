@@ -22,7 +22,8 @@ describe('Database cards', () => {
 
   it('stacks cards in reading order and pairs them on wide screens', () => {
     expect(db).toContain('${healthCard}${storageCard}${recordsCard}<div class="dbh-stack">${rulesCard}${dbDanger()}</div>');
-    expect(css).toContain('#workspaceView[data-view="db"]{background:none;border:0');
+    // The screen's own box is dropped, so its cards stand on the page.
+    expect(css).toMatch(/#workspaceView:is\([^)]*\[data-view=db\][^)]*\)\{background:none;border:0/);
     expect(css).toContain('.dbh,.dbh-grid,.dbh-stack{display:grid;grid-template-columns:minmax(0,1fr)');
     expect(css).toContain('.dbh-grid{grid-template-columns:repeat(2,minmax(0,1fr))');
   });

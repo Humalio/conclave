@@ -17,9 +17,9 @@ const part = (s: string, end: string) => { const i = at(s); return js.slice(i, j
 const line = (name: string) => part(`const ${name} = `, '\n');
 const fn = (head: string) => part(head, '\n}\n');
 
-const SRC = [part('function mdText(', '\n'), ...['ic', 'esc', 'ago', 'plural', 'trunc', 'cap', 'pill'].map(line), part('const NY_KIND = ', '};\n'), line('nyKind'), fn('function nyOpenAttr('),
+const SRC = [part('function mdText(', '\n'), ...['ic', 'esc', 'ago', 'plural', 'trunc', 'cap', 'pill', 'PRI'].map(line), part('const NY_KIND = ', '};\n'), line('nyKind'), fn('function nyOpenAttr('),
   line('nyActAttrs'), line('nyLaterBtn'), line('nyPinBtn'), fn('function awBtns('), line('nyUntil'), line('nyOffline'), line('nySum'), line('NY_EFFECT_MAX'), part('const nyWho = ', '; };\n'), line('nyTeamOf'), line('nyHeadLine'), line('nyHead'), fn('function nyOpsLine('),
-  line('nyReplyBtn'), line('nyReplyBox'), line('nyOpenBtn'), line('nyActBtn'), line('nyRelayDecision'), line('nyDecisionTitle'), fn('function nyBody('), fn('function nyQCard('), part('const nyCardBox = ', '</article>`;\n'), fn('function nyReadyCard('), fn('function nyCard(')].join('\n');
+  line('nyReplyBtn'), line('nyReplyBox'), line('nyOpenBtn'), line('nyTaskReviewBtn'), line('nyActBtn'), line('nyRelayDecision'), line('nyDecisionTitle'), fn('function nyBody('), fn('function nyQCard('), part('const nyCardBox = ', '</article>`;\n'), fn('function nyReadyCard('), fn('function nyCard(')].join('\n');
 const card = (r: unknown) => {
   const ctx: Record<string, unknown> = { S: { teams: [{ id: 'team_a', name: 'Conclave Developers' }] }, Date, mdPlain, mdDoc: (t: string) => `<p>${t}</p>`, NAV_NAMES: new Map([['prj_c', 'Conclave']]), BP_KIND: {}, dt: () => '', bpArg: () => '', bpItemArg: () => '', r };
   vm.createContext(ctx);
@@ -35,6 +35,11 @@ const other = { id: 'request:r1', kind: 'access_request', source: { kind: 'reque
 const acts = (c: string) => { const i = c.indexOf('<div class="ny-acts">'); return c.slice(i, c.indexOf('data-ny-more', i)); };
 
 describe("Needs you cards lead with the item's title", () => {
+  it('labels Could have as a priority on an unclear requirement', () => {
+    const c = card({ ...other, kind: 'unclear', open: { kind: 'item', id: 'FR-1', project_id: 'prj_c' },
+      item: { project_id: 'prj_c', key: 'FR-1', priority: 'could' } });
+    expect(c).toContain('Priority · Could have');
+  });
 
   it('lets the operator read a long relayed question before confirming or overturning it', () => {
     const title = 'Should a wrong but confident edit in the hidden control questions block a release on its own?';
@@ -175,7 +180,7 @@ describe("Needs you cards lead with the item's title", () => {
 });
 
 describe('a task a person reviews', () => {
-  it('shows the submission summary with Approve, Request changes and Open task', () => {
+  it('opens the submission and its context before offering a verdict', () => {
     const r = { id: 'task:t9', kind: 'task_review', source: { kind: 'task', id: 't9', version: '4' }, scope: sc, title: 'Read the paper', reason: 'No agent can review it · waits for your review', summary: 'Notes are in the report.',
       open: { kind: 'task', id: 't9', team_id: 'team_a' }, actions: [{ id: 'approve', label: 'Approve', tone: 'ok' }, { id: 'request_changes', label: 'Request changes', tone: 'bad' }], at: now - 60_000,
       detail: { kind: 'review', summary: 'Notes are in the report.', description: null, assignee: 'Developer 9', review_rounds: 0 } };
@@ -183,7 +188,9 @@ describe('a task a person reviews', () => {
     expect(c).toContain('Waits for your review');
     expect(c).toContain('<h3 class="ny-msg">Read the paper</h3>');
     expect(c).toContain('Notes are in the report.');
-    expect([...acts(c).matchAll(/>(Approve|Request changes|Open task)</g)].map((m) => m[1])).toEqual(['Approve', 'Request changes', 'Open task']);
+    expect(acts(c)).toContain('data-task-review="team_a|t9"');
+    expect([...acts(c).matchAll(/>(Review submission|Open task)</g)].map((m) => m[1])).toEqual(['Review submission', 'Open task']);
+    expect(acts(c)).not.toContain('task:t9|4|approve');
   });
 });
 
@@ -194,7 +201,8 @@ describe('Needs you card styles', () => {
     expect(css).toContain('.ny-sum{margin:0;font:var(--t-body);color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}');
     expect(css).toContain('.ny-hd{display:flex;gap:var(--s2);align-items:flex-start;margin:0;font:var(--t-meta);color:var(--muted);');
     expect(guide).toContain('Top: one meta line, `--t-meta` muted');
-    expect(css).toContain('[data-ny-box="team"] .ny-card{background:var(--panel-2)}');
+    // Every Needs you card is its own bordered --panel-2 surface, on the team page too.
+    expect(css).toMatch(/\n\.ny-card\{[^}]*background:var\(--panel-2\);border:1px solid var\(--line\)/);
     expect(css).not.toMatch(/\[data-ny-box="team"\] \.ny-card\{[^}]*border:0/);
     expect(css).toContain('.ny-card+.ny-card,[data-ny-box]>div>.ny-card:first-child{margin-top:var(--s3)}');
   });

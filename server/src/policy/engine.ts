@@ -24,7 +24,7 @@ export interface Rule {
   not_after?: number;
 }
 
-export type DecisionSource = 'session_key' | 'app_key_cap' | 'owner_grant' | 'default' | 'link' | 'paused' | 'reserved';
+export type DecisionSource = 'session_key' | 'app_key_cap' | 'owner_grant' | 'default' | 'link' | 'paused' | 'lockdown' | 'reserved';
 
 /**
  * An owner's delegated grant as a ceiling on an agent (docs/authorization.md#owner-enforcement), built by OwnerScope
@@ -113,7 +113,7 @@ const PAUSABLE = /^(message.send|room.post|channel.|share.(create|upload|comment
  * and go through Teams.checkoutGate.
  */
 export function pausable(action: string): boolean { return PAUSABLE.test(action); }
-export interface AuthorizeOpts { isPaused?: (resource: string, rule: Rule) => boolean }
+export interface AuthorizeOpts { isPaused?: (resource: string, rule: Rule) => boolean | 'lockdown' }
 /** The reserved folder a path resource lies in; other kinds never do. */
 const reservedPath = (resource: string): string | null => resource.startsWith('path:') ? reservedOf(resource.slice(5)) : null;
 
@@ -309,7 +309,9 @@ export function authorize(sessionRules: Rule[], capRules: Cap, action: string, r
   const o = ceilingRefusal(capRules, action, resource);
   if (o) return { allowed: false, action, resource, rule: null, source: 'owner_grant', reason: o.reason,
     owner: { owner: o.layer.owner, label: o.layer.label, basis: o.layer.basis, ...(o.layer.task ? { task: o.layer.task } : {}), ...(o.layer.via ? { via: o.layer.via } : {}) } };
-  if (opts?.isPaused && pausable(action) && opts.isPaused(resource, s.rule!)) return { allowed: false, action, resource, rule: s.rule, source: 'paused', reason: 'the team is paused' };
+  const held = opts?.isPaused && pausable(action) && opts.isPaused(resource, s.rule!);
+  if (held) return { allowed: false, action, resource, rule: s.rule, source: held === 'lockdown' ? 'lockdown' : 'paused',
+    reason: held === 'lockdown' ? 'the team is locked down by the administrator' : 'the team is paused' };
   return { allowed: true, action, resource, rule: s.rule, source: s.rule!.id.startsWith('link:') ? 'link' : 'session_key', reason: `allowed by rule ${s.rule!.id}` };
 }
 

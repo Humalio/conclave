@@ -43,7 +43,7 @@ export class Alerts {
   onCall(c: { credentialId: string | null; agentId: string | null; tool: string; args: Record<string, unknown>; result: string; errorCode: string | null }, now = Date.now()): void {
     if (!c.credentialId) return;
     const cred = c.credentialId;
-    if (c.result === 'denied') {
+    if (c.result === 'denied' && c.errorCode !== 'paused' && c.errorCode !== 'lockdown') {
       const { before, after } = this.bump(cred, 'alert_denied', this.opts.denialWindowMs, 1, now);
       if (before < this.opts.denialMax && after >= this.opts.denialMax) {
         this.audit.alert('warning', 'repeated_denials', cred, { agent: c.agentId, count: after, window_minutes: this.opts.denialWindowMs / 60_000, last_tool: c.tool });

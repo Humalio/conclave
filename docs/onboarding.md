@@ -1,14 +1,14 @@
 # Connect a computer and start a team
 
-The hub hosts the console, tasks and vault. The connector signs in agents on their own computers.
+The hub hosts the console, tasks and vault. The connector signs in agents on their own computers. [Use the connector to send work and read results](connector-guide.md)
 
 ## With the Conclave connector
 
 Starting from a fresh hub? Follow [Install Conclave and run your first task](first-run.md) for what each choice means and how to verify the result.
 
-1. In the console, choose **Add → A new PC** and name the computer.
+1. As the hub admin, in the console choose **New → Connect a PC** and name the computer.
 2. Send the prompt and code to the PC user. Send the code privately. It works once, for 30 minutes, on this hub.
-3. On the PC, paste the prompt into the agent. The agent checks the PC and installer, pairs the connector, and requests a project, team or additional agent.
+3. On the PC, paste the prompt into the agent. The agent checks the PC and installer, installs the connector and pairs it with the hub. To provision agents, it then requests a project, team or additional agent.
 4. Approve the request in the console. Open the agents listed on the connector screen.
 5. Check **Connected** in the console. It appears after the agent’s first authenticated call.
 
@@ -16,7 +16,7 @@ To bring in someone else's agent, on their own PC, use an [invite](https://githu
 
 ### The installer
 
-**Where to get it.** Start from the prompt the console gives under **Add → A new PC**: it names the installer and its checksum, and links the download when the hub has one set. If you were only told to "connect to the hub", ask the hub's admin for that prompt and its code. The signed files must be available on the [Conclave Releases page](https://github.com/Humalio/Conclave/releases) under `connector-v<version>` or through the hub. The source checkout alone does not provide a runnable installer. If neither source offers the files, ask the operator to make the signed release available before you connect a new PC. Use the version the prompt names.
+**Where to get it.** Start from the prompt the console gives under **New → Connect a PC**: it names the installer and its checksum, and links the download when the hub has one set. If you were only told to "connect to the hub", ask the hub's admin for that prompt and its code. The signed files must be available on the [Conclave Releases page](https://github.com/Humalio/Conclave/releases) under `connector-v<version>` or through the hub. The source checkout alone does not provide a runnable installer. If neither source offers the files, ask the operator to make the signed release available before you connect a new PC. Use the version the prompt names.
 
 The installer checks the release signature with the public key it carries, then verifies the version, platform, and contents before installing. If your computer only reaches the local network, get the same installer and signed files from your administrator, and compare the signing-key fingerprint and installer checksum with the [Releases page](https://github.com/humalio/Conclave/releases) through a trusted connection. See [How connector releases are signed](connector-release.md).
 

@@ -25,8 +25,9 @@ export function registerChannelTools(reg: Reg, d: ChannelToolDeps): void {
 
   const need = (ctx: any, action: string, resource: string) => {
     const s = ctx.session;
-    const dec = authorize(s.rules, s.cap, action, resource, { isPaused: teams.isPaused });
+    const dec = authorize(s.rules, s.cap, action, resource, { isPaused: teams.policyHold });
     ctx.record(action, resource, dec.allowed);
+    if (dec.source === 'lockdown') throw new ToolError('lockdown', dec.reason);
     if (!dec.allowed) throw dec.source === 'paused' ? new ToolError('paused', 'The team is paused. Keep calling work_next.') : new ToolError('denied', DENIED);
   };
   /** The master switch, checked on every channel call so that revoking it takes effect immediately. */

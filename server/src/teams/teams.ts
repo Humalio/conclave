@@ -16,11 +16,11 @@ import { isAdmin } from '../audit/audit.js';
 import { scrub } from '../audit/scrub.js';
 import type { Rule, Cap } from '../policy/engine.js';
 import { normTagList } from '../directives/directives.js';
-import { actionCovers, allowsAll, authorize, describeRuleChanges, resourceCovers } from '../policy/engine.js';
+import { actionCovers, allowsAll, authorize, describeRuleChanges, reservedOf, resourceCovers } from '../policy/engine.js';
 import { FOLDER_READ } from '../policy/ownerScope.js';
 import { newId } from '../util/ids.js';
 import { randomToken } from '../util/crypto.js';
-import { openRequests, type RequestRow } from '../blueprint/requests.js';
+import { openRequests, type RefineChecks, type RequestRow } from '../blueprint/requests.js';
 /** A status request seen by a coordinator but not answered this long after reads "No reply" (docs/blueprint.md §6). */
 /** How long a task_create creation_key is kept after its task was created (pruneCreationReceipts). */
 export const CREATION_RECEIPT_KEEP_MS = 30 * 86_400_000;
@@ -246,7 +246,7 @@ export const REFINE_LINE = "On a refine request (a notice naming a request id), 
 export const STALE_QUESTIONS_LINE = 'When task_list shows open questions for the operator, read them with team_decisions and withdraw any that finished work already settled or that no longer fits the plan, with team_ask_update {withdraw: true, reason} and a one-line reason: never leave a stale question for the operator to find.';
 const LEGACY_HANDOFF_LINE = 'After task_submit or task_assign, if the result names a hand-off to an on-demand member, end your turn by passing its wake line to whoever runs you.';
 export const HANDOFF_LINE = 'Leave connector hand-offs queued. Pass along a manual wake line only when the hub supplies one, and only to the person running that session.';
-export const COORDINATOR_WORK_LINE = 'Keep task briefs short and state the result and how to verify it. When the plan calls for research, finish it before assigning the build. Before the first assignment outside a worker\'s own folder, call team_check_work_access if available. Confirm that the worker can write there and can run any commands the task needs. If access is missing or cannot be verified and you need the operator, ask once with the worker, folder, permissions and what needs to change. Use task_list with attention:true to inspect stalled work and the available recovery actions. Check that the cause is fixed before using task_unblock or retrying delivery. Use the hub for wakes. Never start a worker or reviewer outside the hub yourself, and never wake an agent for a task already done.';
+export const COORDINATOR_WORK_LINE = 'Keep task briefs short and state the result and how to verify it. When the plan calls for research, finish it before assigning the build. Before the first assignment outside a worker\'s own folder, call team_check_work_access if available. Confirm that the worker can write there and can run any commands the task needs. If writing is unavailable, use team_grant_work_folder only for the task’s folder when the PC owner delegated that root. If access remains unavailable or unverified, ask the operator once with the worker, folder and required permissions. Use task_list with attention:true to inspect stalled work and the available recovery actions. Check that the cause is fixed before using task_unblock or retrying delivery. Use the hub for wakes. Never start a worker or reviewer outside the hub yourself, and never wake an agent for a task already done.';
 const ARTIFACT_GUIDANCE = 'For a task that delivers files, name the exact relative paths the operator needs in task_create.required_artifacts. Tell the reviewer to retrieve those files from the submitted version and verify the result independently.';
 /**
  * The role playbooks (one delivery model, migration 0153): the agent works when a person, another client or its connector
@@ -277,7 +277,7 @@ export const RECLAIM_MS = 24 * 3_600_000;
 export const NOT_COUNTED = ['backlog', 'cancelled', 'discarded'];
 /** What an agent is told when it tries to move a task only the operator moves (backlog, discarded). */
 const BACKLOG_HINT = (t: { id: string; status: string }) => t.status === 'backlog'
-  ? `Task ${t.id} is in the backlog: only the operator can accept it (backlog → open). It cannot be assigned, claimed or started until the operator accepts it; you will get a notice when they do.`
+  ? `Task ${t.id} is in the backlog. The operator can open the team’s Drafts & Backlog and accept it in Preparation. It cannot be assigned, claimed or started until the operator accepts it; you will get a notice when they do.`
   : `Task ${t.id} was discarded by the operator; it cannot be worked on.`;
 const HOUR = 3600_000;
 const DAY_MS = 24 * HOUR;
@@ -758,7 +758,12 @@ export class Teams {
    * Task read access (specification, "Task read access"): the task, not ended, whose assignee or reviewer is this agent and which
    * names this vault note. A live check on every read, so access ends with the role or the task. Null when there is none.
    */
-  noteReader(agentId: string, path: string): string | null {
+  noteReader(agentId: string, path: string, rules: Rule[], cap: Cap): string | null {
+    if (reservedOf(path)) return null;
+    // The task supplies only a session allow. The app cap, owner ceilings and all explicit denies still apply.
+    const resource = 'path:' + path;
+    const taskRule: Rule = { id: 'task-note', effect: 'allow', actions: ['fs.read'], resource };
+    if (!authorize([...rules, taskRule], cap, 'fs.read', resource, { isPaused: this.policyHold }).allowed) return null;
     const rows = this.db.prepare("SELECT id, team_id, read_notes FROM tasks WHERE (assignee_agent_id=? OR reviewer_agent_id=?) AND status NOT IN ('done','cancelled','discarded') AND read_notes<>'[]'").all(agentId, agentId) as { id: string; team_id: string | null; read_notes: string }[];
     // Still inside the team's own path rules now, not only when it was named.
     return rows.find((r) => parseNotes(r.read_notes).includes(path) && !!r.team_id && this.teamPathAllows(r.team_id, path))?.id ?? null;
@@ -797,6 +802,11 @@ export class Teams {
     return r;
   }
   taskEvents(taskId: string) { return this.db.prepare('SELECT * FROM task_events WHERE task_id=? ORDER BY id').all(taskId); }
+  lastProgressNote(task: TaskRow): { note: string; at: number; agent_id: string } | null {
+    const row = this.db.prepare(`SELECT note, created_at AS at, actor_id AS agent_id FROM task_events
+      WHERE task_id=? AND actor_id=? AND tool='task_progress' AND actor_kind='agent' AND length(trim(note))>0 ORDER BY id DESC LIMIT 1`).get(task.id, task.assignee_agent_id);
+    return row as { note: string; at: number; agent_id: string } | undefined ?? null;
+  }
   lastUnblockNote(task: TaskRow): { note: string; at: number } | null {
     if (!['open', 'assigned', 'in_progress', 'changes_requested', 'in_review', 'approved'].includes(task.status)) return null;
     const event = this.db.prepare("SELECT note, created_at, tool FROM task_events WHERE task_id=? AND from_status='blocked' AND to_status<>'blocked' ORDER BY id DESC LIMIT 1").get(task.id) as { note: string | null; created_at: number; tool: string } | undefined;
@@ -804,13 +814,14 @@ export class Teams {
   }
 
   // ───── pause awareness for the permission engine ─────
-  isPaused = (resource: string, rule: Rule): boolean => {
+  isPaused = (resource: string, rule: Rule): boolean => !!this.policyHold(resource, rule);
+  policyHold = (resource: string, rule: Rule): boolean | 'lockdown' => {
     let teamId: string | null = rule.team_id ?? null;
     if (resource.startsWith('team:')) teamId = resource.slice(5);
     else if (resource.startsWith('room:')) teamId = this.messaging.room(resource.slice(5))?.team_id ?? teamId;
     if (!teamId) return false;
     const t = this.team(teamId);
-    if (this.disabled(teamId)) return true;
+    if (this.disabled(teamId)) return 'lockdown';
     return !!t && (t.status === 'paused' || t.status === 'draft');
   };
   /** The operator's emergency switch for one team (emergency.team_disabled.<id>). */
@@ -858,7 +869,8 @@ export class Teams {
     if (!role) throw err('denied', NOT_FOUND);
     // A member whose role lacks the action already knows the team exists: say who may do it and what to use instead.
     if (!this.roleActions(t, role, w.agentId).includes(action)) throw err('denied', this.roleHint(t, role, action, what));
-    const d = authorize(w.rules, w.cap, action, `team:${t.id}`, { isPaused: this.isPaused });
+    const d = authorize(w.rules, w.cap, action, `team:${t.id}`, { isPaused: this.policyHold });
+    if (d.source === 'lockdown') throw err('lockdown', 'The team is locked down by the administrator.');
     if (d.source === 'paused') this.requireRunning(t);
     if (!d.allowed) throw err('denied', NOT_FOUND);
     this.requireRunning(t);
@@ -1075,8 +1087,8 @@ export class Teams {
     if (!coordinator) return;
     const review = task.status === 'in_review';
     const refused = tool ? `refused ${l2(tool)}` : 'refused a step';
-    const recovery = review ? 'Verify another reviewer has the required access before changing the reviewer with task_update.'
-      : 'Verify the required access with team_check_work_access before moving the task. If you have it, take the task with task_assign (agent_id: "me"). Otherwise, assign only a worker whose access you verified.';
+    const recovery = 'Check team_work_permission for this refusal first. If you are delegated to approve it and the access is needed for the task, answer that permission question. Otherwise leave it for the operator. ' + (review ? 'Verify another reviewer has the required access before changing the reviewer with task_update.'
+      : 'Verify the required access with team_check_work_access before moving the task. If you have it, take the task with task_assign (agent_id: "me"). Otherwise, assign only a worker whose access you verified.');
     tx(this.db, () => {
       // Reassigning changes the turn ID. It does not show progress or earn another recovery wake.
       const progress = (this.db.prepare("SELECT MAX(id) AS id FROM task_events WHERE task_id=? AND tool='task_submit'")
@@ -2326,10 +2338,17 @@ export class Teams {
     return { tasks: page, next_cursor: rows.length > limit && last ? Buffer.from(`${last.updated_at}|${last.id}`).toString('base64url') : null, total };
   }
   /** Work a coordinator can recover using the ordinary task actions. The list itself never wakes or changes a task. */
-  coordinatorRecovery(w: Who, teamId?: string, limit = 30) {
+  private recoveryTeams(w: Who, teamId?: string) {
     if (this.delegatedTo(w.agentId)) throw err('denied', NOT_FOUND);
     const ids = this.teamsOf(w.agentId).filter(t => t.my_role === 'coordinator' && t.status === 'running' && (!teamId || t.id === teamId)).map(t => t.id);
     if (teamId && !ids.length) throw err('denied', NOT_FOUND);
+    return ids;
+  }
+  coordinatorSummaryReviews(w: Who, teamId?: string) {
+    return this.recoveryTeams(w,teamId).flatMap(id => this.blueprint.coordinatorSummaryReviews(id));
+  }
+  coordinatorRecovery(w: Who, teamId?: string, limit = 30) {
+    const ids = this.recoveryTeams(w,teamId);
     if (!ids.length) return [];
     const rows = this.db.prepare(`SELECT k.id,k.team_id,k.title,k.status,k.version,k.blocked_reason,k.blocked_by_decision,
         k.overdue_at,k.approval_requested,u.holder_agent_id AS holder,u.seen_at,u.delivered_at,u.delivery_reason,
@@ -3116,6 +3135,31 @@ export class Teams {
     this.notifyMembers(teamId, 'task_done', `Task ${l2(t.title)} (${t.id}) was approved by the administrator and is done.`, ['coordinator'], { task: t.id, state: 'done' });
     return this.task(taskId)!;
   }
+  /** The operator can record work completed outside the team's review flow. */
+  adminClose(teamId: string, taskId: string, input: { version: number; note: string }, actor: Actor): TaskRow {
+    if (!isAdmin(actor)) throw err('denied', 'Only the operator can close a task manually.');
+    const note = scrub(input.note.trim());
+    if (!note) throw err('invalid_argument', 'Record why this task is complete.');
+    const { task, recipients } = tx(this.db, () => {
+      const { t, team } = this.mustTask(taskId);
+      if (team.id !== teamId) throw err('not_found', 'task not found');
+      if (t.version !== input.version) throw err('conflict', 'The task changed since you opened it. Reload before closing it.');
+      if (TERMINAL.includes(t.status) || t.status === 'backlog') throw err('invalid_state', 'Only a task in active work can be closed.');
+      this.finish(t, actor, 'admin_close', note);
+      this.turns.close(t.id, 'acted', Date.now(), actor);
+      this.db.prepare('UPDATE tasks SET lease_expires_at=NULL,progress_until=NULL,overdue_at=NULL,blocked_reason=NULL,blocked_from=NULL,blocked_by_decision=NULL WHERE id=?').run(t.id);
+      this.audit.event(actor, 'task.close', { kind: 'task', id: t.id }, { team: team.id, from: t.status, note });
+      const recipients = this.members(team.id).filter(m => m.role === 'coordinator' || m.agent_id === t.assignee_agent_id
+        || (t.status === 'in_review' && m.agent_id === t.reviewer_agent_id));
+      return { task: this.task(t.id)!, recipients };
+    });
+    for (const { agent_id } of recipients) {
+      this.keys.notify(agent_id, 'task_done', 'The operator closed task ' + l2(task.title) + ' (' + task.id
+        + '). No further work or review is needed. Note: ' + l2(note), { task: task.id, state: 'done' }, teamId);
+    }
+    this.wake();
+    return task;
+  }
   /** Hide a finished task from the board, or show it again. Only the board view changes: the task, its history and results stay, and agents still list it. */
   dismiss(teamId: string, taskId: string, dismissed: boolean, actor: Actor): TaskRow {
     const { t, team } = this.mustTask(taskId);
@@ -3649,9 +3693,24 @@ export class Teams {
    * Refine requirements (docs/blueprint.md, "Refine with the coordinator"): a plan request with the frozen scope and the
    * checks. The coordinator is told in hub words (L0), with the operator's note and the request id to pass to bp_write.
    */
-  requestRefine(teamId: string, a: { note: string; keys: string[]; checks: { consistency: boolean; duplicates: boolean; missing_ac: boolean; criteria?: boolean } }, actor: Actor): { team: TeamRow; request_id: number } {
+  requestRefine(teamId: string, a: { note: string; keys: string[]; checks: RefineChecks }, actor: Actor): { team: TeamRow; request_id: number } {
     const t = this.mustTeam(teamId);
+    if (a.checks.roadmap && (!['running', 'paused'].includes(t.status) || !this.members(teamId).some((m) =>
+      m.role === 'coordinator' && this.keys.agent(m.agent_id)?.status === 'active'))) {
+      throw new KeyError('invalid_state', 'Choose a running or paused team with an active coordinator.');
+    }
     const r = this.bp().requestRefine(t.id, a, reqBy(actor));
+    if (a.checks.roadmap) {
+      this.notifyMembers(t.id, 'plan_request', `The operator asks you to update the Roadmap for team ${l2(t.name)} (${t.id}). Request ${r.id}. Items: ${a.keys.join(', ')}.
+Read the current Blueprint, approved decisions and recent results. Write for someone outside the project. Give each item a short everyday title and a one- or two-sentence summary of why it matters. For a line or module, use learned, open and next to say what changed, what remains uncertain and what happens next. Use one or two short sentences per section. Omit a section when it does not apply. Keep the vision readable, put measured benchmark figures in results views, and link supporting Blueprint keys in backticks when it helps.
+Submit one bp_write proposal with request_id: ${r.id}. Each upsert contains the existing kind and key, fields: {roadmap: {title, summary, learned?, open?, next?, started?, ended?, waypoints?}}, and a reason. Write plain titles that state the question or outcome without paper letters, record IDs, or status prefixes. On workstreams, explain why each started and, if it ended, give the documented reason. For each important turn add a waypoint {title, summary, sources: [Blueprint keys]} that says what changed and why it mattered. Put the primary dated record first and cite connected hypotheses, findings, decisions, or milestones after it. Use only records you can read. The project summary takes title, summary, optional objective, and optional views.
+
+For results, choose views and charts that explain this project's evidence. A view is {id, title, summary?, charts}; use a stable lowercase slug for id. A chart is {title, type, unit, x_label?, labels, x_values?, series, sources}. Use type line for ordered change, bar for comparisons, and scatter for numeric relationships. Scatter requires one numeric x_values entry per label. Each series is {label, values} with one number or null per label. Use null for missing measurements. Sources are existing project Blueprint keys or task:task_… references. Keep protocols or populations with different meanings separate and describe any relevant limitations. Send the complete views list if editing it, including views to retain. Omit views for copy-only changes. Read the current SUM before writing.
+
+Keep the existing body, title, status, and evidence. The proposal requires operator approval. Operator note: ${a.note.trim()}`, ['coordinator']);
+      this.audit.event(actor, 'team.refine_request', { kind: 'team', id: t.id }, { request: r.id, keys: a.keys.length, roadmap: true });
+      return { team: this.team(t.id)!, request_id: r.id };
+    }
     const checks = [a.checks.consistency && 'consistency', a.checks.duplicates && 'duplicates', !a.checks.criteria && a.checks.missing_ac && 'missing acceptance criteria'].filter(Boolean).join(', ') || 'none';
     const keys = this.bp().openRefineOf(t.id, !!a.checks.criteria);
     const scope = keys?.scope_keys ? (JSON.parse(keys.scope_keys) as string[]) : a.keys;

@@ -35,6 +35,7 @@ import { hasOpenRequirement, milestoneOpenWorkSql } from '../blueprint/milestone
 import { pauseLabel, type Teams, type TeamRow, type MemberRow } from '../teams/teams.js';
 import type { Onboarding } from '../onboarding/onboarding.js';
 import { KeyError, LEAK_HOLD } from '../keys/keys.js';
+import { pendingChallengeDecisions } from '../teams/challenges.js';
 import { questions } from '../blueprint/questions.js';
 import { unknownActions } from '../policy/catalogue.js';
 import { hubShortSummary } from '../teams/shortSummary.js';
@@ -145,7 +146,7 @@ export const TIER: Record<string, Tier> = {
   folders: 1, connector_version: 1, paired: 1, connector_old: 1,
   solo_ssh_access: 2, solo_folder_access: 2, question: 2, relayed_answer: 2, unblock: 2, checkpoint: 2, task_review: 2, team_pause: 2, undelivered: 2, overdue: 2, run_failed: 2, run_refused: 2, access_request: 2,
   attachments_full: 2, setup: 2, onboarding: 2, checkout: 2, task_question_undelivered: 2,
-  proposal: 3, design: 3, unclear: 3, backlog: 3, directive: 3, directive_suggestion: 3, feedback: 3, vault_conflict: 3, merge_review: 3,
+  challenge_decision: 3, proposal: 3, design: 3, unclear: 3, backlog: 3, directive: 3, directive_suggestion: 3, feedback: 3, vault_conflict: 3, merge_review: 3,
 };
 /**
  * The main action of every Needs you row kind, in the same one table as its tier (docs/dashboard-ux.md, Needs you actions). A string is the
@@ -158,10 +159,11 @@ export const QUICK: Record<string, string | { open: string }> = {
   task_question_undelivered: { open: 'The task page shows why the question did not arrive' },
   undelivered: { open: 'Reassign needs you to pick who gets it' }, overdue: { open: 'Reassign needs you to pick who gets it' },
   run_failed: { open: 'The fix is a different model, chosen on the agent page' }, access_request: 'approve',
-  run_refused: { open: 'The folder is approved on the PC itself, on its connector screen' },
+  run_refused: { open: 'Review the requested permission' },
   solo_ssh_access: { open: 'Review and retry the connection from the assigned PC' },
   solo_folder_access: { open: 'Review the exact project path and access before approving it for this job' },
   attachments_full: 'raise', setup: { open: 'A setup step has its own screen' }, onboarding: 'approve', checkout: 'review',
+  challenge_decision: { open: 'Read the recommendation and record your decision' },
   proposal: { open: 'The change is read before it is applied' }, design: { open: 'A design is read before it is decided' }, unclear: 'clarify', backlog: { open:'Drafts & Backlog' },
   directive: 'review', directive_suggestion: 'adopt', feedback: 'accept', vault_conflict: 'resolve',
   merge_review: { open: 'Both entities and their evidence are read before deciding' },
@@ -232,7 +234,8 @@ const qOptions = (raw: string): { key: string; label: string; effect: string | n
 
 export class NeedsYou {
   constructor(private readonly db: Db, private readonly d: {
-    /** The connector: PCs that still run a retired version, and PCs with something waiting for approval. */ connector?: { pcsOnOldVersion(): { machine_id: string; name: string; version: string; since: number | null; auto_update: boolean | null }[]; approvedVersions(): string[]; waitingPcs(): { pc_id: string; pc_name: string; version: string | null; version_since: number | null; paths: { path: string; agent?: string }[]; paths_since: number | null }[] };
+    /** The connector: PCs and runs waiting for approval. */ connector?: { pcsOnOldVersion(): { machine_id: string; name: string; version: string; since: number | null; auto_update: boolean | null }[]; approvedVersions(): string[]; waitingPcs(): { pc_id: string; pc_name: string; version: string | null; version_since: number | null; paths: { path: string; agent?: string }[]; paths_since: number | null }[];
+      workPermissionQuestions?(): { agent_id: string; pc: string; team_id: string; episode: string }[] };
     /** False while the Designs module is off: a design question is then an ordinary question row, not a link to design screens that answer "module off". */ designsOn?: () => boolean; approvals: TeamApprovals; bpRouting: BpRouting; blueprint: Blueprint; teams: Teams; onboarding?: Onboarding; checkouts?: CheckoutNeeds; /** The hub's own certificate check (docs/connector.md, Certificates); asked for the admin's warning. */ hubCertificate?: () => { mode: string; valid_to: number | null };
     /** The loaded modules' row kinds and rows (modules/contributions.ts); none without it. */
     contrib?: Contributions;
@@ -308,7 +311,7 @@ export class NeedsYou {
     // A requirement marked unclear is one team question (docs/blueprint.md §2.7): the ask's row is the item's, and answering it clears the mark.
     const unclearOf = new Map<string, Un & { unclear_ask: string }>();
     for (const x of this.db.prepare("SELECT project_id, key, title, body, rev, fields, json_extract(fields,'$.unclear_ask') AS unclear_ask FROM bp_items WHERE kind IN ('fr','nfr') AND deleted_at IS NULL AND json_extract(fields,'$.unclear')=1 AND json_extract(fields,'$.unclear_ask') IS NOT NULL").all() as (Un & { unclear_ask: string })[]) unclearOf.set(x.unclear_ask, x);
-    if (want('question')) for (const q of this.db.prepare("SELECT d.id, d.team_id, d.agent_id, d.question, d.status, d.relay_state, d.escalated_at, d.created_at, d.updated_at, d.relayed_at, d.context, d.options, d.recommended, d.refs, d.task_id, k.title AS task_title, d.team_change IS NOT NULL AS team_change FROM decisions d LEFT JOIN tasks k ON k.id=d.task_id WHERE d.status='open' OR d.relay_state='pending'").all() as Q[]) {
+    if (want('question')) for (const q of this.db.prepare("SELECT d.id, d.team_id, d.agent_id, d.question, d.status, d.relay_state, d.escalated_at, d.created_at, d.updated_at, d.relayed_at, d.context, d.options, d.recommended, d.refs, d.task_id, k.title AS task_title, d.team_change IS NOT NULL AS team_change FROM decisions d LEFT JOIN tasks k ON k.id=d.task_id WHERE (d.status='open' OR d.relay_state='pending') AND NOT EXISTS (SELECT 1 FROM challenge_questions cq WHERE cq.question_id=d.id)").all() as Q[]) {
       if (q.team_change ? !v.isAdmin : !(routedHere(q.team_id) || (v.isAdmin && q.escalated_at !== null))) continue;
       const relay = q.relay_state === 'pending';
       const un = !relay ? unclearOf.get(q.id) : undefined;
@@ -434,7 +437,10 @@ export class NeedsYou {
         at: p.created_at, detail: { kind: 'proposal', ops: this.propOps(p.id, p.project_id) }, by: this.agentName(p.agent_id), summary: null,
       });
     }
-    if (v.isAdmin) await this.adminRows(out, scope, want);
+    if (v.isAdmin) {
+      if (want('taskq')) this.questionRows(out, v.id, scope);
+      await this.adminRows(out, scope, want);
+    }
     return this.rank(out);
   }
 
@@ -598,22 +604,29 @@ export class NeedsYou {
    * An unread, undelivered task question on a running team gets ten minutes to reach the agent, including after a resume.
    * The warning is one row per task and agent and clears when the question is delivered, read or answered.
    */
-  private questionRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }) {
+  private questionRows(out: Raw[], viewerId: string, scope: (t: string | null) => { project_id: string | null; team_id: string | null }) {
     type Q = { id: string; task_id: string; to_agent_id: string; created_at: number; wake_why: string | null; delivery_reason: string | null; title: string; team_id: string | null };
     const cutoff = Date.now() - UNDELIVERED_WAIT_MS;
-    for (const m of this.db.prepare(`SELECT q.id, q.task_id, q.to_agent_id, MIN(q.created_at) AS created_at, q.wake_why, q.delivery_reason, k.title, k.team_id
+    for (const m of this.db.prepare(`SELECT * FROM (
+        SELECT q.id, q.task_id, q.to_agent_id, q.created_at, q.wake_why, q.delivery_reason, k.title, k.team_id,
+          ROW_NUMBER() OVER (PARTITION BY q.task_id, q.to_agent_id ORDER BY q.created_at DESC, q.rowid DESC) AS position
         FROM task_questions q JOIN tasks k ON k.id=q.task_id JOIN teams t ON t.id=k.team_id
         WHERE t.status='running' AND q.author_kind='operator' AND q.delivered_at IS NULL AND q.created_at < ?
           AND NOT EXISTS (SELECT 1 FROM audit_events a WHERE a.target_kind='team' AND a.target_id=t.id AND a.action='team.resume' AND a.created_at>=?)
           AND NOT EXISTS (SELECT 1 FROM task_question_seen s WHERE s.task_id=q.task_id AND s.agent_id=q.to_agent_id AND s.at>=q.created_at)
           AND NOT EXISTS (SELECT 1 FROM task_questions r WHERE r.task_id=q.task_id AND r.author_kind='agent' AND r.author_id=q.to_agent_id AND (r.reply_to=q.id OR (r.reply_to IS NULL AND r.created_at>q.created_at)))
-        GROUP BY q.task_id, q.to_agent_id`).all(cutoff, cutoff) as unknown as Q[]) {
+          AND NOT EXISTS (SELECT 1 FROM attention_dismissals d JOIN task_questions hidden ON hidden.id=d.episode
+            WHERE d.user_id=? AND d.kind='dismiss' AND d.record='taskq:' || q.task_id || ':' || q.to_agent_id
+              AND (hidden.created_at, hidden.rowid)>=(q.created_at, q.rowid))
+        ) WHERE position=1`).all(cutoff, cutoff, viewerId) as unknown as Q[]) {
       const who = this.agentName(m.to_agent_id);
       const why = (m.team_id && this.d.teams.dynamics.state(m.team_id, m.to_agent_id) ? QUESTION_WHY['standby'] : null)
-        || (m.wake_why && QUESTION_WHY[m.wake_why]) || (m.delivery_reason && QUESTION_WHY[m.delivery_reason]) || "Waiting for the agent's PC to pick it up.";
+        || (m.wake_why && QUESTION_WHY[m.wake_why])
+        || (m.delivery_reason === 'chat_in_use' ? 'The agent’s chat was busy at the last delivery attempt.' : m.delivery_reason && QUESTION_WHY[m.delivery_reason])
+        || "Waiting for the agent's PC to pick it up.";
       out.push({ id: `taskq:${m.task_id}:${m.to_agent_id}`, kind: 'task_question_undelivered', source: { kind: 'task', id: m.task_id, version: m.id }, scope: scope(m.team_id),
         title: `Your question on "${m.title}" hasn't reached ${who}`, reason: why, open: { kind: 'task', id: m.task_id, team_id: m.team_id }, actions: [], at: m.created_at + UNDELIVERED_WAIT_MS, by: who,
-        summary: `${why} It is stored on the task and ${who} reads it when it is woken.` });
+        summary: `${why} Your question is saved on the task.` });
     }
   }
 
@@ -643,6 +656,7 @@ export class NeedsYou {
    * while the hub can open the affected task when it still has work for this agent. What was refused comes from the run's audit entry.
    */
   private refusedRunRows(out: AwareRow[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }) {
+    const questions = new Map((this.d.connector?.workPermissionQuestions?.() ?? []).map(q => [`${q.agent_id}:${q.pc}`, q]));
     type R = { agent_id: string; machine_id: string; updated_at: number; team_id: string | null; details: string | null; pc: string | null;
       task_id: string | null; task_status: string | null; assignee: string | null; reviewer: string | null };
     for (const w of this.db.prepare(`SELECT w.agent_id, w.machine_id, w.updated_at, m.name AS pc,
@@ -660,19 +674,21 @@ export class NeedsYou {
       const command = tool === 'Bash';
       // FolderSettings: the connector held the wake itself, because what a run in the folder obeys (hooks, servers, settings) changed or was never allowed; `path` then names what changed.
       const settings = tool === 'FolderSettings';
+      const damagedPolicy = tool === 'WorkPermissions';
       const activeTask = w.task_status === 'in_review' ? w.reviewer === w.agent_id
         : w.assignee === w.agent_id && (w.task_status === 'blocked' || REASSIGN_FROM.includes(w.task_status ?? ''));
       // An old refusal for a completed or moved task is not a request for operator action.
       if (w.task_id && !activeTask) continue;
       const edit = tool === 'Write' || tool === 'Edit' || tool === 'MultiEdit' || tool === 'NotebookEdit';
       const read = tool === 'Read' || tool === 'Glob' || tool === 'Grep';
-      const reason = settings ? (path ?? "Its folder's settings need the PC user's allowance")
+      const reason = damagedPolicy ? 'The connector could not read its saved work permissions' : settings ? (path ?? "Its folder's settings need the PC user's allowance")
         : command ? 'It tried to run a shell command'
         : edit && path ? `It tried to change ${path}`
         : read ? `It tried to ${tool === 'Read' ? 'read a file' : 'search for files'}${path ? ` at ${path}` : ''}`
         : tool && path ? `Its PC refused ${tool} for ${path}`
         : tool ? `Its PC refused ${tool}` : 'The connector did not report which step was refused';
-      const next = settings ? `Check the change on ${pc}'s connector screen before allowing the folder again.`
+      const question = questions.get(`${w.agent_id}:${w.machine_id}`);
+      const next = damagedPolicy ? `Restore work-access.json on ${pc}, then retry the wake.` : question ? 'Review the permission question to grant access and retry.' : settings ? `Check the change on ${pc}'s connector screen before allowing the folder again.`
         : command ? `If the agent needs shell access, review Files and commands under Work folders on ${pc}'s connector screen.`
         : edit ? `If the agent needs to edit there, review its approved Work folders on ${pc}'s connector screen.`
         : read && path ? `If the task needs that location, check the agent's approved Work folders on ${pc}'s connector screen.`
@@ -680,15 +696,23 @@ export class NeedsYou {
         : `Check the connector log on ${pc} for the refused step.`;
       const id = `runrefused:${w.agent_id}:${w.machine_id}`;
       out.push({ id, record: id, episode: String(w.updated_at), kind: 'run_refused', scope: scope(w.team_id),
-        title: settings ? `${who}'s runs wait for its folder to be allowed again` : `${who}'s PC refused a step during its run`,
+        title: damagedPolicy ? `${who} is waiting for its connector settings to be repaired` : settings ? `${who}'s runs wait for its folder to be allowed again` : `${who}'s PC refused a step during its run`,
         reason: `${reason}${/[.!?]$/.test(reason) ? '' : '.'} ${next}`,
-        open: activeTask && w.task_id ? { kind: 'task', id: w.task_id, team_id: w.team_id }
+        open: question ? { kind: 'work_permission_question', id: question.episode, team_id: question.team_id } : activeTask && w.task_id ? { kind: 'task', id: w.task_id, team_id: w.team_id }
           : { kind: 'agent', id: w.agent_id, team_id: w.team_id }, at: w.updated_at });
     }
   }
 
   /** The admin's own queues: the active backlog, onboarding, checkout steps, teams paused by the operator or a limit, directives, feedback, vault conflicts and unclear requirements. */
   private async adminRows(out: Raw[], scope: (t: string | null) => { project_id: string | null; team_id: string | null }, want: (src: string) => boolean) {
+    if (want('challenge')) for (const c of pendingChallengeDecisions(this.db)) {
+      out.push({
+        id: 'challenge:' + c.id, kind: 'challenge_decision', source: { kind: 'challenge', id: c.id, version: String(c.turn_revision) },
+        scope: scope(c.source_team), scopes: [scope(c.source_team), scope(c.host_team)],
+        title: c.question.split(/\r?\n/, 1)[0] || 'Challenge decision', reason: c.host_name + ' has a recommendation for you', by: c.host_name,
+        open: { kind: 'challenge', id: c.id, team_id: c.source_team }, actions: [], at: c.updated_at,
+      });
+    }
     this.waitingRows(out, want);
     if (want('task')) this.deliveryRows(out, scope);
     if (want('agent')) this.failedRunRows(out, scope);
@@ -698,7 +722,6 @@ export class NeedsYou {
       // Only a row of a kind the module declares, under its own prefix: a module cannot pose as another source.
       out.push(...(s.rows?.(kit) ?? []).filter((r) => Object.hasOwn(s.kinds, r.kind) && r.id.startsWith(`${s.source}:`)));
     }
-    if (want('task')) this.questionRows(out, scope);
     type Ready = { team_id:string; n:number; changed:number; since:number };
     if (want('backlog')) for (const k of this.db.prepare(`SELECT team_id,COUNT(*) n, SUM(version) changed, MIN(COALESCE(prep_stage_at,created_at)) since
       FROM tasks WHERE status='backlog' AND prep_stage='ready' AND postponed_at IS NULL AND team_id IS NOT NULL GROUP BY team_id`).all() as Ready[]) {
@@ -1092,7 +1115,7 @@ export class NeedsYou {
         title: p.reason || `Blueprint change, ${p.ops.length} edit${p.ops.length === 1 ? '' : 's'}`, reason: 'Part of this needs the admin', open: { kind: 'proposal', id: p.id, project_id: p.project_id, team_id: p.team_id }, at: p.created_at });
     }
     // A refine request the coordinator has not answered yet: awareness only, the coordinator's proposal is what needs the operator.
-    for (const r of this.db.prepare("SELECT r.id, r.requested_at, r.team_id, t.project_id, t.name, json_extract(r.checks, '$.criteria') AS criteria FROM bp_report_requests r JOIN teams t ON t.id=r.team_id WHERE r.kind='plan' AND r.scope_keys IS NOT NULL AND r.answered_at IS NULL AND r.proposal_id IS NULL").all() as { id: number; requested_at: number; team_id: string; project_id: string | null; name: string; criteria: number | null }[]) {
+    for (const r of this.db.prepare("SELECT r.id, r.requested_at, r.team_id, t.project_id, t.name, json_extract(r.checks, '$.criteria') AS criteria FROM bp_report_requests r JOIN teams t ON t.id=r.team_id WHERE r.kind='plan' AND r.scope_keys IS NOT NULL AND r.answered_at IS NULL AND r.proposal_id IS NULL AND COALESCE(json_extract(r.checks, '$.roadmap'),0)=0").all() as { id: number; requested_at: number; team_id: string; project_id: string | null; name: string; criteria: number | null }[]) {
       if (!v.isAdmin && !(r.project_id && v.can(r.project_id, 'blueprint'))) continue;
       out.push({ id: `refine:${r.id}`, kind: 'refine_waiting', record: `refine:${r.id}`, episode: String(r.requested_at), scope: { project_id: r.project_id, team_id: r.team_id },
         title: `Refining ${r.criteria ? 'acceptance criteria' : 'requirements'} · waiting for the coordinator`, reason: `The coordinator of ${r.name}`, open: { kind: 'team', id: r.team_id, team_id: r.team_id }, at: r.requested_at });
@@ -1177,14 +1200,16 @@ export class NeedsYou {
   }
 
   /**
-   * Dismiss one For awareness row for this viewer and its current episode. Only a row they see now can be dismissed; a
-   * Needs you row never can (it can be set aside with Later).
+   * Dismiss one visible awareness row or task question delivery notice for this viewer and its current episode.
+   * Decisions can be set aside with Later.
    */
   async dismiss(v: Viewer, record: string, episode: string, now = Date.now()): Promise<void> {
-    const row = this.awareAll(v, {}, now).find((r) => r.record === record);
-    if (!row && record.includes(':') && (await this.rows(v, record.slice(0, record.indexOf(':')))).some((r) => r.id === record)) throw new KeyError('invalid_argument', 'A decision that waits for you cannot be dismissed. Set it aside with Later instead.');
-    if (!row) throw new KeyError('not_found', 'Nothing to dismiss: it is not on your list.');
-    if (row.episode !== episode) throw new KeyError('conflict', 'This changed since you opened it. The list is refreshed.');
+    const awareness = this.awareAll(v, {}, now).find((r) => r.record === record);
+    const attention = !awareness && record.includes(':') ? (await this.rows(v, record.slice(0, record.indexOf(':')))).find((r) => r.id === record) : undefined;
+    if (attention && attention.kind !== 'task_question_undelivered') throw new KeyError('invalid_argument', 'A decision that waits for you cannot be dismissed. Set it aside with Later instead.');
+    const current = awareness?.episode ?? attention?.source.version;
+    if (current === undefined) throw new KeyError('not_found', 'Nothing to dismiss: it is not on your list.');
+    if (current !== episode) throw new KeyError('conflict', 'This changed since you opened it. The list is refreshed.');
     this.db.prepare('INSERT OR IGNORE INTO attention_dismissals(user_id, record, episode, dismissed_at) VALUES (?,?,?,?)').run(v.id, record, episode, now);
   }
 }

@@ -65,7 +65,6 @@ export interface ModulePreview {
 
 /** A module for its details panel: the state, what it adds (tools with a line each, screens), how much data it holds, and who used it. */
 export interface ModuleDetail extends ModuleState {
-  summary: string;
   tools: { name: string; line: string }[];
   nav: { id: string; label: string }[];
   screens: string[];
@@ -75,7 +74,7 @@ export interface ModuleDetail extends ModuleState {
   agents: { id: string; label: string; calls: number }[];
 }
 
-export interface ModuleState { /** Only on a module loaded from the folder (docs/architecture.md, "What is shown"). */ folder?: { module_api: number; hash: string }; tool_count: number; id: ModuleId; name: string; version: string; on: boolean; depends_on: ModuleId[]; settings: Record<string, unknown>; setting_specs: Record<string, SettingSpec>; updated_at: number | null; updated_by: string | null }
+export interface ModuleState { /** Only on a module loaded from the folder (docs/architecture.md, "What is shown"). */ folder?: { module_api: number; hash: string }; tool_count: number; id: ModuleId; name: string; summary: string; version: string; on: boolean; depends_on: ModuleId[]; settings: Record<string, unknown>; setting_specs: Record<string, SettingSpec>; updated_at: number | null; updated_by: string | null }
 
 export interface ModuleSwitchDeps {
   db: Db;
@@ -101,8 +100,9 @@ export class ModuleSwitch {
     if (!m) throw new KeyError('not_found', `There is no module ${id}.`);
     return m;
   }
+  ensureTools(): void { if (!this.d.modules.mcpTools) this.d.probeTools?.(); }
   private toolsOf(id: ModuleId): string[] {
-    if (!this.d.modules.knowsTools()) this.d.probeTools?.();
+    this.ensureTools();
     return this.d.modules.toolsOf(id);
   }
 
@@ -113,12 +113,12 @@ export class ModuleSwitch {
   state(id: string): ModuleState {
     const m = this.must(id), r = this.row(m.id);
     const from = this.d.modules.sources.get(m.id);
-    return { ...(from ? { folder: { module_api: m.moduleApi, hash: from.hash } } : {}), tool_count: this.toolsOf(m.id).length, id: m.id, name: m.name, version: m.version, on: this.d.modules.isOn(m.id), depends_on: [...m.dependsOn], settings: this.settings(m.id), setting_specs: m.settings, updated_at: r?.updated_at ?? null, updated_by: r?.updated_by ?? null };
+    return { ...(from ? { folder: { module_api: m.moduleApi, hash: from.hash } } : {}), tool_count: this.toolsOf(m.id).length, id: m.id, name: m.name, summary: m.summary, version: m.version, on: this.d.modules.isOn(m.id), depends_on: [...m.dependsOn], settings: this.settings(m.id), setting_specs: m.settings, updated_at: r?.updated_at ?? null, updated_by: r?.updated_by ?? null };
   }
   /** One module for the details panel. */
   detail(id: string): ModuleDetail {
     const m = this.must(id), tools = this.toolsOf(m.id);
-    return { ...this.state(m.id), summary: m.summary, tools: tools.map((name) => ({ name, line: this.d.modules.toolLine(name) })), nav: m.console.nav.map((n) => ({ ...n })), screens: [...m.console.screens],
+    return { ...this.state(m.id), tools: tools.map((name) => ({ name, line: this.d.modules.toolLine(name) })), nav: m.console.nav.map((n) => ({ ...n })), screens: [...m.console.screens],
       records: this.records(m.tables), jobs: m.jobs.map((j) => ({ id: j.id, title: j.title, keeps_running: !!j.protectsData })), agents: this.agentsUsing(tools) };
   }
   private agentsUsing(tools: string[]): { id: string; label: string; calls: number }[] {

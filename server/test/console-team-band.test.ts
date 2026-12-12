@@ -33,7 +33,7 @@ describe('team page', () => {
   });
   it('says it could not check when the list was not read, never an all-clear', () => {
     const h = attention(null);
-    expect(h.startsWith('<section class="sec"><h4>Needs you</h4>')).toBe(true);
+    expect(h).toContain('<div class="bh"><h4 id="teamNeedsHeading">Needs you</h4></div>');
     expect(h).toContain('Could not check what waits for you');
     expect(h).toContain('<button type="button" class="btn sm" data-tm-ny-retry>Try again</button>');
     // The page reads the list again on Try again, and a failed read reaches the card as no list.
@@ -57,8 +57,8 @@ describe('team page', () => {
   });
   it('draws the card as soon as the list read at a refresh holds an item', () => {
     const h = attention(list(1, 1));
-    expect(h.indexOf('<h4>Needs you · 1')).toBeGreaterThan(-1);
-    expect(h.indexOf('<h4>Needs you · 1')).toBeLessThan(h.indexOf('<h4>For awareness · 1'));
+    expect(h.indexOf('id="teamNeedsHeading">Needs you · 1')).toBeGreaterThan(-1);
+    expect(h.indexOf('id="teamNeedsHeading">Needs you · 1')).toBeLessThan(h.indexOf('<h4>For awareness · 1'));
     expect(h).toContain('See all');
   });
   it('keeps the Later link: on the Needs you header, else on For awareness', () => {

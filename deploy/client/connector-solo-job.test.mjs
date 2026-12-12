@@ -370,7 +370,7 @@ test('the connector discards the journaled Text answer after the delayed outbox 
     request: async (_hub, _method, url, { body }) => {
       assert.equal(url, `/connector/v1/orders/${orderId}/result`);
       assert.deepEqual(body, result);
-      return { status };
+      return { status, json: status === 404 ? { error: 'not_found' } : null };
     },
     onSoloSettled: (job, order) => forgetSoloCompletion(home, hubKey, job, order),
   };

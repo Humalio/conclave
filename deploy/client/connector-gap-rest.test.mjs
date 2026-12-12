@@ -8,7 +8,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { testCa } from '../../server/test/test-ca.mjs';
-import { putHub } from './connector/keyfile.mjs';
+import { putHub, markDisconnected } from './connector/keyfile.mjs';
+import { lastCheckIn } from './connector/service.mjs';
 import { runWorker } from './connector/worker.mjs';
 import { approvalsPath, requestFolder, denyFolder, unreportedDenials } from './connector/approvals.mjs';
 import { pathKey, canonicalFolder } from './connector/paths.mjs';
@@ -29,7 +30,7 @@ const waitFor = async (ok, ms = 10_000) => { const t0 = Date.now(); while (Date.
 describe('the audit entries for folder decisions', () => {
   const pki = testCa('Gap rest CA');
   const seen = { grandfathered: [], pickup: [], denied: [], folders: [], checkIns: 0, last: null };
-  let failNext = 0, hub;
+  let failNext = 0, hub, onOrders, checkInReply, auditReply;
   before(async () => {
     hub = https.createServer({ key: pki.leafKey, cert: pki.leafPem }, (req, res) => {
       let raw = '';
@@ -38,13 +39,14 @@ describe('the audit entries for folder decisions', () => {
         const json = (st, b) => { res.writeHead(st, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)); };
         if (req.headers.authorization !== `Bearer ${APP}`) return json(401, { error: 'unauthorized' });
         const p = req.url.split('?')[0];
-        if (p === '/connector/v1/check-in') { seen.checkIns++; try { seen.last = JSON.parse(raw); } catch { /* not json */ } return json(200, { ok: true, orders: 0, ignored_agents: 0 }); }
-        if (p === '/connector/v1/orders') return json(200, { orders: [] });
+        if (p === '/connector/v1/check-in') { seen.checkIns++; if (checkInReply) return json(...checkInReply); try { seen.last = JSON.parse(raw); } catch { /* not json */ } return json(200, { ok: true, orders: onOrders ? 1 : 0, ignored_agents: 0 }); }
+        if (p === '/connector/v1/orders') return json(200, { orders: onOrders?.() ?? [] });
+        if (p.endsWith('/pca_stale/result')) seen.staleResult = true;
         if (p === '/connector/v1/versions/approved') return json(200, { versions: [] });
         const key = { '/connector/v1/folders-grandfathered': 'grandfathered', '/connector/v1/folders-allowed-with-pickup': 'pickup', '/connector/v1/folders-denied': 'denied', '/connector/v1/folders': 'folders' }[p];
         if (key) {
           if (failNext > 0) { failNext--; return json(503, { error: 'unavailable' }); }
-          seen[key].push(JSON.parse(raw)); return json(200, { ok: true });
+          seen[key].push(JSON.parse(raw)); return json(200, key === 'folders' ? { proposed: 1, known: 0, refused: [] } : auditReply ?? { audited: 1 });
         }
         return json(200, { ok: true });
       });
@@ -82,7 +84,7 @@ describe('the audit entries for folder decisions', () => {
     assert.ok(await waitFor(() => seen.grandfathered.length === 1 && seen.pickup.length === 1 && seen.denied.length === 1), 'all three were sent');
     assert.deepEqual(seen.grandfathered[0], { agents: ['dev-old'] });
     assert.deepEqual(seen.pickup[0], { allowed: [{ agent_id: 'agt_new', ref: 'opk_1' }] });
-    assert.deepEqual(seen.denied[0].denied.map((d) => [d.what, d.agent]), [['folder', 'dev-denied']]);
+    assert.deepEqual(seen.denied[0].denied, [{ what: 'folder', agent: 'dev-denied' }]);
     assert.equal(typeof seen.last?.legacy_leftovers, 'boolean', 'the flag is in the check-in');
     assert.deepEqual(seen.last?.legacy_leftover_kinds, [], 'and so is the list of kinds: nothing old on this PC');
     const n = seen.checkIns;
@@ -90,6 +92,55 @@ describe('the audit entries for folder decisions', () => {
     await stop();
     assert.equal(seen.grandfathered.length, 1); assert.equal(seen.pickup.length, 1); assert.equal(seen.denied.length, 1, 'once each');
     assert.deepEqual(unreportedDenials(home), []);
+  });
+
+  test('status records refusal and recovery immediately and ignores a successful HTTP response without a hub acknowledgment', async () => {
+    const home = prepare();
+    checkInReply = [200, {}];
+    const before = seen.checkIns;
+    const stop = start(home);
+    try {
+      assert.ok(await waitFor(() => seen.checkIns >= before + 2));
+      assert.equal(lastCheckIn(home), null);
+      checkInReply = [403, { error: 'suspended' }];
+      assert.ok(await waitFor(() => lastCheckIn(home)?.refused_at != null));
+      assert.equal(lastCheckIn(home).at, null);
+      checkInReply = null;
+      assert.ok(await waitFor(() => lastCheckIn(home)?.at != null && lastCheckIn(home).refused_at === null));
+    } finally { checkInReply = null; await stop(); }
+  });
+
+  test('malformed folder audit acknowledgments retry with the same negotiated denial receipt', async () => {
+    Object.assign(seen, { grandfathered: [], pickup: [], denied: [], checkIns: 0 });
+    auditReply = { ok: true };
+    checkInReply = [200, { ok: true, orders: 0, ignored_agents: 0, denial_receipts: true }];
+    const home = prepare(), stop = start(home);
+    try {
+      assert.ok(await waitFor(() => [seen.denied, seen.pickup, seen.grandfathered].every(list => list.length >= 2)));
+      const { receipt } = seen.denied[0].denied[0];
+      assert.match(receipt, /^[0-9a-f]{64}$/);
+      assert.equal(seen.denied[1].denied[0].receipt, receipt);
+      assert.equal(unreportedDenials(home).length, 1);
+      auditReply = { audited: 0 };
+      assert.ok(await waitFor(() => unreportedDenials(home).length === 0));
+    } finally { await stop(); auditReply = undefined; checkInReply = undefined; }
+  });
+
+  test('disconnecting the pairing during an order fetch discards the returned batch', async () => {
+    const home = prepare();
+    let fetched = false;
+    seen.staleResult = false;
+    onOrders = () => {
+      markDisconnected(home, 'hub-gap@' + pki.caSha256);
+      fetched = true;
+      return [{ id: 'pca_stale', kind: 'check', payload: {} }];
+    };
+    const stop = start(home);
+    try {
+      assert.ok(await waitFor(() => fetched));
+      await sleep(250);
+    } finally { onOrders = null; await stop(); }
+    assert.equal(seen.staleResult, false);
   });
 
   test('the folders sent for registration carry the agent id beside the folder slug, so the hub can tell the agent', async () => {

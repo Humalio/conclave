@@ -163,7 +163,7 @@ describe('the pinned teams bar', () => {
     expect(js).toContain("|| 'Work';\n  renderPinBar();");
     expect(body('renderAll')).toContain('renderPinBar()');
   });
-  it('keeps pins available in both phone overflow menus with the same labels and counts', () => {
+  it('opens pins from both phone headers with the same labels and counts', () => {
     expect(css).toMatch(/@media \(max-width:767\.98px\)\{\.pinbar\{display:none\}\}/);
     expect(css).toMatch(/\.pinbar \.pinb-n\{[^}]*border-radius:var\(--r-full\)/); // a round neutral count badge
     const build = new Function('pinProjects', 'pinTeams', 'pinProjectCount', 'pinCount', 'pinTeamGo', 'pinProjectMenu',
@@ -184,7 +184,9 @@ describe('the pinned teams bar', () => {
       `${body('openOverflow')}\nreturn openOverflow;`)(() => ({ matches: true }), [{ label: 'Detail action' }], () => [{ label: 'Account' }], openMenu, sections);
     detail(btn);
     expect(openMenu.mock.calls[0][0].map((item: { label?: string; heading?: string }) => item.label ?? item.heading).filter(Boolean))
-      .toEqual(['Detail action', 'Pinned projects', 'A project', 'Pinned teams', 'A team (paused)', 'Account']);
-    expect(body('openMore')).toContain('pinMenuSections(btn)');
+      .toEqual(['Detail action', 'Account']);
+    expect(html).toContain('data-phone-pins');
+    expect(body('setDetailBar')).toContain('data-phone-pins');
+    expect(js).toContain('openMenu(pinMenuSections(pins)');
   });
 });

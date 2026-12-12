@@ -31,12 +31,12 @@ describe('the scope a screen asks for', () => {
     expect(view).toContain('const mq = String(new URLSearchParams({ ...(team ? { team } : {}), ...bpShared(team) }));');
     expect(view).toContain('bpDesigns(pid, team, status, go)');
     expect(fn('async function bpResearch(')).toContain("if (bpPart(team)) q.set('shared', '1');");
-    expect(fn('async function bpQuestions(')).toContain('new URLSearchParams({ status: st, ...(team ? { team } : {}), ...bpShared(team) })');
+    expect(fn('async function bpQuestionsContent(')).toContain('new URLSearchParams({ status: st, ...(team ? { team } : {}), ...bpShared(team) })');
     expect(fn('async function bpDesigns(')).toContain('new URLSearchParams({ ...(team ? { team } : {}), ...bpShared(team) })');
   });
 
   it('has no team switch on any screen', () => {
-    for (const gone of ['data-bp-team', 'teamSel', 'bp-hsel', 'BP_SHARED']) expect(js, gone).not.toContain(gone);
+    for (const gone of [/data-bp-team/, /\bteamSel\b/, /bp-hsel/, /BP_SHARED/]) expect(js, String(gone)).not.toMatch(gone);
     // The header holds only Refine with coordinator (on Requirements) and ⋯.
     expect(view).toContain(`a: (canRefine ? '<button type="button" class="btn sm pri only-d" id="bpRefine" aria-haspopup="dialog">Refine with coordinator</button>' : '')
       + (chatTeam ? '<button type="button" class="btn sm pri only-d" id="bpChat" aria-haspopup="dialog">Chat with coordinator</button>' : '') + (tab === '1' ? '' : moreBtn()),`);

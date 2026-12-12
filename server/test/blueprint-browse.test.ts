@@ -328,7 +328,7 @@ describe('browse follow-ups (review notes on slice 3a)', () => {
 
 describe('console: Dropped rows and section counts', () => {
   const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
-  const dropped = js.slice(js.indexOf("} else if (tab === 'dropped') {"), js.indexOf('// One row of filters'));
+  const dropped = js.slice(js.indexOf("} else if (tab === 'dropped') {"), js.indexOf('    const kept =', js.indexOf("} else if (tab === 'dropped') {")));
   it('puts Archive beside the row, never inside it, and only when the hub allows it', () => {
     expect(dropped).toContain('<div class="bp-drow">${row({');
     expect(dropped).not.toContain('role="button"');
@@ -355,7 +355,7 @@ describe('console: Dropped rows and section counts', () => {
     expect(js).toContain('const acFull = it.archived ? acs : ');
   });
   it('asks the hub for a page of the browse list only when a filter is set', () => {
-    expect(js).toContain("filtered ? bpBrowse(pid, { ...fq, ...bpShared(team), x: la && f.x !== '-' ? f.x || bpLaX(tab, f.kind) : '', limit: 25, cursor: f.at }).catch((e) => { if (kept.length) bpStKeep(pid, tab, []); throw e; }) : null");
+    expect(js).toContain("filtered ? bpBrowse(pid, { ...fq, ...bpShared(team), x: la && f.x !== '-' ? f.x : '', limit: 25, cursor: f.at }).catch((e) => { if (kept.length) bpStKeep(pid, tab, []); throw e; }) : null");
     expect(js).toContain('counts: r.browse?.counts');
   });
 });

@@ -1,7 +1,7 @@
 /**
  * Which agents are running, from the connector's own process state only (review-v2 §4, usage row: "Liveness only from
  * the connector's own process state, otherwise Unknown"). Each `conclave mcp` process that signed in keeps one file,
- * run/<hub>/<agent>.json = {pid, label, agent_id, started_at, account}, and removes it when it ends. `account` is the
+ * run/<hub>/<agent>.<pid>.json = {pid, label, agent_id, started_at, account}, and removes it when it ends. `account` is the
  * account variable the run was started with (CLAUDE_CONFIG_DIR, CODEX_HOME), kept on this PC only: a profile is reported for
  * a run that uses it, never for a chat opened by hand on the default account. A file whose process is gone is
  * deleted when read. Nothing is guessed from chat or session files.
@@ -37,8 +37,8 @@ const accountOf = (env) => Object.fromEntries(Object.entries(VARIABLE).map(([k, 
 
 /** Marks this process as the running relay of `label` on that hub. Returns a function that removes the mark. */
 export function markRunning(home, hubKey, label, agentId, pid = process.pid, env = process.env, program = process.execPath, script = process.argv[1] ?? null) {
-  if (!LABEL_RE.test(String(label))) return () => {};
-  const p = join(hubDir(home, hubKey), `${label}.json`);
+  if (!LABEL_RE.test(String(label)) || !Number.isSafeInteger(pid) || pid <= 0) return () => {};
+  const p = join(hubDir(home, hubKey), `${label}.${pid}.json`);
   try { atomicWrite(p, JSON.stringify({ pid, program, script, label, agent_id: AGENT_ID_RE.test(String(agentId)) ? agentId : null, started_at: Date.now(), account: accountOf(env) }) + '\n'); } catch { return () => {}; }
   return () => { const r = readJson(p, null); if (r?.pid === pid) rmSync(p, { force: true }); };
 }
@@ -46,29 +46,46 @@ export function markRunning(home, hubKey, label, agentId, pid = process.pid, env
 /** The agent id the relay of `label` recorded on that hub when it signed in (while its file is there), or null. Reads only. */
 export function agentIdOf(home, hubKey, label) {
   if (!LABEL_RE.test(String(label))) return null;
-  const r = readJson(join(hubDir(home, hubKey), `${label}.json`), null);
-  return typeof r?.agent_id === 'string' && AGENT_ID_RE.test(r.agent_id) ? r.agent_id : null;
+  const dir = hubDir(home, hubKey);
+  let names;
+  try { names = readdirSync(dir); } catch { return null; }
+  let id = null;
+  for (const name of names) {
+    // Older relays keep the label-only file until their chat closes.
+    if (!name.startsWith(label + '.') || !name.endsWith('.json')) continue;
+    const r = readJson(join(dir, name), null);
+    if (r?.label !== label || typeof r.agent_id !== 'string' || !AGENT_ID_RE.test(r.agent_id)) continue;
+    if (id && id !== r.agent_id) return null;
+    id = r.agent_id;
+  }
+  return id;
 }
 
-/**
- * The agents of one hub whose relay is alive: `[{agent_id, state: 'open'}]`. A run that uses the account profile its agent is
- * bound to adds `profile` (the name only), or `profile_hidden: true` while its PC user hides the name. Stale files are removed.
- */
-export function runningAgents(home, hubKey, check = runningAs) {
+/** Relay processes still holding an agent's chat, including those reconnecting after a broker restart. */
+export function liveRelays(home, hubKey, check = runningAs) {
   const dir = hubDir(home, hubKey);
-  let names = [];
+  let names;
   try { names = readdirSync(dir).filter((n) => n.endsWith('.json')); } catch { return []; }
-  let bindings = null;
-  try { const [hubId, ca] = hubKey.split('@'); bindings = foldersOfHub(home, hubId, ca); } catch { bindings = []; }
-  const out = new Map();
+  const relays = [];
   for (const n of names) {
     const p = join(dir, n);
     const r = readJson(p, null);
     if (!r || !relayRunning(r, check)) { rmSync(p, { force: true }); continue; }
-    if (typeof r.agent_id === 'string' && AGENT_ID_RE.test(r.agent_id)) {
-      const p = typeof r.label === 'string' ? runProfile(home, bindings.find((b) => b.agent === r.label), r.account) : null;
-      out.set(r.agent_id, { agent_id: r.agent_id, state: 'open', ...(p?.hidden ? { profile_hidden: true } : p ? { profile: p.name } : {}) });
-    }
+    if (typeof r.agent_id === 'string' && AGENT_ID_RE.test(r.agent_id)) relays.push(r);
+  }
+  return relays;
+}
+
+/** One status per open agent. Profile visibility follows the PC's settings. */
+export function runningAgents(home, hubKey, check = runningAs) {
+  const relays = liveRelays(home, hubKey, check);
+  if (!relays.length) return [];
+  let bindings;
+  try { const [hubId, ca] = hubKey.split('@'); bindings = foldersOfHub(home, hubId, ca); } catch { bindings = []; }
+  const out = new Map();
+  for (const r of relays) {
+    const p = typeof r.label === 'string' ? runProfile(home, bindings.find((b) => b.agent === r.label), r.account) : null;
+    out.set(r.agent_id, { agent_id: r.agent_id, state: 'open', ...(p?.hidden ? { profile_hidden: true } : p ? { profile: p.name } : {}) });
   }
   return [...out.values()];
 }

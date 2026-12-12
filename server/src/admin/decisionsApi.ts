@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { Actor } from '../audit/audit.js';
 import { isAdmin } from '../audit/audit.js';
 import { KeyError } from '../keys/keys.js';
+import { linkedChallenge } from '../teams/linkedChallengeQuestion.js';
 import type { Decisions, DecisionView } from '../teams/decisions.js';
 import type { StatusDelivery, Teams } from '../teams/teams.js';
 import type { Vault } from '../vault/vault.js';
@@ -46,7 +47,7 @@ export function registerDecisionsApi(api: FastifyInstance, d: DecisionsApiDeps, 
   const approver = (req: FastifyRequest): Actor & { kind: 'admin' } => {
     if (!d.approvals) return admin(req);
     const q = decisions.get(idOf(req));
-    if (q.team_change) {
+    if (q.team_change || linkedChallenge(d.db,q.id)) {
       if (req.member) throw new KeyError('not_found', 'decision not found');
       return admin(req);
     }
@@ -65,9 +66,10 @@ export function registerDecisionsApi(api: FastifyInstance, d: DecisionsApiDeps, 
     return { open: Object.values(by).reduce((a, b) => a + b, 0), by_team: by };
   });
   api.get('/api/decisions/:id', async (req) => {
-    const d = decisions.get(idOf(req));
-    if (req.member && (d.team_change || !seen(req).includes(d.team_id))) throw new KeyError('not_found', 'decision not found');
-    return { decision: out(req, d) };
+    const question = decisions.get(idOf(req));
+    if (req.member && (question.team_change || !seen(req).includes(question.team_id))) throw new KeyError('not_found', 'decision not found');
+    const challenge = req.member ? null : linkedChallenge(d.db,question.id);
+    return { decision: {...out(req, question), ...(challenge ? {linked_challenge_id:challenge.id, proposed_design:decisions.challengeDesign(question.id)} : {})} };
   });
   /**
    * The design a question asks about (docs/decisions.md, Designs): the decision item its refs name, the agent text marked as such

@@ -368,9 +368,29 @@ export default [
     const held = JSON.stringify(await c.as(coord).ok('team_info', { team_id: c.T('lab') }));
     c.expect(held.includes('"paused_until":' + until) && held.includes('usage limit'), 'team_info shows the end time and the reason');
     await c.as(coord).ok('team_resume', { team_id: c.T('lab') });
+    const permission = await c.as(coord).ok('team_work_permission', { team_id: c.T('lab') });
+    c.eq(permission.questions.length, 0, 'there are no outstanding permission requests on the new team');
     const access = await c.as(coord).ok('team_check_work_access', { team_id: c.T('lab'), agent_id: c.A(c.S.labAgents[1]), folder: '/work/build' });
     c.eq(access.write, null, 'the scripted PC does not attest file permissions');
     c.eq(access.commands, null, 'the scripted PC does not attest command permissions');
+    const pcKey = c.pcs.lab.appKey;
+    await c.ob.ok('POST', '/connector/v1/check-in', pcKey, { version: '1.0.28' });
+    const tester = c.A(c.S.labAgents[1]);
+    const respond = async () => {
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const { orders } = await c.ob.ok('GET', '/connector/v1/orders', pcKey);
+        const order = orders.find((o) => o.payload.operation === 'work_grant' && o.payload.agent_id === tester);
+        if (order) {
+          c.eq(order.payload.folder, '/work/build', 'the order names the folder the coordinator selected');
+          await c.ob.ok('POST', `/connector/v1/orders/${order.id}/result`, pcKey, { state: 'done', result: { code: 'delegation_disabled' } });
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error('The lab PC did not receive its work folder request.');
+    };
+    const [grant] = await Promise.all([c.as(coord).ok('team_grant_work_folder', { team_id: c.T('lab'), agent_id: tester, folder: '/work/build' }), respond()]);
+    c.eq(grant.code, 'delegation_disabled', 'the coordinator sees the decision from the PC');
     // Reset (connector design 3c): the coordinator resets a member of its own team; the order waits for that PC (with no PC, the person's steps).
     const reset = JSON.stringify(await c.as(coord).ok('agent_reset', { team_id: c.T('lab'), agent_id: c.A(c.S.labAgents[1]) }));
     // The coordinator chooses a model for a member of its own team, then goes back to the PC default (docs/mcp.md).

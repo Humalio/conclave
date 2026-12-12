@@ -45,7 +45,9 @@ describe('console fixes from the first onboarding round', () => {
 describe('Add button', () => {
   it('uses the same New control on the app bar and a phone detail page', () => {
     const html = read('server', 'public', 'index.html');
-    expect(html).toMatch(/class="btn pri join sm" id="joinBtn" data-add aria-haspopup="dialog".*>New<\/button>/);
+    expect(html).toMatch(/class="btn pri join sm" id="joinBtn" data-add aria-label="New" title="New" aria-haspopup="dialog">.*<span class="hide-m">New<\/span><\/button>/);
+    // A phone detail page has its own app bar: the same New, a plus with the same name, for the admin only.
+    expect(js).toContain("${S.me?.role === 'admin' ? `<button type=\"button\" class=\"btn pri ic add-entry\" data-add aria-label=\"New\" aria-haspopup=\"dialog\">${ic('plus')}</button>` : ''}");
     expect(js).toContain("if (anchor && S.me?.role === 'admin') joinSheet(anchor);");
   });
   it('offers PC pairing through New and omits the duplicate Machines actions', () => {

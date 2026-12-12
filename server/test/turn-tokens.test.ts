@@ -250,6 +250,16 @@ describe('chats the PC user denied on the connector screen', () => {
     expect((await cn('POST', '/folders-denied', w.appKey, { denied: [{ what: 'folder', agent: a.id, extra: 1 }] })).status).toBe(400);
     expect((await cn('POST', '/folders-denied', w.appKey, { denied: [{ what: 'other' }] })).status).toBe(400);
   });
+  it('counts each receipted denial once when a batch or a response is replayed', async () => {
+    const w = await world('turn-deny-replay'), a = w.agent('denied agent');
+    const folder = { what: 'folder', agent: a.id, receipt: 'a'.repeat(64) };
+    const pickup = { what: 'pickup', request: 'obr_1', receipt: 'b'.repeat(64) };
+    const report = () => cn('POST', '/folders-denied', w.appKey, { denied: [folder, pickup, folder] });
+    expect((await report()).body).toEqual({ audited: 2 });
+    expect((await report()).body).toEqual({ audited: 0 });
+    expect((await report()).body).toEqual({ audited: 0 });
+    expect(app.db.prepare("SELECT count(*) n FROM security_alerts WHERE type='connector_folder_denied_repeat' AND subject=?").get(a.id)).toMatchObject({ n: 0 });
+  });
   it('raise one warning when the same agent is denied three times in an hour', async () => {
     const w = await world('turn-deny-rep'), a = w.agent('repeat agent');
     const alerts = () => app.db.prepare("SELECT details FROM security_alerts WHERE type='connector_folder_denied_repeat' AND subject=?").all(a.id) as { details: string }[];

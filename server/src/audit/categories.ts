@@ -20,6 +20,10 @@ export const isAuditCategory = (c: unknown): c is AuditCategory => typeof c === 
 
 /** Core's actions. Keep each group in order; a new action goes in the group a person would look in. */
 export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
+  'challenge.created': 'work',
+  'challenge.updated': 'work',
+  'challenge.defaults': 'agents',
+  'challenge.provider': 'agents',
   // keys
   'key.binding_set': ['keys', SECURITY],
   'key.create': ['keys', SECURITY],
@@ -39,6 +43,8 @@ export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
   'key.successor_reverted': ['keys', SECURITY],
   'key.suspend': ['keys', SECURITY],
   'key.tokens_suspended': ['keys', SECURITY],
+  'repository.configure': 'permissions',
+  'repository.attach': 'devices',
   // permissions
   'access.approve': ['permissions', SECURITY],
   'access.deny': ['permissions', SECURITY],
@@ -65,6 +71,7 @@ export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
   'system.reset': 'safety',
   // agents
   'agent.archive': 'agents',
+  'agent.brief_team': 'agents',
   'agent.client': 'agents',
   'agent.create': 'agents',
   'agent.model': 'agents',
@@ -220,6 +227,7 @@ export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
   'connector.wake_ended': ['devices', SECURITY],
   'connector.wake_needs_approval': ['devices', SECURITY],
   'connector.wake_paused_usage': ['devices', SECURITY],
+  'connector.work_permission_granted': ['devices', SECURITY],
   'connector.wake_running': ['devices', SECURITY],
   'connector.wake_stop': ['devices', SECURITY],
   'connector.wake_stopped': ['devices', SECURITY],
@@ -314,6 +322,7 @@ export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
   'brief.changed': 'work',
   'directive.categorize': 'work',
   'library.assign': 'work',
+  'library.seat_profile': 'work',
   'library.create': 'work',
   'library.exempt': 'work',
   'library.restore': 'work',
@@ -362,6 +371,7 @@ export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
   'request.close': 'work',
   'request.create': 'work',
   'request.answer_only': 'work',
+  'request.delete': 'work',
   'request.dismiss': 'work',
   'request.reopen': 'work',
   'request.retry': 'work',
@@ -378,6 +388,7 @@ export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
   'task.delivery_retry': 'work',
   'task.block': 'work',
   'task.cancel': 'work',
+  'task.close': 'work',
   'task.demote': 'work',
   'task.discard': 'work',
   'task.dismiss': 'work',
@@ -416,6 +427,8 @@ export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
   'vault.file.create': 'vault',
   'vault.file.delete': ['vault', SECURITY],
   'vault.file.refused': 'vault',
+  'knowledge.identity.confirm': 'vault',
+  'knowledge.identity.enable': 'vault',
   'vault.file.rename': 'vault',
   'vault.file.restore': 'vault',
   'vault.file.update': 'vault',

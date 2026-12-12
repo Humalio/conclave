@@ -21,6 +21,7 @@ const E = (fix, retry = false, extra = {}) => ({ fix, retry, restart: false, ...
 
 /** Chat side: a folder that cannot sign in. */
 export const CHAT_FAULTS = {
+  hub_disconnected: E('person', true),
   keyfile_unreadable: E('run'), keystore_unavailable: E('self', true), broker_unverified: E('self', true), connector_not_running: E('self', true),
   needs_click: E('click', true), allowance_changed: E('click', true), denied: E('click', true),
   vault_unavailable: E('self', true), keyfile_unsafe: E('run'), not_registered: E('run', true), identity_changed: E('run', true), no_hub_key: E('person', true),

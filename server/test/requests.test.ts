@@ -90,6 +90,27 @@ beforeAll(async () => {
 afterAll(async () => { await app?.close(); });
 
 describe('request retries and changes of attempt', () => {
+  it('lists eligible Ask recipients and suppresses stale open-chat reports', async () => {
+    const X = await team();
+    for (const agent of X.all) app.keys.endTokens(agent.cred, 'test');
+    const pc = bindAll([X.w.cred]);
+    app.connector.checkIn(pc, { agents: [{ agent_id: X.w.id, state: 'open' }] });
+    const recipients = async () => {
+      const { status, body } = await api('GET', '/asks/recipients');
+      expect(status).toBe(200);
+      return body.recipients.filter((row: {team_id: string}) => row.team_id === X.id);
+    };
+    expect(await recipients()).toContainEqual({ team_id: X.id, team_name: app.teams.team(X.id)!.name,
+      agent_id: X.w.id, agent_label: X.w.label, pc_name: pc, delivery: 'open_reported' });
+    app.db.prepare('UPDATE connector_reports SET last_check_in_at=1 WHERE machine_id=?').run(pc);
+    expect(await recipients()).toContainEqual(expect.objectContaining({ agent_id: X.w.id, delivery: 'offline' }));
+    app.db.prepare("UPDATE credentials SET status='suspended' WHERE id=?").run(X.w.cred);
+    expect(await recipients()).not.toContainEqual(expect.objectContaining({ agent_id: X.w.id }));
+    app.teams.pause(X.id, 'admin', sys);
+    expect(await recipients()).toEqual([expect.objectContaining({ agent_id: X.c.id, delivery: 'paused' })]);
+    expect(scopeOf('GET', '/api/asks/recipients')).toBe('admin');
+  });
+
   it('wakes two teams on their respective PCs for concurrent Asks to the same coordinator', async () => {
     const agent = app.keys.createAgent('Coordinator on two PCs', null, sys);
     const keyOne = app.keys.createSessionKey({ agentId: agent.id, label: 'First binding', machineId: connPc }, sys);
@@ -107,6 +128,9 @@ describe('request retries and changes of attempt', () => {
     };
     const firstTeam = await make('First binding team', keyOne.credential.id);
     const secondTeam = await make('Second binding team', keyTwo.credential.id);
+    const recipients = (await api('GET', '/asks/recipients')).body.recipients;
+    expect(recipients).toContainEqual(expect.objectContaining({ team_id: firstTeam, agent_id: agent.id, pc_name: 'connector-pc' }));
+    expect(recipients).toContainEqual(expect.objectContaining({ team_id: secondTeam, agent_id: agent.id, pc_name: otherPc }));
     const first = 'First team question.', second = 'Second team question.';
     const [one, two] = await Promise.all([api('POST', '/asks', { team_id: firstTeam, text: first, answer_only: true }),
       api('POST', '/asks', { team_id: secondTeam, text: second, answer_only: true })]);
@@ -1324,6 +1348,24 @@ describe('requests', () => {
       expect((await api('POST', path + '/restore', { dismissed_at: first.dismissed_at, reopen: true })).status).toBe(409);
       expect((await api('GET', path)).body.request.dismissed_at).toBe(second.dismissed_at);
     } finally { frozen.mockRestore(); }
+  });
+
+  it('permanently deletes only a currently dismissed request and keeps the linked task', async () => {
+    const X = await team(), request = await ask(X.id, 'Investigate the fixture');
+    const path = `/asks/${request.id}`;
+    const { task } = ok(await X.c.call('task_create', { team_id: X.id, request_id: request.id, title: 'Linked fixture work',
+      description: 'Check the fixture', assignee_agent_id: X.w.id }));
+    ok(await X.c.call('request_reply', { request_id: request.id, text: 'Started checking.' }));
+    expect((await api('DELETE', path, { dismissed_at: 1 })).status).toBe(409);
+    const { request: dismissed } = (await api('POST', path + '/dismiss')).body;
+    expect((await api('DELETE', path, { dismissed_at: dismissed.dismissed_at - 1 })).status).toBe(409);
+    expect(await api('DELETE', path, { dismissed_at: dismissed.dismissed_at })).toEqual({ status: 200, body: { deleted: true } });
+    expect((await api('GET', path)).status).toBe(404);
+    expect((await api('POST', path + '/restore')).status).toBe(404);
+    expect(app.db.prepare('SELECT request_id FROM tasks WHERE id=?').get(task.id)).toMatchObject({ request_id: null });
+    expect(app.db.prepare('SELECT 1 FROM request_replies WHERE request_id=?').get(request.id)).toBeUndefined();
+    expect((await api('GET', `/asks?team=${X.id}&dismissed=1`)).body.dismissed).toBe(0);
+    expect(scopeOf('DELETE', '/api/asks/:id')).toBe('admin');
   });
 
   it("dismiss and restore are the operator's alone: admin routes, never open to the Assistant, and no agent tool", async () => {

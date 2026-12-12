@@ -10,11 +10,12 @@
 - [Blueprint and export](blueprint.md) · [Project decisions](decisions.md) · [Task questions](task-questions.md)
 - [Assistant](assistant.md) · [Feedback](feedback.md)
 - [Vault and knowledge graph](vault.md) · [Vault sync](vault-sync.md)
-- [Checkout](checkout.md) · [Transfers](transfers.md)
+- [Intelligence layer vision and proposed pilot](intelligence-layer.md)
+- [Project repository](project-repository.md) · [Checkout](checkout.md) · [Transfers](transfers.md)
 
 ## Operate and integrate
 
-- [MCP](mcp.md) · [Connector](connector.md) · [Relay](relay.md)
+- [MCP](mcp.md) · [Use the connector](connector-guide.md) · [Connector reference](connector.md) · [Relay](relay.md)
 - [Operations and backups](operations.md) · [Connector releases](connector-release.md)
 - [Architecture](architecture.md) · [Authorization](authorization.md) · [Threat model](threat-model.md)
 - [Contributor guide](../CONTRIBUTING.md)

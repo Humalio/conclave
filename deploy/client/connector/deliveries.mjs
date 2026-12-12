@@ -19,6 +19,11 @@ export const NOTICE_WORDS = {
   team_resumed: ['team resumed', 'team resumed'],
   message: ['message', 'messages'],
   plan_request: ['plan or refinement asked', 'plans or refinements asked'],
+  task_access_refused: ['task access issue', 'task access issues'],
+  task_undelivered: ['task pickup to check', 'task pickups to check'],
+  task_overdue: ['task check-in overdue', 'task check-ins overdue'],
+  blueprint_clarified: ['Blueprint clarification', 'Blueprint clarifications'],
+  budget_handoff: ['budget handoff', 'budget handoffs'],
   task_approved: ['task approved', 'tasks approved'],
   task_blocked: ['task blocked', 'tasks blocked'],
   task_unblocked: ['task unblocked', 'tasks unblocked'],
@@ -48,21 +53,26 @@ const pathOf = (home, hubKey) => join(home, 'deliveries', `${createHash('sha256'
 export function inboxReads(items, exactTask = true) {
   if (deliveryMayBeTruncated(items)) return null;
   const tasks = [];
-  let messages = false, requests = false, partial = false;
+  let messages = false, requests = false, notices = false, partial = false;
   for (const item of items ?? []) {
     if (TASK_NOTICES.has(item?.notice)) {
       if (taskId(item.task)) tasks.push(item.task);
       else partial = true;
     } else if (item?.notice === 'message') messages = true;
     else if (item?.notice === 'request') requests = true;
+    else if (['plan_request', 'task_access_refused', 'task_undelivered', 'task_overdue', 'blueprint_clarified', 'budget_handoff'].includes(item?.notice)) {
+      notices = true;
+      if (taskId(item.task)) tasks.push(item.task);
+    }
     else partial = true;
   }
-  if (partial || !(tasks.length || messages || requests)) return null;
+  if (partial || !(tasks.length || messages || requests || notices)) return null;
   const oneTask = tasks.length && tasks.every(id => id === tasks[0]);
   return [
     ...(tasks.length ? [exactTask && oneTask ? `task_list {task_id: "${tasks[0]}"}` : 'task_list'] : []),
     ...(messages ? ['message_read'] : []),
     ...(requests ? ['request_list'] : []),
+    ...(notices ? ['session_whoami'] : []),
   ];
 }
 
@@ -70,7 +80,7 @@ export function inboxReads(items, exactTask = true) {
 export function recordDelivery(home, hubKey, order, now = Date.now()) {
   const p = pathOf(home, hubKey), d = readJson(p, { agents: {} }) ?? { agents: {} };
   const list = Array.isArray(d.agents?.[order.payload.agent_id]) ? d.agents[order.payload.agent_id] : [];
-  for (const i of order.payload.items) list.push({ notice: i.notice, ...(TASK_NOTICES.has(i.notice) && taskId(i.task) ? { task: i.task } : {}), at: now });
+  for (const i of order.payload.items) list.push({ notice: i.notice, ...(taskId(i.task) ? { task: i.task } : {}), at: now });
   d.agents = { ...d.agents, [order.payload.agent_id]: list.slice(-40) };
   atomicWrite(p, JSON.stringify(d) + '\n');
   return list.length;

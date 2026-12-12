@@ -93,10 +93,8 @@ export async function lineForLocal(home, folder, { timeoutMs = HOOK_TIMEOUT_MS, 
 }
 
 /**
- * The silent context hook (`conclave context-hook --folder <agent folder>`, design 3c and 3g): at Stop and PostToolUse
- * in a hand-opened chat it reads the transcript Claude Code names and keeps the numbers for the next check-in. It prints
- * nothing, sends nothing and never signs in, whatever happens (proof 1: a Stop hook that prints loops the turn): the
- * caller writes nothing to stdout. PostToolUse reads at most once a minute; Stop always reads. Resolves `{state}` for tests.
+ * Reads bound Claude Code chat usage after a tool call (at most once a minute) and when the turn ends.
+ * Only PostToolUse can request a checkpoint reminder. Stop output would restart a finished turn.
  */
 export async function runContextHook(home, folder, stdin, { env = process.env, now = Date.now() } = {}) {
   try {

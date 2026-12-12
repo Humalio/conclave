@@ -61,7 +61,7 @@ export function postToOwnSession(content, { env = process.env, connect = net.con
  * `calledSince(t)`: whether the chat called a Conclave tool after `t`. `ready()`: whether the relay is signed in now.
  * Returns `stop()`. Does nothing at all in a process with no inbox.
  */
-export function listenForNudges({ home, ready, calledSince, log = () => {}, env = process.env, pid = process.pid, ask = askBroker, post = postToOwnSession, confirmMs = CONFIRM_MS, quietMs = QUIET_MS, idleMs = IDLE_MS, now = Date.now }) {
+export function listenForNudges({ home, ready, calledSince, reconnect, log = () => {}, env = process.env, pid = process.pid, ask = askBroker, post = postToOwnSession, confirmMs = CONFIRM_MS, quietMs = QUIET_MS, idleMs = IDLE_MS, now = Date.now }) {
   if (!hasInbox(env)) return () => {};
   let stopped = false, wakeUp = null;
   const pause = (ms) => new Promise((r) => { const t = setTimeout(r, ms); wakeUp = () => { clearTimeout(t); r(); }; });
@@ -75,7 +75,11 @@ export function listenForNudges({ home, ready, calledSince, log = () => {}, env 
       if (!ready()) { await pause(1000); continue; }
       const r = await ask(home, { op: 'listen', pid }, { timeoutMs: LISTEN_MS + 5_000 });
       if (stopped) break;
-      if (!r?.ok) { await pause(idleMs); continue; }
+      if (!r?.ok) {
+        if (r?.reason === 'not_signed_in' && reconnect && (await reconnect()).ok) continue;
+        await pause(idleMs);
+        continue;
+      }
       const n = r.nudge;
       if (!n || typeof n.id !== 'string' || typeof n.line !== 'string') continue;
       const at = now();

@@ -32,43 +32,51 @@ const agLay = (() => {
 })();
 
 describe('Agent page tabs', () => {
-  it('has four agent tabs, with legacy links mapped to the sections that now contain their content', () => {
-    expect(js).toContain("const SES_TABS = [['overview', 'Overview', 'user'], ['permissions', 'Permissions', 'shield'], ['work', 'Work', 'team'], ['activity', 'Activity', 'pulse']];");
+  it('shows Effective setup and Usage to administrators and keeps legacy links', () => {
+    expect(js).toContain("['setup', 'Effective setup', 'sl']");
+    expect(js).toContain("SES_TABS.filter(([key]) => key !== 'usage' && key !== 'setup')");
     expect(js).toContain("const SES_TAB_MOVED = { teams: 'work', chats: 'activity', links: 'activity', messages: 'activity', keys: 'overview', perm: 'permissions' };");
     expect(sesView()).toContain('want = SES_TAB_MOVED[tab0] || tab0');
   });
 
-  it('the overview puts the agent metrics after the current work card', () => {
-    const v = block(sesView(), '    overview: () => {', '\n    permissions: () => ({');
+  it('the overview is the current work card, then connection and access; usage has its own administrator tab', () => {
+    const v = block(sesView(), '    overview: () => {', '\n    setup: () =>');
     expect(v).toContain("AGC.card('team', 'Current work'");
-    expect(v).toContain("title: 'Now'");
     expect(v).toContain("n ? row({ lead: ic('note'), title: 'Attention'");
-    expect(v.indexOf('data-ag-overview')).toBeLessThan(v.indexOf("+ AGC.OVERVIEW_CARDS +"));
-    expect(overview()).toContain("const OVERVIEW_CARDS = S.me?.role !== 'admin' ? ''");
-    expect(overview()).toContain("agentUsageOverview(use)");
-    expect(overview()).toContain("cxCardH(cx)");
-    expect(css).toContain('.ag-overview [data-agc="usage"]{grid-column:1/-1}');
+    expect(v.indexOf('data-ag-overview')).toBeLessThan(v.indexOf('+ AGC.runtime + AGC.access'));
+    const u = block(sesView(), '    usage: () => ({', '\n    activity:');
+    expect(u).toContain("AGC.card('pulse', 'Usage · 30 days'");
+    expect(u).toContain('agentUsageBody(use)');
+    expect(u).toContain('data-agc="usage"');
+    expect(sesView()).toContain("tab === 'usage' ? api('/agents/' + u + '/usage')");
+    expect(overview()).toContain('cxCardH(cx)');
   });
 
-  it('the header names the state, PC, model, team and project, with Tell and Reset as buttons', () => {
+  it('the page states state, PC, model, team and project, with Tell as a header button and Reset beside the context', () => {
     const v = sesView();
-    expect(v).toContain('const head = ');
+    expect(v).toContain('const head = `<div class="ag-head">${tabsH}');
     expect(v).toContain('id="agTellBtn"');
-    expect(v).toContain('id="agReset"');
-    expect(v).toContain('b: head + tabsH + v.b,');
-    expect(v).toContain("[pcName, a.model_label, groups.length ? groups.map((g) => g.name).join(', ') : '', a.project]");
+    expect(v).toContain('b: head + v.b,');
+    const o = overview();
+    for (const fact of ["kv('State', ", "kv('Logins', ", "l.pc?.name", "kv('Model', ", 'a.model_label', "kv('Team', ", "kv('Project', esc(a.project))"]) expect(o, fact).toContain(fact);
+    // Reset drops the agent's context, so it sits with the context and only the operator gets it.
+    expect(o).toMatch(/\$\{admin \? `<div class="ag-context">[^\n]*\n?[^\n]*id="agReset">Reset context<\/button>/);
+    expect(v).toContain("admin && overview ? api('/agents/' + u + '/context')");
   });
 
   it('Permissions lists the vault folders with their source and the one-key switch, the tools by group and the directives, with a link to the raw rules', () => {
     const v = block(sesView(), '    permissions: () => ({', '\n    work: () =>');
     expect(v).toContain('pmFolders(pm.acc)');
     expect(v).toContain('pmTools(pm.eff)');
-    expect(v).toContain('Open in Vault → Access');
+    const folders = block(js, 'function pmFolders(acc) {', '\n/* One click on a folder');
+    expect(folders).toContain("kd('Vault folders',");
+    expect(folders).toContain('Open in Vault → Access');
+    expect(v).not.toContain('pm-intro');
     expect(v).toContain('Tools follow the agent');
     expect(v).not.toContain('Raw rules on the key page');
     expect(js).not.toContain('Change in Vault');
     expect(js).not.toContain('keys: open the key page');
-    expect(v).toContain("overline('Directives in force', dv.directives.length)");
+    expect(v).toContain("overline('Directives in force', directives.length)");
     expect(v).toContain('data-key="\${esc(pm.key.id)}|rules"');
     // The folder switch is the Vault Access one: one active key changes that key, several change all of them, never Write for a vault reader.
     expect(js).toContain('vaSwitchHtml(f, acc, name');
@@ -89,7 +97,8 @@ describe('Agent page tabs', () => {
     expect(v).toContain("row({ lead: ic('note'), title: 'Tasks', meta: 'No open tasks'");
     expect(v).toContain('${TK_OV}');
     expect(v).toContain('${myNeeds.map(needRow).join(\'\')}');
-    expect(v.indexOf('${TK_OV}')).toBeLessThan(v.indexOf("title: 'Now'"));
+    expect(v.indexOf('${TK_OV}')).toBeGreaterThan(-1);
+    expect(v.indexOf('${TK_OV}')).toBeLessThan(v.indexOf('shownWakeRuns.map('));
     // Reassign is the task's own sheet; the rows are the hub's, not a new stuck state.
     expect(v).toContain('data-reassign=');
     expect(v).toContain('S.ny?.items');
@@ -98,13 +107,15 @@ describe('Agent page tabs', () => {
 
   it('includes Runtime and Session keys alongside Current work, Context and Usage in Overview', () => {
     expect(set('WORK_CARDS').map((x) => x.key)).toEqual(['brief', 'role', 'playbooks', 'lroles', 'subagents', 'directives', 'tasks']);
-    expect(set('MSG_CARDS').map((x) => x.key)).toEqual(['inbox', 'msgs', 'chats', 'links']);
-    expect(overview()).toContain('data-agc="usage"');
-    expect(overview()).toContain('data-agc="context"');
+    expect(set('MSG_CARDS').map((x) => x.key)).toEqual(['inbox', 'links', 'msgs', 'chats']);
     const v = sesView();
+    // Current work and the connection card (with the context) make the Overview, with access; usage is its own tab.
+    expect(overview()).toContain('data-agc="runtime"');
+    expect(overview()).toContain('<div class="ag-context">');
+    expect(v).toContain('data-agc="usage"');
     expect(v).toContain('work: () => ({');
-    expect(v).toContain('b: agLay(AGC.WORK_CARDS)');
-    expect(v).toContain('AGC.OVERVIEW_CARDS + AGC.runtime + AGC.access');
+    expect(v).toContain('b: `<div class="ag-work">${agLay(AGC.WORK_CARDS)}</div>`');
+    expect(v).toContain('AGC.runtime + AGC.access');
     expect(overview()).toContain("overline('Session keys', d.session_keys.length)");
   });
 
@@ -115,8 +126,17 @@ describe('Agent page tabs', () => {
     expect(v).toContain('Messages and connections</h3>${agLay(AGC.MSG_CARDS)}');
     expect(v).not.toContain("sec('Files · '");
     expect(v).not.toContain("sec('Calls · '");
-    expect(block(v, '    activity: async () => {', '\n  };')).not.toContain('OVERVIEW_CARDS');
+    expect(block(v, '    activity: async () => {', '\n  };')).not.toMatch(/AGC\.(runtime|access)/);
     expect(overview()).toContain("CX_WHY[cx.why]");
+  });
+
+  it('aligns the system card bottoms and stacks conversation cards with Links', () => {
+    expect(css).toContain('.ag-activity-system .ag-cols{align-items:stretch}');
+    expect(css).toContain('.ag-activity-system .ag-col>.agc{flex:1}');
+    expect(css).toContain('.ag-activity-system .ag-audit-link{margin-top:auto}');
+    expect(set('MSG_CARDS').map(({ key, col }) => [key, col])).toEqual([
+      ['inbox', 1], ['links', 2], ['msgs', 2], ['chats', 2],
+    ]);
   });
 
   it('the Files and Calls cards count the problems they list, in the singular and plural (A7)', () => {
@@ -169,7 +189,7 @@ describe('Agent page tabs', () => {
 
   it('Runtime uses the shared card header and structured fields', () => {
     const o = overview();
-    expect(o).toMatch(/const runtime = card\('pulse', 'Runtime', `<div class="ag-kvs">/);
+    expect(o).toMatch(/const runtime = card\('pulse', 'Connection and context', `<div class="ag-kvs">/);
     expect(o).toContain("<div class=\"ag-kvs\">${kv('State', ");
     expect(o).not.toContain('kvc');
     expect(js).not.toMatch(/class="agc kvc"/);

@@ -114,7 +114,7 @@ describe('console: Blueprint list analysis screen', () => {
     expect(js).not.toContain('Ask for a report');
     expect(js).not.toContain('prjAskSheet');
     // Export comes first on a wide screen; on a phone the Backlog's Chat with coordinator goes before it.
-    expect(js).toContain("menu: [!wide && chatTeam ? { label: 'Chat with coordinator', icon: 'chat', fn: chatFn } : null, wide ? { label: 'Export'");
+    expect(js).toContain("menu: tab === '1' ? [] : [!wide && chatTeam ? { label: 'Chat with coordinator', icon: 'chat', fn: chatFn } : null, wide ? { label: 'Export'");
     expect(js).not.toContain('id="bpAsk"');
   });
 

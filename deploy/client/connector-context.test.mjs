@@ -1,7 +1,7 @@
 // Context size and Reset on the PC (design "the connector delivers work" 3c and 3g; docs/connector.md "Context size" and
 // "Reset"): each message id counted once, an auto-compact is a drop and not a new turn, an unknown model reads unknown,
 // the numbers follow a long turn as it grows, at most one read a minute, nothing read or sent with the usage opt-in off,
-// the silent hook prints nothing, and a reset never happens in the middle of a turn. Temporary folders, no hub.
+// low headroom prompts a checkpoint, Stop is silent, and a reset waits until the turn ends. Temporary folders, no hub.
 import { test, describe, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -183,7 +183,7 @@ function setup() {
 }
 const stopEv = (s, name = 'Stop') => JSON.stringify({ hook_event_name: name, session_id: SID, cwd: s.folder, transcript_path: s.file });
 
-describe('hand-opened chats: the silent hook', () => {
+describe('hand-opened chats: the context hook', () => {
   let s;
   beforeEach(() => { s = setup(); writeFileSync(s.file, lines([prompt(s.folder), asst(s.folder, 'a', { input: 10, read: 62_000 })])); });
 
@@ -242,7 +242,37 @@ describe('hand-opened chats: the silent hook', () => {
     const rows = contextReport(s.home, s.hubKey, s.section, cache, { now: clock + CONTEXT_EVERY_MS, env: s.env });
     assert.equal(rows[0].source, 'connector');
   });
-  test('the context-hook command prints nothing and exits at once, whatever it is given', async () => {
+  test('a fresh high-water reading prompts once for a checkpoint and rearms after compaction', async () => {
+    setUsageOptIn(s.home, true);
+    for (const [i, tokens, warn] of [[0, 159999, false], [1, 160000, true], [2, 170000, false], [3, 160000, true]]) {
+      const now = Date.now() + i * CONTEXT_EVERY_MS;
+      const msg = { ...asst(s.folder, 'high-' + i, { input: tokens }), timestamp: new Date(now).toISOString() };
+      appendFileSync(s.file, lines(i === 3 ? [compact(s.folder), msg] : [msg]));
+      const reading = await runContextHook(s.home, s.folder, stopEv(s, 'PostToolUse'), { env: s.env, now });
+      assert.equal(!!reading.checkpoint, warn);
+    }
+  });
+
+  test('the CLI emits a checkpoint only at PostToolUse and keeps Stop silent', async () => {
+    setUsageOptIn(s.home, true);
+    writeFileSync(s.file, lines([{ ...asst(s.folder, 'pressure', { input: 164000 }), timestamp: new Date().toISOString() }]));
+    const invoke = async (event) => {
+      const c = spawn(process.execPath, [CLI, 'context-hook', '--folder', s.folder], { env: { ...s.env, CONCLAVE_HOME: s.home }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      c.stdout.on('data', chunk => { out += chunk; });
+      const done = new Promise((resolve, reject) => { c.on('error', reject); c.on('close', resolve); });
+      c.stdin.end(stopEv(s, event));
+      assert.equal(await done, 0);
+      return out;
+    };
+    const { hookSpecificOutput } = JSON.parse(await invoke('PostToolUse'));
+    assert.equal(hookSpecificOutput.hookEventName, 'PostToolUse');
+    assert.match(hookSpecificOutput.additionalContext, /task_progress/);
+    assert.equal(await invoke('PostToolUse'), '');
+    assert.equal(await invoke('Stop'), '');
+  });
+
+  test('the context-hook command stays silent below the warning threshold and exits at once', async () => {
     setUsageOptIn(s.home, true);
     for (const input of [stopEv(s), stopEv(s, 'PostToolUse'), 'garbage', '', JSON.stringify({ hook_event_name: 'Stop' })]) {
       const r = await new Promise((resolve) => {

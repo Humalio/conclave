@@ -15,7 +15,7 @@ const team = fn('VIEWS.team = async');
 
 const DAY = 86_400_000;
 type Built = {
-  teamPapersCard: (s: unknown, team: string) => string; teamDeliveryCard: (s: unknown, team: string) => string;
+  teamPaperTiles: (s: unknown) => string; teamDeliveryCard: (s: unknown, team: string) => string;
   tmPaperName: (p: Record<string, unknown>) => { short: string; title: string };
   tmPaperState: (p: { supported: number; total: number }) => { text: string; tone: string };
   tmDaysLeft: (t: number, now?: number) => { days: number; tone: string; text: string };
@@ -23,7 +23,7 @@ type Built = {
 const built = (() => {
   const src = [line('const BP_SECTION = '), line('const bpSecN = '), line('const bpArg = '), line('const bpItemArg = '), line('const bpFiltStr = '), line('const bpPct = '), line('const bpTrack = '),
     between("/* The team page's Delivery and Papers cards", '/* What waits on a Blueprint for this viewer.'),
-    'return { teamPapersCard, teamDeliveryCard, tmPaperName, tmPaperState, tmDaysLeft };'].join('\n');
+    'return { teamPaperTiles, teamDeliveryCard, tmPaperName, tmPaperState, tmDaysLeft };'].join('\n');
   const stubs: Record<string, unknown> = {
     esc: (s: unknown) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'),
     safeHref: (h: string) => h, routeOf: (type: string, arg: string) => `#${type}/${encodeURIComponent(arg)}`,
@@ -36,53 +36,6 @@ const built = (() => {
 const tiles = (html: string) => html.split('<a class="tm-tile"').slice(1);
 const width = (tile: string) => Number(/style="width:(\d+)%"/.exec(tile)?.[1]);
 
-describe('a research team\'s card buttons', () => {
-  const card = (over: Record<string, unknown>) => built.teamPapersCard({ project: { id: 'prj_1', kind: 'research' }, papers: [{ key: 'PAP-1', title: 'A (B)', supported: 1, total: 3 }], ...over }, 'tm_a');
-
-  it('are the Delivery card\'s buttons: What we know with the open hypotheses, and Backlog with the open designs', () => {
-    const h = card({ measures: { kind: 'research', bars: { hypotheses: { done: 3, total: 8 }, needs_evidence: { done: 6, total: 8 } } }, open_designs: 2 });
-    expect(h).toContain('<a class="btn sm tm-go" href="#blueprint/prj_1%7Cres%7Ctm_a" aria-label="What we know, 6 hypotheses needing evidence" title="6 hypotheses needing evidence">What we know<span class="n" aria-hidden="true">6</span></a>');
-    expect(h).toContain('<a class="btn sm tm-go" href="#blueprint/prj_1%7Cdes%7Ctm_a" aria-label="Backlog, 2 open designs">Backlog<span class="n" aria-hidden="true">2</span></a>');
-    expect(card({ measures: { bars: { needs_evidence: { done: 1, total: 1 } } } })).toContain('aria-label="What we know, 1 hypothesis needing evidence"');
-    expect(h).not.toContain('ghost');
-    expect(h).not.toContain('→');
-  });
-
-  it('show no count at 0, and the Delivery card shares the same Backlog button', () => {
-    const h = card({ measures: { bars: { hypotheses: { done: 4, total: 4 }, needs_evidence: { done: 0, total: 4 } } } });
-    expect(h).toContain('aria-label="What we know">What we know</a>');
-    expect(h).toContain('aria-label="Backlog">Backlog</a>');
-    expect(fn('function teamDeliveryCard(')).toContain('+ tmBacklogBtn(summary, team);');
-    expect(fn('function teamPapersCard(')).toContain('+ tmBacklogBtn(summary, team);');
-  });
-});
-
-describe('the Requirements button\'s count', () => {
-  const card = (by_kind?: Record<string, number>) => built.teamDeliveryCard({
-    project: { id: 'prj_1', kind: 'implementation' }, needs_me: {}, measures: { bars: { frs: { done: 9, total: 12 }, acs: { done: 14, total: 20 } } }, next_milestone: null, by_kind,
-  }, 'tm_a');
-
-  it('shows the number the Project popup\'s Requirements row shows, as a square count, and says what it is', () => {
-    const by = { module: 2, fr: 9, nfr: 3, ac: 20, question: 1, decision: 4, milestone: 2 };
-    const h = card(by);
-    expect(h).toContain('href="#blueprint/prj_1%7C2%7Ctm_a" aria-label="Requirements, 35 items" title="35 items in Requirements">Requirements<span class="n" aria-hidden="true">35</span></a>');
-    // The same count the Project popup's Requirements row showed (sn(2), sn = (k) => bpSecN(s.by_kind, k)); with the card the popup has no such
-    // row (it repeats nothing the card shows); without the card its Requirements row shows met of total.
-    expect(fn('function prjPopH(')).toContain("sn = (k) => bpSecN(s.by_kind, k) || ''");
-    expect(js).toContain("const nReq = bpSecN(summary.by_kind, 2)");
-    expect(card({ fr: 1 })).toContain('aria-label="Requirements, 1 item"');
-  });
-
-  it('shows no count at 0, and is neutral like Backlog\'s', () => {
-    for (const by of [undefined, {}, { decision: 3 }]) {
-      const h = card(by);
-      expect(h).toContain('aria-label="Requirements">Requirements</a>');
-      expect(h).not.toContain('<span class="n"');
-    }
-    expect(card({ fr: 2 })).not.toContain('warn');
-  });
-});
-
 describe('the Delivery card', () => {
   const summary = (over: Record<string, unknown> = {}) => ({
     project: { id: 'prj_1', kind: 'implementation' }, needs_me: { unclear: 2, failing_acs: 3 },
@@ -93,7 +46,8 @@ describe('the Delivery card', () => {
   it('shows three tiles with the counts, and bars that match them', () => {
     const html = built.teamDeliveryCard(summary(), 'tm_a');
     expect(html).not.toContain('<h3>Delivery</h3>');
-    expect(html).toContain('<section class="tm-delivery" aria-label="Delivery"><div class="kd-h tm-go-row"><a class="btn sm tm-go" href="#blueprint/prj_1%7C2%7Ctm_a" aria-label="Requirements">Requirements</a><a class="btn sm tm-go" href="#blueprint/prj_1%7Cdes%7Ctm_a" aria-label="Backlog">Backlog</a>');
+    expect(html).toContain('<section class="tm-delivery" aria-label="Delivery"><div class="tm-tiles"><a class="tm-tile"');
+    expect(html).not.toContain('Backlog');
     expect(html).not.toContain('ghost');
     const [req, ac, ms] = tiles(html);
     expect(tiles(html)).toHaveLength(3);
@@ -112,7 +66,7 @@ describe('the Delivery card', () => {
     expect(html).not.toMatch(/chev/);
   });
 
-  it('opens each tile on its Blueprint view with the current links', () => {
+  it('links the three tiles to their team-scoped Blueprint views', () => {
     const [req, ac, ms] = tiles(built.teamDeliveryCard(summary(), 'tm_a'));
     expect(req).toContain('href="#blueprint/prj_1%7C2%7Ctm_a%7C%7Ckind%3Dfr%2Cnfr%26sel%3Dlive"');
     expect(ac).toContain('href="#blueprint/prj_1%7C2%7Ctm_a%7C%7Ckind%3Dac%26sel%3Dlive"');
@@ -125,15 +79,12 @@ describe('the Delivery card', () => {
     expect(html).toContain('None unclear');
   });
 
-  it('is one row with one action, under the Requirements and Backlog buttons, when nothing is planned', () => {
+  it('points to Project Management when nothing is planned', () => {
     const html = built.teamDeliveryCard(summary({ measures: { bars: { frs: { done: 0, total: 0 }, acs: { done: 0, total: 0 } } }, next_milestone: null }), 'tm_a');
     expect(tiles(html)).toHaveLength(0);
-    expect(html).toContain('aria-label="Requirements">Requirements</a><a class="btn sm tm-go" href="#blueprint/prj_1%7Cdes%7Ctm_a" aria-label="Backlog">Backlog</a>');
     expect(html).toContain('<b>Plan delivery</b>');
-    expect(html).toContain('Add requirements, acceptance criteria and a milestone to track progress.');
-    // Add requirement, plus the header's Requirements and Backlog.
-    expect(html.match(/class="btn/g)).toHaveLength(3);
-    expect(html).toContain('<a class="btn sm" href="#blueprint/prj_1%7C2%7Ctm_a%7C%7Ckind%3Dfr%2Cnfr%26sel%3Dlive"><i-plus>Add requirement</a>');
+    expect(html).toContain('Open Requirements in Project Management to start.');
+    expect(html).not.toContain('href=');
     expect(html).not.toContain('btn pri');
   });
 
@@ -182,8 +133,9 @@ describe('the Papers card', () => {
   });
 
   it('reads CAD Flex, CAD Tex and CAD Motion for the three papers, each with its claims bar and deadline', () => {
-    const html = built.teamPapersCard(summary(papers), 'tm_a');
-    expect(html).toContain('<h3>Papers</h3><a class="btn sm tm-go" href="#blueprint/prj_1%7Cres%7Ctm_a" aria-label="What we know">What we know</a><a class="btn sm tm-go" href="#blueprint/prj_1%7Cdes%7Ctm_a" aria-label="Backlog">Backlog</a>');
+    const html = built.teamPaperTiles(summary(papers));
+    expect(html).toMatch(/^<section class="tm-tiles" aria-label="Papers"><a class="tm-tile"/);
+    expect(html).not.toContain('What we know');
     const [flex, tex, motion] = tiles(html);
     expect(flex).toContain('>CAD Flex</span><span class="pill ok">Ready</span>');
     expect(flex).toContain('Flexible fixtures for computer-aided design</span>');
@@ -204,19 +156,19 @@ describe('the Papers card', () => {
   });
 
   it('writes the deadline as "Due 26 Feb 2027" and tiles every paper', () => {
-    const html = built.teamPapersCard(summary([{ ...papers[0], target_at: new Date(2027, 1, 26, 12).getTime() }, ...papers.slice(1), { key: 'PAP-4', title: 'Fourth', supported: 0, total: 0 }]), 'tm_a');
+    const html = built.teamPaperTiles(summary([{ ...papers[0], target_at: new Date(2027, 1, 26, 12).getTime() }, ...papers.slice(1), { key: 'PAP-4', title: 'Fourth', supported: 0, total: 0 }]));
     expect(html).toContain('Due 26 Feb 2027');
     expect(tiles(html)).toHaveLength(4);
     expect(tiles(html)[3]).toContain('>PAP-4</span>');
-    expect(built.teamPapersCard(summary([]), 'tm_a')).toBe('');
-    expect(built.teamPapersCard(null, 'tm_a')).toBe('');
+    expect(built.teamPaperTiles(summary([]))).toBe('');
+    expect(built.teamPaperTiles(null)).toBe('');
   });
 });
 
 describe('the card style', () => {
   it('places both cards above the board', () => {
-    expect(team).toContain('${teamPapersCard(bps, id)}${teamDeliveryCard(bps, id)}</div>');
-    expect(team.indexOf('teamPapersCard(bps, id)')).toBeLessThan(team.indexOf('tm-board'));
+    expect(team).toContain('${teamPaperTiles(bps)}${teamDeliveryCard(bps, id)}</div>');
+    expect(team.indexOf('teamPaperTiles(bps)')).toBeLessThan(team.indexOf('tm-board'));
   });
 
   it('puts three tiles to a row from 768 px and stacks them on phones', () => {

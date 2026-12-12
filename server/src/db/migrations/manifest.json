@@ -51,5 +51,17 @@
   "0279_project_budgets.sql": "5c3813653e91241a6e523f7fce4d1125d9d85cb25e73a78dde74e28096461326",
   "0280_budget_managers.sql": "a113c2ff5e1cdcc5fe078a07d7c6479e5c02d24d28becd6f9412deb8d22bafdb",
   "0281_project_external_ids.sql": "e279d748981d9f69ed3e3911637558f6f87d21858874184760ad015802ab7741",
-  "0282_project_budget_handoffs.sql": "b638e15e5bea04da685d81f77b53eeaf746b5c9d17c7bb1507e3dc6e99e0d051"
+  "0282_project_budget_handoffs.sql": "b638e15e5bea04da685d81f77b53eeaf746b5c9d17c7bb1507e3dc6e99e0d051",
+  "0283_library_resources.sql": "03e6b7e319d84793a651fa41947f776a6094965d2a5e7b61ce87d17f511b602b",
+  "0284_library_brief_mode.sql": "e09ea95a1e97446222087521c2f2942fac5b1b2bc231c02a49701e24715cabc7",
+  "0285_agent_brief_team.sql": "4a62068b2a752feaa77ede61b75f5531adee9cc7b1d5f43e0598449b485cf733",
+  "0286_seat_profile_additions.sql": "6e44f58eaaa199ab430e8b9c3a1d985aeaac3f35b6b274f15a0d36667dc2e6d8",
+  "0287_brief_receipt_text.sql": "031f0731531dd225406c8110e8ba3dc56b17024f00494ae40a9bed2162d1ec91",
+  "0288_team_challenges.sql": "34fa9804fe7c253b2e8b556605914cc445eab151e6824011e403afa03b02e84d",
+  "0289_challenge_turns.sql": "7eb6b96e6eb757642fac1ab8baf35a1db547cf052d5b7705abc71650a4d09391",
+  "0290_challenge_questions.sql": "9b9e602f9e85632b98d2e430d08cca4865b51abf4ff346857ab159d50be16404",
+  "0291_project_repositories.sql": "01533ba5d34681b4f69ac820100757782cd16fa2ecbf17b36ff294455ab1672e",
+  "0292_repository_status.sql": "597ba16675fa53d7e64a24bba08e20bfc518d169427f5d453931076e51acd1f2",
+  "0293_task_knowledge.sql": "757473dadc86a0d1cb39361e9af0c41e16d671b91d5f04eea5783da7cdd370b0",
+  "0294_portable_note_identity.sql": "d830622ca6a6b2344e33e115586ce056d1d6c7b3208a641574545e3139261ac9"
 }

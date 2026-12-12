@@ -17,6 +17,7 @@ export const REASONS = {
   keyfile_unsafe: { why: "This PC's Conclave key file can be read by other users.", run: 'conclave check' },
   not_registered: { why: "This folder isn't registered with Conclave on this PC (it may be a copy or a clone).", run: 'conclave check' },
   identity_changed: { why: 'This folder was replaced or copied since it was registered, so it gets no identity.', run: 'conclave check' },
+  hub_disconnected: { why: 'This PC was disconnected from this hub. Pair this PC again to reconnect.' },
   no_hub_key: { why: 'This folder belongs to a hub that this PC has no key for.', run: 'conclave check' },
   ca_changed: { why: "The hub's certificate authority is not the one this PC paired with.", run: 'conclave check' },
   ca_bundle: { why: "This PC's pinned hub certificate holds more than one certificate, so the connector will not use it. Pair with the hub again.", run: 'conclave check' },
@@ -50,7 +51,7 @@ export const REASONS = {
 };
 
 /** The order in which `conclave check` looks, so it always names one reason. */
-export const ORDER = ['old_layout', 'keyfile_unreadable', 'keystore_unavailable', 'vault_unavailable', 'keyfile_unsafe', 'not_registered', 'identity_changed', 'no_hub_key', 'ca_bundle', 'ca_changed', 'key_missing', 'not_https', 'entry_stale', 'trust_withdrawn', 'folder_changed', 'role_file_unmarked', 'role_file_missing', 'role_file_edited', 'codex_tools_broken', 'tls_refused', 'hub_unreachable', 'login_refused', 'claude_not_found', 'program_not_found'];
+export const ORDER = ['old_layout', 'keyfile_unreadable', 'keystore_unavailable', 'vault_unavailable', 'keyfile_unsafe', 'not_registered', 'identity_changed', 'no_hub_key', 'hub_disconnected', 'ca_bundle', 'ca_changed', 'key_missing', 'not_https', 'entry_stale', 'trust_withdrawn', 'folder_changed', 'role_file_unmarked', 'role_file_missing', 'role_file_edited', 'codex_tools_broken', 'tls_refused', 'hub_unreachable', 'login_refused', 'claude_not_found', 'program_not_found'];
 
 /**
  * What a chat says, one sentence each, in the words of the person using it: no command, no server or protocol name, no

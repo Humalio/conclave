@@ -9,18 +9,26 @@ type ToolErrorCtor = new (code: string, message: string, extra?: Record<string, 
 
 export function registerBriefTools(reg: Reg, library: Library, ToolError: ToolErrorCtor): void {
   const run = <T>(fn: () => T): T => { try { return fn(); } catch (e) { if (e instanceof KeyError) throw new ToolError(e.code, e.message); throw e; } };
-  reg('brief_read', 'Read your brief (L0: follow it): everything the operator assigned to you now (team role, roles, rules, guides, subagents), the same text the connector writes to your instruction file. Read it again when a notice says your brief changed. item: one item\'s full text (a shortened one names its id); a directive read this way counts as read. ack: true records that you read this version, which also confirms every directive it shows in full.', {
+  reg('brief_read', 'Read your brief (L0: follow it): everything the operator assigned to you now (team role, roles, rules, guides, subagents, resources), the same text the connector writes to your instruction file. Read it again when a notice says your brief changed. item: one item\'s full text (a shortened one names its id); a directive read this way counts as read. ack: true records that you read this version, which also confirms every directive it shows in full.', {
+    index: z.boolean().optional().describe('List assigned item IDs, titles and versions, 50 per page'),
+    offset: z.number().int().min(0).optional().describe('Starting position in the index'),
     item: z.string().max(100).optional().describe('One item of your brief by id, for its full text'),
     ack: z.boolean().optional().describe('Record that you read the current version; confirms every directive it shows in full'),
   }, true, async (ctx, a) => {
     const me: string = ctx.session.agent.id;
+    if (a.index) {
+      if (a.item || a.ack) throw new ToolError('invalid_argument', 'Choose either an index page or a read.');
+      const items = run(() => library.build(me)?.items ?? []);
+      const offset = a.offset ?? 0, page = items.slice(offset, offset + 50);
+      return { text: page.map((i) => i.id + ' - ' + i.title + ' v' + i.version).join('\n') || 'No more items.',
+        data: { trust: 'L0', items: page, total: items.length, next_offset: offset + page.length < items.length ? offset + page.length : null } };
+    }
     if (a.item) {
       const i = run(() => library.readItem(me, a.item));
-      const b = a.ack ? run(() => library.seen(me)) : null;
-      return { text: `## ${i.title} (${i.id} v${i.version})\n\n${i.text}${b ? `\n\nRecorded that you read brief v${b.version}.` : ''}`,
-        data: { trust: 'L0', item: i, ...(b ? { acked: b.version } : {}) } };
+      return { text: '## ' + i.title + ' (' + i.id + ' v' + i.version + ')\n\n' + i.text,
+        data: { trust: 'L0', item: i } };
     }
-    const b = run(() => (a.ack ? library.seen(me) : (library.refresh([me]), library.build(me))));
+    const b = run(() => (a.ack ? library.seen(me) : library.current(me)));
     if (!b) return { text: 'You have no brief on this hub.', data: { trust: 'L0', brief: null } };
     return { text: b.text + (a.ack ? `\n\nRecorded that you read brief v${b.version}.` : ''),
       data: { trust: 'L0', version: b.version, size: b.size, shortened: b.shortened.map((x) => x.id), files: b.files.map((f) => ({ kind: f.kind, name: f.name, sha256: f.sha256 })), ...(a.ack ? { acked: b.version } : {}) } };

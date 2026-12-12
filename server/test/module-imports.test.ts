@@ -111,7 +111,7 @@ describe('the module API', () => {
     expect(Object.keys(api).filter((key) => key !== 'default').sort()).toEqual([
       'ALL_ACTIONS', 'ATTACH_LIMITS', 'CEILING_ACTIONS', 'COMPONENTS', 'IMAGE_TYPES', 'KeyError', 'MB', 'MODULE_API', 'NEVER', 'NO_AGENT_LINKS', 'ONE_OPERATOR', 'OPEN',
       'OperatorPeople', 'REACH_MAX_TARGETS', 'REACH_TTL_MS', 'ScanBudgetExceeded', 'StatusError', 'UNDELIVERED_WAIT_MS', 'approvalsOf', 'contributeOf',
-      'defineModule', 'disposition', 'hashPassword', 'l2', 'newId', 'normFolder', 'onboardingPairing', 'parseResource', 'physicallyWithin', 'randomToken',
+      'defineModule', 'diffLines', 'disposition', 'hashPassword', 'l2', 'newId', 'normFolder', 'onboardingPairing', 'parseResource', 'physicallyWithin', 'randomToken',
       'TEAM_ROLES', 'recheckAdmin', 'reservedPrefixes', 'resourceWithin', 'sha256Hex', 'sniff', 'tx', 'unknownActions',
     ].sort());
   });

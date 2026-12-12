@@ -1853,7 +1853,8 @@ export class Onboarding {
       LEFT JOIN onboarding_slots s ON s.agent_id=m.agent_id AND s.status='confirmed' AND s.request_id IN (SELECT id FROM onboarding_requests WHERE team_id=m.team_id)
       LEFT JOIN onboarding_requests r ON r.id=s.request_id
       WHERE m.agent_id=? AND m.removed_at IS NULL AND t.status NOT IN ('done','stopped')
-      ORDER BY s.created_at IS NULL, s.created_at DESC, m.joined_at DESC LIMIT 1`).get(agentId) as { team_id: string; team_role: string; slot_role: string | null; body: string | null } | undefined;
+      ORDER BY CASE WHEN m.team_id=(SELECT brief_team_id FROM agents WHERE id=m.agent_id) THEN 0 ELSE 1 END,
+        s.created_at IS NULL, s.created_at DESC, m.joined_at DESC, m.team_id, s.id LIMIT 1`).get(agentId) as { team_id: string; team_role: string; slot_role: string | null; body: string | null } | undefined;
     if (!m) return null;
     const team = this.teams.team(m.team_id)!, req = parse<RequestIn | null>(m.body, null), ops = a.role_source === 'admin';
     const role = (ops ? a.role : null) ?? m.slot_role ?? m.team_role;

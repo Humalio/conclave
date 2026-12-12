@@ -17,6 +17,7 @@ export function resolveContext(home, folderArg) {
   if (!r.ok) return r;
   const h = findHub(kf.data, r.binding.hub_id, r.binding.ca_sha256);
   if (!h.ok) return h;
+  if (h.section.disconnected_at) return { ok: false, reason: 'hub_disconnected' };
   const sessionKey = agentKey(h.section, r.binding.agent);
   if (!sessionKey) return { ok: false, reason: 'key_missing' };
   const c = connect(h.section);

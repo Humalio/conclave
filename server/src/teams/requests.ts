@@ -85,6 +85,24 @@ export class Requests {
   private must(id: string): RequestRow { const r = this.row(id); if (!r) throw fail('not_found', 'request not found'); return r; }
   private label(agentId: string): string | null { return this.keys.agent(agentId)?.label ?? null; }
 
+  /** The same team membership and eligibility as create(), with placement from the membership's own key. */
+  recipients() {
+    const members = this.db.prepare(`SELECT t.id team_id, t.name team_name, t.status, m.role, m.agent_id, m.credential_id, a.label agent_label
+      FROM teams t JOIN team_members m ON m.team_id=t.id AND m.removed_at IS NULL JOIN agents a ON a.id=m.agent_id
+      WHERE t.status IN ('running','paused') ORDER BY a.label COLLATE NOCASE,t.name COLLATE NOCASE,t.id,m.agent_id`).all() as
+      { team_id: string; team_name: string; status: string; role: string; agent_id: string; credential_id: string; agent_label: string }[];
+    return members.filter(m => m.role === 'coordinator' || (m.status === 'running' && this.activeMember(m))).map(m => {
+      const pc = this.keys.teamMemberPc(m.team_id, m.agent_id, this.now());
+      return { team_id: m.team_id, team_name: m.team_name, agent_id: m.agent_id, agent_label: m.agent_label,
+        pc_name: pc ? this.keys.machine(pc)?.name ?? null : null, pc, paused: m.status === 'paused' };
+    });
+  }
+
+  private activeMember(member: { agent_id: string; credential_id: string }) {
+    const cred = this.keys.credential(member.credential_id);
+    return this.keys.agent(member.agent_id)?.status === 'active' && !!cred && this.keys.effectiveStatus(cred, this.now()) === 'active';
+  }
+
   /** The operator asks: the recipient (the team's coordinator unless another member is named) is woken at once with the words. */
   create(a: { team_id: string; agent_id?: string; text: string; submission_key?: string; answer_only?: boolean; recover_existing?: true }, actor: Actor): RequestView {
     const text = a.text;
@@ -175,8 +193,7 @@ export class Requests {
     if (team.status === 'paused') throw fail('invalid_state', `${team.name} is paused, so ${who} can't take a request now. Resume the team, or ask the team instead: its coordinator reads it when the team resumes.`);
     // create() lets only a running or paused team through; any other state is said as it is, never as "paused".
     if (team.status !== 'running') throw fail('invalid_state', `${team.name} isn't running, so ${who} can't take a request. Start the team first.`);
-    const agent = this.keys.agent(member.agent_id), cred = this.keys.credential(member.credential_id);
-    if (!agent || agent.status !== 'active' || !cred || this.keys.effectiveStatus(cred, this.now()) !== 'active')
+    if (!this.activeMember(member))
       throw fail('invalid_state', `${who} isn't running in ${team.name}, so it can't take a request. Ask the team instead.`);
   }
 
@@ -286,6 +303,22 @@ export class Requests {
       // Undo the close from Dismiss without launching another attempt for a team that has ended.
       if (r.dismissed_closed) this.db.prepare('UPDATE requests SET closed_at=NULL, closed_by=NULL WHERE id=?').run(id);
       return this.view(this.must(id));
+    });
+  }
+
+  /** Permanently remove a dismissed conversation and detach the work it produced. */
+  deleteDismissed(id: string, dismissedAt: number, actor: Actor): void {
+    tx(this.db, () => {
+      const request = this.must(id);
+      if (!request.dismissed_at || request.dismissed_at !== dismissedAt)
+        throw fail('conflict', 'This request is no longer in the same dismissed state. Refresh before deleting it.');
+      this.db.prepare('UPDATE tasks SET request_id=NULL WHERE request_id=?').run(id);
+      this.db.prepare('UPDATE decisions SET request_id=NULL WHERE request_id=?').run(id);
+      this.db.prepare('UPDATE bp_items SET request_id=NULL WHERE request_id=?').run(id);
+      this.db.prepare('DELETE FROM request_replies WHERE request_id=?').run(id);
+      this.db.prepare("DELETE FROM agent_notices WHERE ref_kind='request' AND ref_id=?").run(id);
+      this.db.prepare('DELETE FROM requests WHERE id=?').run(id);
+      this.audit.event(actor, 'request.delete', { kind: 'request', id }, { team: request.team_id });
     });
   }
 

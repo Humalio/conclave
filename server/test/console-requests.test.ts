@@ -68,7 +68,7 @@ describe('the request line', () => {
   it('says under a sent request where its wake went on the PC, and nothing before the PC answered', async () => {
     expect(rqVia(req({ state: 'sent', via: 'open_session' }))).toBe('Sent to your open session.');
     expect(rqVia(req({ state: 'sent', via: 'next_message' }))).toBe('Shows at your next message in its open chat.');
-    expect(rqVia(req({ state: 'sent', via: 'new_session' }))).toBe('Started a new session.');
+    expect(rqVia(req({ state: 'sent', via: 'new_session' }))).toBe('The connector started a turn.');
     expect(rqVia(req({ state: 'sent', via: null }))).toBeNull();
     expect(rqVia(req({ state: 'seen', via: 'open_session' })), 'once seen, the row says Seen').toBeNull();
     expect(rqVia(req({ state: 'sent', via: 'something_newer' })), 'a code this console does not know shows nothing').toBeNull();
@@ -229,7 +229,11 @@ describe('a reply on the line', () => {
       items: [{ type: 'task', id: 'task_one', title: 'Run checks', status: 'assigned', phase: 'queued' },
         { type: 'reply', id: 'reply_one', text: 'Checks are queued.', agent_label: 'Coordinator', final: true, created_at: now }] });
     const v = await createAsksView(stubUi([request])).asks('');
-    expect(v.b).toContain('Reply received · 1 linked task is queued');
+    expect(v.b).not.toContain('Reply received · 1 linked task is queued');
+    expect(v.b).toContain('Reply · Coordinator');
+    expect(v.b).toContain('data-ql-open="reply|req_worker|reply_one"');
+    expect(v.b).toContain('data-ql-reply="reply_one"');
+    expect(v.b).toContain('btn pri sm ql-follow-btn');
     expect(v.b).not.toContain('final reply');
     expect(v.b).toContain('class="ql-message ql-message-me"');
     expect(v.b).toContain('data-ql-quote="reply_one"');
@@ -239,6 +243,10 @@ describe('a reply on the line', () => {
 });
 
 describe('the filters and their counts', () => {
+  it('omits the status navigation when every request belongs to one category', async () => {
+    const view = await createAsksView(stubUi([req({ state: 'working' })])).asks('');
+    expect(view.b).not.toContain('class="ql-chips"');
+  });
   const L = [req({ id: 'a', state: 'needs_you' }), req({ id: 'b', state: 'working' }), req({ id: 'c', state: 'sent' }), req({ id: 'd', state: 'waiting', reason: 'team_paused' }),
     req({ id: 'e', state: 'done', closed_at: now - 60 * m }), req({ id: 'f', state: 'done', closed_at: now - 30 * 60 * m })];
   it('offers All, Needs you, Working, Waiting and Done today, and counts from the list', () => {
@@ -301,7 +309,7 @@ describe('the Ask bar', () => {
     // The popup is an overlay, not a sheet: the To picker opens over it without closing it.
     expect(js).toContain('let RQ_POP = null, RQ_TICKET = 0;');
     // One way to show Requests: the address, the work bar and the tabs all open the popup; the page is no longer a view.
-    expect(js).toContain("if (type === 'asks' || type === 'treqs') { if (!DR.type) homeOpen(null, false); reqPopShow(type, arg); return; }");
+    expect(js).toContain("if (type === 'asks' || type === 'treqs') { if (!DR.type) homeOpen(null, false); return reqPopShow(type, arg); }");
     expect(js).toContain('  reqPopClose();\n  const request = ++viewRequest, asked = [type, arg];');
     expect(js).not.toContain('VIEWS.treqs = asks.treqs');
     expect(js).not.toContain('VIEWS.asks = asks.asks');
@@ -392,6 +400,13 @@ describe('who answers a request', () => {
   const short = (id: string) => (labels[id] || id).split(' · ').at(-1)!;
   const whoUi = (L: unknown[] = []) => ({ ...stubUi(L), teams: () => T, agentLabel: (id: string) => labels[id] || id });
 
+  it('addresses a task-picker Ask to the selected member and refuses a stale team membership', async () => {
+    const view = createAsksView(whoUi());
+    await view.treqs('team_acme', 'agt_ad');
+    expect(view.state.to).toEqual({ team: 'team_acme', agent: 'agt_ad' });
+    await expect(view.treqs('team_nw', 'agt_ad')).rejects.toThrow(/no longer receive/);
+  });
+
   it('says the coordinator answers a team, one agent answers for itself, and where a request goes when there is no coordinator', () => {
     expect(rqWho(T[0], null, short)).toMatchObject({ agent: 'agt_ac', line: 'The coordinator answers', row: 'coordinator answers', noCoord: false });
     expect(rqWho({ ...T[0], lead_id: 'agt_ad' }, null, short).line, 'a coordinator whose name does not say so is named').toBe('The coordinator answers: Developer');
@@ -418,7 +433,7 @@ describe('who answers a request', () => {
     const src = createAsksViewSrc();
     expect(src).toContain("b.disabled = sending || !txt.value.trim() || !canSend(st.to);");
     // Each choice draws the foot again: who answers, Ask's title and the paused note follow it.
-    expect(src).toContain("const drawFoot = () => { $('#rqFt').innerHTML = footH(st.to, team); $('#rqPz').innerHTML = st.to?.asst ? '' : pzH(st.to); grow(); };");
+    expect(src).toContain("foot.innerHTML = footH(st.to, team, !!$('.ql-compose-options', foot)?.open);");
   });
 
   it('keeps stopped-team requests available without a composer or a reopen action', async () => {
@@ -456,8 +471,9 @@ describe('who answers a request', () => {
     const L = [req({ id: 'rq_ac', team_id: 'team_acme', team_name: 'Acme', agent_id: 'agt_ac', agent_label: 'Acme · Coordinator' }),
       req({ id: 'rq_nw', team_id: 'team_nw', team_name: 'Northwind', agent_id: 'agt_nw1', agent_label: 'Northwind · Writer' })];
     const all = await createAsksView(whoUi(L)).asks('');
-    expect(all.b).toContain('<span class="meta ql-sent" title="Sent to Acme · Coordinator, Acme">To Acme · Coordinator</span>');
-    expect(all.b).toContain('<span class="meta ql-sent" title="Sent to Northwind · Writer, Northwind">To Northwind · Writer</span>');
+    expect(all.b).toContain('<span class="ql-l1">Asked</span><span class="ql-l2" title="To Acme · Coordinator">To Acme · Coordinator</span>');
+    expect(all.b).toContain('<span class="ql-l1">Asked</span><span class="ql-l2" title="To Northwind · Writer">To Northwind · Writer</span>');
+    expect(all.b).not.toContain('ql-sent');
     const one = await createAsksView(whoUi(L.slice(0, 1))).treqs('team_acme');
     expect(one.b).toContain('>To Coordinator</span>');
   });
@@ -720,12 +736,12 @@ describe('Requests as the one place to ask anyone (ADR-028)', () => {
     const v = await p.view.asks('');
     expect(v.b).toContain('<button type="button" class="ql-mode" data-ql-mode="global" aria-pressed="true" title="The whole hub, every project">Global</button>');
     expect(v.b).toContain('data-ql-mode="page" aria-pressed="false" title="Acme goes with the message as context"><span>This page: Acme</span>');
-    expect(v.b).toContain('id="rqWho" aria-live="polite">The Assistant answers · Global</span>');
+    expect(v.b).toContain('<details class="ql-compose-options"><summary>Options</summary>');
     v.after();
     try {
       p.fire('#rqAsk', 'click', p.target({ '[data-ql-mode]': { dataset: { qlMode: 'page' }, disabled: false } }));
       expect(p.els['#rqFt'].innerHTML).toContain('data-ql-mode="page" aria-pressed="true"');
-      expect(p.els['#rqFt'].innerHTML).toContain('The Assistant answers · This page: Acme');
+      expect(p.els['#rqFt'].innerHTML).toContain('<span class="pill info">This page</span>');
       p.els['#rqText'].value = 'Which tasks are blocked?';
       p.els['#rqAsk'].onsubmit({ preventDefault: () => {} });
       await new Promise((r) => setTimeout(r, 0));
@@ -733,7 +749,7 @@ describe('Requests as the one place to ask anyone (ADR-028)', () => {
     } finally { clearInterval(p.view.state.timer); }
     // A screen with no project, team or agent: This page is off and says why.
     const none = await createAsksView({ ...stubUi(), api: apiFor(), asstOn: () => true, openedFrom: () => 'asst', pageCtx: () => null }).asks('');
-    expect(none.b).toContain('data-ql-mode="page" aria-pressed="false" disabled title="This screen has no project, team or agent to give as context"><span>This page</span>');
+    expect(none.b).not.toContain('data-ql-mode="page"');
     // Only the administrator who gave the role sends.
     const other = await createAsksView({ ...stubUi(), api: apiFor({ role: { yours: false, granted_by_name: 'Ines' } }), asstOn: () => true, openedFrom: () => 'asst' }).asks('');
     expect(other.b).toContain('<span class="ql-who warn" id="rqWho" aria-live="polite">Only Ines, who gave the role, can message the Assistant.</span>');
@@ -756,7 +772,7 @@ describe('Requests as the one place to ask anyone (ADR-028)', () => {
     for (const yes of [false, true]) {
       const p = mounted({ api: apiFor({ conv: convOf() }), asstOn: () => true, openedFrom: () => 'asst', confirm: () => yes });
       const v = await p.view.asks('');
-      expect(v.b).toContain('<button type="button" class="ibtn ql-amenu" id="rqAMenu" aria-haspopup="menu" aria-label="Assistant menu"');
+      expect(v.b).toContain('id="rqAMenu" aria-haspopup="menu" aria-label="Assistant menu">Conversation options');
       v.after();
       try {
         p.fire('#rqAsk', 'click', p.target({ '#rqAMenu': p.els['#rqAMenu'] }));
@@ -856,15 +872,17 @@ describe('dismiss', () => {
     const ui = { ...stubUi([req()]), api: async (u: string) => { urls.push(u); return u.includes('dismissed=1') ? { requests: [gone], counts: null, dismissed: 1 } : { requests: [req()], counts: null, dismissed: 1 }; } };
     const view = createAsksView(ui);
     const shut = await view.asks('');
-    expect(shut.b).toContain('<button type="button" class="btn ghost sm" data-ql-dis aria-expanded="false">Show dismissed (1)</button>');
+    expect(shut.b).toContain('<details class="ql-list-options"><summary>Request options</summary>');
+    expect(shut.b).toContain('<button type="button" class="btn ghost sm" data-ql-dis aria-expanded="false">Dismissed requests (1)</button>');
     expect(shut.b).not.toContain('An old ask');
     expect(urls).toEqual(['/asks?limit=200']);
     view.state.showD = true;
     const open = await view.asks('');
     expect(urls.at(-1)).toBe('/asks?limit=200&dismissed=1');
-    expect(open.b).toContain('Hide dismissed');
+    expect(open.b).toContain('Close dismissed history');
     expect(open.b).toContain('class="ql-row ql-dis-row" data-ql-d="rq_gone"');
     expect(open.b).toContain('data-ql-restore="rq_gone"');
+    expect(open.b).toContain('data-ql-delete="rq_gone"');
     expect(open.b).toContain('Dismissed 5m ago');
     // A dismissed request is not in the main list.
     expect(open.b.slice(0, open.b.indexOf('id="rqDis"'))).not.toContain('An old ask');
@@ -906,7 +924,7 @@ describe('the Backlog screen: its title and Chat with coordinator', () => {
     expect(js).toContain(": tab === 'des' ? 'Backlog' : bpSent(bpTabName(tab, kind));");
     expect(js).toContain('here: { label: secLabel },');
     expect(js).toContain('dbar: { title: secLabel,');
-    expect(js).toContain("[bpLine('Backlog', to('des'), '')]");
+    expect(js).toContain("bpLine('Backlog', to('des'), s.open_designs ? plural(s.open_designs, 'open design') : '')");
     expect(js).not.toContain("'Designs'");
     // Its empty state names it the same way.
     expect(js).toContain("${rows || none('check', 'Nothing in the backlog', true)}");
@@ -937,8 +955,8 @@ describe('the Backlog screen: its title and Chat with coordinator', () => {
 
   it('puts the accent button just before ⋯ on a desktop and first in the ⋯ menu on a phone, both opening the team\'s Requests', () => {
     expect(js).toContain("const chatTeam = tab === 'des' ? bpChatTeam(pid, team) : null, chatFn = () => askTeamAbout(chatTeam.id, BL_CHAT_TEXT);");
-    expect(js).toContain(`+ (chatTeam ? '<button type="button" class="btn sm pri only-d" id="bpChat" aria-haspopup="dialog">Chat with coordinator</button>' : '') + moreBtn(),`);
-    expect(js).toContain("menu: [!wide && chatTeam ? { label: 'Chat with coordinator', icon: 'chat', fn: chatFn } : null, wide ? { label: 'Export'");
+    expect(js).toContain(`+ (chatTeam ? '<button type="button" class="btn sm pri only-d" id="bpChat" aria-haspopup="dialog">Chat with coordinator</button>' : '') + (tab === '1' ? '' : moreBtn()),`);
+    expect(js).toContain("menu: tab === '1' ? [] : [!wide && chatTeam ? { label: 'Chat with coordinator', icon: 'chat', fn: chatFn } : null, wide ? { label: 'Export'");
     expect(js).toContain("const chb = $('#bpChat'); if (chb) chb.onclick = chatFn;");
     expect(js).toContain("const BL_CHAT_TEXT = 'About the backlog: ';");
     expect(js).toContain("const askTeamAbout = (id, text) => reqPopShow('treqs', id, true, 'coord', text);");

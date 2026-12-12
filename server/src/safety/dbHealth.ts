@@ -10,7 +10,7 @@
 import { backup as sqliteBackup, DatabaseSync } from 'node:sqlite';
 import type { ModuleManifest } from '../modules/registry.js';
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, statfsSync, unlinkSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import type { Db } from '../db/db.js';
@@ -19,6 +19,7 @@ import type { Audit, Actor } from '../audit/audit.js';
 import type { Keys } from '../keys/keys.js';
 import { isTeamCopy, withoutDuplicateRules } from '../keys/keys.js';
 import type { Lockdown } from './lockdown.js';
+import { diskReading, hubResources } from './hubResources.js';
 import { KEEP, RESET_PARTS, Reset } from './reset.js';
 import { DEFAULT_RETENTION, type RetentionConfig } from './retention.js';
 import { peopleOf } from '../modules/people.js';
@@ -746,11 +747,11 @@ export class DbHealth {
     return n;
   }
   private freeBytes(): number | null {
-    try { const s = statfsSync(this.d.backupDir && existsSync(this.d.backupDir) ? this.d.backupDir : '.'); return Number(s.bavail) * Number(s.bsize); } catch { return null; }
+    return diskReading(this.d.dbFile).reading.available_bytes;
   }
   /** Compact needs about the database's size free, plus 10% and 64 MB. Roughly 40 MB a second. */
-  compactPlan(): { bytes: number; free: number | null; needed: number; ok: boolean; seconds: number } {
-    const bytes = this.fileBytes(), free = this.freeBytes(), needed = Math.ceil(bytes * 1.1) + 64 * 1024 * 1024;
+  compactPlan(free = this.freeBytes()): { bytes: number; free: number | null; needed: number; ok: boolean; seconds: number } {
+    const bytes = this.fileBytes(), needed = Math.ceil(bytes * 1.1) + 64 * 1024 * 1024;
     return { bytes, free, needed, ok: free === null ? false : free >= needed, seconds: Math.max(1, Math.ceil(bytes / (40 * 1024 * 1024))) };
   }
   async compact(actor: Actor, summarizeContext = false): Promise<{ before: number; after: number; saved: number; context_rows_removed: number }> {
@@ -835,7 +836,14 @@ export class DbHealth {
     const lastCheck = this.db.prepare("SELECT rule, ok, details, finished_at FROM db_health_runs WHERE kind='check' ORDER BY id DESC LIMIT 1").get() as { rule: string; ok: number; details: string; finished_at: number } | undefined;
     const growthPct = Number(this.setting<number>('db_health.growth_warn_pct')) || 25;
     const growth7 = t7 ? Math.round(((total - t7) / Math.max(1, t7)) * 100) : null;
+    const resources = hubResources(this.d.dbFile, this.d.backupDir);
     const warnings: string[] = [];
+    const addPressure = (label: string, status: string) => {
+      if (status === 'low' || status === 'critical') warnings.push(label + ' headroom is ' + status + '.');
+    };
+    addPressure(resources.shared_disk ? 'Data and backup filesystem' : 'Data filesystem', resources.data.status);
+    if (!resources.shared_disk) addPressure('Backup filesystem', resources.backup.status);
+    addPressure('Hub memory', resources.memory.status);
     if (lastCheck && !lastCheck.ok) warnings.push('The last integrity check failed.');
     if (growth7 !== null && growth7 > growthPct) warnings.push(`Records grew ${growth7}% in 7 days, more than ${growthPct}%.`);
     const blobs = (this.db.prepare('SELECT COALESCE(SUM(size),0) b FROM blobs WHERE stored=1').get() as { b: number }).b;
@@ -846,7 +854,7 @@ export class DbHealth {
       growth: { d7: t7 === null ? null : total - t7, d30: t30 === null ? null : total - t30, pct7: growth7 },
       areas: [...areas.values()].sort((a, b) => b.rows - a.rows),
       last_check: lastCheck ? { kind: lastCheck.rule, ok: !!lastCheck.ok, at: lastCheck.finished_at, result: (JSON.parse(lastCheck.details) as { result: string[] }).result } : null,
-      backups: this.backups(), compact: this.compactPlan(), audit_horizon: horizon || null, busy: this.busy,
+      resources, backups: this.backups(), compact: this.compactPlan(resources.data.available_bytes), audit_horizon: horizon || null, busy: this.busy,
     };
   }
 

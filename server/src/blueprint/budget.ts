@@ -27,10 +27,12 @@ const staffTime = z.union([
 const expenseInput = z.strictObject({
   id: z.uuid(),
   title: z.string().trim().min(1).max(150),
-  category: z.enum(['staff', 'publication', 'hardware', 'other']),
+  assumption: z.string().trim().min(1).max(500).optional(),
+  category: z.enum(['staff', 'publication', 'presentation', 'hardware', 'other']),
   milestone: z.string().regex(/^M\d+$/).max(24).optional(),
   date: z.iso.date(),
   period_start: z.iso.date().optional(),
+  phase_id: z.string().regex(/^[1-9]\d{0,8}$/).optional(),
   amount: money.positive().optional(),
   status: z.enum(['forecast', 'recorded']),
   forecast_id: z.uuid().optional(),
@@ -122,7 +124,17 @@ export function budgetMilestones(db: Db, project: string) {
     { key: string; title: string; status: string | null; target_at: number | null }[];
 }
 
-export function saveBudget(db: Db, project: string, { revision, plan: input }: z.infer<typeof budgetUpdate>) {
+type PhaseWindow = { id: string; title: string; starts_on: string; ends_on: string };
+export function assertBudgetPhaseWindow(expense: { date: string; period_start?: string; phase_id?: string }, phases: readonly PhaseWindow[]) {
+  if (!expense.phase_id) return;
+  const phase = phases.find(p => p.id === expense.phase_id);
+  if (!phase) throw new KeyError('invalid_argument', 'Choose an Ekhinox phase in the approved budget scope.');
+  if ((expense.period_start ?? expense.date) < phase.starts_on || expense.date > phase.ends_on) {
+    throw new KeyError('invalid_argument', 'Forecast dates must fall within ' + phase.title + ' (' + phase.starts_on + ' to ' + phase.ends_on + ').');
+  }
+}
+
+export function saveBudget(db: Db, project: string, { revision, plan: input }: z.infer<typeof budgetUpdate>, phases: readonly PhaseWindow[] = []) {
   const first = yearOf(input.starts_on), last = yearOf(input.ends_on);
   const invalid = (message: string): never => { throw new KeyError('invalid_argument', message); };
   if (input.starts_on > input.ends_on || last - first >= 100) invalid('Choose a project period shorter than 100 reporting years.');
@@ -158,6 +170,11 @@ export function saveBudget(db: Db, project: string, { revision, plan: input }: z
     const plan: Plan = { ...input, expenses: input.expenses.map((expense): Expense => {
       if (expense.milestone && !milestones.has(expense.milestone) && previousExpenses.get(expense.id)?.milestone !== expense.milestone) {
         return invalid('Choose an active Blueprint milestone in this project.');
+      }
+      const previous = previousExpenses.get(expense.id);
+      if (expense.status === 'forecast' && (previous?.status !== expense.status || previous.phase_id !== expense.phase_id
+        || previous.date !== expense.date || previous.period_start !== expense.period_start)) {
+        assertBudgetPhaseWindow(expense, phases);
       }
       const { staff_time: time, ...data } = expense;
       let staff_time: Expense['staff_time'];

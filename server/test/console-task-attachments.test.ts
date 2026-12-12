@@ -76,7 +76,8 @@ describe('the brief', () => {
   });
   it('lists other files, SVG included, as downloads with why they are not shown', () => {
     const h = L.taFilesH('t', 'brief', { ...brief, files: [f('test-output.txt', 'text/plain', 12288), f('diagram.svg', 'text/plain', 900)] });
-    expect(h).toContain('<small>12 KB · not shown inline</small>');
+    expect(h).toContain('<small>12 KB</small>');
+    expect(h).not.toContain('not shown inline');
     expect(h).toContain('<small>900 B · SVG is download only</small>');
     expect(h.match(/download="/g)).toHaveLength(2);
     expect(h).not.toContain('<img');
@@ -120,6 +121,17 @@ describe('review rounds', () => {
     expect(h).not.toContain('ta-pair');
     expect(L.taRoundH({ id: 't' }, { ...r2, removed_at: at }, true)).toBe('<p class="ta-gone">Removed by the administrator on 19 Nov.</p>');
   });
+  it('uses the final submission history for completion and keeps recorded work separate', () => {
+    const review = vm.runInContext('completionReview', ctx);
+    const skipped = { tool: 'no_review', to_status: 'approved' };
+    const approved = { tool: 'task_review', to_status: 'approved', actor_kind: 'agent', actor_id: 'a' };
+    expect(review([skipped], String).label).toBe('Completed without review');
+    expect(review([approved, { tool: 'task_submit' }], String).label).toBe('No approval recorded');
+    expect(review([approved], String).label).toBe('Approved by a');
+    const card = vm.runInNewContext(slice('function completionCard(', 'VIEWS.task = async') + '\ncompletionCard',
+      { sec: (title: string, body: string) => title + body, prose: String });
+    expect(card({ status: 'done', recorded: true, summary: 'Past result' }, {}, '', [], '')).toBe('Recorded workPast result');
+  });
   it('gives each submission version to the round handed in with it', () => {
     const rounds = [{ at: 1000 }, { at: 50_000 }, { at: 90_000 }];
     const m = L.taRounds(rounds, [{ version: 1, created_at: 999 }, { version: 2, created_at: 89_990 }]);
@@ -135,9 +147,9 @@ describe('review rounds', () => {
     expect(v).toContain('<ol class="rd-events" role="list"><li class="rd-sub">');
     expect(v).toContain('<li class="rd-rev ${v[1]}">');
     expect(v).toContain('<div class="ta-rb"><div class="ta-rs">${body}</div>${att}</div>');
-    expect(v).toContain("${taskDecisions}${k.status === 'done' ? '' : `<section class=\"sec tk-lc\">");
-    expect(v).toContain('</section>`}${inShort}${taBrief}');
-    expect(v).toContain('${share}${archControl}${reviewControl}</div>');
+    expect(v).toContain("${taskDecisions}${evidence}${['done', 'backlog'].includes(k.status) ? '' : `<section class=\"sec tk-lc\">");
+    expect(v).toContain('</section>`}${inShort}${knowledge}${taBrief}');
+    expect(v).toContain("${k.status === 'done' ? '' : share}${archControl}${reviewControl}</div>");
     expect(css).toContain('@media (min-width:1180px){.ta-rb{grid-template-columns:minmax(0,1fr) minmax(0,1fr);');
     // A cancelled or discarded task no longer offers its old "Attached share · Open" row.
     expect(v).toContain("const share = k.share_id && !['cancelled', 'discarded'].includes(k.status) ? kv('Attached share'");
@@ -196,7 +208,7 @@ describe('the count elsewhere', () => {
     expect(h).not.toContain('taAttach');
     expect(L.muReviewFilesH('task_1', { brief: null, rounds: [] })).toBe('');
     const sheet = slice('function muReview(', '\nconst MU_PAGES');
-    expect(sheet).toContain('/review-files`)');
-    expect(sheet).toContain('taViewer(g, j, () => setTimeout(() => { if (!SHEET && location.hash === at) muReview(id, note); }));');
+    expect(sheet).toContain("api(taskPath + '/review-files')");
+    expect(sheet).toContain('taViewer(g, j, () => setTimeout(() => { if (!SHEET && location.hash === at) muReview(id, note, r, anchor); }));');
   });
 });

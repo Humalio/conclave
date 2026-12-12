@@ -80,7 +80,7 @@ import { readFileSync } from 'node:fs';
 
 const home = confDir();
 const claudeJson = process.env.CLAUDE_CONFIG_DIR ? join(process.env.CLAUDE_CONFIG_DIR, '.claude.json') : join(homedir(), '.claude.json');
-const usage = (m) => { process.stderr.write(`conclave: ${m}\nusage: conclave mcp <folder> | check [--folder f] [--probe] [--json] | repair [--folder f] [--grant-trust] [--accept-folder-changes] | register --folder f --hub-id id --ca-sha256 hex --agent label | usage [on|off] [--json] [--days n] | destinations [add folder|remove id] | job-ssh [list|allow alias|revoke alias] | restores | hardware [on|off] | checks [on|off] | wake on|off <label|--all> [--yes] | wake open-chat on|off | wake status [--json] | service install|remove|status|run | stop | start | install-service | uninstall-service | check --hardened | update [--check] | rollback [--dry-run] | settings [switch on|off | claude-path <file>|none] | setup [schema|request|continue|status|retry|withdraw] | pair --hub url [--check hex] | version | uninstall [--json] | disconnect --hub-id id --ca-sha256 hex [--json]\n`); process.exit(2); };
+const usage = (m) => { process.stderr.write(`conclave: ${m}\nusage: conclave mcp <folder> | check [--folder f] [--probe] [--json] | repair [--folder f] [--grant-trust] [--accept-folder-changes] | register --folder f --hub-id id --ca-sha256 hex --agent label | usage [on|off] [--json] [--days n] | destinations [add folder|access id|include id file|exclude id file|remove id] | job-ssh [list|allow alias|revoke alias] | restores | hardware [on|off] | checks [on|off] | wake on|off <label|--all> [--yes] | wake open-chat on|off | wake status [--json] | service install|remove|status|run | stop | start | install-service | uninstall-service | check --hardened | update [--check] | rollback [--dry-run] | settings [switch on|off | claude-path <file>|none] | setup [schema|request|continue|status|retry|withdraw] | pair --hub url [--check hex] | version | uninstall [--json] | disconnect --hub-id id --ca-sha256 hex [--json]\n`); process.exit(2); };
 
 async function choosePairedHub(home, selector) {
   const { readKeyFile } = await import('./connector/keyfile.mjs');
@@ -138,13 +138,15 @@ if (cmd === 'mcp') {
   } catch { /* nothing to add */ }
   process.exit(0);
 } else if (cmd === 'context-hook') {
-  // The silent context hook (docs/connector.md, Context size): reads numbers at Stop and PostToolUse and prints nothing,
-  // ever, not even on a failure (proof 1: a Stop hook that prints loops the turn). Always exit code 0.
+  // Stop stays silent so a finished turn cannot be restarted by the hook.
   try {
     const i = rest.indexOf('--folder'), folder = i >= 0 ? rest[i + 1] : null;
     let input = '';
     if (folder) { process.stdin.setEncoding('utf8'); for await (const c of process.stdin) { input += c; if (input.length > 1_000_000) break; } }
-    if (folder) await runContextHook(home, resolve(folder), input);
+    if (folder && (await runContextHook(home, resolve(folder), input)).checkpoint) {
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse',
+        additionalContext: 'Conclave: this chat has used at least 80% of its context window. If you hold a team task, save a task_progress note with completed edits, checks and the next step, then end this turn. On resumption, read the task and verify existing files before continuing.' } }) + '\n');
+    }
   } catch { /* nothing to record */ }
   process.exit(0);
 } else if (cmd === 'reminder') {
@@ -254,7 +256,7 @@ if (cmd === 'mcp') {
   process.exit(0);
 } else if (cmd === 'work-access') {
   const { resolveFolder } = await import('./connector/registry.mjs');
-  const { addWorkFolder, removeWorkFolder, listWorkFolders, commandsOn, setCommandsForBindings, WORK_FOLDER_LINES } = await import('./connector/workaccess.mjs');
+  const { addWorkFolder, removeWorkFolder, listWorkFolders, workFolderDelegation, setWorkFolderDelegation, commandsOn, setCommandsForBindings, WORK_FOLDER_LINES } = await import('./connector/workaccess.mjs');
   const parsed = flags(rest, ['--folder'], ['--confirm-commands']);
   const [action, value, extra] = parsed._;
   if (!parsed.folder || !isAbsolute(parsed.folder) || extra !== undefined)
@@ -273,12 +275,21 @@ if (cmd === 'mcp') {
     if (!isAbsolute(value)) usage('give the absolute path of the project folder');
     if (!removeWorkFolder(home, binding, value)) usage('this folder is not approved for the agent');
     process.stdout.write('Work folder removed for this agent.\n');
+  } else if (action === 'delegation' && value === undefined && !parsed['confirm-commands']) {
+    process.stdout.write(JSON.stringify({ root: workFolderDelegation(home, binding) }) + '\n');
+  } else if (action === 'delegate' && value && !parsed['confirm-commands']) {
+    const r = setWorkFolderDelegation(home, binding, value);
+    if (!r.ok) usage(WORK_FOLDER_LINES[r.reason] ?? r.reason);
+    process.stdout.write('Console Work folder approvals enabled within this root.\n');
+  } else if (action === 'revoke-delegation' && value === undefined && !parsed['confirm-commands']) {
+    setWorkFolderDelegation(home, binding, null);
+    process.stdout.write('Console Work folder approvals and their grants revoked.\n');
   } else if (action === 'commands' && (value === 'on' || value === 'off')) {
     if (value === 'on' && !parsed['confirm-commands'])
       usage('shell commands can access files outside the approved work folders. Pass --confirm-commands to allow commands for this agent.');
     setCommandsForBindings(home, [binding], value === 'on');
     process.stdout.write(value === 'on' ? 'Commands allowed for this agent.\n' : 'Commands removed for this agent.\n');
-  } else usage('work-access takes list, allow <project-folder>, remove <project-folder>, or commands on|off');
+  } else usage('work-access takes list, allow <folder>, remove <folder>, delegation, delegate <root>, revoke-delegation, or commands on|off');
   process.exit(0);
 } else if (cmd === 'job-ssh') {
   const { allowJobSshTarget, describeJobSshTarget, jobSshTargets, revokeJobSshTarget } = await import('./connector/jobSsh.mjs');
@@ -303,18 +314,24 @@ if (cmd === 'mcp') {
   } else usage('job-ssh takes list, allow <alias>, or revoke <alias>');
 } else if (cmd === 'destinations') {
   const d = await import('./connector/destinations.mjs');
-  const f = flags(rest, ['--label', '--hub'], ['--json', '--source-read', '--source-write', '--agent-decisions', '--operator-decisions']);
-  const [sub, arg] = f._;
-  if (sub === 'add' || sub === 'access') {
+  const f = flags(rest, ['--label', '--hub'], ['--json', '--source-read', '--source-write', '--repository-sync', '--no-repository-sync', '--agent-decisions', '--operator-decisions']);
+  const [sub, arg, file] = f._;
+  if (sub === 'include' || sub === 'exclude') {
+    const [hubKey] = await choosePairedHub(home, f.hub);
+    d.selectRepositoryFile(home, hubKey, arg, file, sub === 'include');
+    process.stdout.write('Repository checkpoint selection updated.\n');
+  } else if (sub === 'add' || sub === 'access') {
     if (!arg) usage(sub === 'add' ? 'destinations add needs a folder' : 'destinations access needs a destination id');
     const sourceRead = f['source-read'] === true, sourceWrite = f['source-write'] === true;
     if (f['agent-decisions'] && f['operator-decisions']) usage('Choose one decision mode');
     const agentDecisions = f['agent-decisions'] ? true : f['operator-decisions'] ? false : undefined;
-    const changeSource = sourceRead || sourceWrite || (sub === 'access' && agentDecisions === undefined);
-    const [hubKey] = sub === 'access' || sourceRead || sourceWrite || agentDecisions !== undefined ? await choosePairedHub(home, f.hub) : [];
+    if (f['repository-sync'] && f['no-repository-sync']) usage('Choose one repository sync mode');
+    const repositorySync = f['repository-sync'] ? true : f['no-repository-sync'] ? false : undefined;
+    const changeSource = sourceRead || sourceWrite || (sub === 'access' && agentDecisions === undefined && repositorySync === undefined);
+    const [hubKey] = sub === 'access' || sourceRead || sourceWrite || agentDecisions !== undefined || repositorySync !== undefined ? await choosePairedHub(home, f.hub) : [];
     const folder = sub === 'add' ? resolve(arg) : d.resolveDestination(home, arg)?.path;
     if (!folder) usage('no destination with that id');
-    const r = d.addDestination(home, folder, f.label, { hubKey, ...(changeSource ? { sourceRead, sourceWrite } : {}), agentDecisions });
+    const r = d.addDestination(home, folder, f.label, { hubKey, ...(changeSource ? { sourceRead, sourceWrite } : {}), agentDecisions, repositorySync });
     if (!r.ok) { process.stderr.write(`conclave: ${r.reason}\n`); process.exit(1); }
     process.stdout.write(`${r.existed ? 'already approved' : 'approved'}: ${r.destination.label} (${r.destination.id}). The hub sees the label only, never the folder.\n`);
   } else if (sub === 'remove') {
@@ -325,7 +342,7 @@ if (cmd === 'mcp') {
     if (f.json) process.stdout.write(JSON.stringify(list.map(({ id, label }) => ({ id, label }))) + '\n');
     else if (!list.length) process.stdout.write('no restore destination is approved on this PC (conclave destinations add <folder>)\n');
     else for (const x of list) process.stdout.write(`${x.id}  ${x.label}  ${x.path}\n`);
-  } else usage('destinations takes add <folder>, access <id> [--hub id] [--source-read] [--source-write] [--agent-decisions | --operator-decisions], remove <id> or nothing');
+  } else usage('destinations takes add <folder>, access <id> [--hub id] [--repository-sync | --no-repository-sync] [--source-read] [--source-write] [--agent-decisions | --operator-decisions], include|exclude <id> <relative-file> --hub id, remove <id> or nothing');
   process.exit(0);
 } else if (cmd === 'restores') {
   // The start lines of the teams restored on this PC (also on the local screen): one command per agent.

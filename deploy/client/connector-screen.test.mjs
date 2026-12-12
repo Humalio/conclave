@@ -115,10 +115,14 @@ describe('Deny', () => {
     denyFolder(home, pendingList(home).folders[0].key); denyPickup(home, pendingList(home).pickups[0].key);
     const todo = unreportedDenials(home);
     assert.deepEqual(todo.map((d) => d.kind).sort(), ['folder', 'pickup']);
-    assert.deepEqual(todo.find((d) => d.kind === 'folder'), { id: todo.find((d) => d.kind === 'folder').id, kind: 'folder', agent: 'dev-1', hub_id: 'hub-scr' });
-    markDenialsReported(home, [todo[0].id]);
+    const folder = todo.find(d => d.kind === 'folder');
+    assert.match(folder.receipt, /^[0-9a-f]{64}$/);
+    assert.deepEqual(folder, { id: folder.id, receipt: folder.receipt, kind: 'folder', agent: 'dev-1', hub_id: 'hub-scr' });
+    markDenialsReported(home, [{ ...todo[0], receipt: 'different denial' }]);
+    assert.deepEqual(unreportedDenials(home), todo);
+    markDenialsReported(home, [todo[0]]);
     assert.equal(unreportedDenials(home).length, 1);
-    markDenialsReported(home, todo.map((d) => d.id));
+    markDenialsReported(home, todo);
     assert.equal(unreportedDenials(home).length, 0);
     pruneDenied(home, Date.now() + DENY_MS + 1000);
     assert.equal(pendingList(home, Date.now() - 1).denied.length, 0);

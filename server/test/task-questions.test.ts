@@ -258,6 +258,28 @@ describe('Needs you: a question that reached no agent', () => {
     await worker.S('task_question_read', { task_id: t });
     expect(await row(t)).toBeUndefined();
   });
+  it('lets the operator put a delivery warning aside or dismiss it without removing the question', async () => {
+    const t = fresh();
+    app.teams.assign(who(coord), { task_id: t, agent_id: worker.id });
+    const text = 'Can you check this result?';
+    await ask(worker.id, text, t);
+    age(t, 11 * 60_000);
+    deliver(worker.id, false, 'chat_in_use');
+    const notice = await row(t);
+    expect(notice.reason).toContain('busy at the last delivery attempt');
+    const ref = { record: notice.id, episode: notice.source.version };
+    expect((await call(admin, 'POST', '/needs-you/dismiss', { ...ref, kind: 'later' })).status).toBe(200);
+    expect(await row(t)).toBeUndefined();
+    expect((await call(admin, 'POST', '/needs-you/dismiss', ref)).status).toBe(200);
+    expect(await row(t)).toBeUndefined();
+    expect(await thread(t)).toContainEqual(expect.objectContaining({ body: text }));
+    await ask(worker.id, 'Can you check the new result?', t);
+    age(t, 11 * 60_000);
+    const next = await row(t);
+    expect(next.id).toBe(notice.id);
+    expect(next.source.version).not.toBe(notice.source.version);
+    expect((await call(admin, 'POST', '/needs-you/dismiss', ref)).status).toBe(409);
+  });
   it('keeps task messages visible during a pause and gives delivery time again on resume', async () => {
     const t = fresh();
     app.teams.assign(who(coord), { task_id: t, agent_id: worker.id });

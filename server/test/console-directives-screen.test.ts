@@ -26,7 +26,7 @@ const PIECES = ['const esc = ', 'const ic = ', 'const plural = ', 'const cap = '
   'const DIR_CATS = ', 'const DIR_CAT_LABEL = ', 'const dirCatOpts = ', 'const dirCatField = ', 'const dirFirstLine = ', 'const dirTarget = ', 'const DIR_OLD_KEYS = ', 'function dirArgs(', 'function dirArgStr(',
   'const dirScParts = ', 'const DIR_V = ', 'const dirLiveTeams = ', 'const dirRoleTeam = ', 'const dirTeamProject = ', 'function dirInside(', 'function dirWaiting(', 'function dirNodes(', 'const dirNodeName = ', 'const dirOpen = ',
   'function dirTreeHtml(', 'function dirAgentBox(', 'const dirPickHtml = ', 'const DIR_RANK = ', 'const DIR_BADGE = ', 'function dirShape(', 'const dirByPrecedence = ', 'const dirAgentsLine = ', 'async function dirScope(',
-  'function dirRuleRow(', 'const dirShown = ', 'function dirMainHtml(', 'const dirNorm = ', 'function dirSuggestions(', 'function dirInboxHtml(', 'function dirDiff(', 'function dirSgHtml('].map(decl).join('\n');
+  'function dirRuleRow(', 'const dirShown = ', 'function dirMainHtml(', 'function dirSuggestions(', 'function dirInboxHtml(', 'function dirDiff(', 'function dirSgHtml('].map(decl).join('\n');
 
 type Row = Record<string, unknown>;
 const TEAMS = [
@@ -44,7 +44,7 @@ const LIST = {
   directives: [dir('dir_hub', 'Writing for the operator', 'hub', null, { category: 'communication' }), dir('dir_pg', 'Check the whole story', 'project', 'prj_g', { category: 'process' }),
     dir('dir_ta', 'Writing for Ada', 'team', 'team_a', { category: 'communication' }), dir('dir_role', 'What the reviewer checks', 'role', 'team_a|reviewer', { category: 'process' }),
     dir('dir_a1', 'Only agent one', 'agent', 'agent_1'), dir('dir_tb', 'Platform rule', 'team', 'team_b'), dir('dir_pt', 'Twin rule', 'project', 'prj_t'), REG],
-  reports: [{ id: 'drp_1', agent_id: 'agent_1', agent_label: 'Dev one', team_id: 'team_a', team_label: 'Developers', title: 'Writing for  Ada!', summary: 'Shorter is kinder', text: 'Writing for Ada.\nOutcome first.', source: 'mcp', created_at: 3, status: 'open' },
+  reports: [{ id: 'drp_1', revision_id: 'dir_ta', agent_id: 'agent_1', agent_label: 'Dev one', team_id: 'team_a', team_label: 'Developers', title: 'Writing for  Ada!', summary: 'Shorter is kinder', text: 'Writing for Ada.\nOutcome first.', source: 'mcp', created_at: 3, status: 'open' },
     { id: 'drp_2', agent_id: 'agent_9', agent_label: 'Solo', team_id: null, team_label: null, title: 'Name files plainly', summary: '', text: '', source: 'mcp', created_at: 2, status: 'open' }],
   unreviewed: [REG],
 };

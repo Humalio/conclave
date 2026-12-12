@@ -347,12 +347,12 @@ describe('the local screen', () => {
     const { s, get, post } = await open(home);
     try {
       let page = await get();
-      assert.match(page, /Work folders<\/div><div class="muted">Woken agents edit their own folder · commands off/);
+      assert.match(page, /Work folders<\/div><div class="muted">On demand: 1/);
       assert.equal((await post('/work-folder-add', { hub_id: 'hub-iso', label: 'dev-1', path: project })).status, 303);
       assert.deepEqual(workFolders(home, b), [canonicalFolder(project)]);
       page = await get();
       assert.ok(page.includes(esc(canonicalFolder(project))), 'the approved folder is listed');
-      assert.match(page, /and 1 approved folder/);
+      assert.match(page, /Delegated work folder root/);
       // A whole home folder or the connector's own is refused, and nothing changes.
       await post('/work-folder-add', { hub_id: 'hub-iso', label: 'dev-1', path: home });
       assert.equal(workFolders(home, b).length, 1);

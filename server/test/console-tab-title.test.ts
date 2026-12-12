@@ -76,7 +76,7 @@ describe('a title that repeats the selected tab', () => {
 
 describe('the tab row fits', () => {
   it('collapses a bare header for screen readers only', () => {
-    expect(css).toContain('#workspaceView>.dh.bare{position:absolute;width:1px;height:1px;');
+    expect(css).toMatch(/#workspaceView>\.dh\.bare(,[^{}]+)?\{position:absolute;width:1px;height:1px;/);
   });
   it('wraps Agent access under the tabs before they scroll, and drops tab icons from 768 to 1180 px', () => {
     expect(css).toContain('.section-bar>.ws-row{flex:0 1 auto;flex-wrap:wrap}');

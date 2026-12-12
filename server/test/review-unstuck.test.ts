@@ -197,7 +197,9 @@ describe('correcting an open question', () => {
     const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8');
     expect(js).toContain("await post(dp + '/answer', { option, text: text.value.trim() || null, options_version: version ?? null });");
     expect(js).toContain("if (e.code === 'conflict') { await reload('The options changed. Read them again.'); return; }");
-    expect(js).toContain('if (open) decBind(dp, re, d.options_version);');
+    // A design question is decided in its challenge, so it has no answer form to bind here.
+    expect(js).toContain('if (open && !designChallenge) decBind(dp, re, d.options_version);');
+    expect(js).toContain("open && designChallenge ? `<a class=\"btn pri\" href=\"${esc(routeOf('challenges'");
     expect(js).toContain("decBind(dp, done, d.options_version, async (msg) => { toast(msg); muGo('dec', id); });");
   });
 });

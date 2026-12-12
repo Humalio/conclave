@@ -102,7 +102,7 @@ export function folderVerdict(folder, { binding, made, others, own, gitBin }) {
 }
 
 /**
- * Runs one release order for a hub. `deps`: `stopAgent(agentId)` (the wake's stop; awaited, errors ignored), `gitBin`,
+ * Runs one release order for a hub. `deps`: `stopAgent(agentId)` (a failed stop keeps the agent on this PC), `gitBin`,
  * `claudeJson`, `win`, and `removal` (options passed to uninstall.mjs). Returns `{removed: [agent_id], kept: [{agent_id, reason}]}`:
  * `removed` lists the agents whose folders are gone too; an agent whose entries went but whose folder stays is in `kept`.
  */
@@ -121,7 +121,7 @@ export async function runRelease(home, hubKey, payload, deps = {}) {
     // Only the agent the hub named, still holding that key: a later key (a move back here) is someone else's to keep.
     if (!label || mine.some((b) => b.agent_id && b.agent_id !== e.agent_id)) { keep(e.agent_id, 'not_bound'); continue; }
     if (readJournal(home)) { keep(e.agent_id, 'in_use'); continue; } // another removal is under way: it finishes first
-    try { await deps.stopAgent?.(e.agent_id); } catch { /* its run may already be over */ }
+    try { await deps.stopAgent?.(e.agent_id); } catch { keep(e.agent_id, 'in_use'); continue; }
     const madeSet = new Set(manifestEntries(home).filter((m) => m.kind === 'agent_folder').map((m) => pathKey(m.target)));
     const verdicts = mine.map((b) => {
       const own = new Set(manifestEntries(home).filter((m) => m.folder && pathKey(m.folder) === pathKey(b.path) && m.kind !== 'agent_folder')

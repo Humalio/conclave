@@ -21,8 +21,9 @@ export function registerGraphTools(reg: Reg, d: GraphToolDeps): void {
   /** graph.read is implied by any vault read grant; write and review need an explicit graph grant (team roles supply them). */
   const gate = (ctx: any, action: 'graph.read' | 'graph.write' | 'graph.review'): void => {
     const s = ctx.session;
-    const d1 = authorize(s.rules, s.cap, action, `graph:${vault.alias}`, { isPaused: teams.isPaused });
+    const d1 = authorize(s.rules, s.cap, action, `graph:${vault.alias}`, { isPaused: teams.policyHold });
     if (d1.allowed) return;
+    if (d1.source === 'lockdown') throw new ToolError('lockdown', d1.reason);
     if (d1.source === 'paused') throw new ToolError('paused', 'The team is paused. Keep calling work_next.');
     const implicit = action === 'graph.read' && d1.source === 'default' && s.rules.some((r: any) => r.effect === 'allow' && r.actions.some((a: string) => actionMatches(a, 'fs.read')));
     if (!implicit) throw new ToolError('denied', DENIED);

@@ -56,7 +56,7 @@ describe('the Team page address', () => {
   });
 
   it('is a team screen of Work, under its team, redrawn by the refresh on its live tabs only', () => {
-    expect(js).toContain("const TEAM_SCREENS = new Set(['team', 'task', 'tstatus', 'blueprint', 'bp', 'tasks', 'tpage',");
+    expect(js).toContain("const TEAM_SCREENS = new Set(['team', 'task', 'completed', 'budget', 'tstatus', 'blueprint', 'bp', 'tasks', 'tpage',");
     expect(js).toContain("'tasks', 'tpage', 'members', 'tsettings', 'tbuild', 'room',");
     expect(js).toContain("tpage: navUnder(teamUp, 'Team'),");
     expect(js).toContain("const TP_LIVE = ['ov', 'dirs', 'decs', 'chats'];");
@@ -141,7 +141,7 @@ describe('the Team page tabs', () => {
   it('leaves the Members tab its list and graph: Run members is the page\'s, Recruit its ⋯', () => {
     expect(members).not.toMatch(/teamRunsState|memRuns|Run members|teamLinkRows|data-tdyn|decLink/);
     expect(members).toContain("if (!tpOn(teamId, 'members')) { egoReset(); TG_S.focus = { kind: 'team', id: teamId }; }");
-    expect(members).toContain("dbar: { title: 'Members', menu: [{ label: 'Sessions', icon: 'user', phone: true, fn: () => openD('tses', teamId) }] },");
+    expect(members).toContain("dbar: { title: 'Members', menu: [{ label: 'Sessions', icon: 'user', shortcut: true, phone: true, fn: () => openD('tses', teamId) }] },");
   });
 });
 

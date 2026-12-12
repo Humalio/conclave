@@ -28,7 +28,7 @@ const detail = decl('async function dirDetail(arg, agf = null) {');
 const helpers = ['const esc = ', 'const ic = ', 'const plural = ', 'const raw = ', 'const txt = ', 'const safeHref = ', 'function row(', 'const overline = ',
   'const pill = ', 'function listOverline(', 'function csChipsHtml(', 'function chipSearch(', 'const none = ', 'const cap = ', 'const kv = ', 'const sec = ', 'const dirFirstLine = ', 'const dirReadPill = ', 'const dirTarget = ',
   'const DIR_CATS = ', 'const DIR_CAT_LABEL = ', 'const RID = ', 'const emptyAct = ', 'const filterBtn = ',
-  'const DIR_AG = ', 'const DIR_AG_CHIPS = ', 'const DIR_AG_RANK = ', 'const dirAgArgs = ', 'const dirAgOk = ', 'const dirAgStr = ', 'const dirAgSplit = ', 'const dirAgMatch = ',
+  'const libSourcePath = ', 'function libSourcesHtml(', 'const DIR_AG = ', 'const DIR_AG_CHIPS = ', 'const DIR_AG_RANK = ', 'const dirAgArgs = ', 'const dirAgOk = ', 'const dirAgStr = ', 'const dirAgSplit = ', 'const dirAgMatch = ',
   'const dirAgTeams = ', 'const dirAgTeamLabel = ', 'const dirAgChips = ', 'const DAG_MORE = ', 'function dirAgRow(', 'function dirAgBody(', 'function dirAgSection(', 'function dirMetaLine(', 'function dirClashSection('].map(decl).join('\n');
 
 /* GET /api/directives/:id for a hub-wide rule kept off one team (still in force) and one project (lifted). */
@@ -43,7 +43,7 @@ const DETAIL = {
 };
 const renderDetail = async (admin = true, data: unknown = DETAIL, arg = 'dir_hub') => {
   const calls: string[] = [];
-  const api = async (p: string) => { calls.push(p); return data; };
+  const api = async (p: string) => { calls.push(p); return p.endsWith('/sources') ? { sources: [] } : data; };
   const stubs = { api, S: { me: { role: admin ? 'admin' : 'member' } }, prose: (s: string) => s, dt: () => 'date', ago: (t: number) => `t${t}`, info: () => '', moreBtn: () => '<more>',
     initials: () => 'AB', dirRead: () => '', dirCatOpts: () => '' };
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
@@ -155,7 +155,9 @@ describe('directive screen', () => {
 
   it('takes its agent-list filters from the route after the id', async () => {
     const { r, calls } = await renderDetail(true, DETAIL, 'dir_hub&aq=nobody');
-    expect(calls).toEqual(['/directives/dir_hub']);
+    // The second read is the directive's personal sources, which only an administrator may ask for.
+    expect(calls).toEqual(['/directives/dir_hub', '/library/dir_hub/sources']);
+    expect((await renderDetail(false)).calls).toEqual(['/directives/dir_hub']);
     expect(r.b).toContain('value="nobody"');
     expect(r.b).toContain('No agent matches these filters');
   });
@@ -246,7 +248,7 @@ describe('keep-off sheet', () => {
 describe('agent page Directives card', () => {
   it('reads exempted into a muted "Kept off k rules" line that opens a short list', () => {
     const card = block("{ key: 'directives', col: 2, narrow: 4,", "{ key: 'tasks',");
-    expect(card).toContain('dv.exempted?.length');
+    expect(card).toContain('dv?.exempted?.length');
     expect(card).toContain("title: `Kept off ${plural(dv.exempted.length, 'rule')}`");
     expect(card).toContain("cls: 'ag-kept'");
     expect(js).toContain("api('/agents/' + u + '/directives')");
@@ -257,9 +259,11 @@ describe('agent page Directives card', () => {
     expect(js).toContain('Kept off ${x.exemption.label}');
   });
   it('a failed directives call still gives an empty exempted list', () => {
-    expect(js).toContain(".catch(() => ({ directives: [], reports: [] }))");
-    // exempted is read with ?. and || [] so the fallback above renders no line.
-    expect(js).toContain('(dv.exempted || [])');
+    expect(js).toContain("api('/agents/' + u + '/directives').catch(() => null)");
+    // A failed call leaves dv null: the list reads as empty and, with no exempted, no line is drawn.
+    expect(js).toContain('const directives = dv?.directives || [];');
+    expect(js).toContain('(dv?.exempted?.length ? row(');
+    expect(js).not.toMatch(/dv\.directives\b(?![^\n]*dv\?)/);
   });
 });
 

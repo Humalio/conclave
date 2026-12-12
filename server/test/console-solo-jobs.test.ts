@@ -9,9 +9,28 @@ describe('on-demand jobs on Home', () => {
   it('keeps on-demand creation available without an active job', () => {
     expect(html).toMatch(/data-add [^>]*aria-haspopup="dialog"/);
     expect(html).toMatch(/id="soloJobsCard"[^>]* hidden>/);
-    expect(js).toContain("['New on-demand task', 'Run once on an approved PC.', 'pc', () => run(() => openSoloJob(anchor))]");
+    expect(js).toContain("['New on-demand task', 'Ask an agent or start a temporary worker.', 'pc', () => openOnDemandTask(anchor)]");
     expect(js).toContain("t === 'new-job'");
     expect(take('renderSoloJobs', 'updateSoloJob')).toContain('card.hidden = !jobs.length');
+  });
+
+  it('offers both routes before starting a job', async () => {
+    const buttons = new Map<string, { onclick?: () => unknown }>();
+    const select = (s: string) => {
+      const b = {};
+      buttons.set(s, b);
+      return b;
+    };
+    const visits: string[] = [];
+    const open = new Function('S', 'openSheet', 'ic', '$', 'openExistingTaskAgent', 'run', 'openSoloJob',
+      take('openOnDemandTask', 'openExistingTaskAgent').replace(/async $/, '') + '\nreturn openOnDemandTask;')(
+        { me: { role: 'admin' } }, () => ({}), () => '', select,
+        () => visits.push('ask'), (action: () => unknown) => action(), () => visits.push('temporary'));
+    open();
+    expect(visits).toEqual([]);
+    await buttons.get('[data-task-existing]')?.onclick?.();
+    await buttons.get('[data-task-temporary]')?.onclick?.();
+    expect(visits).toEqual(['ask', 'temporary']);
   });
 
   it('lists only current approvals on online PCs with cleanup enabled and a text client', () => {

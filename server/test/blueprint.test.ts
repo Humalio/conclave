@@ -231,6 +231,57 @@ describe('papers, claims and evidence (§2.4)', () => {
     return f;
   };
 
+  it('queues one paper evidence review per owner and keeps a reviewed contradiction in the scientific history', async () => {
+    const { bp,p,w } = base(), team = mkTeam('Summary review '+p.key);
+    app.db.prepare('UPDATE teams SET project_id=? WHERE id=?').run(p.id,team);
+    const get = () => bp.coordinatorSummaryReviews(team);
+    const summary = bp.item(p.id,'PAP-1')!.body;
+    w([{op:'link',from:'H-L1-01',to:'PAP-1/C1',rel:'evidence'},
+       {op:'link',from:'H-L1-01',to:'PAP-1/C2',rel:'evidence'},
+       {op:'link',from:'F-L1-01',to:'H-L1-01',rel:'evidence'}]);
+    expect(get()).toEqual([]);
+    w([{op:'upsert',kind:'hypothesis',key:'H-L1-01',status:'refuted'}]);
+    const [review] = get();
+    expect(get()).toHaveLength(1);
+    expect(review).toMatchObject({paper:'PAP-1',claims:[
+      {claim:'PAP-1/C1',evidence:['H-L1-01']},{claim:'PAP-1/C2',evidence:['H-L1-01']}],findings:['F-L1-01']});
+    expect(bp.paper(p.id,'PAP-1')?.summary_review?.token).toBe(review!.token);
+    expect(bp.item(p.id,'PAP-1')?.body).toBe(summary);
+    app.teams.start(team,sys);
+    const attention = await C('task_list',{team_id:team,attention:true});
+    expect(attention.structuredContent.summary_reviews).toMatchObject([{paper:'PAP-1',token:review!.token}]);
+    const ops: Op[] = [{op:'upsert',kind:'paper',key:'PAP-1',fields:{evidence_review:review!.token}}, {op:'remove',key:'RK-01'}];
+    const file = () => bp.submit(p.id, {team_id:team,version:bp.project(p.id)!.version,ops}, coordId);
+    const submitted = file();
+    expect(submitted.status).toBe('proposed');
+    if (submitted.status !== 'proposed') throw new Error('Expected a review proposal');
+    const proposal = submitted.proposal.id;
+    expect(file).toThrow('already has an open summary review');
+    expect(bp.proposals(p.id,{status:'open'})).toHaveLength(1);
+    expect(get()).toEqual([]);
+    expect(bp.paper(p.id,'PAP-1')?.summary_review?.pending_proposal).toBe(proposal);
+    w([{op:'upsert',kind:'paper',key:'PAP-1',body:'An independently edited summary.'}]);
+    expect(get()[0]!.token).not.toBe(review!.token);
+    expect(bp.paper(p.id,'PAP-1')?.summary_review?.pending_proposal).toBeNull();
+    bp.rejectProposal(proposal,op,'Please revise the body.');
+    w([{op:'upsert',kind:'paper',key:'PAP-1',body:summary}]);
+    expect(get()[0]!.token).toBe(review!.token);
+    w([{op:'upsert',kind:'paper',key:'PAP-1',fields:{venue:'New venue'}}]);
+    expect(get()[0]!.token).toBe(review!.token);
+    w([{op:'upsert',kind:'paper',key:'PAP-1',body:'The held-out experiment refuted our original claim.',fields:{evidence_review:review!.token}}]);
+    expect(get()).toEqual([]);
+    expect(bp.paper(p.id,'PAP-1')?.summary_review?.reviewed).toBe(true);
+    expect(bp.claim(p.id,'PAP-1/C1')?.support).toBe('contradicted');
+    const reviewedToken = bp.paper(p.id,'PAP-1')!.summary_review!.token;
+    w([{op:'upsert',kind:'claim',key:'PAP-1/C1',body:'The scientific claim now asserts a different result.'}]);
+    expect(get()[0]!.token).not.toBe(reviewedToken);
+    const editedClaim = get()[0]!.token;
+    w([{op:'upsert',kind:'finding',key:'F-L1-01',body:'The later replication measured more errors.'}]);
+    expect(get()[0]!.token).not.toBe(editedClaim);
+    expect(get()[0]!.token).not.toBe(review!.token);
+    expect(() => w([{op:'upsert',kind:'paper',key:'PAP-1',fields:{evidence_review:review!.token}}])).toThrow('evidence changed');
+  });
+
   it('writes papers and claims with their fields, keys and statuses, and claims sit only under their paper', () => {
     const { bp, p, w } = base();
     expect(bp.item(p.id, 'PAP-1')).toMatchObject({ kind: 'paper', status: 'planned', fields: { venue: 'Workshop', type: 'paper', authors: ['operator'] } });

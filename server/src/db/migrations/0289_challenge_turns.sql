@@ -1,0 +1,11 @@
+ALTER TABLE challenges ADD COLUMN lead_id TEXT REFERENCES agents(id);
+ALTER TABLE challenges ADD COLUMN stage TEXT CHECK (stage IN ('opening','evidence','recommendation','decision'));
+ALTER TABLE challenges ADD COLUMN turn_agent_id TEXT REFERENCES agents(id);
+ALTER TABLE challenges ADD COLUMN turn_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE challenges ADD COLUMN round_start_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE challenges ADD COLUMN recommendation_message_id INTEGER REFERENCES challenge_messages(id);
+ALTER TABLE challenges ADD COLUMN decision TEXT;
+ALTER TABLE challenge_messages ADD COLUMN stage TEXT;
+ALTER TABLE challenge_messages ADD COLUMN turn_revision INTEGER;
+CREATE UNIQUE INDEX challenge_single_turn ON challenge_messages(challenge_id,turn_revision) WHERE turn_revision IS NOT NULL;
+CREATE INDEX challenge_pending_decisions ON challenges(updated_at) WHERE status='open' AND stage='decision';

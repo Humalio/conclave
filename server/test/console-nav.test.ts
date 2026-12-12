@@ -343,7 +343,9 @@ describe('one Back rule in the source', () => {
     // openD builds one trail and hands it to the context bar, the phone app bar and the header.
     expect(js).toContain('const trail = navTrail(type, arg);');
     expect(js).toContain("$('#ctxBar').innerHTML = r.bar ? ctxTrailH(trail) + r.bar : '';");
-    expect(js).toContain('setDetailBar(r.dbar, trail);\n  setBack(trail);');
+    expect(js).toContain('setDetailBar(r.dbar, trail);\n');
+    // The header drops its Back only on a tab's own root reached from Home, where the tab already leads there.
+    expect(js).toContain("const backToHomeTab = r.tabRoot && trail.back?.type === 'home' && !trail.back.origin;\n  setBack(backToHomeTab ? { ...trail, back: null } : trail);");
     // Every Back control names its target the same way.
     expect(js).toContain("const backAria = (bk) => (bk ? 'Back to ' + bk.label : 'Back');");
     expect(js).toContain('data-dbar-back aria-label="${esc(backAria(trail && trail.back))}"');

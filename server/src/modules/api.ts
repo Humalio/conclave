@@ -32,6 +32,7 @@ export type { Actor, Audit } from '../audit/audit.js';
 // ── Hub services a module is handed (types only) ──
 export type { Credential, Keys, Machine } from '../keys/keys.js';
 export type { Teams, TaskRow } from '../teams/teams.js';
+export { diffLines } from '../vault/diff.js';
 export type { Blueprint, Op, ProjectRow } from '../blueprint/blueprint.js';
 export type { Channels } from '../channels/channels.js';
 export type { Connector } from '../connector/connector.js';

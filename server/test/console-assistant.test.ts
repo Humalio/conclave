@@ -128,9 +128,21 @@ describe('the way in', () => {
     expect(nav({ role: 'admin', modules: [{ id: 'assistant', on: false, nav: [] }] })).toBe(false);
     expect(nav({ role: 'user', modules: [{ id: 'assistant', on: true, nav: [] }] })).toBe(true);
   });
-  it('a detail screen keeps the icon; the Assistant is a choice in Requests (no "Assistant chat" item), and one click handler opens the panel from anywhere', () => {
+  it('a detail screen keeps a way to Requests in its More menu; the Assistant is a choice in Requests (no "Assistant chat" item), and one click handler opens the panel from anywhere', () => {
     const bar = js.slice(js.indexOf('function setDetailBar('), js.indexOf('/* Breadcrumb'));
-    expect(bar).toContain('data-go="asks" aria-label="Requests"');
+    expect(bar).toContain('data-dbar-more aria-label="More actions"');
+    expect(js).toContain('return openMenu([...DBAR_MENU.filter((item) => !item.shortcut), ...hubMenu(true)], btn);');
+    const menuSrc = js.slice(js.indexOf('const hubMenu = '), js.indexOf('/* Destructive items ask once more'));
+    const requests = (role: string, detail: boolean) => {
+      const went: string[] = [];
+      const items = new Function('document', 'S', 'moduleActions', 'modOn', 'ideaCreateAction', 'go', 'run', 'signOut', `${menuSrc}; return hubMenu;`)(
+        { documentElement: { dataset: {} } }, { me: { role } }, [], () => false, () => false, (to: string) => went.push(to), () => {}, () => {})(detail) as { label?: string; fn?: () => void }[];
+      items.find((item) => item.label === 'Requests')?.fn?.();
+      return went;
+    };
+    expect(requests('admin', true)).toEqual(['asks']);
+    expect(requests('user', true)).toEqual([]);
+    expect(requests('admin', false)).toEqual([]); // the page app bar has its own icon
     expect(js).not.toContain('>Assistant chat</button>');
     expect(js).not.toContain('openAssistant: ');
     const asksJs = read('asks.js');

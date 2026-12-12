@@ -154,7 +154,7 @@ describe('a coordinator sets the model of its own team\'s agents', () => {
 describe('the console\'s Model row', () => {
   const js = readFileSync(join(__dirname, '../public/app.js'), 'utf8');
   it('the agent\'s Overview has a Model row with a Change button, PC default at the top of the list, a text field when the PC reports none, and the name pattern', () => {
-    expect(js).toContain("kv('Model', `<span class=\"id\" id=\"sModelV\">${a.model_choice ? esc(a.model_choice) : 'PC default'}</span>");
+    expect(js).toContain("kv('Model', `<span class=\"kv-trunc\"><span class=\"id\" id=\"sModelV\">${esc(a.model_choice || 'PC default')}</span>");
     expect(js).toContain("tmgBtn('sModelBtn', 'Change'");
     const at = js.indexOf('const modelSheet = (anchor)'), sheet = js.slice(at, at + 5000);
     expect(sheet).toContain("[['', 'PC default'], ...names.map((n) => [n, n])]");

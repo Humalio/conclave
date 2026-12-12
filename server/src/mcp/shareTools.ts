@@ -35,12 +35,13 @@ export function registerShareTools(reg: Reg, d: ShareToolDeps): void {
 
   const decide = (ctx: any, action: string, resource: string) => {
     const s = ctx.session;
-    const dec = authorize(s.rules, s.cap, action, resource, { isPaused: teams.isPaused });
+    const dec = authorize(s.rules, s.cap, action, resource, { isPaused: teams.policyHold });
     ctx.record(action, resource, dec.allowed);
     return dec;
   };
   const need = (ctx: any, action: string, resource: string) => {
     const dec = decide(ctx, action, resource);
+    if (dec.source === 'lockdown') throw new ToolError('lockdown', dec.reason);
     if (!dec.allowed) throw dec.source === 'paused' ? new ToolError('paused', 'The team is paused. You cannot write until it resumes. Keep calling work_next.') : new ToolError('denied', DENIED);
   };
   /** A recipient (or the author) who still has access, and the grant to use the share. */

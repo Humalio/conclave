@@ -71,7 +71,9 @@ export function registerTelemetryApi(api: FastifyInstance, d: TelemetryDeps, act
 
   api.get('/api/telemetry', async (req) => {
     const q = z.object({ team: z.string().max(100).optional(), days: z.coerce.number().int().min(1).max(90).optional() }).parse(req.query ?? {});
-    const days = q.days ?? 7, since = Date.now() - days * DAY;
+    const days = q.days ?? 7, now = Date.now();
+    const through = new Date(now).toISOString().slice(0, 10);
+    const since = Date.parse(through) - (days - 1) * DAY;
     const teamIds = q.team ? [q.team] : (db.prepare('SELECT id FROM teams').all() as { id: string }[]).map((t) => t.id);
     const memberIds = new Set((db.prepare(`SELECT DISTINCT agent_id FROM team_members WHERE team_id IN (${teamIds.map(() => '?').join(',') || "''"})`).all(...teamIds) as { agent_id: string }[]).map((r) => r.agent_id));
     const inv = (db.prepare('SELECT agent_id, tool, result, result_bytes, created_at FROM tool_invocations WHERE created_at>=? AND agent_id IS NOT NULL ORDER BY created_at').all(since) as unknown as Inv[])
@@ -157,7 +159,7 @@ export function registerTelemetryApi(api: FastifyInstance, d: TelemetryDeps, act
     }
     const baseline = (db.prepare("SELECT value FROM system_settings WHERE key='telemetry.baseline'").get() as { value: string } | undefined)?.value;
     return {
-      since, days, cycles, agents, operator, switches, spend, context, usage, insights, insight_rules: R,
+      since, days, through, cycles, agents, operator, switches, spend, context, usage, insights, insight_rules: R,
       totals: { calls: inv.length, bookkeeping_calls: inv.filter((i) => BOOKKEEPING.test(i.tool)).length, est_tokens: tokens(inv.reduce((n, i) => n + (i.result_bytes ?? 0), 0)), measured_calls: inv.filter((i) => i.result_bytes !== null).length },
       baseline: baseline ? JSON.parse(baseline) : null,
     };

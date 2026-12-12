@@ -272,7 +272,7 @@ describe('reading', () => {
     expect(r.subject).toMatchObject({ kind: 'agent' });
     const out = await holder.S('directives_explain', { agent: dev2.id });
     const full = JSON.parse(text(out).split('\n').find((l) => l.startsWith('{'))!) as any;
-    expect(full.directives.map((d: any) => d.id)).toEqual(tab.directives.map((d: any) => d.id));
+    expect(full.directives.map((d: any) => [d.id, d.precedence])).toEqual(tab.directives.map((d: any) => [d.id, d.precedence]));
     expect(full.directives.map((d: any) => d.id)).toEqual(expect.arrayContaining([t, a]));
     expect(full.overlaps.some((o: any) => o.same.includes('title') && JSON.stringify(o.directives).includes(t) && JSON.stringify(o.directives).includes(a))).toBe(true);
     await ok('POST', `/directives/${a}/retire`, {});

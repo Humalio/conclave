@@ -238,9 +238,20 @@ describe('Usage and messages', () => {
     expect(u).toContain('if (!u.reported) return `<p class="hint">Unknown:');
     expect(u).toContain('${cnUseRows(u.total)}');
     expect(u).toContain("overline(team ? 'By agent' : 'By PC', L.length)");
-    expect(view('ses')).toContain("S.me?.role === 'admin' ? api('/agents/' + u + '/usage')");
+    // Usage is a tab of its own that only an admin has; it is read when that tab is open.
+    expect(view('ses')).toContain("const tabs = admin ? SES_TABS : SES_TABS.filter(([key]) => key !== 'usage' && key !== 'setup');");
+    expect(view('ses')).toContain("tab = tabs.some(([k]) => k === want) ? want : 'overview';");
+    expect(view('ses')).toContain("tab === 'usage' ? api('/agents/' + u + '/usage')");
     expect(view('ses')).toContain("card('pulse', 'Usage · 30 days'");
-    expect(view('ses')).toContain("(use.reported ? agentUsageChart(use) : '') + cnUseH(use, 'pc')");
+    expect(view('ses')).toContain("use ? (use.reported ? agentUsageBody(use) : cnUseH(use, 'pc'))");
+    // A reported agent: the daily chart, then one line per PC, leaving out a cost it does not have.
+    const body = new Function('cnNum', 'cnTokenTotal', 'AG_USAGE_PARTS', 'plural', 'cnCost', 'row', 'ic', 'agentUsageChart', `${fn('agentUsageBody')}return agentUsageBody;`)(
+      String, (t: { input_tokens: number }) => t.input_tokens, [['input_tokens', 'Uncached input', 'input']], (n: number, w: string) => `${n} ${w}`, (c: number) => `$${c} at API list prices`,
+      (r: { title: string; trail: string }) => `<${r.title}|${r.trail}>`, () => '', () => '[daily chart]') as (u: unknown) => string;
+    const out = body({ total: { input_tokens: 7, turns: null, cost_usd: null }, by: [{ pc_name: 'acme-pc', input_tokens: 3, turns: null, cost_usd: null }, { pc_name: 'north-pc', input_tokens: 4, turns: null, cost_usd: 1.5 }] });
+    expect(out).toContain('[daily chart]');
+    expect(out).toContain('<acme-pc|><north-pc|<span>$1.50</span>>');
+    expect(out).not.toContain('API list prices');
     expect(view('team')).toContain("S.me?.role === 'admin' ? api(tp + '/usage')");
     // The team page has no 30-day card: its week line opens the same figures in a dialog.
     expect(view('team')).toContain('use: tmSwUse(WC?.teams[id], tUse)'); // the Teams popup's footer line
@@ -285,7 +296,8 @@ describe('Usage and messages', () => {
     expect(m).toContain('(reported by the PC');
     expect(m).toContain("'Shown: Unknown'");
     expect(m).toContain("pill('Read', 'ok')");
-    expect(view('ses')).toContain("S.me?.role === 'admin' ? api('/agents/' + u + '/message-states')");
+    expect(view('ses')).toContain("const admin = S.me?.role === 'admin';");
+    expect(view('ses')).toContain("admin && activity ? api('/agents/' + u + '/message-states')");
   });
 });
 
@@ -301,4 +313,14 @@ describe('Add PC and plain HTTP', () => {
     expect(js).not.toContain('Plain HTTP');
     expect(js).not.toContain('obHttp');
   });
+});
+
+it('shows each held order on its PC, including its identifier, operation, and agent', () => {
+  const render = new Function('kd','row', fn('pcRecoveryCard')+';return pcRecoveryCard;')(
+    (label:string)=>label,(item:unknown)=>JSON.stringify(item)
+  );
+  expect(render([])).toBe('');
+  const card=render([{id:'pca_123',kind:'check',operation:'work_grant',agent:'Reviewer',created_at:123456}]);
+  for(const label of ['Orders awaiting verification','work grant','Reviewer','pca_123']) expect(card).toContain(label);
+  expect(js).toContain('pcRecoveryCard(acR?.held_orders || [])');
 });

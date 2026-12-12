@@ -765,6 +765,9 @@ describe('switches and liveness', () => {
   test('an agent counts as open only while its relay process is alive', () => {
     const h = mk();
     const unmark = markRunning(h, 'hub@x', 'dev-1', 'agent-abc');
+    // A second relay signing in and closing must leave the original chat visible.
+    const shortRelay = markRunning(h, 'hub@x', 'dev-1', 'agent-abc', 2 ** 30);
+    shortRelay();
     markRunning(h, 'hub@x', 'dev-2', 'agent-dead', 2 ** 30);
     assert.deepEqual(runningAgents(h, 'hub@x'), [{ agent_id: 'agent-abc', state: 'open' }]);
     unmark();

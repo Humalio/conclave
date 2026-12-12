@@ -101,10 +101,12 @@ function programIs(pid, image) {
   return !!comm && basename(comm) === basename(image);
 }
 
-/** Ends a process and the processes it started. */
+/** Returns whether the OS accepted termination of the tree or the process already exited. */
 export function killTree(pid) {
-  if (WIN) spawnSync(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true, shell: false });
-  else { try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } } }
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  if (WIN) return spawnSync(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true, shell: false }).status === 0 || !alive(pid);
+  try { process.kill(-pid, 'SIGKILL'); return true; } catch (e) { if (e.code !== 'ESRCH') return false; }
+  try { process.kill(pid, 'SIGKILL'); return true; } catch (e) { return e.code === 'ESRCH'; }
 }
 
 /**
@@ -117,13 +119,17 @@ export function stopStarted(home, scope, deps = {}) {
   return locked(home, () => {
   const j = load(home);
   const inScope = (p) => scope.kind === 'all' || p.hub_key === scope.hubKey;
-  const ended = [], gone = [];
+  const ended = [], gone = [], failed = new Set();
   for (const p of j.processes.filter(inScope)) {
     if (p.pid === process.pid) continue; // the run doing the removal (the service, say) is never ended by it
-    if (isOurs(p.pid, p.image, p.script ?? null)) { kill(p.pid); ended.push(p.pid); } else gone.push(p.pid);
+    if (isOurs(p.pid, p.image, p.script ?? null)) {
+      if (kill(p.pid) === false) failed.add(p.pid);
+      else ended.push(p.pid);
+    } else gone.push(p.pid);
   }
-  j.processes = j.processes.filter((p) => !inScope(p));
+  j.processes = j.processes.filter((p) => !inScope(p) || failed.has(p.pid));
   save(home, j);
+  if (failed.size) throw new Error(`The connector could not stop the following processes: ${[...failed].join(', ')}.`);
   return { ended, gone };
   });
 }

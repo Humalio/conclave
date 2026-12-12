@@ -37,9 +37,10 @@ describe('console: Project foundation in two columns', () => {
     expect(js).toContain('<div class="bp-two">${glossary');
   });
 
-  it('is a 340 px sticky right column from 1100 px, one column with the side cards first below', () => {
+  it('is a 340 px sticky right column from 1100 px, one column below, the side cards first from tablet width and after the section on phones', () => {
     expect(css).toContain('.bp-fnd{display:grid;grid-template-columns:minmax(0,1fr) 340px;');
     expect(css).toContain('.bp-fnd-side{display:grid;gap:var(--s3);min-width:0;position:sticky;top:var(--s4);max-height:calc(100vh - 2 * var(--s4));overflow-y:auto}');
-    expect(css).toContain('@media (max-width:1099.98px){.bp-fnd{grid-template-columns:minmax(0,1fr)}.bp-fnd-side{order:-1;position:static;max-height:none;overflow:visible}}');
+    expect(css).toContain('@media (max-width:1099.98px){.bp-fnd{grid-template-columns:minmax(0,1fr)}.bp-fnd-side{position:static;max-height:none;overflow:visible}}');
+    expect(css).toContain('@media (min-width:768px) and (max-width:1099.98px){.bp-fnd-side{order:-1}}');
   });
 });

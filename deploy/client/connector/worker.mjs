@@ -41,10 +41,10 @@ import { hostname } from 'node:os';
 import { pruneShortLogins, syncShortLogins } from './shortLogin.mjs';
 import { runReach, logReach } from './reach.mjs';
 import { runningAgents } from './run.mjs';
-import { validateOrder, wasHandled, markHandled, ORDER_REASONS } from './orders.mjs';
+import { validateOrder, wasHandled, executionStarted, beginExecution, finishExecution, ORDER_REASONS } from './orders.mjs';
 import { forgetSoloCompletion, runSoloJob } from './soloJob.mjs';
 import { localContainerRuntime } from './container-runtime.mjs';
-import { sendResult, flushOutbox, resultOutboxFull } from './outbox.mjs';
+import { sendResult, flushOutbox, resultOutboxFull, replayOrderReceipt, reconcileHeldOrders } from './outbox.mjs';
 import { updateTo, pickUpdate, updateLine, failedVersions } from './update.mjs';
 import { confirm, launcherPath, readBuilds, markUp, UP_MS } from './builds.mjs';
 import { platformId } from './release.mjs';
@@ -55,6 +55,7 @@ import { runDisconnect } from './disconnect.mjs';
 import { collectUsage, eventsPath, sendUsage, usageOptIn, noteUsageDefault } from './usage.mjs';
 import { runLoop as runBridge, foreignFoldersOf, ownFoldersOf } from './transfers.mjs';
 import { createSyncHost } from './syncrunner.mjs';
+import { repositoryPairingCurrent, runProjectRepositories } from './projectRepository.mjs';
 import { sampler, queueSample, hardwareOptIn, SAMPLE_MS, SAMPLE_MAX } from './hardware.mjs';
 import { reportDestinations } from './destinations.mjs';
 import { contextReport } from './contextsize.mjs';
@@ -129,11 +130,11 @@ export function versionsOnPc(home, exec = execDefault, win = process.platform ==
  * The check-in body for one hub section (docs/connector.md "The connector's report"). The context field (numbers only, under the
  * usage opt-in; left out while it is off) needs the section and the worker's reader cache (contextsize.mjs).
  */
-export function report(home, hubKey, pc, section = null, contextCache = null, soloJobs = false) {
+export function report(home, hubKey, pc, section = null, contextCache = null, soloJobs = false, repositories = false) {
   const s = readSettings(home);
   // The isolation level (docs/connector.md): standard here; the hardened service reports its own.
   const context = contextCache ? contextReport(home, hubKey, section, contextCache, { labelToId: (l) => agentIdOf(home, hubKey, l) }) : undefined;
-  return { version: CONNECTOR_VERSION, platform: platformId(), node: pc.node, git: pc.git, clients: pc.clients, ...(pc.hermes_models ? { hermes_models: pc.hermes_models } : {}), ...s, hardware_opt_in: hardwareOptIn(home), usage_opt_in: usageOptIn(home), isolation: isHardened(home) ? 'hardened' : 'standard', key_store: isHardened(home) ? 'service' : storeName(home), agents: runningAgents(home, hubKey), destinations: reportDestinations(home, soloJobs, hubKey), ...(() => { const k = legacyLeftoverKindsCached(home); return { legacy_leftovers: k.length > 0, legacy_leftover_kinds: k }; })(), ...(context ? { context } : {}) };
+  return { version: CONNECTOR_VERSION, platform: platformId(), node: pc.node, git: pc.git, clients: pc.clients, ...(pc.hermes_models ? { hermes_models: pc.hermes_models } : {}), ...s, hardware_opt_in: hardwareOptIn(home), usage_opt_in: usageOptIn(home), isolation: isHardened(home) ? 'hardened' : 'standard', key_store: isHardened(home) ? 'service' : storeName(home), agents: runningAgents(home, hubKey), destinations: reportDestinations(home, soloJobs, hubKey, repositories), ...(() => { const k = legacyLeftoverKindsCached(home); return { legacy_leftovers: k.length > 0, legacy_leftover_kinds: k }; })(), ...(context ? { context } : {}) };
 }
 
 /** The rows a `check` order reports: one per agent folder of that hub, then the connector's own. At most 40. */
@@ -188,7 +189,8 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       return `${size}:${mtimeMs}`;
     } catch { return ''; }
   };
-  let lastAnswerAt = Date.now(), okAt = null, refusedAt = null, recordedAt = 0, watching = false; // when a hub last answered at all (the watchdog's clock), when it last answered 200, when it last refused the key, when that was written for `service status`, and whether a hub is configured
+  let lastAnswerAt = Date.now(), watching = false;
+  const checkIns = new Map();
   // Measure-only hubs and the samples waiting for each; sampling runs only while one exists and the user opted in.
   const measured = new Map();
   let sample = null;
@@ -223,7 +225,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       const auth = { Authorization: `Bearer ${section.app_key}` };
       const post = async (path, body) => {
         const r = await request(c.hub, 'POST', path, { body, headers: auth });
-        if (r.status !== 200) throw new Error(`the hub answered ${r.status}`);
+        if (r.status !== 200 || r.json?.ok !== true) throw new Error(`usage was not acknowledged (HTTP ${r.status})`);
         const rejected = Array.isArray(r.json?.rejected) ? r.json.rejected.length : 0;
         if (rejected) log(`hub ${h.hub_id}: kept valid usage for ${body.day}; the hub rejected ${rejected} row(s)`);
       };
@@ -235,11 +237,12 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   }
   const interval = deps.intervalMs ?? CHECK_IN_MS;
   const bridges = new Map();
-  const budgetHubs = new Set();
-  const soloHermesModelHubs = new Set();
-  const soloHubs = new Set(), soloFileHubs = new Set(), soloFolderHubs = new Set(), soloPreflightHubs = new Set(), soloEditHubs = new Set(), soloClaudeHubs = new Set(), soloHermesHubs = new Set(), soloTeamHubs = new Set(), soloApplyHubs = new Set(), soloSshHubs = new Set(), soloAdditionalSourceHubs = new Set();
+  const refusedHubs = new Set();
+  const features = new Map();
+  const supports = (hubKey, feature) => features.get(hubKey)?.has(feature) ?? false;
   // Vault sync (docs/vault-sync.md): the mirrors of this PC, one loop each, nudged by the stream's `vault_changed`.
   const syncHost = createSyncHost({ home, log: (m) => log(m), ...(deps.syncHost ?? {}) });
+  const repositoryRuns = new Set();
   // The context reader's state per session the connector started, kept in memory: each check-in reads only what was added.
   const contextCache = new Map();
   let pc = versionsOnPc(home, exec), pcAt = Date.now(), confirmed = false, encrypted = false, restart = false;
@@ -251,13 +254,23 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     hadModels = !!p.hermes_models?.length;
   };
   await withHermesModels(pc);
-  const sleep = (ms) => new Promise((r) => { const t = setTimeout(r, ms); signal?.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); });
+  const sleepOn = (signal, ms) => new Promise(resolve => {
+    if (signal?.aborted) { resolve(); return; }
+    const timer = setTimeout(finish, ms);
+    function finish() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    }
+    signal?.addEventListener('abort', finish, { once: true });
+  });
 
   // A result is kept in the outbox before it is sent and resent at every check-in until the hub has it (outbox.mjs).
   const outboxContext = (hubKey, hub, auth) => ({ home, hubKey, hub, auth, request, log,
     onSoloSettled: (jobId, orderId) => forgetSoloCompletion(home, hubKey, jobId, orderId) });
   const result = (hubKey, hub, auth, id, state, res, soloJob) => sendResult(outboxContext(hubKey, hub, auth), id, state, res, soloJob);
   const inflight = new Set();
+  const deferredOrders = new Set();
   const resultIntakePaused = new Set();
   const stopOnlyHubs = new Set();
   const intakePaused = (hubKey, section) => {
@@ -298,13 +311,13 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     return u;
   }
 
-  async function checkAutomaticUpdate(hubKey, hub, auth) {
+  async function checkAutomaticUpdate(hubKey, section, hub, auth) {
     if (Date.now() < (updateChecked.get(hubKey) ?? 0)) return;
     const approved = await approvedVersions(hub, auth).catch(() => null);
     const at = Date.now();
     updateChecked.set(hubKey, at + (approved ? UPDATE_CHECK_MS : CHECK_IN_MS));
     const version = approved && pickUpdate(approved, CONNECTOR_VERSION, failedVersions(home));
-    if (version) updateCandidates.set(hubKey, { version, hub, auth, approved, at });
+    if (version) updateCandidates.set(hubKey, { version, hub, auth, approved, at, section });
     else updateCandidates.delete(hubKey);
   }
 
@@ -319,7 +332,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       const { hub, auth, at } = candidate;
       const approved = Date.now() - at >= CHECK_IN_MS ? await approvedVersions(hub, auth) : candidate.approved;
       if (!approved?.includes(version)) updateChecked.delete(hubKey);
-      else if (autoUpdateOn(home) && !restart && !signal?.aborted) {
+      else if (autoUpdateOn(home) && !restart && !signal?.aborted && sectionNow(hubKey, candidate.section)) {
         const installed = await installUpdate(hub, auth, version, approved);
         if (installed?.ok) restart = true;
       }
@@ -327,24 +340,24 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     finally { updating = false; updateCandidates.delete(hubKey); }
   }
 
-  /**
-   * The section of this hub in the key file as it is NOW. A stream and its closures live as long as the worker, but a pairing, a team
-   * setup or a key handover made from the command line writes the file meanwhile: the old section would not know the new agents, and every
-   * delivery for them failed as agent_unknown until a restart. A section that is gone or disconnected leaves the one in hand.
-   */
-  const sectionNow = (hubKey, section) => { try { const kf = readKeyFile(home); const s = kf.ok ? kf.data.hubs?.[hubKey] : null; return s && !s.disconnected_at ? s : section; } catch { return section; } };
+  // A response from a previous pairing must never start work on this PC.
+  function sectionNow(hubKey, previous) {
+    const keys = readKeyFile(home);
+    const current = keys.ok && keys.data.hubs?.[hubKey];
+    return current && !current.disconnected_at && current.app_key === previous.app_key && current.origin === previous.origin ? current : null;
+  }
   const containers = deps.containers ?? localContainerRuntime({ home });
   let containersSweptAt = 0;
 
-  async function orders(hubKey, section, hub, auth, given) {
+  async function orders(hubKey, section, hub, auth, given, rehanded = []) {
     let stopOnly = intakePaused(hubKey, section);
     if (stopOnly && !given && !stopOnlyHubs.has(hubKey)) return;
-    section = sectionNow(hubKey, section);
     let list = given;
     if (!list) {
-      const r = await request(hub, 'GET', '/connector/v1/orders' + (stopOnly ? '?stop_only=1' : ''), { headers: auth });
+      const r = await request(hub, 'GET', '/connector/v1/orders' + (stopOnly ? '?stop_only=1' : ''), { headers: {...auth,'x-conclave-order-replay':'1'} });
       if (r.status !== 200 || !Array.isArray(r.json?.orders)) return;
       list = r.json.orders;
+      rehanded = r.json.rehanded ?? [];
     }
     // Keep the PC free for an explicit update once the current job drains. A fetch can temporarily omit an
     // already handed-out order, so only a timeout or loss of the hub's connection clears an unanswered hold.
@@ -354,11 +367,26 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     else if ((updateHolds.get(hubKey) ?? 0) <= now) updateHolds.delete(hubKey);
     if (updateOrders.length) list = [...updateOrders, ...list.filter(raw => !updateOrders.includes(raw))];
     for (const raw of list) {
-      if (restart || signal?.aborted) break;
+      if (restart || signal?.aborted || refusedHubs.has(hubKey)) break;
       if (typeof raw?.id !== 'string' || !/^pca_[A-Za-z0-9_-]{1,80}$/.test(raw.id)) { log('an order without a valid id was ignored'); continue; }
       // The hub offers orders again until their results arrive. A pending wake stays eligible and deduplicates against its local queue.
       const key = `${hubKey}:${raw.id}`;
-      if (wasHandled(home, hubKey, raw.id) || inflight.has(key)) continue;
+      if (inflight.has(key)) continue;
+      const handled = wasHandled(home, hubKey, raw.id);
+      if (handled && !rehanded.includes(raw.id)) continue;
+      // An unfinished checkout has its own resumable journal. resumeRestores verifies the order before advancing it.
+      if (raw.kind === 'restore' && rehanded.includes(raw.id) && activeRestores(home, hubKey).some(s =>
+        s.order_id === raw.id && s.checkout_id === raw.payload?.checkout_id && s.destination_id === raw.payload?.destination_id)) continue;
+      if (handled || executionStarted(home,hubKey,raw.id) || (rehanded.includes(raw.id) && !deferredOrders.has(key))) {
+        const known = await replayOrderReceipt(outboxContext(hubKey, hub, auth), raw.id);
+        if (!known) await request(hub,'POST',`/connector/v1/orders/${raw.id}/uncertain`,{headers:auth,body:{}}).catch(() => {});
+        continue;
+      }
+      // Work deferred in this process has not run. After a restart a rehand needs a receipt or operator review.
+      if (deferredOrders.size >= 1000) deferredOrders.delete(deferredOrders.values().next().value);
+      deferredOrders.add(key);
+      section = sectionNow(hubKey, section);
+      if (!section) return;
       stopOnly ||= intakePaused(hubKey, section);
       if (stopOnly && !(raw?.kind === 'deliver' && raw.payload?.reason === 'stop')) continue;
       const job = raw.kind === 'check' && ['solo_start', 'solo_cleanup'].includes(raw.payload?.operation);
@@ -370,7 +398,12 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       inflight.add(key);
       const execute = async () => {
         // Waiting orders stay eligible for redelivery. A running order is deduplicated until its result is journaled.
-        try { if ((await handleOrder(hubKey, section, hub, auth, raw, controller?.signal)) !== 'wait') markHandled(home, hubKey, raw.id); }
+        try {
+          beginExecution(home,hubKey,raw.id);
+          const outcome=await handleOrder(hubKey, section, hub, auth, raw, controller?.signal);
+          finishExecution(home,hubKey,raw.id,outcome !== 'wait');
+          if (outcome !== 'wait') deferredOrders.delete(key);
+        }
         catch (e) { log(`order ${raw.id} failed to run (${e.reason ?? e.message}); it is handed out again`); }
         finally { inflight.delete(key); }
       };
@@ -403,23 +436,23 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
           await result(hubKey, hub, auth, raw.id, 'failed', { problem: payload.operation === 'solo_start' ? 'client_missing' : 'cleanup_off' }, payload.job_id);
           return;
         }
-        const plan = await request(hub, 'POST', '/connector/v1/solo-job/plan', { headers: auth, body: { order: raw.id, job_id: payload.job_id, ...(soloFileHubs.has(hubKey) ? { file_jobs: true } : {}), ...(soloFolderHubs.has(hubKey) ? { folder_jobs: true } : {}),
-          ...(soloPreflightHubs.has(hubKey) ? { folder_preflight: true } : {}), ...(soloSshHubs.has(hubKey) ? { ssh_jobs: true, ssh_evidence: true } : {}),
-          ...(soloAdditionalSourceHubs.has(hubKey) ? { additional_source: true } : {}),
-          ...(soloEditHubs.has(hubKey) ? { project_edits: true } : {}), ...(soloClaudeHubs.has(hubKey) ? { claude_jobs: true } : {}), ...(soloHermesHubs.has(hubKey) ? { hermes_jobs: true } : {}),
-          ...(soloHermesModelHubs.has(hubKey) ? { hermes_job_model: true } : {}), ...(soloTeamHubs.has(hubKey) ? { team_jobs: true } : {}), ...(soloApplyHubs.has(hubKey) ? { apply_jobs: true } : {}) } }).catch(() => null);
+        const plan = await request(hub, 'POST', '/connector/v1/solo-job/plan', { headers: auth, body: { order: raw.id, job_id: payload.job_id, ...(supports(hubKey, 'solo_files') ? { file_jobs: true } : {}), ...(supports(hubKey, 'solo_folder_access') ? { folder_jobs: true } : {}),
+          ...(supports(hubKey, 'solo_folder_preflight') ? { folder_preflight: true } : {}), ...(supports(hubKey, 'solo_ssh_evidence') ? { ssh_jobs: true, ssh_evidence: true } : {}),
+          ...(supports(hubKey, 'solo_additional_source') ? { additional_source: true } : {}),
+          ...(supports(hubKey, 'solo_project_edits') ? { project_edits: true } : {}), ...(supports(hubKey, 'solo_claude') ? { claude_jobs: true } : {}), ...(supports(hubKey, 'solo_hermes') ? { hermes_jobs: true } : {}),
+          ...(supports(hubKey, 'solo_hermes_job_model') ? { hermes_job_model: true } : {}), ...(supports(hubKey, 'solo_teams') ? { team_jobs: true } : {}), ...(supports(hubKey, 'solo_apply') ? { apply_jobs: true } : {}) } }).catch(() => null);
         // A job already queued on a hub without SSH receipts cannot run safely. Its old result parser still accepts this failure.
-        const oldSshRefusal = !soloSshHubs.has(hubKey) && plan?.status === 409
+        const oldSshRefusal = !supports(hubKey, 'solo_ssh_evidence') && plan?.status === 409
           && plan.json?.message === 'This order requires a connector with SSH job support.';
         const oldSshPlan = plan?.status === 200 && plan.json?.job_id === payload.job_id && plan.json.operation === 'solo_start'
-          && plan.json.ssh_target && (!soloSshHubs.has(hubKey) || plan.json.ssh_evidence !== true);
+          && plan.json.ssh_target && (!supports(hubKey, 'solo_ssh_evidence') || plan.json.ssh_evidence !== true);
         if (oldSshRefusal || oldSshPlan) {
           log(`hub ${section.hub_id}: SSH job refused before launch because the hub cannot record verification`);
           await result(hubKey, hub, auth, raw.id, 'failed', { problem: 'file_run_failed' }, payload.job_id);
           return;
         }
         if (plan?.status !== 200 || plan.json?.job_id !== payload.job_id || plan.json.operation !== payload.operation) return 'wait';
-        const registerJobSsh = soloSshHubs.has(hubKey) && plan.json.register_ssh_target === true
+        const registerJobSsh = supports(hubKey, 'solo_ssh_evidence') && plan.json.register_ssh_target === true
           ? async alias => {
             if (jobSignal.aborted) return false;
             const r = await request(hub, 'POST', '/connector/v1/solo-job/ssh-target',
@@ -450,6 +483,10 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         await result(hubKey, hub, auth, raw.id, outcome.state, outcome.result, payload.job_id);
       }
       else if (kind !== 'update' && measured.has(hubKey)) await result(hubKey, hub, auth, raw.id, 'failed', { reason: ORDER_REASONS.measure_only });
+      else if (kind === 'check' && payload.operation === 'work_grant') {
+        const code = await wake.grantWorkFolder({ hubKey, section, hub, auth }, payload);
+        await result(hubKey, hub, auth, raw.id, 'done', { code });
+      }
       else if (kind === 'check' && payload.operation === 'work_access') {
         const code = await wake.checkWorkAccess({ hubKey, section, hub, auth }, payload);
         await result(hubKey, hub, auth, raw.id, 'done', { code: !payload.detailed_reasons && code.startsWith('work_') ? 'unmanaged_permissions' : code });
@@ -487,8 +524,14 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         updating = true;
         let installed;
         try {
-          installed = await approvedVersions(hub, auth).then(approved => installUpdate(hub, auth, payload.version, approved ?? []))
-            .catch((e) => ({ ok: false, reason: e.reason ?? 'download_failed' }));
+          const approved = await approvedVersions(hub, auth).catch(() => null);
+          if (!sectionNow(hubKey, section) || refusedHubs.has(hubKey) || signal?.aborted) return 'wait';
+          if (!autoUpdateOn(home)) {
+            await result(hubKey, hub, auth, raw.id, 'failed', { reason: ORDER_REASONS.auto_update_off });
+            return;
+          }
+          installed = await installUpdate(hub, auth, payload.version, approved ?? [])
+            .catch(e => ({ ok: false, reason: e.reason ?? 'download_failed' }));
           await result(hubKey, hub, auth, raw.id, installed?.ok ? 'done' : 'failed', installed?.ok ? null : { reason: updateLine(installed?.reason, installed) });
         } finally {
           if (installed?.ok) restart = true;
@@ -501,11 +544,12 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         if (r.state === 'failed') await result(hubKey, hub, auth, raw.id, 'failed', { reason: r.reason, code: r.code });
       } else if (kind === 'deliver' && payload.reason === 'stop') {
         // The operator's Stop (audited by the hub): the run ends, its session is kept.
-        const stopped = await wake.stop({ hubKey, section, hub, auth }, payload.agent_id, payload.run).catch(() => false);
-        await result(hubKey, hub, auth, raw.id, stopped ? 'done' : 'failed', stopped ? null : { reason: ORDER_REASONS.no_run });
+        const stopped = await wake.stop({ hubKey, section, hub, auth }, payload.agent_id, payload.run).catch(() => null);
+        const reason = stopped === null ? 'The connector could not stop the running process.' : ORDER_REASONS.no_run;
+        await result(hubKey, hub, auth, raw.id, stopped ? 'done' : 'failed', stopped ? null : { reason });
       } else if (kind === 'deliver') {
         // The wake (wake.mjs): a turn starts, the running turn takes the item as a notice, or the order says why not.
-        const r = await wake.onDeliver({ hubKey, section, hub, auth, wakeBudget: budgetHubs.has(hubKey), briefs: briefVersions.get(hubKey) ?? null }, v.order, ORDER_REASONS);
+        const r = await wake.onDeliver({ hubKey, section, hub, auth, wakeBudget: supports(hubKey, 'token_wake_budget'), briefs: briefVersions.get(hubKey) ?? null }, v.order, ORDER_REASONS);
         if (r.state === 'done') await result(hubKey, hub, auth, raw.id, 'done', null);
         else if (r.state === 'failed') await result(hubKey, hub, auth, raw.id, 'failed', { reason: r.reason, code: r.code });
         else if (r.state === 'open') return 'wait';
@@ -537,13 +581,17 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
   async function resumeRestores(hubKey, section, hub, auth) {
     for (const s of activeRestores(home, hubKey)) {
       if (signal?.aborted || restart) return;
+      // A restored hub can hold this order while its onboarding request still looks active.
+      // The progress route accepts only this PC's open order. Preserve the journal if the hub cannot confirm it.
+      const progressPath = `/connector/v1/orders/${s.order_id}/progress`;
+      const permit = await request(hub, 'POST', progressPath, { headers: auth, body: { note: s.last_note || 'Checking checkout progress.' } }).catch(() => null);
+      if (permit?.status !== 200 || permit.json?.ok !== true) continue;
       const r = await (deps.runRestore ?? runRestore)({ home, hubKey, section, hub, auth, claudeJson, node: deps.node, connector: deps.connector, gitBin: deps.gitBin }, s);
       if (r.phase === 'waiting') {
         if (r.retry) log(`restore ${s.checkout_id}: will try again (${r.retry})`);
         if (r.note && r.note !== s.last_note) {
-          const p = await request(hub, 'POST', `/connector/v1/orders/${s.order_id}/progress`, { body: { note: r.note }, headers: auth }).catch((e) => ({ status: 0, reason: e.reason }));
+          const p = await request(hub, 'POST', progressPath, { body: { note: r.note }, headers: auth }).catch((e) => ({ status: 0, reason: e.reason }));
           if (p.status === 200) { s.last_note = r.note; saveRestore(home, s); }
-          else if (p.status === 404 || p.status === 409) { finishRestore(home, s, 'ended'); log(`restore ${s.checkout_id}: the hub closed the order; stopped`); }
         }
       } else if (r.phase === 'done') { log(`restore ${s.checkout_id}: confirmed`); await result(hubKey, hub, auth, s.order_id, 'done', { start_lines: r.start_lines, ...(r.notes?.length ? { notes: r.notes } : {}) }); }
       else if (r.phase === 'failed') { finishRestore(home, s, 'failed'); log(`restore ${s.checkout_id}: failed (${r.reason})`); await result(hubKey, hub, auth, s.order_id, 'failed', { reason: String(r.reason).slice(0, 200) }); }
@@ -581,7 +629,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
    */
   const handing = new Map();
   async function handovers(hubKey, section) {
-    section = sectionNow(hubKey, section);
+    if (refusedHubs.has(hubKey) || measured.has(hubKey) || !sectionNow(hubKey, section)) return;
     if (handing.get(hubKey)) { handing.set(hubKey, 'again'); return; }
     handing.set(hubKey, 'busy');
     try {
@@ -592,7 +640,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
           if (h.phase === 'confirmed' && h.agents) log(`hub ${section.hub_id}: key handover ${h.id} confirmed${h.failed?.length ? `; ${h.failed.length} folder(s) not built` : ''}`);
           else if (h.phase === 'failed') log(`hub ${section.hub_id}: key handover ${h.id} failed (${h.reason})`);
         }
-      } while (handing.get(hubKey) === 'again');
+      } while (handing.get(hubKey) === 'again' && !refusedHubs.has(hubKey) && !measured.has(hubKey) && sectionNow(hubKey, section));
     } catch (e) { log(`hub ${section.hub_id}: key handovers not carried out (${e.reason ?? e.message})`); } finally { handing.delete(hubKey); }
   }
 
@@ -612,7 +660,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     };
     while (!sig.aborted && !restart) {
       const t0 = Date.now();
-      const r = await openStream(hub, { headers: auth, signal: sig, query: `?installation=${install}`, onOrders: fetchOrders, onEvent: (n, d) => { if (n === 'vault_changed' && typeof d?.reader === 'string') syncHost.hint(d.reader); else if (n === 'handovers') handovers(hubKey, section); }, ...(deps.streamTimings ?? {}) });
+      const r = await openStream(hub, { headers: auth, signal: sig, query: `?installation=${install}`, onOrders: fetchOrders, onEvent: (n, d) => { if (n === 'vault_changed' && typeof d?.reader === 'string') syncHost.hint(d.reader, hubKey); else if (n === 'handovers') handovers(hubKey, section); }, ...(deps.streamTimings ?? {}) });
       if (sig.aborted || restart) break;
       if (r.status === 401 || r.status === 403) { log(`hub ${section.hub_id}: the push stream was refused (${r.status}); stopped`); break; }
       fails = Date.now() - t0 > 30_000 ? 0 : fails + 1;
@@ -627,8 +675,9 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         while (!sig.aborted && !restart && Date.now() < until) {
           const stopOnly = intakePaused(hubKey, section);
           if (stopOnly && !stopOnlyHubs.has(hubKey)) { await sleepOn(sig, 5000); continue; }
-          const p = await request(hub, 'GET', `/connector/v1/orders?wait=${deps.longPollWait ?? 25}${stopOnly ? '&stop_only=1' : ''}`, { headers: auth, timeoutMs: ((deps.longPollWait ?? 25) + 10) * 1000 }).catch((e) => ({ status: 0, reason: e.reason }));
-          if (p.status === 200 && Array.isArray(p.json?.orders)) { if (p.json.orders.length) await orders(hubKey, section, hub, auth, p.json.orders).catch((e) => log(`hub ${section.hub_id}: orders failed (${e.reason ?? e.message})`)); }
+          const p = await request(hub, 'GET', `/connector/v1/orders?wait=${deps.longPollWait ?? 25}${stopOnly ? '&stop_only=1' : ''}`, { headers: {...auth,'x-conclave-order-replay':'1'}, timeoutMs: ((deps.longPollWait ?? 25) + 10) * 1000 }).catch((e) => ({ status: 0, reason: e.reason }));
+          if (sig.aborted || restart) return;
+          if (p.status === 200 && Array.isArray(p.json?.orders)) { if (p.json.orders.length) await orders(hubKey, section, hub, auth, p.json.orders, p.json.rehanded ?? []).catch((e) => log(`hub ${section.hub_id}: orders failed (${e.reason ?? e.message})`)); }
           else if (p.status === 401 || p.status === 403) return;
           else await sleepOn(sig, 5000);
         }
@@ -639,18 +688,19 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       await sleepOn(sig, Math.max((r.retryAfter ?? 0) * 1000, Math.min(60_000, (deps.streamBackoffMs ?? 2000) * 2 ** Math.min(fails, 5)) * (0.5 + (deps.random ?? Math.random)())));
     }
   }
-  const sleepOn = (sig, ms) => new Promise((r) => { const t = setTimeout(r, ms); sig.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); });
+
   function ensureStream(hubKey, section, hub, auth) {
     if (deps.noStream || measured.has(hubKey)) return;
     // A stream opened on an origin the key file no longer names (the hub moved behind a relay) is dropped and opened again on the new one.
     const open = streams.get(hubKey);
-    if (open && open.origin !== hub.origin) { log(`hub ${section.hub_id}: the hub's address changed; the push stream is opened again`); open.abort(); streams.delete(hubKey); }
+    if (open && (open.origin !== hub.origin || open.appKey !== section.app_key)) { log(`hub ${section.hub_id}: the pairing changed; reopening the push stream`); open.abort(); streams.delete(hubKey); }
     if (streams.has(hubKey)) return;
     const ac = new AbortController();
-    ac.origin = hub.origin;
-    signal?.addEventListener('abort', () => ac.abort(), { once: true });
+    ac.origin = hub.origin; ac.appKey = section.app_key;
+    const stop = () => ac.abort();
+    signal?.addEventListener('abort', stop, { once: true });
     streams.set(hubKey, ac);
-    runStream(hubKey, section, hub, auth, ac).catch((e) => log(`hub ${section.hub_id}: the push stream stopped (${e.message})`)).finally(() => { if (streams.get(hubKey) === ac) streams.delete(hubKey); });
+    runStream(hubKey, section, hub, auth, ac).catch((e) => log(`hub ${section.hub_id}: the push stream stopped (${e.message})`)).finally(() => { signal?.removeEventListener('abort', stop); if (streams.get(hubKey) === ac) streams.delete(hubKey); });
   }
 
   /** One audit entry per grandfathered folder of this hub; kept and tried again at the next check-in when the hub does not take them. */
@@ -660,16 +710,16 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     if (!todo.length) return;
     try {
       const r = await request(hub, 'POST', '/connector/v1/folders-allowed-with-pickup', { body: { allowed: todo.map((t) => ({ agent_id: t.agent_id, ref: t.ref })) }, headers: auth });
-      if (r.status === 200) markPickupAudited(home, todo.map((t) => t.key)); else log(`hub ${section.hub_id}: folders allowed with a pickup not audited yet (${r.status})`);
+      if (auditAcknowledged(r, todo.length)) markPickupAudited(home, todo.map((t) => t.key)); else log(`hub ${section.hub_id}: folders allowed with a pickup not audited yet (${r.status})`);
     } catch (e) { log(`hub ${section.hub_id}: folders allowed with a pickup not audited yet (${e.reason ?? e.message})`); }
   }
 
   async function auditGrandfathered(hubKey, section, hub, auth) {
-    const todo = unauditedGrandfathered(home, section.hub_id);
+    const todo = unauditedGrandfathered(home, section.hub_id).slice(0, 200);
     if (!todo.length) return;
     try {
-      const r = await request(hub, 'POST', '/connector/v1/folders-grandfathered', { body: { agents: todo.slice(0, 200).map((t) => t.agent) }, headers: auth });
-      if (r.status === 200) markAudited(home, todo.slice(0, 200).map((t) => t.key)); else log(`hub ${section.hub_id}: grandfathered folders not audited yet (${r.status})`);
+      const r = await request(hub, 'POST', '/connector/v1/folders-grandfathered', { body: { agents: todo.map((t) => t.agent) }, headers: auth });
+      if (auditAcknowledged(r, todo.length)) markAudited(home, todo.map((t) => t.key)); else log(`hub ${section.hub_id}: grandfathered folders not audited yet (${r.status})`);
     } catch (e) { log(`hub ${section.hub_id}: grandfathered folders not audited yet (${e.reason ?? e.message})`); }
   }
 
@@ -688,7 +738,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     if (!list.length || sentFolders.get(hubKey) === sig) return;
     try {
       const r = await request(hub, 'POST', '/connector/v1/folders', { body: { folders: list }, headers: auth });
-      if (r.status === 200) { sentFolders.set(hubKey, sig); if (r.json?.proposed) log(`hub ${section.hub_id}: ${r.json.proposed} folder(s) proposed; the operator approves them in the console`); if (r.json?.refused?.length) log(`hub ${section.hub_id}: the hub refused ${r.json.refused.length} folder(s) (${[...new Set(r.json.refused.map((x) => x.reason))].join(', ')})`); }
+      if (r.status === 200 && Number.isInteger(r.json?.proposed)) { sentFolders.set(hubKey, sig); if (r.json?.proposed) log(`hub ${section.hub_id}: ${r.json.proposed} folder(s) proposed; the operator approves them in the console`); if (r.json?.refused?.length) log(`hub ${section.hub_id}: the hub refused ${r.json.refused.length} folder(s) (${[...new Set(r.json.refused.map((x) => x.reason))].join(', ')})`); }
       else log(`hub ${section.hub_id}: folders not registered yet (${r.status})`);
     } catch (e) { log(`hub ${section.hub_id}: folders not registered yet (${e.reason ?? e.message})`); }
   }
@@ -698,12 +748,20 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
    * (the request id). Kept and tried again at the next check-in when the hub does not take it. The hub keeps one audit entry per
    * denial and alerts on repeats for one agent.
    */
-  async function reportDenied(hubKey, section, hub, auth) {
+  function auditAcknowledged(r, count) {
+    const audited = r.json?.audited;
+    return r.status === 200 && Number.isInteger(audited) && audited >= 0 && audited <= count;
+  }
+  async function reportDenied(hubKey, section, hub, auth, supportsReceipts) {
     const todo = unreportedDenials(home).filter((d) => (d.kind === 'pickup' ? d.hub_key === hubKey : d.hub_id === section.hub_id)).slice(0, 50);
     if (!todo.length) return;
     try {
-      const r = await request(hub, 'POST', '/connector/v1/folders-denied', { body: { denied: todo.map((d) => (d.kind === 'pickup' ? { what: 'pickup', request: String(d.request).slice(0, 100) } : { what: 'folder', agent: String(d.agent).slice(0, 100) })) }, headers: auth });
-      if (r.status === 200) { markDenialsReported(home, todo.map((d) => d.id)); pruneDenied(home); } else log(`hub ${section.hub_id}: a denial is not reported yet (${r.status})`);
+      const denied = todo.map(d => ({
+        ...(d.kind === 'pickup' ? { what: 'pickup', request: String(d.request).slice(0, 100) } : { what: 'folder', agent: String(d.agent).slice(0, 100) }),
+        ...(supportsReceipts ? { receipt: d.receipt } : {}),
+      }));
+      const r = await request(hub, 'POST', '/connector/v1/folders-denied', { body: { denied }, headers: auth });
+      if (auditAcknowledged(r, todo.length)) { markDenialsReported(home, todo); pruneDenied(home); } else log(`hub ${section.hub_id}: a denial is not reported yet (${r.status})`);
     } catch (e) { log(`hub ${section.hub_id}: a denial is not reported yet (${e.reason ?? e.message})`); }
 
   }
@@ -738,13 +796,23 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     aliveAt.set(hubId, t); log(`hub ${hubId}: checked in`);
   }
 
-  /** What `conclave service status` shows: the last 200 and, when the hub's latest answer was a refusal, that (at most every 20 s). */
-  function noteAnswer(hubId) {
-    const t = Date.now();
-    if (t - recordedAt < 20_000) return;
-    recordedAt = t; recordCheckIn(home, hubId, okAt, refusedAt);
+  // A refusal must refer to the same hub's last success. Persist state changes immediately.
+  function noteAnswer(hubKey, hubId, refused) {
+    const now = Date.now();
+    const previous = checkIns.get(hubKey);
+    const at = refused ? previous?.at ?? null : now;
+    const write = !previous || previous.refused !== refused || now - previous.written >= 20_000;
+    checkIns.set(hubKey, { at, refused, written: write ? now : previous.written });
+    if (write) recordCheckIn(home, hubId, at, refused ? now : null);
   }
   let keysSweptAt = 0;
+  function stopHubWork(hubKey) {
+    if (activeJob?.hubKey === hubKey) activeJob.controller.abort();
+    bridges.get(hubKey)?.abort(); bridges.delete(hubKey);
+    streams.get(hubKey)?.abort(); streams.delete(hubKey);
+    syncHost.stop(hubKey);
+    features.delete(hubKey);
+  }
   async function tick(hubKey, section) {
     // A transfer key the hub never asked to drop goes after 72 hours (packorder.mjs), checked hourly, not only when a key order comes.
     if (Date.now() - keysSweptAt > 3600_000) { keysSweptAt = Date.now(); try { sweepTransferKeys(home); } catch { /* the next hour sweeps */ } }
@@ -752,30 +820,18 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     if (!c.ok) { forgetUpdates(hubKey); log(`hub ${section.hub_id}: not contacted (${c.reason})`); return; }
     const hub = c.hub, auth = { Authorization: `Bearer ${section.app_key}` };
     let r;
-    try { r = await request(hub, 'POST', '/connector/v1/check-in', { body: { ...report(home, hubKey, pc, section, contextCache, soloHubs.has(hubKey)), solo_job_opt_in: true, solo_files_opt_in: true, solo_claude_opt_in: true, solo_hermes_opt_in: true, solo_ssh_evidence_opt_in: true }, headers: auth }); } catch (e) { forgetUpdates(hubKey); log(`hub ${section.hub_id}: check-in failed (${e.reason})`); return; }
-    if (r.json?.solo_jobs === true) soloHubs.add(hubKey); else soloHubs.delete(hubKey);
-    if (r.json?.solo_files === true) soloFileHubs.add(hubKey); else soloFileHubs.delete(hubKey);
-    if (r.json?.solo_folder_preflight === true) soloPreflightHubs.add(hubKey); else soloPreflightHubs.delete(hubKey);
-    if (r.json?.solo_additional_source === true) soloAdditionalSourceHubs.add(hubKey); else soloAdditionalSourceHubs.delete(hubKey);
-    if (r.json?.solo_folder_access === true) soloFolderHubs.add(hubKey); else soloFolderHubs.delete(hubKey);
-    if (r.json?.solo_project_edits === true) soloEditHubs.add(hubKey); else soloEditHubs.delete(hubKey);
-    if (r.json?.solo_claude === true) soloClaudeHubs.add(hubKey); else soloClaudeHubs.delete(hubKey);
-    if (r.json?.solo_hermes === true) soloHermesHubs.add(hubKey); else soloHermesHubs.delete(hubKey);
-    if (r.json?.solo_hermes_job_model === true) soloHermesModelHubs.add(hubKey); else soloHermesModelHubs.delete(hubKey);
-    if (r.json?.solo_teams === true) soloTeamHubs.add(hubKey); else soloTeamHubs.delete(hubKey);
-    if (r.json?.solo_ssh_evidence === true) soloSshHubs.add(hubKey); else soloSshHubs.delete(hubKey);
-    if (r.json?.solo_apply === true) soloApplyHubs.add(hubKey); else soloApplyHubs.delete(hubKey);
+    try { r = await request(hub, 'POST', '/connector/v1/check-in', { body: { ...report(home, hubKey, pc, section, contextCache, supports(hubKey, 'solo_jobs'), supports(hubKey, 'project_repositories')), solo_job_opt_in: true, solo_files_opt_in: true, solo_claude_opt_in: true, solo_hermes_opt_in: true, solo_ssh_evidence_opt_in: true }, headers: auth }); } catch (e) { forgetUpdates(hubKey); log(`hub ${section.hub_id}: check-in failed (${e.reason})`); return; }
+    if (!sectionNow(hubKey, section)) return;
     // Any answer at all (even a refusal or a 5xx) shows a hub is there: the watchdog restarts a worker that gets no answer, not one that is refused,
     // because a suspended PC or a revoked key is a normal state and a restart would not change it.
     if (r.status > 0) lastAnswerAt = Date.now();
     if (r.status !== 200) forgetUpdates(hubKey);
-    if (r.status === 401 || r.status === 403) { refusedAt = Date.now(); noteAnswer(section.hub_id); }
-    if (r.status === 401) {
-      if (activeJob?.hubKey === hubKey) activeJob.controller.abort();
-      bridges.get(hubKey)?.abort(); bridges.delete(hubKey);
-      streams.get(hubKey)?.abort(); streams.delete(hubKey);
+    if (r.status === 401 || r.status === 403) {
+      refusedHubs.add(hubKey);
+      noteAnswer(hubKey, section.hub_id, true);
+      stopHubWork(hubKey);
       await syncShortLogins(home,hubKey,[],async()=>null).catch(()=>log('Local logins could not be removed.'));
-      if (r.json?.error !== 'disconnected') { log(`hub ${section.hub_id}: the app key was refused (PC suspended or key revoked)`); return; }
+      if (r.status !== 401 || r.json?.error !== 'disconnected') { log(`hub ${section.hub_id}: the app key was refused (PC suspended or key revoked)`); return; }
       log(`hub ${section.hub_id}: this hub disconnected this PC; finishing the disconnect`);
       const d = await disconnect(home, { hubId: section.hub_id, caSha256: section.ca_sha256 }, { claudeJson }).catch((e) => ({ state: 'resume_later', error: e.message }));
       log(`hub ${section.hub_id}: disconnect ${d.state === 'resume_later' ? 'not finished; tried again at the next check-in' : d.state}`);
@@ -784,14 +840,25 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       return;
     }
     if (r.status !== 200) { log(`hub ${section.hub_id}: check-in answered ${r.status}`); return; }
+    if (r.json?.ok !== true) {
+      forgetUpdates(hubKey);
+      log(`hub ${section.hub_id}: invalid check-in response`);
+      return;
+    }
+    refusedHubs.delete(hubKey);
+    features.set(hubKey, new Set(Object.keys(r.json).filter(key => r.json[key] === true)));
+    if (r.json?.measure_only === true) {
+      if (!measured.has(hubKey)) measured.set(hubKey, []);
+      stopHubWork(hubKey);
+    } else measured.delete(hubKey);
     if (r.json?.stop_only_orders === true) stopOnlyHubs.add(hubKey); else stopOnlyHubs.delete(hubKey);
-    okAt = Date.now(); refusedAt = null;
-    noteAnswer(section.hub_id);
+    noteAnswer(hubKey, section.hub_id, false);
     noteAlive(section.hub_id);
     await flushOutbox(outboxContext(hubKey, hub, auth)).catch((e) => log(`hub ${section.hub_id}: results not sent (${e.reason ?? e.message})`));
     await auditGrandfathered(hubKey, section, hub, auth);
     await auditPickupAllowed(hubKey, section, hub, auth);
-    await reportDenied(hubKey, section, hub, auth);
+    if (r.json?.recovery_pending) await reconcileHeldOrders(outboxContext(hubKey,hub,auth)).catch(() => log('Receipt reconciliation will retry on the next check-in.'));
+    await reportDenied(hubKey, section, hub, auth, r.json?.denial_receipts === true);
     await registerFolders(hubKey, section, hub, auth);
     await syncShortLogins(home,hubKey,r.json?.short_logins,async (body)=>{
       const issued=await request(hub,'POST','/connector/v1/short-login',{body,headers:auth});
@@ -802,11 +869,12 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     // build before it must still be able to read the file.
     if (!encrypted) { encrypted = true; try { if (encryptInPlace(home)) log('the key file is now encrypted at rest'); } catch (e) { log(`the key file could not be encrypted (${e.reason ?? e.message})`); } }
     const oldBridge = bridges.get(hubKey);
-    if (oldBridge && oldBridge.origin !== hub.origin) { oldBridge.abort(); bridges.delete(hubKey); }
-    if (!bridges.has(hubKey) && !deps.noBridge) {
+    if (oldBridge && (oldBridge.origin !== hub.origin || oldBridge.appKey !== section.app_key)) { oldBridge.abort(); bridges.delete(hubKey); }
+    if (!measured.has(hubKey) && !bridges.has(hubKey) && !deps.noBridge) {
       const ac = new AbortController();
-      ac.origin = hub.origin;
-      signal?.addEventListener('abort', () => ac.abort(), { once: true });
+      ac.origin = hub.origin; ac.appKey = section.app_key;
+      const stop = () => ac.abort();
+      signal?.addEventListener('abort', stop, { once: true });
       bridges.set(hubKey, ac);
       // A send reads only from the sending agent's own folder on this hub, never the connector's own folder (docs/transfers.md).
       const agentFolders = (who) => ownFoldersOf(foldersOfHub(home, section.hub_id, section.ca_sha256), who, (b) => agentIdOf(home, hubKey, b.agent));
@@ -814,10 +882,22 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       // The receiver is told apart by its agent id where this PC knows it (the binding's, else the id its relay recorded), by label only where it does not.
       const foreignFolders = (who) => foreignFoldersOf(foldersOfHub(home, section.hub_id, section.ca_sha256), who, (b) => agentIdOf(home, hubKey, b.agent));
       runBridge({ hub: hub.origin, key: section.app_key, signal: ac.signal, fetch: pinnedFetch(hub), log: (...a) => log(`transfers ${section.hub_id}: ${a.join(' ')}`), agentFolders, foreignFolders, refusedDirs: [home] })
-        .catch((e) => log(`transfers ${section.hub_id} stopped: ${e.message}`)).finally(() => { if (bridges.get(hubKey) === ac) bridges.delete(hubKey); });
+        .catch((e) => log(`transfers ${section.hub_id} stopped: ${e.message}`)).finally(() => { signal?.removeEventListener('abort', stop); if (bridges.get(hubKey) === ac) bridges.delete(hubKey); });
     }
-    if (r.json?.measure_only === true) { if (!measured.has(hubKey)) measured.set(hubKey, []); } else measured.delete(hubKey);
-    if (measured.has(hubKey)) { streams.get(hubKey)?.abort(); streams.delete(hubKey); } else { ensureStream(hubKey, section, hub, auth); if (!deps.noSync) { try { syncHost.ensure(section, hub, signal); } catch (e) { log(`sync: could not start (${e.message})`); } } } // a measure-only PC opens no stream and mirrors nothing
+    if (!measured.has(hubKey)) {
+      ensureStream(hubKey, section, hub, auth);
+      if (!deps.noSync) {
+        if (r.json.project_repositories && !repositoryRuns.has(hubKey)) {
+          repositoryRuns.add(hubKey);
+          const active = () => !signal?.aborted && !refusedHubs.has(hubKey) && !measured.has(hubKey) &&
+            repositoryPairingCurrent(home, hubKey, section);
+          runProjectRepositories(home, hubKey, hub, auth, { log, active })
+            .catch(e => log('Repository sync will retry (' + e.message + ').')).finally(() => repositoryRuns.delete(hubKey));
+        }
+        try { syncHost.ensure(section, hub, signal); }
+        catch (e) { log(`sync: could not start (${e.message})`); }
+      }
+    }
     // Skills (skillsync.mjs) come before the wake, so an agent's next turn sees what the console turned on. An older hub sends no `skills`.
     if (!measured.has(hubKey) && r.json?.skills) await skills(section, hub, auth, r.json.skills);
     // The briefs too, before the wake. An older hub sends no `briefs`: its agents keep the role file they have.
@@ -826,8 +906,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     if (!measured.has(hubKey) && briefManifest) await briefs(hubKey, section, hub, auth, briefManifest).catch((e) => log(`hub ${section.hub_id}: briefs not brought up to date (${e.reason ?? e.message})`));
     let wctx;
     if (!measured.has(hubKey)) {
-      if (r.json?.token_wake_budget === true) budgetHubs.add(hubKey); else budgetHubs.delete(hubKey);
-      wctx = { hubKey, section, hub, auth, wakeBudget: budgetHubs.has(hubKey), briefs: briefManifest };
+      wctx = { hubKey, section, hub, auth, wakeBudget: supports(hubKey, 'token_wake_budget'), briefs: briefManifest };
       if (!adopted.has(hubKey)) { adopted.add(hubKey); await wake.adopt(wctx).catch((e) => log(`wake: ${e.message}`)); }
     }
     if (measured.has(hubKey) && hardwareOptIn(home)) await sendSamples(section, hub, auth, measured.get(hubKey));
@@ -837,7 +916,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       await orders(hubKey, section, hub, auth).catch((e) => log(`hub ${section.hub_id}: orders failed (${e.reason ?? e.message})`));
     if (restart) return;
     if (!measured.has(hubKey)) await resumeRestores(hubKey, section, hub, auth).catch((e) => log(`hub ${section.hub_id}: restore failed (${e.reason ?? e.message})`));
-    if (!restart && !updating && autoUpdateOn(home)) await checkAutomaticUpdate(hubKey, hub, auth);
+    if (!restart && !updating && autoUpdateOn(home)) await checkAutomaticUpdate(hubKey, section, hub, auth);
     if (wctx && !restart && !updating && !updateWaiting() && !wakeTicks.has(hubKey)) {
       const run = wake.tick(wctx).catch((e) => log(`wake: ${e.message}`)).finally(() => { wakeTicks.delete(hubKey); });
       wakeTicks.set(hubKey, run);
@@ -899,6 +978,9 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
     // A hub that is configured and not disconnected is one the watchdog expects to reach; with none, its clock only waits.
     watching = kf.ok && Object.values(kf.data.hubs).some((h) => !h.disconnected_at);
     if (!watching) lastAnswerAt = Date.now();
+    for (const k of new Set([...streams.keys(), ...bridges.keys(), ...syncHost.hubs(), ...(activeJob ? [activeJob.hubKey] : [])])) {
+      if (!kf.ok || !kf.data.hubs[k] || kf.data.hubs[k].disconnected_at) stopHubWork(k);
+    }
     if (kf.ok) {
       for (const k of updateChecked.keys()) if (!kf.data.hubs[k] || kf.data.hubs[k].disconnected_at) forgetUpdates(k);
       for (const [k, s] of Object.entries(kf.data.hubs)) {
@@ -925,7 +1007,7 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
         }
       }
     }
-    if (!restart) await sleep(interval);
+    if (!restart) await sleepOn(signal, interval);
   }
   for (const ac of bridges.values()) ac.abort();
   for (const ac of streams.values()) ac.abort();

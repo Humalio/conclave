@@ -22,12 +22,20 @@ const READ = list(`
   GET /api/agents/:id/context/history
   GET /api/agents/:id/directives
   GET /api/agents/:id/brief
+  GET /api/agents/:id/challenge-provider
+  GET /api/challenges/:id
+  GET /api/challenges/:id/questions
+  GET /api/challenges/decisions
+  GET /api/challenges/setup
+  GET /api/teams/:id/challenge-defaults
+  GET /api/teams/:id/challenges
   GET /api/agents/:id/message-states
   GET /api/agents/:id/usage
   GET /api/agents/:id/wake
   GET /api/agents/:id/delegate/preview
   GET /api/alerts
   GET /api/asks
+  GET /api/asks/recipients
   GET /api/asks/:id
   GET /api/audit
   GET /api/blueprint/attention
@@ -237,6 +245,20 @@ const CONFIRM = list(`
 `);
 
 const NEVER = list(`
+  PATCH /api/challenges/:id
+  POST /api/challenges
+  POST /api/challenges/:id/answer
+  POST /api/challenges/:id/messages
+  PUT /api/agents/:id/brief/profiles/:itemId
+  PUT /api/agents/:id/challenge-provider
+  PUT /api/challenges/:id/question
+  PUT /api/teams/:id/challenge-defaults
+  GET /api/projects/:id/repository
+  PUT /api/projects/:id/repository
+  POST /api/projects/:id/repository/attachments
+  DELETE /api/projects/:id/repository/attachments/:attachment
+  POST /api/projects/:id/repository/attachments/:attachment/resume
+  DELETE /api/asks/:id
   GET /api/projects/:id/external-ids
   GET /api/projects/:id/roadmap
   GET /api/projects/:id/budget
@@ -244,6 +266,7 @@ const NEVER = list(`
   POST /api/projects/:id/budget-handoffs/:handoff
   PUT /api/projects/:id/budget-manager
   GET /api/library/:id/sources
+  PUT /api/agents/:id/brief/team
   PUT /api/library/:id/sources
   POST /api/library/:id/restore
   POST /api/projects/:id/items/:key/clarify
@@ -275,6 +298,10 @@ const NEVER = list(`
   POST /api/asks/:id/dismiss
   POST /api/asks/:id/restore
   POST /api/agents/:id/wake/again
+  POST /api/agents/:id/work-folder
+  GET /api/work-permission-questions
+  POST /api/agents/:id/work-permission
+  POST /api/agents/:id/work-permission/answer
   POST /api/alerts/:id/ack
   POST /api/alerts/:id/close
   POST /api/alerts/:id/suspend-key
@@ -459,10 +486,17 @@ const NEVER = list(`
   POST /api/teams/:id/tasks/:taskId/attachments
   POST /api/teams/:id/tasks/:taskId/block
   POST /api/teams/:id/tasks/:taskId/cancel
+  POST /api/teams/:id/tasks/:taskId/close
   POST /api/teams/:id/tasks/:taskId/demote
   POST /api/teams/:id/tasks/:taskId/discard
   POST /api/teams/:id/tasks/:taskId/dismiss
   POST /api/teams/:id/tasks/:taskId/postpone
+  GET /api/teams/:id/tasks/:taskId/knowledge/:referenceId/identity
+  POST /api/teams/:id/tasks/:taskId/knowledge/:referenceId/identity/enable
+  POST /api/teams/:id/tasks/:taskId/knowledge/:referenceId/identity/confirm
+  GET /api/teams/:id/tasks/:taskId/knowledge/:referenceId/citations
+  POST /api/teams/:id/tasks/:taskId/knowledge
+  DELETE /api/teams/:id/tasks/:taskId/knowledge/:referenceId
   POST /api/teams/:id/tasks/:taskId/questions
   POST /api/teams/:id/tasks/:taskId/reassign
   POST /api/teams/:id/tasks/:taskId/restore

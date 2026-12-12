@@ -12,6 +12,7 @@
  */
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { keyFilePath } from './keyfile.mjs';
 import { readJson, atomicWrite, pathKey, canonicalFolder, folderIdentity } from './paths.mjs';
 import { allBindings, configHash, registryPath, resolveFolder } from './registry.mjs';
@@ -152,11 +153,15 @@ export function denyPickup(home, key) {
 }
 /** Denials the hub has not been told about: `[{id, kind, agent?, hub_id?, hub_key?, request?}]`. Kept (and tried again) until markDenialsReported. */
 export function unreportedDenials(home) {
-  return Object.entries(denied(load(pendingPath(home)))).filter(([, v]) => v.reported === false).map(([id, v]) => (v.kind === 'pickup' ? { id, kind: 'pickup', hub_key: v.hub_key, request: v.request } : { id, kind: 'folder', agent: v.agent, hub_id: v.hub_id }));
+  return Object.entries(denied(load(pendingPath(home)))).filter(([, v]) => v.reported === false).map(([id, v]) => ({
+    id, receipt: denialReceipt(id, v),
+    ...(v.kind === 'pickup' ? { kind: 'pickup', hub_key: v.hub_key, request: v.request } : { kind: 'folder', agent: v.agent, hub_id: v.hub_id }),
+  }));
 }
-export function markDenialsReported(home, ids) {
+const denialReceipt = (id, value) => createHash('sha256').update(JSON.stringify([id, value.denied_at])).digest('hex');
+export function markDenialsReported(home, entries) {
   const p = load(pendingPath(home)), d = denied(p);
-  for (const id of ids) if (d[id]) d[id].reported = true;
+  for (const { id, receipt } of entries) if (d[id] && denialReceipt(id, d[id]) === receipt) d[id].reported = true;
   atomicWrite(pendingPath(home), JSON.stringify(p, null, 2) + '\n');
 }
 /** Forgets what is older than the deny memory (and was reported). */

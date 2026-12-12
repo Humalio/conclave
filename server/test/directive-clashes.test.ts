@@ -83,6 +83,7 @@ describe('see as one agent and clash hints', () => {
     const both = agent('both'), one = agent('one'), two = agent('two');
     const t1 = team('first', both, one), t2 = team('second', both, two);
     const older = dir('Review every change', 'team', t1), newer = dir('Review every change', 'team', t2);
+    app.db.prepare('UPDATE directives SET created_at=? WHERE id=?').run(older.created_at + 1, newer.id);
     const v = app.directives.agentView(both.id).directives;
     expect(v.findIndex((d) => d.id === older.id)).toBeLessThan(v.findIndex((d) => d.id === newer.id));
     expect(hintIds(v.find((d) => d.id === older.id)!.overrides)).toEqual([newer.id]);
@@ -94,6 +95,39 @@ describe('see as one agent and clash hints', () => {
     expect(row(older.id).overrides).toEqual([]);
     expect(row(newer.id).overridden_by).toEqual([]);
     retire(older, newer);
+  });
+
+  it('breaks timestamp ties by ID across reads and console hints, and lets an exemption change the result', () => {
+    const a = agent('tie');
+    const t = team('same time', a);
+    const rules = [dir('Run checks', 'team', t), dir('Run checks', 'team', t)].sort((x, y) => x.id < y.id ? -1 : 1);
+    const winner = rules[0]!, other = rules[1]!;
+    app.db.prepare('UPDATE directives SET created_at=1 WHERE id IN (?,?)').run(winner.id, other.id);
+    const order = () => app.directives.read(a.id).filter((d) => rules.some((r) => r.id === d.id)).map((d) => d.id);
+    expect(order()).toEqual([winner.id, other.id]);
+    expect(hintIds(row(winner.id).overrides)).toEqual([other.id]);
+    app.directives.exempt(winner.id, { kind: 'agent', ref: a.id }, sys);
+    expect(order()).toEqual([other.id]);
+    expect(row(other.id).overridden_by).toEqual([]);
+    retire(winner, other);
+  });
+
+  it('keeps reports and repeats separate for an agent in two teams', () => {
+    const a = agent('shared');
+    const t = team('one', a), u = team('two', a);
+    const rule = dir('Review policy', 'team', t);
+    const report = { title: rule.title, summary: 'Allow exceptions.' };
+    expect(() => app.directives.report(a.id, report)).toThrow(/Choose team_id/);
+    expect(() => app.directives.report(a.id, { ...report, team_id: team('other', agent('outsider')) })).toThrow(/belong/);
+    const first = app.directives.report(a.id, { ...report, team_id: t });
+    const second = app.directives.report(a.id, { ...report, team_id: u, summary: rule.body });
+    expect(second).toMatchObject({ status: 'open', team_id: u });
+    expect(first.id).not.toBe(second.id);
+    const inbox = app.directives.reports();
+    expect(inbox.find((r) => r.id === first.id)?.revision_id).toBe(rule.id);
+    expect(inbox.find((r) => r.id === second.id)?.revision_id).toBeNull();
+    expect(app.directives.report(a.id, { ...report, team_id: u }).id).toBe(second.id);
+    retire(rule);
   });
 
   it('team directives count only clashes among the team\'s members', () => {

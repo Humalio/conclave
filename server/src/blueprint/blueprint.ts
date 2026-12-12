@@ -25,7 +25,8 @@ import { claimSupport, paperReadiness, contradicts, decided, type Support, type 
 import { glossaryOf, findCodes, termWords, resolve, splitBody, leadingCode, acceptanceEmpty, isNoiseCode, citedSources, citedRefs, classifySource, warn, issueText, type Known, type TermRef, type Warning, type PlainCheck } from './plain.js';
 import { opRight, batchVerdict, type BpRole, type Verdict } from './rights.js';
 import { collabRight, type CollabCtx } from './collabRights.js';
-import { STATUS_FORMAT, openRequest, openRequests, answerRequests, openRefine, requestById, refineKeys, refineChecks, type RequestScope, type RequestRow, type RefineChecks } from './requests.js';
+import { STATUS_FORMAT, openRequest, openRequests, answerRequests, openRefine, requestById, refineKeys, refineChecks, refineType, type RequestScope, type RequestRow, type RefineChecks } from './requests.js';
+import { ROADMAP_KINDS, roadmapChartSource, roadmapCopySchema } from './roadmap.js';
 import { scanRefs, RefError } from '../util/refs.js';
 import type { Keys } from '../keys/keys.js';
 import type { Audit, Actor } from '../audit/audit.js';
@@ -148,6 +149,7 @@ export interface Proposal {
   /** The refine request it answers, the ops the operator left out of a partial apply (index and key), and how many were written. */
   request_id: number | null; declined: { index: number; key: string | null }[] | null; applied_ops: number | null;
   criteria_refinement?: boolean;
+  roadmap_refinement?: boolean;
   /** Per op: the indices of the ops it needs (parent staged in the batch, link to a new key, same group, earlier op on the same key). */
   needs?: number[][];
   /** What the proposer was told of each op when the batch was filed: whom it was proposed to, and why. */
@@ -285,7 +287,12 @@ export interface ReadQuery {
   plain?: 'issues';
 }
 export interface ChainLink { key: string; kind: string; title: string; status: string | null; confidence?: string | null; contrary?: true; from?: ChainLink[] }
+export interface PaperEvidenceReview {
+  token: string; reviewed: boolean; pending_proposal: string | null;
+  claims: {claim: string; evidence: string[]}[]; findings: string[];
+}
 export interface ReadItem {
+  summary_review?: PaperEvidenceReview | null;
   key: string; kind: string; title: string; status: string | null; parent: string | null; team_id: string | null; links: string[];
   /** Who last changed it (operator, import:<source>, agent:<id>), and the trust of its text for this reader (F-23). */
   updated_by: string; trust: Trust;
@@ -337,8 +344,8 @@ export interface ReportFacts {
 export interface SupportChange { key: string; was: Support | null; now: Support | null }
 /** A live claim with its support and the live items linked to it as evidence. */
 export interface ClaimRowState extends ClaimState {
-  title: string; parent: string | null; team_id: string | null; updated_at: number;
-  evidence: (EvidenceItem & { updated_at: number; source_changed?: boolean })[];
+  title: string; body: string | null; parent: string | null; team_id: string | null; updated_at: number;
+  evidence: (EvidenceItem & { updated_at: number; revision: number; pinned?: true; source_changed?: boolean })[];
 }
 
 export interface WriteResult {
@@ -1120,8 +1127,11 @@ export class Blueprint {
   requestRefine(teamId: string, a: { note: string; keys: string[]; checks: RefineChecks }, actor: BpActor): { id: number; edited: boolean } {
     const p = this.projectOfTeam(teamId);
     if (!p) throw err('invalid_state', 'The team is not in a project.');
-    const live = new Set(this.items(p.id, a.checks.criteria ? { kinds: ['ac'] } : {}).map((i) => i.key));
+    if (a.checks.criteria && a.checks.roadmap) throw err('invalid_argument', 'Choose Roadmap or acceptance criteria.');
+    const kinds = a.checks.roadmap ? ROADMAP_KINDS : a.checks.criteria ? ['ac'] : undefined;
+    const live = new Set(this.items(p.id, { kinds }).filter((item) => !a.checks.roadmap || !item.team_id || item.team_id === teamId).map((i) => i.key));
     const keys = [...new Set(a.keys)].filter((k) => live.has(k));
+    if (a.checks.roadmap && (!keys.length || keys.length !== new Set(a.keys).size)) throw err('invalid_argument', 'Choose existing Roadmap items in this team’s scope.');
     if (!keys.length) throw err('invalid_argument', a.checks.criteria ? 'Pick at least one acceptance criterion that exists.' : 'Pick at least one requirement that exists.');
     const note = a.note.trim();
     if (!note || note.length > 2000) throw err('invalid_argument', 'Say what should change, in 1 to 2000 characters.');
@@ -1133,8 +1143,8 @@ export class Blueprint {
     });
   }
   /** The team's open refine request, if any. */
-  openRefineOf(teamId: string, criteria = false): RequestRow | undefined {
-    return openRequests(this.db, teamId, 'plan').find((r) => r.scope_keys !== null && !!refineChecks(r).criteria === criteria);
+  openRefineOf(teamId: string, criteria = false, roadmap = false): RequestRow | undefined {
+    return openRequests(this.db, teamId, 'plan').find((r) => r.scope_keys !== null && refineType(refineChecks(r)) === refineType({ criteria, roadmap }));
   }
   /**
    * A refine proposal's rules (enforced at filing): only the request's own team may answer it; every op says why (at most
@@ -1153,6 +1163,21 @@ export class Blueprint {
       const at = `op ${i + 1}`;
       if (!o.reason?.trim()) throw err('invalid_argument', `${at}: a refine proposal gives a reason on every op (at most 200 characters).`);
       if (o.reason.length > 200) throw err('invalid_argument', `${at}: the reason is at most 200 characters.`);
+      if (checks.roadmap) {
+        const allowed = ['op', 'kind', 'key', 'fields', 'reason', 'rev', 'group'];
+        if (o.op !== 'upsert' || !scope.has(o.key) || live.get(o.key)?.kind !== o.kind ||
+          !o.fields?.roadmap || Object.keys(o.fields).length !== 1 || Object.entries(o).some(([field, value]) => value !== undefined && !allowed.includes(field))) {
+          throw err('denied', `${at}: change only the Roadmap copy on an item named in the request.`);
+        }
+        const copy = roadmapCopySchema(o.kind).safeParse(o.fields.roadmap);
+        if (copy.success && 'waypoints' in copy.data) {
+          for (const point of copy.data.waypoints || []) {
+            if (point.sources.some((key) => key === o.key || !live.has(key)))
+              throw err('invalid_argument', `${at}: cite existing Blueprint work in each Roadmap highlight.`);
+          }
+        }
+        return;
+      }
       if (checks.criteria) {
         const criterion = (key: string) => scope.has(key) && live.get(key)?.kind === 'ac';
         const editsCriterion = o.op === 'upsert' && o.kind === 'ac' && criterion(o.key)
@@ -1229,7 +1254,7 @@ export class Blueprint {
     const keys = f.keys ? JSON.stringify([...f.keys]) : null, papers = f.papers ? JSON.stringify([...f.papers]) : null;
     const where = `project_id=? AND kind='claim' AND deleted_at IS NULL${papers ? ' AND parent_key IN (SELECT value FROM json_each(?))' : ''}${f.team ? ' AND team_id=?' : ''}${keys ? ' AND key IN (SELECT value FROM json_each(?))' : ''}`;
     const args = [projectId, ...(papers ? [papers] : []), ...(f.team ? [f.team] : []), ...(keys ? [keys] : [])];
-    const claims = this.db.prepare(`SELECT key, title, status, parent_key, team_id, updated_at FROM bp_items WHERE ${where} ORDER BY position, key`).all(...args) as { key: string; title: string; status: string | null; parent_key: string | null; team_id: string | null; updated_at: number }[];
+    const claims = this.db.prepare(`SELECT key, title, body, status, parent_key, team_id, updated_at FROM bp_items WHERE ${where} ORDER BY position, key`).all(...args) as { key: string; title: string; body: string | null; status: string | null; parent_key: string | null; team_id: string | null; updated_at: number }[];
     if (!claims.length) return [];
     const ev = new Map<string, ClaimRowState['evidence']>();
     for (const r of this.db.prepare(`SELECT l.to_key claim, l.pin, l.rel, i.rev, i.kind, i.key, i.status, i.fields, i.updated_at FROM bp_links l JOIN bp_items i ON i.project_id=l.project_id AND i.key=l.from_key
@@ -1237,16 +1262,51 @@ export class Blueprint {
       // A pinned link counts at the value it was pinned with, and says so when the cited item changed since.
       const pin = r.pin ? parse<{ rev: number; status: string | null; confidence?: unknown } | null>(r.pin, null) : null;
       const fields = parse<Record<string, unknown>>(r.fields, {});
-      const e = pin ? { kind: r.kind, key: r.key, status: pin.status, fields: { ...fields, confidence: pin.confidence }, updated_at: r.updated_at, ...(pin.rev !== r.rev ? { source_changed: true } : {}) } : { kind: r.kind, key: r.key, status: r.status, fields, updated_at: r.updated_at };
+      const e = pin ? { revision:pin.rev, pinned:true as const, kind: r.kind, key: r.key, status: pin.status, fields: { ...fields, confidence: pin.confidence }, updated_at: r.updated_at, ...(pin.rev !== r.rev ? { source_changed: true } : {}) } : { revision:r.rev, kind: r.kind, key: r.key, status: r.status, fields, updated_at: r.updated_at };
       (ev.get(r.claim) ?? ev.set(r.claim, []).get(r.claim)!).push({ ...e, ...(r.rel === 'contradicts' ? { contrary: true } : {}) });
     }
-    return claims.map((c) => ({ key: c.key, title: c.title, status: c.status, parent: c.parent_key, team_id: c.team_id, updated_at: c.updated_at, evidence: ev.get(c.key) ?? [], support: claimSupport(ev.get(c.key) ?? []) }));
+    return claims.map((c) => ({ key: c.key, title: c.title, body: c.body, status: c.status, parent: c.parent_key, team_id: c.team_id, updated_at: c.updated_at, evidence: ev.get(c.key) ?? [], support: claimSupport(ev.get(c.key) ?? []) }));
+  }
+  /** One review episode per paper, pinned to the contradictory evidence and its linked findings. */
+  private summaryReview(project: string, paper: Item, states: ClaimRowState[]) {
+    if (!paper.body?.trim() || paper.archived || !['planned','drafting','submitted'].includes(paper.status ?? '')) return null;
+    const claims = states.filter(c => c.status !== 'cut' && c.support === 'contradicted')
+      .map(c => ({ claim:c.key, title:c.title, body:c.body, evidence:c.evidence.filter(contradicts) })).sort((a,b) => a.claim.localeCompare(b.claim));
+    if (!claims.length) return null;
+    const hypotheses = [...new Set(claims.flatMap(c => c.evidence.filter(e => e.kind === 'hypothesis' && !e.pinned).map(e => e.key)))];
+    const findings = hypotheses.length ? this.db.prepare(`SELECT l.to_key hypothesis,i.key,COALESCE(json_extract(l.pin,'$.rev'),i.rev) rev
+      FROM bp_links l JOIN bp_items i ON i.project_id=l.project_id AND i.key=l.from_key
+      WHERE l.project_id=? AND l.rel IN ('evidence','contradicts') AND i.kind='finding' AND i.deleted_at IS NULL
+      AND l.to_key IN (SELECT value FROM json_each(?)) ORDER BY l.to_key,i.key,l.rel`).all(project,JSON.stringify(hypotheses)) as {hypothesis:string;key:string;rev:number}[] : [];
+    const episode = JSON.stringify([paper.id, paper.body, claims.map(c => [c.claim, c.title, c.body, c.evidence.map(e => [e.key,e.revision,e.status])]), findings]);
+    const token = createHash('sha256').update(episode).digest('hex');
+    const pending = this.db.prepare(`SELECT p.id FROM bp_proposals p,json_each(p.ops) op WHERE p.project_id=? AND p.status='open'
+      AND json_extract(op.value,'$.op')='upsert' AND json_extract(op.value,'$.key')=? AND json_extract(op.value,'$.fields.evidence_review')=?
+      AND EXISTS (SELECT 1 FROM json_each(p.revs) base WHERE base.key=? AND base.value=?)
+      ORDER BY p.created_at,p.id LIMIT 1`).get(project,paper.key,token,paper.key,paper.rev) as {id:string}|undefined;
+    return { token, reviewed:paper.fields['evidence_review'] === token, pending_proposal:pending?.id ?? null,
+      claims:claims.map(c => ({claim:c.claim,evidence:c.evidence.map(e => e.key)})), findings:[...new Set(findings.map(f => f.key))] };
+  }
+  coordinatorSummaryReviews(team: string) {
+    const p = this.projectOfTeam(team);
+    if (!p || p.kind !== 'research' || p.status !== 'active') return [];
+    const shared = this.keepsProjectLevel(p.id,team);
+    const papers = (this.db.prepare(`SELECT * FROM bp_items WHERE project_id=? AND kind='paper' AND deleted_at IS NULL AND archived=0
+      AND status IN ('planned','drafting','submitted') AND body IS NOT NULL AND (team_id=? OR (? AND team_id IS NULL)) ORDER BY key`)
+      .all(p.id,team,+shared) as unknown as ItemRow[]).map(toItem);
+    if (!papers.length) return [];
+    const states = this.claimStates(p.id,{papers:papers.map(it => it.key)});
+    return papers.flatMap(it => {
+      const review = this.summaryReview(p.id,it,states.filter(c => c.parent === it.key));
+      return review && !review.reviewed && !review.pending_proposal ? [{ project_id:p.id, team_id:team, paper:it.key, title:it.title, ...review }] : [];
+    });
   }
   /** A paper with each claim's support and whether it is ready to write (every claim not cut is supported). */
-  paper(projectId: string, key: string): { item: Item; claims: (ClaimState & { title: string })[]; ready: boolean; supported: number; total: number; holding: string[] } | undefined {
+  paper(projectId: string, key: string) {
     const item = this.item(projectId, key);
     if (!item || item.kind !== 'paper') return undefined;
-    return { item, ...Blueprint.readiness(this.claimStates(projectId, { papers: [key] })) };
+    const states = this.claimStates(projectId, { papers: [key] });
+    return { item, ...Blueprint.readiness(states), summary_review:this.summaryReview(projectId,item,states) };
   }
   /** A paper's readiness from its claims' states. */
   static readiness(states: (ClaimState & { title: string })[]): { claims: (ClaimState & { title: string })[]; ready: boolean; supported: number; total: number; holding: string[] } {
@@ -1426,6 +1486,17 @@ export class Blueprint {
       const t: FieldType | undefined = spec.fields[k];
       if (!t) throw err('invalid_argument', `A ${kind} has no field ${k}; its fields are ${Object.keys(spec.fields).join(', ') || 'none'}.`, { fields: Object.keys(spec.fields) });
       if (v === null || v === undefined) continue;
+      if (k === 'roadmap') {
+        const copy = roadmapCopySchema(kind).safeParse(v);
+        if (!copy.success) {
+          const issue = copy.error.issues[0];
+          throw err('invalid_argument', issue?.path[0] === 'views'
+            ? `Roadmap ${issue.path.join('.')}: ${issue.message}`
+            : 'Roadmap copy needs a short title and summary. Each optional section must be a short plain-language update.');
+        }
+        out[k] = copy.data;
+        continue;
+      }
       // Outside references (§2.2): {system, id} only, from the project's systems; [] removes them.
       if (k === 'external') { const refs = checkExternal(v, ext.allowed, ext.kept); if (refs) out[k] = refs; continue; }
       const bad = () => err('invalid_argument', `Field ${k} of a ${kind} must be ${Array.isArray(t) ? `one of ${(t as readonly string[]).join(', ')}` : t}.`);
@@ -1557,13 +1628,41 @@ export class Blueprint {
     const asked = keep ? null : this.itemAsk(op, key, actor, o);
     const resent = keep && op.fields && 'unclear_ask' in op.fields && op.fields['unclear_ask'] !== keep && this.itemAsk(op, key, actor, { ...o, trial: true }, false);
     if (resent) op = { ...op, fields: { ...op.fields, unclear_ask: keep } };
-    const opFields = asked ? { ...op.fields, unclear_ask: asked.id } : op.fields;
+    let opFields = asked ? { ...op.fields, unclear_ask: asked.id } : op.fields;
+    if (op.kind === 'summary' && !op.restore && opFields?.roadmap) {
+      const copy = roadmapCopySchema('summary').safeParse(opFields.roadmap);
+      if (copy.success && 'views' in copy.data && copy.data.views) {
+        const refs = new Set(copy.data.views.flatMap((view) => view.charts.flatMap((chart) => chart.sources)));
+        for (const ref of refs) {
+          if (!roadmapChartSource(this.db, p.id, ref)) throw err('invalid_argument', `Roadmap chart source ${ref} is unavailable in this project.`);
+        }
+      } else if (copy.success) {
+        // A copy-only edit should not remove previously published views.
+        const previous = roadmapCopySchema('summary').safeParse(before.roadmap);
+        if (previous.success && 'views' in previous.data && previous.data.views)
+          opFields = { ...opFields, roadmap: { ...copy.data, views: previous.data.views } };
+      }
+    }
+    if (op.kind === 'paper' && !op.restore) {
+      if (opFields?.['evidence_review'] !== undefined) {
+        const claims = this.claimStates(p.id, { papers: [key] });
+        const review = cur && this.summaryReview(p.id, toItem(cur), claims);
+        if (!cur || !review || opFields['evidence_review'] !== review.token)
+          throw err('conflict','The paper evidence changed. Read the current summary review before submitting it.');
+        if (body !== cur.body) {
+          const updated = this.summaryReview(p.id, { ...toItem(cur), body }, claims);
+          if (!updated) throw err('invalid_argument', 'A reviewed summary needs a paper body.');
+          opFields = { ...opFields, evidence_review: updated.token };
+        }
+      }
+    }
     // A restore replaces the fields as a whole (the plan already kept the ones its file does not carry).
     const fields = this.checkFields(op.kind, op.restore ? { ...(opFields ?? {}) } : { ...(cur ? parse<Record<string, unknown>>(cur.fields, {}) : {}), ...(opFields ?? {}) },
       // Only evidence this op writes is checked: a stored value from before the grammar never blocks a later edit (F-18).
       !!op.fields && 'evidence' in op.fields && op.fields['evidence'] !== (cur ? parse<Record<string, unknown>>(cur.fields, {})['evidence'] : undefined),
       // A restore keeps the references its file holds; any other write may add only systems the project lists.
       { allowed: op.restore ? null : parseSystems(p.external_systems).map((s) => s.system), kept: refsOf(cur ? parse<Record<string, unknown>>(cur.fields, {}) : {}) });
+    if (op.kind === 'paper' && !op.restore && cur && body !== cur.body && opFields?.['evidence_review'] === undefined) delete fields['evidence_review'];
     // An unclear mark is one question to the operator (docs/blueprint.md §2.7): an agent marks it only with the open team_ask that names the item.
     // Clearing the mark clears the ask's id with it.
     if ((op.kind === 'fr' || op.kind === 'nfr') && !op.restore) {
@@ -1578,7 +1677,13 @@ export class Blueprint {
     }
     for (const f of spec.required ?? []) if (fields[f] === undefined) throw err('invalid_argument', `A ${op.kind} needs ${f}.`);
     const fieldsJson = JSON.stringify(fields);
-    if (fieldsJson.length > this.limits.fields) throw err('invalid_argument', `Fields hold at most ${this.limits.fields} characters (limit fields, set by the operator).`);
+    let fieldSize = fieldsJson.length;
+    if (fieldSize > this.limits.fields && op.kind === 'summary' && fields.roadmap) {
+      // The Roadmap schema limits its structured chart data independently of ordinary Blueprint fields.
+      const { views, ...roadmapText } = fields.roadmap as Record<string, unknown>;
+      if (views !== undefined) fieldSize = JSON.stringify({ ...fields, roadmap: roadmapText }).length;
+    }
+    if (fieldSize > this.limits.fields) throw err('invalid_argument', `Fields hold at most ${this.limits.fields} characters (limit fields, set by the operator).`);
     const status = op.status === undefined ? (cur?.status ?? spec.statuses?.[0] ?? null) : op.status;
     if (spec.statuses ? !spec.statuses.includes(status ?? '') : status !== null) {
       throw err('invalid_argument', spec.statuses ? `A ${op.kind} status is one of ${spec.statuses.join(', ')}.` : `A ${op.kind} has no status.`);
@@ -2700,7 +2805,8 @@ export class Blueprint {
     const via = this.viaAt(p.agent_id, p.created_at);
     const req = p.request_id === null ? undefined : requestById(this.db, p.request_id);
     return { ...p, ...(p.type === 'ops' && p.status === 'open' && p.ops.length > 1 ? { needs: this.opNeeds(p.project_id, p.ops) } : {}),
-      ...(via ? { via } : {}), ...(req && refineChecks(req).criteria ? { criteria_refinement: true } : {}) };
+      ...(via ? { via } : {}), ...(req && refineChecks(req).criteria ? { criteria_refinement: true } : {}),
+      ...(req && refineChecks(req).roadmap ? { roadmap_refinement: true } : {}) };
   }
   /**
    * What each op of a proposal needs, by index (docs/blueprint.md §2.6), worked out by the hub and never taken from the
@@ -3066,6 +3172,12 @@ export class Blueprint {
     if (requestId === undefined && this.silenced(team.id, this.seat(p.id, agentId, team.id).role)) throw err('denied', NOT_PROPOSING);
     const id = `bpp_${randomToken(10)}`;
     atomic(this.db, () => {
+      for (const op of ops) {
+        if (op.op !== 'upsert' || op.kind !== 'paper' || typeof op.fields?.evidence_review !== 'string') continue;
+        const review = this.paper(p.id, op.key)?.summary_review;
+        if (review?.pending_proposal && review.token === op.fields.evidence_review)
+          throw err('conflict', `Paper ${op.key} already has an open summary review proposal (${review.pending_proposal}).`);
+      }
       const full = this.proposalRoom(p, agentId);
       if (full) throw err('rate_limited', full);
       this.dryRun(p.id, ops, { kind: 'agent', id: agentId }, version, force);
@@ -3263,7 +3375,7 @@ export class Blueprint {
     if (!p) return null;
     const settled = { chosen: [d.answer_label, d.answer_text].filter(Boolean).join(' — ').slice(0, 1000), decided_at: d.answered_at ?? Date.now(), decided_by: 'operator', source: `team_ask:${d.id}` };
     return atomic(this.db, () => {
-      const adr = d.refs.map((k) => this.liveRow(p.id, k)).find((r) => r?.kind === 'decision' && r.status === 'proposed');
+      const adr = this.proposedDesign(d.team_id, d.refs);
       if (adr) {
         // A rejected design: the decision is recorded as rejected, with the operator's reason as its consequence.
         const to = rejected ? { status: 'rejected', fields: { ...settled, chosen: 'Rejected', consequences: rejected.reason.slice(0, 2000) } } : { status: 'accepted', fields: settled };
@@ -3280,6 +3392,17 @@ export class Blueprint {
       if (governs.length) this.apply(p.id, governs, actor, { note: `answered ${d.id}`, teamId: d.team_id });
       return key;
     });
+  }
+
+  proposedDesign(teamId: string, refs: string[]): { key: string; rev: number } | null {
+    if (!refs.length) return null;
+    const project = this.projectOfTeam(teamId);
+    if (!project) return null;
+    for (const ref of refs) {
+      const row = this.liveRow(project.id, ref);
+      if (row?.kind === 'decision' && row.status === 'proposed') return { key: row.key, rev: row.rev };
+    }
+    return null;
   }
 
   /**
@@ -3724,7 +3847,10 @@ export class Blueprint {
         const claimed = parse<BpActor | null>(r.attributed_to, null);
         if (claimed) it.attributed_to = actorText(claimed.kind, claimed.id);
         if (r.kind === 'claim') it.chain = this.chain(p.id, r.key);
-        if (pp) it.claims = pp.claims.map((c) => ({ ...c, chain: this.chain(p.id, c.key) }));
+        if (pp) {
+          it.claims = pp.claims.map((c) => ({ ...c, chain: this.chain(p.id, c.key) }));
+          it.summary_review = this.summaryReview(p.id,toItem(r),paperClaims.filter(c => c.parent === r.key));
+        }
         const st = r.kind === 'paper' || r.kind === 'claim' || r.kind === 'hypothesis' ? this.standing(p.id, r.key) : null;
         if (st) it.standing = st;
         const nx = r.kind === 'hypothesis' ? this.nextStep(p.id, r.key) : null;

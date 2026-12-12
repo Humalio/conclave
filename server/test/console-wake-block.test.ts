@@ -2,7 +2,7 @@
    Code the connector starts on its PC is signed out (often while its Claude Desktop session runs fine) shows Last wake failed, with
    when, where and the sign-in command, on its page, in the member rows, on the task's delivery line and in the assign sheet, with
    Wake again for the operator; after the fix, none of it. */
-import { describe, it, expect } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -14,16 +14,23 @@ const pill = (l: string, tone: string) => `<span class="pill ${tone}">${esc(l)}<
 const at905 = new Date(); at905.setHours(9, 5, 0, 0);
 const block = { problem: 'claude_signed_out', pc: 'pc-1', pc_name: 'pc-desk-07', since: at905.getTime() };
 const S = { me: { role: 'admin' } as { role: string } | null, agents: [{ id: 'ag_w', label: 'Atlas coordinator', wake_block: null as typeof block | null }, { id: 'ag_ok', label: 'Developer 2', wake_block: null }] };
-const make = () => new Function('esc', 'S', 'AG', 'ic', 'dt', 'pill',
+const post = vi.fn(async (_url: string, _body: unknown) => ({pc_name: 'pc-desk-07'}));
+const make = () => new Function('esc', 'S', 'AG', 'ic', 'dt', 'pill', 'post',
   `const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const refresh = async () => {}, DR = {}, post = async () => ({}), toast = () => {}, openD = () => {};
-${between('const wakeBlockOf = ', 'function wakeRow(w) {')}
+const refresh = async () => {}, DR = {}, toast = () => {}, openD = () => {};
+${between('const wakeBlockOf = ', 'function wakeRow(')}
 ${between('const DELIV = ', 'async function reassignSheet')}
-return { wakeBlockOf, wbText, wbStep, wbPill, wbNote, loginTip, delivLine };`)(
-  esc, S, (id: string) => ({ ag_w: 'Atlas coordinator' } as Record<string, string>)[id] ?? '', () => '', (t: number) => String(t), pill) as {
+return { wakeBlockOf, wbText, wbStep, wbPill, wbNote, loginTip, delivLine, wakeAgain };`)(
+  esc, S, (id: string) => ({ ag_w: 'Atlas coordinator' } as Record<string, string>)[id] ?? '', () => '', (t: number) => String(t), pill, post) as {
   wakeBlockOf: (id: string) => unknown; wbText: (b: unknown) => string; wbStep: (b: unknown) => string; wbPill: (b: unknown) => string;
-  wbNote: (b: unknown, who?: string, act?: string) => string; loginTip: (live: boolean, b: unknown) => string; delivLine: (k: unknown, teamId: string) => string };
+  wbNote: (b: unknown, who?: string, act?: string) => string; loginTip: (live: boolean, b: unknown) => string; delivLine: (k: unknown, teamId: string) => string;
+  wakeAgain: (agent: string, task?: string, team?: string) => Promise<void> };
 const h = make();
+beforeEach(() => {
+  S.me = {role: 'admin'};
+  S.agents[0]!.wake_block = null;
+  post.mockClear();
+});
 const turn = (over: Record<string, unknown> = {}) => ({ phase: 'queued', holder: 'ag_w', holder_label: 'Atlas coordinator', since: Date.now(), seen_at: null, due_at: null, delivered_at: null, delivery_reason: null, wake_block: null, ...over });
 
 describe('an agent whose last wake failed', () => {
@@ -47,11 +54,10 @@ describe('an agent whose last wake failed', () => {
     expect(js).not.toContain("title=\"${s.live ? 'Logged in' : 'Not logged in'}\"");
     expect(js.split('loginTip(s.live, wakeBlockOf(a.id))').length - 1).toBe(2);
     expect(js.split('${wbPill(wakeBlockOf(a.id))}').length - 1).toBe(2);
-    const page = between('VIEWS.ses = async', 'const tkRow = ');
+    const page = between('VIEWS.ses = async', '\nVIEWS.');
     expect(page).toContain('const wb = wakeBlockOf(id);');
     expect(page).toContain('${wbPill(wb)}');
-    expect(js).toContain("kv('Wakes', `<span class=\"kv-wake\">${pill('Last wake failed', 'bad')} <span class=\"kv-sub\">${wbAt(wb) ? esc(wbAt(wb)) + ' · ' : ''}Claude Code signed out on ${esc(wbPc(wb))}</span></span>`)");
-    expect(js).toContain("+ wbNote(wb, '', S.me?.role === 'admin' ? ` <span class=\"wb-act\">${wakeBtn(id)}</span>` : '')");
+    expect(page).toMatch(/wbNote\(wb, '', admin \?[^\n]*wakeBtn\(id\)/);
     // Wake again is in the agent page's ⋯ while no woken run lives.
     expect(js).toMatch(/\.\.\.\(liveWakeRuns\.length \? liveWakeRuns\.map\(wake =>[^\n]+wakeStopSheet\(id, null, wake\)[^\n]*\n\s+: \[\{ label: 'Wake again'/);
   });
@@ -74,7 +80,7 @@ describe('the task screen', () => {
     expect(out).toContain('run <code>claude auth login</code>');
     expect(out).toContain('<p class="vnote bad wb-note" role="note">');
     expect(out).toContain('data-wakeagain="ag_w|task_1"');
-    expect(out).toContain('data-reassign="team_1|task_1"');
+    expect(out).toContain('data-tkstop="team_1|task_1"');
   });
   it('after the fix it reads as before: Delivered, and no step', () => {
     const out = h.delivLine({ id: 'task_1', status: 'assigned', turn: turn({ delivered_at: at905.getTime() }) }, 'team_1');
@@ -106,8 +112,14 @@ describe('the assign step', () => {
 });
 
 describe('Wake again', () => {
-  it('posts to the hub for the agent, with the task when it comes from a task, and the click finds it', () => {
-    expect(js).toContain('await post(`/agents/${encodeURIComponent(agentId)}/wake/again`, taskId ? { task_id: taskId } : teamId ? { team_id: teamId } : {});');
-    expect(js).toContain("const wka = t.closest('[data-wakeagain]'); if (wka) { const [ag, tk, tm] = wka.dataset.wakeagain.split('|'); run(() => wakeAgain(ag, tk, tm)); return; }");
+  it('posts a scoped wake for the chosen agent, task or team', async () => {
+    await h.wakeAgain('a/b');
+    await h.wakeAgain('a/b', 'task_1', 'team_1');
+    await h.wakeAgain('a/b', '', 'team_1');
+    expect(post.mock.calls).toEqual([
+      ['/agents/a%2Fb/wake/again', {}],
+      ['/agents/a%2Fb/wake/again', {task_id: 'task_1'}],
+      ['/agents/a%2Fb/wake/again', {team_id: 'team_1'}],
+    ]);
   });
 });

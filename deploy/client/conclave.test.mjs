@@ -109,7 +109,7 @@ function stubHub(pki, { valid = new Set([SES]), appKey = APP } = {}) {
           const t = `tok-${++hub.n}`; hub.issued.add(t); return json(200, { token: t, agent_id: 'agent-1', label: 'Stub agent', expires_at: Date.now() + 900_000 });
         }
         if (act === 'renew') { if (!hub.issued.has(msg.token)) return json(404, { error: 'unknown' }); hub.renewed = (hub.renewed ?? 0) + 1; return json(200, { expires_at: Date.now() + 900_000 }); }
-        if (act === 'revoke') { hub.issued.delete(msg.token); (hub.revoked ??= []).push({ token: msg.token, reason: msg.reason }); return json(200, { ok: true }); }
+        if (act === 'revoke') { const ended = hub.issued.delete(msg.token); (hub.revoked ??= []).push({ token: msg.token, reason: msg.reason }); return json(200, { ended }); }
         return json(404, { error: 'unknown' });
       }
       if (req.url === '/connector/v1/agent-role') {
@@ -609,7 +609,7 @@ describe('conclave mcp', { concurrency: false }, () => {
       await withBroker(s, async () => {
         const c = spawn(process.execPath, [CLI, 'mcp', s.folder], { env: { ...process.env, CONCLAVE_HOME: s.home, CONCLAVE_MCP_RETRY_MS: '0' }, stdio: ['pipe', 'pipe', 'pipe'] });
         try {
-          const d = join(s.home, 'run'), mark = () => { try { const n = readdirSync(d, { recursive: true }).find((x) => String(x).endsWith(`${s.label}.json`)); return n ? JSON.parse(readFileSync(join(d, String(n)), 'utf8')) : null; } catch { return null; } };
+          const d = join(s.home, 'run'), mark = () => { try { const n = readdirSync(d, { recursive: true }).find((x) => String(x).endsWith(`${s.label}.${c.pid}.json`)); return n ? JSON.parse(readFileSync(join(d, String(n)), 'utf8')) : null; } catch { return null; } };
           c.stdin.write(JSON.stringify(INIT) + '\n');
           const t0 = Date.now(); while (!mark() && Date.now() - t0 < 10000) await new Promise((r) => setTimeout(r, 25));
           const m = mark();
@@ -620,7 +620,7 @@ describe('conclave mcp', { concurrency: false }, () => {
       });
     } finally { await hub.close(); }
   }, 30000);
-  test('a real relay posts the fixed line into its own session when nudged, and reports a started turn once the chat calls a tool', tlsOpts, async () => {
+  test('a real relay stays routable when a second relay for the same agent exits, and confirms the nudge from its own session', tlsOpts, async () => {
     const pki = makePki('Open chat CA'), hub = await stubHub(pki);
     // A stand-in for the session's inbox (docs/connector.md, "Into the open chat"): the relay finds it in its own environment.
     const inboxAt = WIN ? `\\\\.\\pipe\\conclave-test-inbox-${process.pid}` : join(mk(), 'inbox.sock');
@@ -639,6 +639,24 @@ describe('conclave mcp', { concurrency: false }, () => {
           c.stdin.write(JSON.stringify(INIT) + '\n');
           assert.ok(await until(() => b.hasListener(s.hubKey, 'agent-1')), 'the signed-in relay listens');
           const prompt = 'Conclave: waiting for you: 1 request from the operator. Check `request_list`.';
+          const second = spawn(process.execPath, [CLI, 'mcp', s.folder], {
+            env: { ...env, CLAUDE_CODE_MESSAGING_SOCKET: '', CLAUDE_CODE_MESSAGING_TOKEN: '' },
+            stdio: ['pipe', 'ignore', 'ignore'],
+          });
+          const closed = new Promise(resolve => second.once('close', resolve));
+          try {
+            second.stdin.write(JSON.stringify(INIT) + '\n');
+            assert.ok(await until(() => b.runs.has(second.pid)), 'the second relay signed into the same agent');
+            assert.equal(await b.nudge(s.hubKey, 'agent-1', prompt), 'multiple_chats');
+            assert.equal(got.length, 0);
+          } finally {
+            second.stdin.end();
+            const timeout = setTimeout(() => second.kill(), 3000);
+            try { await closed; } finally { clearTimeout(timeout); }
+          }
+          await b.renewAll();
+          assert.ok(!b.runs.has(second.pid) && b.runs.has(c.pid));
+          assert.deepEqual(runningAgents(s.home, s.hubKey).map(r => r.agent_id), ['agent-1'], 'the original relay still announces its presence');
           const outcome = b.nudge(s.hubKey, 'agent-1', prompt);
           assert.ok(await until(() => got.length === 1), 'the inbox got one post');
           const [auth, line] = got[0].split('\n');
@@ -688,7 +706,7 @@ describe('conclave mcp', { concurrency: false }, () => {
         await b.renewAll();
         assert.deepEqual(stopped, [{ folder: s.folder, hubKey: s.hubKey }], 'the wake is told, with the folder and the hub');
         assert.equal(b.runs.size, 0);
-        assert.equal((hub.revoked?.length ?? 0), revokes, 'the refused token is not revoked again');
+        assert.deepEqual(hub.revoked.slice(revokes).map(r => r.reason), ['leak_found'], 'a refused renewal still reports the transcript leak exactly once');
       } finally { await b.close(); }
     } finally { await hub.close(); }
   }, 30000);
@@ -1115,7 +1133,13 @@ describe('register, repair and check', { concurrency: false }, () => {
       assert.equal((await runCheck(s.home, s.folder, { claudeJson: s.claudeJson, win: WIN, probe: true })).reason, 'connector_not_running');
       assert.equal((await runCheck(s.home, join(s.base, 'nowhere'), { claudeJson: s.claudeJson })).reason, 'not_registered');
       for (const r of ORDER) assert.ok(REASONS[r], `${r} has a fixed sentence`);
-      for (const r of Object.keys(REASONS)) { assert.ok(!/ah_(app|ses)_/.test(line(r))); if (r !== 'denied' && r !== 'allowance_changed') assert.match(line(r), /Run: conclave /); }
+      for (const [reason, { run }] of Object.entries(REASONS)) {
+        const message = line(reason);
+        assert.doesNotMatch(message, /ah_(app|ses)_/);
+        if (run) assert.match(message, /Run: conclave /);
+        else assert.doesNotMatch(message, /Run:/);
+      }
+      assert.match(line('hub_disconnected'), /Pair this PC again/);
     } finally {
       // A failed assert must not leave the connector stub listening: the suite would wait for it forever instead of failing.
       try { await b?.close(); } catch { /* already closing */ }

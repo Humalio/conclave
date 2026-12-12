@@ -2,7 +2,7 @@
  * The outbox of order results (docs/connector.md, "Delivery orders"): a result is written here BEFORE it is sent and removed once
  * the hub has it, so a crash, a dropped connection or a hub that is down never loses one. Every check-in sends what is left.
  * `not_found` (404) means the hub has the result already (or the order is not this PC's), so the entry is dropped; so is any other
- * answer that a resend cannot change (a 4xx other than 401, 403, 408, 429). At 200 pending results the
+ * answer that a resend cannot change. Bare route 404s, suspension, authentication failures, timeouts and rate limits retain it. At 200 pending results the
  * worker waits before taking new orders. Work already in progress can still persist its result.
  */
 import { join } from 'node:path';
@@ -13,13 +13,15 @@ import { request as defaultRequest } from './hubclient.mjs';
 
 const INTAKE_LIMIT = 200;
 const MAX_FAILED_RESULTS = 3;
+const sending = new Set();
 const file = (home, hubKey) => join(home, 'orders', `${createHash('sha256').update(hubKey).digest('hex').slice(0, 24)}.outbox.json`);
 const load = (home, hubKey) => {
   try {
     const saved = JSON.parse(readFileSync(file(home, hubKey), 'utf8'));
     if (!Array.isArray(saved?.results) || saved.results.some(row => typeof row?.id !== 'string'))
       throw new Error('Invalid result journal');
-    return { results: saved.results, resume: saved.resume };
+    if (saved.receipts !== undefined && !Array.isArray(saved.receipts)) throw new Error('Invalid receipt journal');
+    return { results: saved.results, receipts: saved.receipts ?? [], resume: saved.resume };
   } catch (error) {
     if (error.code === 'ENOENT') return { results: [] };
     throw Object.assign(new Error('The result journal could not be read.', { cause: error }), { reason: 'outbox_unavailable' });
@@ -42,47 +44,86 @@ export function queueResult(home, hubKey, id, state, result, soloJob) {
   if (index >= 0) outbox.results[index] = entry;
   else outbox.results.push(entry);
   save(home, hubKey, outbox);
+  return entry;
 }
-export function dropResult(home, hubKey, id) {
+export function dropResult(home, hubKey, id, remember = false) {
   const outbox = load(home, hubKey);
   const rest = outbox.results.filter(r => r.id !== id);
-  if (rest.length !== outbox.results.length) save(home, hubKey, { ...outbox, results: rest });
+  if (rest.length === outbox.results.length) return;
+  let receipts = outbox.receipts ?? [];
+  if (remember) {
+    // The local file already contains the result. Move it atomically, before discarding the pending copy.
+    const entry = outbox.results.find(row => row.id === id);
+    const newest = [entry, ...receipts.filter(row => row.id !== id)];
+    let bytes = 0;
+    receipts = [];
+    for (const row of newest) {
+      const size = Buffer.byteLength(JSON.stringify(row));
+      if (size > 8 * 1024 * 1024) continue;
+      if (receipts.length >= 500 || bytes + size > 8 * 1024 * 1024) break;
+      receipts.push(row);
+      bytes += size;
+    }
+  }
+  save(home, hubKey, { ...outbox, receipts, results: rest });
 }
 
 /** True when the hub's answer ends the entry: it has the result, or no resend would be accepted. */
-const settled = (status) => status === 200 || (status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status));
+const settled = ({ status, json }) => {
+  if (status === 200) return json?.ok === true;
+  if (status === 400) return ['invalid_argument', 'contains_key'].includes(json?.error);
+  if (status === 409) return ['conflict', 'invalid_state'].includes(json?.error);
+  if (status === 413) return json?.error === 'too_large' || json?.code === 'FST_ERR_CTP_BODY_TOO_LARGE';
+  return status === 404 && json?.error === 'not_found';
+};
 
 /** Sends one result: kept first, dropped once the hub answers. ctx: {home, hubKey, hub, auth, request?, log?}. Returns true when settled. */
 /** Where a delivered item went (docs/connector.md, Delivery orders): a hub older than these codes refuses them, and then hears the plain `done`. */
 export const NEWER_CODES = new Set(['new_session', 'open_session']);
 
-async function postResult(ctx, { id, state, result, solo_job }) {
+async function postResult(ctx, entry) {
   const { home, hubKey, hub, auth } = ctx, req = ctx.request ?? defaultRequest;
+  const { id, state, result, solo_job } = entry;
+  const current = () => JSON.stringify(pendingResults(home, hubKey).find(row => row.id === id)) === JSON.stringify(entry);
+  if (!current()) return { skipped: true };
   const post = value => req(hub, 'POST', `/connector/v1/orders/${id}/result`, { body: { state, result: value ?? null }, headers: auth })
     .catch(e => ({ status: 0, reason: e?.reason }));
   let r = await post(result);
-  if (r.status === 400 && state === 'done' && NEWER_CODES.has(result?.code)) {
-    queueResult(home, hubKey, id, state, null, solo_job);
+  if (!current()) return { skipped: true };
+  if (r.status === 400 && r.json?.error === 'invalid_argument' && state === 'done' && NEWER_CODES.has(result?.code)) {
+    entry = queueResult(home, hubKey, id, state, null, solo_job);
     r = await post(null);
+    if (!current()) return { skipped: true };
   }
-  return r;
+  if (!settled(r)) {
+    ctx.log?.(`order ${id}: the result could not be sent (${r.status || r.reason || 'no answer'}); it is kept for retry`);
+    return r;
+  }
+  if (r.status !== 200 && r.status !== 404) ctx.log?.(`order ${id}: the hub rejected the result (HTTP ${r.status}); retry stopped`);
+  return { ...r, sent: settleResult(ctx, id, solo_job, r.status === 200 || r.status === 404) };
 }
 
-function settleResult(ctx, id, soloJob) {
+// Push and periodic check-in can both attempt to report the same journaled result.
+async function reportEntry(ctx, entry) {
+  const key = JSON.stringify([ctx.home, ctx.hubKey, entry.id]);
+  if (sending.has(key)) return { skipped: true };
+  sending.add(key);
+  try { return await postResult(ctx, entry); }
+  finally { sending.delete(key); }
+}
+
+function settleResult(ctx, id, soloJob, remember) {
   try { if (soloJob) ctx.onSoloSettled?.(soloJob, id); }
   catch { ctx.log?.(`order ${id}: local result cleanup could not finish; it is kept for retry`); return false; }
-  dropResult(ctx.home, ctx.hubKey, id);
+  dropResult(ctx.home, ctx.hubKey, id, remember);
   return true;
 }
 
 export async function sendResult(ctx, id, state, result, soloJob) {
   const { home, hubKey } = ctx;
-  queueResult(home, hubKey, id, state, result, soloJob);
+  const entry = queueResult(home, hubKey, id, state, result, soloJob);
   if (soloJob && pendingResults(home, hubKey).find(row => row.solo_job === soloJob)?.id !== id) return false;
-  const r = await postResult(ctx, { id, state, result, solo_job: soloJob });
-  if (settled(r.status)) return settleResult(ctx, id, soloJob);
-  ctx.log?.(`order ${id}: the result could not be sent (${r.status || r.reason || 'no answer'}); it is kept and sent again`);
-  return false;
+  return (await reportEntry(ctx, entry)).sent === true;
 }
 
 /** Retry independent results, keeping older results for the same solo job ahead of dependent ones. */
@@ -100,14 +141,10 @@ export async function flushOutbox(ctx) {
   let sent = 0, failed = 0, next;
   for (const [index, row] of ordered.entries()) {
     if (pending.has(predecessor.get(row.id))) continue;
-    const response = await postResult(ctx, row);
-    if (settled(response.status)) {
-      if (settleResult(ctx, row.id, row.solo_job)) { pending.delete(row.id); sent++; continue; }
-    } else {
-      ctx.log?.(`results: ${row.id} could not be sent (${response.status || response.reason || 'no answer'}); it is kept for retry`);
-      // Transport, authentication, and rate-limit failures can affect the entire hub.
-      if (!response.status || [401, 403, 429].includes(response.status)) return sent;
-    }
+    const response = await reportEntry(ctx, row);
+    if (response.skipped) continue;
+    if (response.sent) { pending.delete(row.id); sent++; continue; }
+    if (!response.status || [401, 403, 423, 429].includes(response.status)) return sent;
     if (++failed === MAX_FAILED_RESULTS) {
       next = ordered[index + 1]?.id;
       break;
@@ -116,4 +153,29 @@ export async function flushOutbox(ctx) {
   // Continue beyond a burst of failed results next time, even if the connector restarts.
   if (next !== resume) save(home, hubKey, { ...load(home, hubKey), resume: next });
   return sent;
+}
+
+/** Resend a known result without invoking its order handler or repeating local cleanup. */
+export async function replayOrderReceipt(ctx, id) {
+  const local = load(ctx.home, ctx.hubKey);
+  const pending = local.results.find(row => row.id === id);
+  const archived = local.receipts?.find(row => row.id === id);
+  if (!pending && !archived) return false;
+  const entry = pending ?? queueResult(ctx.home, ctx.hubKey, id, archived.state, archived.result);
+  const response = await reportEntry(ctx, entry);
+  // A definite validation failure needs review. Connection errors leave the result journaled.
+  return !response.status || !settled(response) || response.status === 200 || response.status === 404;
+}
+
+/** The hub sees order IDs only. An outcome is sent back only for a matching held order on this PC. */
+export async function reconcileHeldOrders(ctx) {
+  const local = load(ctx.home, ctx.hubKey);
+  const ids = [...new Set([...local.results, ...(local.receipts ?? [])].map(row => row.id))];
+  for (let offset = 0; offset < ids.length; offset += 100) {
+    const batch = ids.slice(offset, offset + 100);
+    const response = await (ctx.request ?? defaultRequest)(ctx.hub, 'POST', '/connector/v1/recovery-receipts',
+      { headers: ctx.auth, body: { ids: batch } });
+    if (response.status !== 200 || !Array.isArray(response.json?.needed)) return;
+    for (const id of response.json.needed) if (batch.includes(id)) await replayOrderReceipt(ctx, id);
+  }
 }

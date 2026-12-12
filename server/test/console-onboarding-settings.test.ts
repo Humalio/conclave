@@ -65,6 +65,9 @@ describe('Settings → Onboarding', () => {
 describe('form sheets', () => {
   it('keep their buttons pinned to the bottom while the rest scrolls', () => {
     expect(css).toContain('.sheet-form>.sheet-acts{position:sticky;bottom:calc(-1 * (var(--s4) + env(safe-area-inset-bottom)));');
-    expect(css).toMatch(/\.sheet-form>\.sheet-acts\{[^}]*background:var\(--panel-3\)/);
+    // The pinned buttons sit on the sheet's own background, so what scrolls under them does not show through.
+    const sheetBg = /^\.sheet\{[^}]*?background:(var\(--[a-z0-9-]+\))/m.exec(css)?.[1];
+    expect(sheetBg).toBeTruthy();
+    expect(/\.sheet-form>\.sheet-acts\{[^}]*background:(var\(--[a-z0-9-]+\))/.exec(css)?.[1]).toBe(sheetBg);
   });
 });

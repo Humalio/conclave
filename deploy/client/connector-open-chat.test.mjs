@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inboxBytes, postToOwnSession, listenForNudges, hasInbox, SOCKET_VAR, TOKEN_VAR } from './connector/openchat.mjs';
 import { startBroker, askBroker } from './connector/broker.mjs';
-import { createWake, setOpenChat, wakeSettings } from './connector/wake.mjs';
+import { createWake, setAllWake, setWake, setOpenChat, wakeSettings } from './connector/wake.mjs';
 import { bindFolder } from './connector/registry.mjs';
 import { markRunning } from './connector/run.mjs';
 import { waiting } from './connector/deliveries.mjs';
@@ -109,6 +109,18 @@ describe('the relay answers a nudge with what happened in the chat', () => {
   test('the post failed: failed', async () => {
     assert.deepEqual((await run({ posted: 'failed', called: 'after' })).answers.map((a) => a.outcome), ['failed']);
   });
+  test('an inbox relay registers again when the replacement broker has no signed-in run', async () => {
+    let calls = 0, reconnects = 0, listened;
+    const resumed = new Promise((ok) => { listened = ok; });
+    const stop = listenForNudges({ home: 'h', env: { [SOCKET_VAR]: 'own-socket', [TOKEN_VAR]: 'own-token' },
+      ready: () => true, calledSince: () => false, reconnect: async () => { reconnects++; return { ok: true }; },
+      ask: async () => {
+        if (++calls === 1) return { ok: false, reason: 'not_signed_in' };
+        listened(); return { ok: false, reason: 'connector_not_running' };
+      }, idleMs: 20,
+    });
+    try { await resumed; assert.equal(reconnects, 1); } finally { stop(); }
+  });
   test('a relay with no inbox never listens', async () => {
     let asked = 0;
     const stop = listenForNudges({ home: 'h', env: {}, ready: () => true, calledSince: () => true, ask: async () => { asked++; return { ok: true }; } });
@@ -120,16 +132,24 @@ describe('the relay answers a nudge with what happened in the chat', () => {
 describe('the broker hands a nudge to the listening relay of that agent only', () => {
   test('listen, nudge, answer; a relay that is not signed in cannot listen; another agent gets no_listener', async () => {
     const home = mk();
-    const b = await startBroker({ home, deps: { renewMs: 3_600_000, listenMs: 5000, nudgeMs: 5000 } });
+    const b = await startBroker({ home, deps: { alive: () => true, renewMs: 3_600_000, listenMs: 5000, nudgeMs: 5000 } });
     // A signed-in relay, as the broker records it after a turn token (only the fields the nudge reads).
     b.runs.set(4242, { pid: 4242, hubKey: 'hk', agentId: 'agent-northwind', label: 'northwind' });
     try {
+      assert.equal(b.hasOpenChat('hk', 'agent-northwind'), true);
+      assert.equal(b.hasOpenChat('other-hub', 'agent-northwind'), false);
       assert.deepEqual(await askBroker(home, { op: 'listen', pid: 999 }), { ok: false, reason: 'not_signed_in' });
       assert.equal(await b.nudge('hk', 'agent-northwind', LINE), 'no_listener', 'not listening yet');
       const listening = askBroker(home, { op: 'listen', pid: 4242 }, { timeoutMs: 10_000 });
       const t0 = Date.now(); while (!b.hasListener('hk', 'agent-northwind') && Date.now() - t0 < 5000) await new Promise((r) => setTimeout(r, 20));
       assert.equal(b.hasListener('hk', 'agent-acme'), false);
       assert.equal(await b.nudge('hk', 'agent-acme', LINE), 'no_listener');
+      b.runs.set(4244, { pid: 4244, hubKey: 'hk', agentId: 'agent-northwind' });
+      assert.equal(await b.nudge('hk', 'agent-northwind', LINE), 'multiple_chats');
+      b.runs.delete(4244);
+      const reconnecting = markRunning(home, 'hk', 'northwind', 'agent-northwind');
+      try { assert.equal(await b.nudge('hk', 'agent-northwind', LINE), 'multiple_chats', 'a second relay is still reconnecting'); }
+      finally { reconnecting(); }
       const outcome = b.nudge('hk', 'agent-northwind', LINE);
       const got = await listening;
       assert.equal(got.ok, true);
@@ -161,9 +181,9 @@ describe('the wake asks the open chat first, and says where the work went', () =
     const req = async (_hub, _method, path, o = {}) => {
       calls.push({ path, body: o.body });
       if (path === '/connector/v1/turn-tokens') return { status: 200, json: { token: 'ah_turn_x', agent_id: 'agent-northwind' } };
-      return { status: 200, json: {} };
+      return { status: 200, json: { ok: true } };
     };
-    const broker = { launcherRuns: new Set(), hasListener: () => listening, nudge: async (hubKey, agentId, line) => { nudges.push({ hubKey, agentId, line }); return nudgeOutcome; } };
+    const broker = { launcherRuns: new Set(), hasListener: () => listening, nudge: async (hubKey, agentId, line) => { nudges.push({ hubKey, agentId, line }); return typeof nudgeOutcome === 'function' ? nudgeOutcome() : nudgeOutcome; } };
     const wake = createWake({ home, broker, deps: { request: req, bin: () => process.execPath, args: () => ['-e', 'process.exit(0)'] } });
     const section = { hub_id: 'hub-o', ca_sha256: SHA, app_key: 'x', agents: { northwind: { session_key: 'k-northwind' } } };
     const ctx = { hubKey: 'hk', section, hub: { origin: 'https://127.0.0.1:1' }, auth: {} };
@@ -174,6 +194,33 @@ describe('the wake asks the open chat first, and says where the work went', () =
   }
   const withChat = async (w, fn) => { const un = markRunning(w.home, 'hk', 'northwind', 'agent-northwind'); try { return await fn(); } finally { un(); } };
 
+  test('a live broker listener receives the order when automatic runs are off, even before a disk marker is visible', async () => {
+    const w = world('turn_started');
+    setWake(w.home, 'northwind', false);
+    assert.equal((await w.wake.onDeliver(w.ctx, w.order, ORDER_REASONS)).state, 'reported');
+    assert.deepEqual(await w.settled(), { state: 'done', result: { code: 'open_session' } });
+    assert.equal(w.wake.state('hk').agents['agent-northwind'].run, null);
+    setAllWake(w.home, false);
+    assert.equal((await w.wake.onDeliver(w.ctx, { ...w.order, id: 'pca_2' }, ORDER_REASONS)).code, 'wake_held');
+    assert.equal(w.nudges.length, 1, 'Pause all holds the next notice');
+  });
+  test('queued notices go to the connected chat once even when the first delivery is replayed during acknowledgement', async () => {
+    let acknowledge, entered;
+    const firstNudge = new Promise(resolve => { entered = resolve; });
+    const pending = new Promise(resolve => { acknowledge = resolve; });
+    const w = world(() => { entered(); return pending; });
+    const first = w.wake.onDeliver(w.ctx, w.order, ORDER_REASONS);
+    await firstNudge;
+    try {
+      assert.equal((await w.wake.onDeliver(w.ctx, w.order, ORDER_REASONS)).state, 'open');
+      assert.equal((await w.wake.onDeliver(w.ctx, { ...w.order, id: 'pca_2' }, ORDER_REASONS)).state, 'open');
+      assert.equal(w.nudges.length, 1);
+    } finally { acknowledge('turn_started'); await first; }
+    await w.wake.tick(w.ctx);
+    assert.equal(w.nudges.length, 2);
+    assert.equal(w.calls.find(c => c.path.endsWith('/pca_2/result'))?.body.result.code, 'open_session');
+    assert.equal(w.wake.state('hk').agents['agent-northwind'].run, null);
+  });
   test('the open chat started a turn: done, open_session, nothing held, no run started', async () => {
     const w = world('turn_started');
     await withChat(w, async () => {
@@ -225,6 +272,22 @@ describe('the wake asks the open chat first, and says where the work went', () =
     setOpenChat(w.home, true);
     assert.equal(wakeSettings(w.home).open_chat, true, 'on by default and back on');
   });
+  test('a connector restart revokes the token but keeps a live chat as owner during reconnect', async () => {
+    const w = world('no_listener', { listening: false });
+    const revoke = [];
+    const broker = await startBroker({ home: w.home, deps: {
+      request: async (_hub, _method, path) => { revoke.push(path); return { status: 200, json: { ended: true } }; },
+    } });
+    const unmark = markRunning(w.home, 'hk', 'northwind', 'agent-northwind');
+    broker.runs.set(process.pid, { pid: process.pid, hubKey: 'hk', agentId: 'agent-northwind', label: 'northwind', token: 'test-turn', unmark });
+    try {
+      await broker.close();
+      assert.ok(revoke.includes('/connector/v1/turn-tokens/revoke'));
+      const r = await w.wake.onDeliver(w.ctx, w.order, ORDER_REASONS);
+      assert.deepEqual([r.state, r.code], ['failed', 'chat_in_use']);
+      assert.equal(w.wake.state('hk').agents['agent-northwind']?.run ?? null, null);
+    } finally { unmark(); }
+  });
   test('no relay listening (an older Claude Code or connector): held at once, as before', async () => {
     const w = world('turn_started', { listening: false });
     await withChat(w, async () => {
@@ -238,7 +301,7 @@ describe('the wake asks the open chat first, and says where the work went', () =
 describe('a hub older than the new codes still hears that the item was delivered', () => {
   test('a 400 for open_session is sent again as a plain done', async () => {
     const home = mk(), bodies = [];
-    const request = async (_h, _m, _p, o) => { bodies.push(o.body); return { status: o.body.result?.code ? 400 : 200 }; };
+    const request = async (_h, _m, _p, o) => { bodies.push(o.body); return o.body.result?.code ? { status: 400, json: { error: 'invalid_argument' } } : { status: 200, json: { ok: true } }; };
     assert.equal(await sendResult({ home, hubKey: 'hk', hub: {}, auth: {}, request }, 'pca_9', 'done', { code: 'open_session' }), true);
     assert.deepEqual(bodies, [{ state: 'done', result: { code: 'open_session' } }, { state: 'done', result: null }]);
   });

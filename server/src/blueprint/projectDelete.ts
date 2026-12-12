@@ -23,6 +23,7 @@ export const listText = (xs: string[]): string => (xs.length < 2 ? xs.join('') :
 
 /** What may hold a project: the count query (?1 the project's id, ?2 its name, ?3 its key) and its words. */
 const HOLDERS: { what: string; sql: string; one: string; many?: string }[] = [
+  { what: 'repository_versions', sql: 'SELECT COUNT(*) n FROM repository_bundles WHERE project_id=?', one: 'saved repository version' },
   { what: 'teams', sql: 'SELECT COUNT(*) n FROM teams WHERE project_id=?', one: 'team' },
   { what: 'items', sql: 'SELECT COUNT(*) n FROM bp_items WHERE project_id=?', one: 'Blueprint item' },
   { what: 'proposals', sql: 'SELECT COUNT(*) n FROM bp_proposals WHERE project_id=?', one: 'proposal' },

@@ -54,6 +54,7 @@ import { Requests } from './teams/requests.js';
 import { BRIEF_EVENTS, Library } from './library/library.js';
 import { Directives } from './directives/directives.js';
 import { AssistantService } from './assistant/service.js';
+import { ProjectRepositories } from './repository/repositories.js';
 import { bootstrapAdmin, registerAdminApi } from './admin/api.js';
 import { bindApprovals, bindPeople, OperatorPeople } from './modules/people.js';
 import { BpRouting } from './admin/bpRouting.js';
@@ -198,9 +199,8 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
       ? db.prepare('SELECT r.id, COALESCE(r.reopened_at,0) attempt FROM requests r JOIN tasks t ON t.request_id=r.id WHERE t.id=?')
         .get(ref.id) as { id: string; attempt: number } | undefined
       : undefined;
-    // A recovery notice uses the existing planning wake so deployed connectors can deliver it.
-    const recovery = kind === 'task_access_refused' || kind === 'task_undelivered' || kind === 'task_overdue';
-    const planning = recovery || kind === 'blueprint_clarified' || kind === 'task_architecture';
+    // Walkthrough wakes use the planning order, which authorizes reading a done task without a live turn.
+    const planning = kind === 'task_architecture' || kind === 'challenge_update';
     connector.deliver(agentId, { notice: completion ? 'request' : planning ? 'plan_request' : kind, task, team, request });
   };
   keys.onAccessEnded = (e) => { if (e.machine) connector.accessEnded(e.machine); if (e.credential) connector.streams.closeCredential(e.credential); };
@@ -390,7 +390,8 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   checkouts.seedRepoHosts = config.repoHosts ?? null; // the repo host allowlist until the operator saves one (§8)
   const onboarding = new Onboarding({ db, keys, teams, audit, vault, guard, lockdown, pepper: config.pepper, hubUrl: config.publicUrl, handovers, validateWorkDestination: target => connector.validateWorkDestination(target) });
   // The agent library and each agent's brief (docs/agent-library.md): who the agent is comes from the same place as its role file.
-  const library = new Library({ db, keys, teams, directives, audit, identity: (id) => onboarding.roleIdentity(id) });
+  const library = new Library({ db, keys, teams, directives, audit, guard, identity: (id) => onboarding.roleIdentity(id) });
+  decisions.library = library;
   assistant.setLibrary(library);
   teams.onPlacedRecruitsRetired = (teamId, actor) => connector.retireTeamPlacedRecruits(teamId, teams, actor);
   onboarding.additionalAccounts = additionalAccounts;
@@ -593,6 +594,8 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   });
   asset('app.js', 'text/javascript; charset=utf-8');
   asset('requests.js', 'text/javascript; charset=utf-8');
+  asset('challenges.js', 'text/javascript; charset=utf-8');
+  asset('repository.js', 'text/javascript; charset=utf-8');
   asset('asks.js', 'text/javascript; charset=utf-8');
   asset('md.js', 'text/javascript; charset=utf-8');
   asset('style.css', 'text/css; charset=utf-8');
@@ -650,7 +653,9 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
       }
     },
   });
-  const adminRoutes = registerAdminApi(fastify, { chiefOfStaff, hubCertificate, modules, moduleSwitch, ownerScope, users, additionalAccounts, approvals, demo: extras.demo, db, keys, audit, vault, store, config, loginLimit, setup, links, messaging, teams, phase5: { access, lockdown, alerts, shares, channels, maintenance }, graph, feedback, decisions, requests, directives, library, onboarding, clientFiles, blueprint, checkouts, checkoutKeys, packs, delegations, mirror, handovers, taskAttachments, connector, vaultSync, relays, releaseCache, hubReleases, assistant });
+  const projectRepositories = new ProjectRepositories({ db, keys, users, connector, audit, dataDir:config.dataDir, additionalAccounts, pcOwner:id=>onboarding.links.pcOwner(id) });
+  projectRepositories.registerPc(fastify);
+  const adminRoutes = registerAdminApi(fastify, { projectRepositories, chiefOfStaff, hubCertificate, modules, moduleSwitch, ownerScope, users, additionalAccounts, approvals, demo: extras.demo, db, keys, audit, vault, store, config, loginLimit, setup, links, messaging, teams, phase5: { access, lockdown, alerts, shares, channels, maintenance }, graph, feedback, decisions, requests, directives, library, onboarding, clientFiles, blueprint, checkouts, checkoutKeys, packs, delegations, mirror, handovers, taskAttachments, connector, vaultSync, relays, releaseCache, hubReleases, assistant });
   registerOnboarding(fastify, onboarding, clientFiles, config.connectorReleaseDir, releaseCache, modules, hubReleases);
   const connectorRoute = registerConnector(fastify, db, connector, keys, setup, directives, packs, onboarding, library);
   const moduleConnectorRoute = (m: { id: ModuleId; name: string }, r: Parameters<typeof connectorRoute>[0]) => connectorRoute(r, () => modules.isOn(m.id), m.name);

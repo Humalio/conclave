@@ -15,7 +15,7 @@ it('distinguishes days with zero measured tokens from days with no usage report'
     { day: '2026-01-01', input_tokens: 10, cache_read_tokens: 50, cache_write_tokens: 15, output_tokens: 25 },
     { day: '2026-01-03', input_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, output_tokens: 0 },
   ] });
-  expect(html).toContain('100 tokens at top');
+  expect(html).toContain('<div class="ag-usage-scale"><span>100</span><span>50</span><span>0</span></div>');
   expect(html).toContain('2026-01-01 UTC · Uncached input 10 · Cache read 50 · Cache write 15 · Output 25');
   expect(html).toContain('2026-01-02 UTC · No measured report');
   expect(html).toContain('2026-01-03 UTC · Uncached input 0');

@@ -69,18 +69,19 @@ const between = (s: string, a: string, b: string) => { const i = s.indexOf(a); e
 const mainCol = (b: string) => [between(b, '<div class="bp-col">', b.includes('<div class="bp-col bp-tail">') ? '</div><div class="bp-col bp-tail">' : '</div><div class="bp-col">'), b.slice(b.indexOf('</div><div class="bp-col">'))] as const;
 
 describe('paper screen', () => {
-  it('opens with one summary card (head, readiness, summary), then Claims by part, Sources and Records', async () => {
+  it('opens with an overview and sibling cards for the paper sections', async () => {
     const b = await render(paper()), [main] = mainCol(b);
-    const at = ['aria-label="Paper summary"', 'class="bp-ph"', 'class="bp-rd"', 'class="bp-psum"', 'id="bpOutline"', '<h4>Sources · 1</h4>'].map((x) => main.indexOf(x));
+    const at = ['aria-label="Paper overview"', 'class="bp-ph"', 'class="bp-rd"', '<h4>Delivers</h4>', '<h4>Summary</h4>', '<h4>Holding it back', 'id="bpOutline"', '<h4>Sources · 1</h4>'].map((x) => main.indexOf(x));
     at.forEach((x) => expect(x).toBeGreaterThan(-1));
     expect([...at].sort((a, b) => a - b)).toEqual(at);
     // Readiness is a card like every other: no accent border or inset bar (the operator, 18 Nov 2026); the state reads in its words and pills.
-    expect(main).toContain('<section class="sec bp-sec bp-pcard" aria-label="Paper summary">');
+    expect(main).toContain('<section class="sec bp-sec bp-pcard" aria-label="Paper overview">');
     expect(main).not.toContain('bp-acc');
     expect(readFileSync(join(process.cwd(), 'public', 'style.css'), 'utf8')).not.toContain('bp-acc');
     // The standing line sits in the summary card under readiness.
-    expect(between(main, 'aria-label="Paper summary"', '</section>')).toContain('Not ready: C3 is contradicted.');
-    expect(main).not.toContain('<h4>Summary</h4>');
+    expect(between(main, 'aria-label="Paper overview"', '</section>')).toContain('Not ready: C3 is contradicted.');
+    expect(between(main, 'aria-label="Paper overview"', '</section>')).not.toContain('<h4>Summary</h4>');
+    expect(main).toContain('<section class="sec bp-sec"><h4>Summary</h4>');
     // Records sit below the main stack on desktop and follow the side cards on a phone.
     expect(b).toContain('<div class="bp-grid"><div class="bp-col bp-main-stack">');
     expect(between(b, '<div class="bp-col bp-tail">', '')).toContain('<h4>Records</h4><div class="bp-rec-body">');
@@ -89,7 +90,7 @@ describe('paper screen', () => {
 
   it('lists at most 5 claims holding it back, worst first, then "and 2 more"; the outline lists all 12 once', async () => {
     const [main] = mainCol(await render(paper()));
-    const held = between(main, 'class="bp-held"', 'id="bpOutline"'), keys = [...held.matchAll(/<span class="bp-k">(C\d+)<\/span>/g)].map((m) => m[1]);
+    const held = between(main, '<h4>Holding it back', 'id="bpOutline"'), keys = [...held.matchAll(/<span class="bp-k">(C\d+)<\/span>/g)].map((m) => m[1]);
     expect(keys).toEqual(['C3', 'C8', 'C10', 'C11', 'C2']); // contradicted, the unsupported ones, then the first weak
     expect(held).toContain('data-bp-outline>and 2 more in Claims by part</button>');
     const outline = between(main, 'id="bpOutline"', '<h4>Sources'), all = [...outline.matchAll(/<span class="bp-k">(C\d+)<\/span>/g)].map((m) => m[1]);
@@ -101,7 +102,7 @@ describe('paper screen', () => {
     // C2 weak, C3 contradicted, C7 unsupported, the other four supported.
     const few = claims.slice(0, 7).map((c, i) => ({ ...c, support: i === 1 ? 'weak' : i === 2 ? 'contradicted' : i === 6 ? 'unsupported' : 'supported' }));
     const [main] = mainCol(await render(paper({ paper: { claims: few, supported: 4, total: 7, holding: [], ready: false } })));
-    const held = between(main, 'class="bp-held"', 'id="bpOutline"');
+    const held = between(main, '<h4>Holding it back', 'id="bpOutline"');
     expect([...held.matchAll(/<span class="bp-k">(C\d+)<\/span>/g)].map((m) => m[1])).toEqual(['C3', 'C7', 'C2']);
     expect(held).not.toContain('data-bp-outline');
   });
@@ -116,12 +117,14 @@ describe('paper screen', () => {
     expect(main).not.toContain('bp-strip-l');
   });
 
-  it('has no separate Paper card: the manuscript and milestones live in the top card, readiness in its own block at the right', async () => {
+  it('keeps the manuscript and readiness in the overview and milestones in Delivers', async () => {
     const b = await render(paper());
     expect(b).not.toContain('<h4>Paper</h4>');
     expect(b).not.toContain('Delivered by');
     const [main] = mainCol(b);
-    const top = between(main, 'class="bp-top"', 'class="bp-psum"');
+    const top = between(main, 'class="bp-top"', '</section>');
+    expect(top).not.toContain('<h4>Delivers</h4>');
+    expect(main).toContain('<section class="sec bp-sec"><h4>Delivers</h4>');
     expect(top.indexOf('class="bp-ph"')).toBeLessThan(top.indexOf('class="bp-hl"'));
     expect(top.indexOf('class="bp-hl"')).toBeLessThan(top.indexOf('class="bp-rd"'));
     const rd = between(top, 'class="bp-rd"', '');
@@ -161,7 +164,7 @@ describe('paper screen', () => {
       { key: 'M4', title: long, kind: 'milestone', rel: 'delivers', status: 'planned' },
       { key: 'M5', title: 'Prototype', kind: 'milestone', rel: 'delivers', status: 'planned' }] } });
     const [main] = mainCol(await render(d));
-    const dl = between(main, '<div class="bp-delivers">', '</ul>');
+    const dl = between(main, '<ul class="bp-delivers">', '</ul>');
     expect(dl).toContain('<li><button type="button" class="bp-inl" data-bp="prj|M3"><span>Paper submitted to the journal</span>');
     expect(dl).toContain(`data-bp="prj|M4"><span>${long}</span>`);
     expect(dl).toContain('data-bp="prj|M5"><span>Prototype</span>');
@@ -259,12 +262,11 @@ describe('requirement chips', () => {
 });
 
 describe('paper summary card', () => {
-  it('puts the paper summary in the card under a divider, and shows no empty block when there is none', async () => {
+  it('puts the summary in a separate card and omits the card when empty', async () => {
     const [withSum] = mainCol(await render(paper()));
-    const card = between(withSum, 'aria-label="Paper summary"', '</section>');
-    expect(card).toContain('class="bp-psum"');
+    expect(withSum).toContain('<section class="sec bp-sec"><h4>Summary</h4>');
     const [none] = mainCol(await render(paper({ plain: { summary: '', records: null } })));
-    expect(between(none, 'aria-label="Paper summary"', '</section>')).not.toContain('bp-psum');
+    expect(none).not.toContain('<h4>Summary</h4>');
     expect(none).not.toContain('No summary written');
   });
 });
@@ -284,33 +286,33 @@ describe('Drop the paper', () => {
   it('a dropped paper does not look at risk: Dropped in the readiness block, no Not ready, strip, breakdown, Holding it back or standing line', async () => {
     const it0 = { ...paper().item, status: 'dropped' };
     const [main] = mainCol(await render(paper({ item: it0, dropped: { from: 'submitted', reason: null, at: 5, rev: 3 }, actions: [{ id: 'bring_back', to: 'submitted' }] })));
-    const card = between(main, 'aria-label="Paper summary"', '</section>');
-    const rd = between(card, 'class="bp-rd"', 'class="bp-psum"');
+    const card = between(main, 'aria-label="Paper overview"', '</section>');
+    const rd = between(card, 'class="bp-rd"', '<h4>Summary</h4>');
     expect(rd).toContain('<span class="pill idle">Dropped</span>');
     expect(rd).toContain('<span class="of">5 of 12 claims supported</span>');
     for (const x of ['Not ready', 'bp-strip', 'bp-brk']) expect(rd, x).not.toContain(x);
-    for (const x of ['bp-held', 'Holding it back', 'bp-stand', 'Not ready: C3 is contradicted.']) expect(card, x).not.toContain(x);
+    for (const x of ['<h4>Holding it back', 'Holding it back', 'bp-stand', 'Not ready: C3 is contradicted.']) expect(card, x).not.toContain(x);
     // One claim reads in the singular.
     const one = paper({ item: it0, dropped: { from: 'submitted', reason: null, at: 5, rev: 3 }, paper: { claims: claims.slice(0, 1), supported: 0, total: 1, holding: [], ready: false } });
     expect(mainCol(await render(one))[0]).toContain('<span class="of">0 of 1 claim supported</span>');
     // The claims by part stay: dropping keeps them.
     expect(main).toContain('Claims by part · 12');
     // A live paper keeps its warnings.
-    const live = between(mainCol(await render(paper()))[0], 'aria-label="Paper summary"', '</section>');
-    for (const x of ['Not ready', 'bp-strip', 'bp-held', 'Not ready: C3 is contradicted.']) expect(live, x).toContain(x);
+    const [live] = mainCol(await render(paper()));
+    for (const x of ['Not ready', 'bp-strip', '<h4>Holding it back', 'Not ready: C3 is contradicted.']) expect(live, x).toContain(x);
   });
 
   it('a published paper reads as finished: Published with the date and its link, no due date, Not ready, strip, Holding it back or standing line', async () => {
     const it0 = { ...paper().item, status: 'published', fields: { ...paper().item.fields, target_at: Date.now() + 864e6 } };
     const step = { to: 'published', from: 'submitted', note: 'https://doi.org/10.1000/xyz', at: 5, rev: 4 };
     const [main] = mainCol(await render(paper({ item: it0, step, actions: [{ id: 'undo_step', to: 'submitted' }] })));
-    const card = between(main, 'aria-label="Paper summary"', '</section>');
+    const card = between(main, 'aria-label="Paper overview"', '</section>');
     expect(card).toContain('<p class="bp-reason">Published · 15 Jan · <a href="https://doi.org/10.1000/xyz" target="_blank" rel="noopener noreferrer">https://doi.org/10.1000/xyz</a></p>');
     expect(between(card, 'class="bp-ph"', 'class="bp-rd"')).not.toContain('due ');
     const rd = between(card, 'class="bp-rd"', '</div>');
     expect(rd).toContain('>Published<');
     expect(rd).toContain('5 of 12 claims supported');
-    for (const gone of ['Not ready', 'bp-strip', 'bp-brk', 'bp-held', 'Not ready: C3 is contradicted.']) expect(card).not.toContain(gone);
+    for (const gone of ['Not ready', 'bp-strip', 'bp-brk', '<h4>Holding it back', 'Not ready: C3 is contradicted.']) expect(card).not.toContain(gone);
     // A note that is not a link stays plain text; an accepted paper reads finished too.
     const acc = { ...paper().item, status: 'accepted' };
     const [m2] = mainCol(await render(paper({ item: acc, step: { to: 'accepted', from: 'submitted', note: 'NeurIPS <2027>', at: 5, rev: 4 } })));
@@ -342,10 +344,10 @@ describe('Drop the paper', () => {
     expect(decl('const bpStepNote = ')).toContain('/^https:\\/\\/\\S+$/.test(n)');
   });
 
-  it('What we know groups published papers like the others; the team card leaves them out and counts them', () => {
+  it('What we know groups published papers like the others; team tiles use the active papers from the summary', () => {
     expect(decl('function wnGroups(')).toContain('...r.papers.map((p) => grp(p.key');
-    const t = decl('function teamPapersCard(');
-    expect(t).toContain("published, listed in Papers & Planning");
+    const t = decl('function teamPaperTiles(');
+    expect(t).toContain("const papers = summary?.papers;");
     expect(t).toContain("st = fin ? { text: 'Accepted', tone: 'ok' } : tmPaperState(paper)");
   });
 
@@ -383,15 +385,14 @@ describe('Drop the paper', () => {
 describe('paper summary card: order and breakdown', () => {
   it('the summary follows the readiness strip and comes before Holding it back', async () => {
     const [main] = mainCol(await render(paper()));
-    const card = between(main, 'aria-label="Paper summary"', '</section>');
-    const at = ['class="bp-rd"', 'class="bp-strip"', 'class="bp-psum"', 'class="bp-held"'].map((x) => card.indexOf(x));
+    const at = ['class="bp-rd"', 'class="bp-strip"', '<h4>Summary</h4>', '<h4>Holding it back'].map((x) => main.indexOf(x));
     at.forEach((x) => expect(x).toBeGreaterThan(-1));
     expect([...at].sort((a, b) => a - b)).toEqual(at);
   });
 
   it('a paper with unsupported claims says in words how many are weak, unsupported and contradicted', async () => {
     const [main] = mainCol(await render(paper()));
-    const card = between(main, 'aria-label="Paper summary"', '</section>');
+    const card = between(main, 'aria-label="Paper overview"', '</section>');
     expect(card).toContain('<p class="meta bp-brk">3 weak · 3 unsupported · 1 contradicted</p>');
     // The strip keeps its single label for screen readers.
     expect(card.match(/role="img"/g)).toHaveLength(1);

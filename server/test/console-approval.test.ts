@@ -45,12 +45,12 @@ const F = (ctx as unknown as { F: Record<string, any> }).F;
 
 /** The text a person reads: block ends become line breaks, tags go. */
 const text = (h: string) => h.replace(/<\/(p|li|div)>|<\/button>|<\/span>/g, '\n').replace(/<[^>]+>/g, '').replace(/\n+/g, '\n').trim();
-const agent = (label: string, more: object = {}) => ({ label, role: 'Worker', include: true, bound: true, access: 'that writes Platform', ...more });
+const agent = (label: string, more: object = {}) => ({ label, role: 'Contributor', include: true, bound: true, access: 'that writes Platform', ...more });
 const model = (more: object = {}) => ({ pc: 'lab-vm-03', team: 'Team Grants', project: 'Grants', newTeam: false, owner: 'you', warnings: 0, rules: 0, kept: 0, root: false, agents: [agent('Platform developer'), agent('Viewer developer', { access: 'that reads Viewer' })], ...more });
 
 describe('the summary card says what approving does, in plain sentences', () => {
   it('names the PC, the agents, their access, the keys and the owner', () => {
-    expect(text(F.obSummaryH(model()))).toBe(['The PC lab-vm-03 asks to add 2 agents to the Team Grants team.', 'Platform developer, a worker that writes Platform', 'Viewer developer, a worker that reads Viewer', 'Keys work only from that PC · Owner: you', 'No warnings'].join('\n'));
+    expect(text(F.obSummaryH(model()))).toBe(['The PC lab-vm-03 asks to add 2 agents to the Team Grants team.', 'Platform developer, a contributor that writes Platform', 'Viewer developer, a contributor that reads Viewer', 'Keys work only from that PC · Owner: you', 'No warnings'].join('\n'));
   });
 
   it('a new team is created, in its project; agents left out and free keys are said', () => {
@@ -58,7 +58,7 @@ describe('the summary card says what approving does, in plain sentences', () => 
     expect(t).toContain('The PC lab-vm-03 asks to create the Team Grants team in the Grants project, with 3 agents.');
     expect(t).toContain('Left out: C');
     expect(t).toContain('Keys work only from that PC, except for B · Owner: No owner');
-    expect(t).not.toContain('C, a worker');
+    expect(t).not.toContain('C, a contributor');
     expect(text(F.obSummaryH(model({ agents: [agent('A', { bound: false })] })))).toContain('Keys work from any permitted PC');
     expect(text(F.obSummaryH(model({ pc: undefined })))).toContain('An unknown PC asks to add');
   });
@@ -82,8 +82,8 @@ describe('the summary card says what approving does, in plain sentences', () => 
     expect(w([{ path: '/Vault', access: 'write' }])).toBe('that writes the whole vault');
     expect(w(['a', 'b', 'c', 'd', 'e'].map((p) => ({ path: `/Vault/${p}`, access: 'read' })))).toBe('that reads a, b, c and 2 more');
     expect(w([{ path: '', access: 'read' }])).toBe('with no vault access');
-    expect(F.obRolesLine([{ team_role: 'worker' }, { team_role: 'worker' }])).toBe('2 roles, both workers');
-    expect(F.obRolesLine([{ team_role: 'coordinator' }, { team_role: 'worker' }, { team_role: 'worker' }])).toBe('3 roles: 1 coordinator, 2 workers');
+    expect(F.obRolesLine([{ team_role: 'worker' }, { team_role: 'worker' }])).toBe('2 roles, both contributors');
+    expect(F.obRolesLine([{ team_role: 'coordinator' }, { team_role: 'worker' }, { team_role: 'worker' }])).toBe('3 roles: 1 coordinator, 2 contributors');
   });
 });
 

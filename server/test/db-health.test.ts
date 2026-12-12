@@ -330,7 +330,9 @@ describe('the API', () => {
     expect(JSON.parse(ev.details)).toMatchObject({ before: { enabled: false, days: 180 }, after: { enabled: true, days: 200 } });
     const g = await api('GET', '/db-health');
     expect(g.status).toBe(200);
-    expect(g.body.health.status).toBe('healthy');
+    expect(g.body.health.status).toBe(g.body.health.warnings.length ? 'warning' : 'healthy');
+    expect(g.body.health.resources).toMatchObject({ shared_disk: true, data: { total_bytes: expect.any(Number) }, memory: { status: expect.any(String) } });
+    expect(g.body.health.compact.free).toBe(g.body.health.resources.data.available_bytes);
     expect(g.body.rules.map((r: { key: string }) => r.key)).toContain('revoked_keys');
     expect((await api('GET', '/db-health/rules/nope/preview')).status).toBe(404);
     expect((await api('GET', '/db-health/rules/shares/preview')).status).toBe(400);

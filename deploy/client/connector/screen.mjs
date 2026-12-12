@@ -35,7 +35,7 @@ import { runRemoval } from './uninstall.mjs';
 import { notice } from './notices.mjs';
 import { installPrivateGit, GIT_OFFER } from './git.mjs';
 import { WIN, oneLine } from './paths.mjs';
-import { listDestinations, addDestination, removeDestination, destinationChanged, sameDirectory, sourceAccess, resolveJobDecisionGrant } from './destinations.mjs';
+import { listDestinations, addDestination, removeDestination, destinationChanged, sameDirectory, sourceAccess, repositoryAccess, selectRepositoryFile, resolveJobDecisionGrant } from './destinations.mjs';
 import { restoreView, approveFolder } from './restore.mjs';
 import { waiting, deliveryLine } from './deliveries.mjs';
 import { listProfiles, addProfile, setHidden, removeProfile, bindAgent, profileOf, listTeams, bindRegisteredTeam } from './profiles.mjs';
@@ -52,7 +52,7 @@ import { clientFor } from './clients/index.mjs';
 import { checksOff, setChecksOff } from './settings.mjs';
 import { readReachLog } from './reach.mjs';
 import { signInProblems } from './signin.mjs';
-import { listWorkFolders, addWorkFolder, removeWorkFolder, commandsOn, setCommands, setCommandsForBindings, teamCommandKey, standingTeamCommands, setStandingTeamCommands, WORK_FOLDER_LINES } from './workaccess.mjs';
+import { listWorkFolders, addWorkFolder, removeWorkFolder, commandsOn, setCommands, setCommandsForBindings, teamCommandKey, standingTeamCommands, setStandingTeamCommands, configuredWorkFolderDelegation, setWorkFolderDelegation, workPermissionControl, setLocalWorkControl, WORK_FOLDER_LINES } from './workaccess.mjs';
 
 export const IDLE_MS = 60 * 60_000;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -275,14 +275,19 @@ function restoreNotes(home, hubKey, { claudeJson, win }) {
 /** Shared destinations and hub-scoped source permissions. */
 function restoreFoldersBody(home, hubs) {
   const dests = listDestinations(home);
-  const access = (read, write, decide) => `<label><input type="checkbox" name="source_read"${read ? ' checked' : ''}> Allow job reading</label><label><input type="checkbox" name="source_write"${write ? ' checked' : ''}> Allow approved patches</label><label><input type="checkbox" name="agent_decisions"${decide ? ' checked' : ''}> Let jobs decide within PC permissions</label>`;
+  const access = (read, write, decide, repository) => `<label><input type="checkbox" name="source_read"${read ? ' checked' : ''}> Allow job reading</label><label><input type="checkbox" name="source_write"${write ? ' checked' : ''}> Allow approved patches</label><label><input type="checkbox" name="agent_decisions"${decide ? ' checked' : ''}> Let jobs decide within PC permissions</label><label><input type="checkbox" name="repository_sync"${repository ? ' checked' : ''}> Sync Git history and private checkpoints with this hub</label>`;
   let h = '<p class="muted">Job permissions apply to the selected hub. Agent decisions let Codex run commands in the job workspace. Commands can read files available to the PC account. Windows requires the Codex MXC sandbox.</p>';
   for (const d of dests) {
     h += `<div class="row"><b>${esc(d.label)}</b><code>${esc(d.path)}</code>${destinationChanged(d) ? '<span class="muted">The folder was replaced. Approve it again below.</span>' : ''}${form('/destination-remove', { id: d.id }, 'Remove destination')}</div>`;
     if (destinationChanged(d)) continue;
     for (const [key, pairing] of hubs) {
       const grant = sourceAccess(d, key);
-      h += `<form method="post" action="/destination-add" class="row"><input type="hidden" name="hub" value="${esc(key)}"><input type="hidden" name="destination" value="${esc(d.id)}"><span>${esc(pairing.origin)}</span>${access(Boolean(grant), grant?.write, Boolean(resolveJobDecisionGrant(home, key, d.id)))}<button>Save job access</button></form>`;
+      const repo = repositoryAccess(d, key);
+      if (repo) {
+        h += `<form method="post" action="/repository-selection" class="row"><input type="hidden" name="hub" value="${esc(key)}"><input type="hidden" name="id" value="${esc(d.id)}"><label>Untracked file for the private checkpoint on ${esc(pairing.origin)} <input name="file" placeholder="Relative file path" required></label><button>Include file</button></form>`;
+        for (const file of repo.selected ?? []) h += `<div class="row"><code>${esc(file)}</code>${form('/repository-selection', { hub: key, id: d.id, file, remove: '1' }, 'Exclude file')}</div>`;
+      }
+      h += `<form method="post" action="/destination-add" class="row"><input type="hidden" name="hub" value="${esc(key)}"><input type="hidden" name="destination" value="${esc(d.id)}"><span>${esc(pairing.origin)}</span>${access(Boolean(grant), grant?.write, Boolean(resolveJobDecisionGrant(home, key, d.id)), Boolean(repositoryAccess(d, key)))}<button>Save access</button></form>`;
     }
   }
   const select = hubs.length ? `<label>Hub for job access <select name="hub"><option value="">Choose if granting job access</option>${hubs.map(([key, pairing]) => `<option value="${esc(key)}">${esc(pairing.origin)}</option>`).join('')}</select></label>${access(false, false)}` : '';
@@ -315,8 +320,9 @@ const COMMANDS_ASK = WIN
  */
 function workFoldersBody(home, names = new Map(), gone = new Set()) {
   const agents = claudeAgents(home, gone);
-  let h = '<p class="muted">A woken Claude agent edits files with Claude Code’s own tools, only in its own folder and the work folders you approve for it here. Anything else it tries ends the turn and shows in the console under Needs you. Shell commands stay off unless you set the agent to Files and commands. The hub never sees these folders.</p>';
+  let h = '<p class="muted">These settings apply when the connector starts a Claude Code turn. On demand sends permission requests to console Questions when remote control is enabled. Choose Connector only to manage access on this PC.</p>';
   if (!agents.length) return h + '<p class="muted">No Claude agent is registered on this PC yet.</p>';
+  if (workPermissionControl(home, agents[0]).unreadable) return h + '<p role="alert">Cannot read work-access.json. Restore the connector work permissions file to resume managed turns and change access.</p>';
   for (const team of commandTeams(agents)) {
     const enabled = team.members.filter(b => commandsOn(home, b)).length;
     const fields = { team: team.key, roster: team.revision };
@@ -334,7 +340,18 @@ function workFoldersBody(home, names = new Map(), gone = new Set()) {
     const name = names.get(b.agent_id) ?? b.agent, on = commandsOn(home, b), id = { hub_id: b.hub_id, label: b.agent };
     const inherits = !on && commandsOn(home, b, b.team);
     h += `<div class="row between"><b>${hub(name)}</b><span class="muted">${on ? 'Files and commands' : inherits ? 'Commands on verified team tasks' : 'Files only'}</span>${switchForm('/work-commands', id, on || inherits, `Files and commands for ${name}`, { ask: `Turn shell commands off for ${name}? Its woken turns then edit files only.`, askOn: COMMANDS_ASK, type: 'commands' })}</div>`;
-    for (const f of listWorkFolders(home, b)) h += `<div class="row"><code>${esc(f.path)}</code>${f.live ? '' : '<span class="muted">The folder is gone or was replaced since you approved it. Approve it again below.</span>'}${form('/work-folder-remove', { ...id, path: f.path }, 'Remove')}</div>`;
+    const delegation = configuredWorkFolderDelegation(home, b), root = delegation?.path;
+    const control = workPermissionControl(home, b);
+    h += `<div class="row between"><b>Remote control</b><span>${control.remote ? 'Console and connector' : 'Connector only'}</span>${switchForm('/work-remote-control', id, control.remote, `Remote control for ${name}`, { askOn: 'Allow the console to change this agent’s access, including unrestricted mode?' })}</div>`;
+    h += `<form method="post" action="/work-mode" class="row" data-ask="Apply this mode? Unrestricted skips tool approval prompts and can reach files outside work folders.">
+      <input type="hidden" name="hub_id" value="${esc(b.hub_id)}"><input type="hidden" name="label" value="${esc(b.agent)}">
+      <select aria-label="Work permissions for ${esc(name)}" name="mode">${[['max_security', 'Max security'], ['on_demand', 'On demand'], ['unrestricted', 'Unrestricted']].map(([value, title]) => `<option value="${value}"${value === control.mode ? ' selected' : ''}>${title}</option>`).join('')}</select><button>Apply</button></form>`;
+    h += `<div class="row"><b>Delegated work folder root</b><span>${root ? `<code>${esc(root)}</code>${delegation.live ? '' : ' · Inactive. Choose a valid root or clear this one.'}` : 'None selected'}</span>
+      ${root ? form('/work-folder-delegation', id, 'Clear delegated root') : ''}</div>`;
+    h += `<form method="post" action="/work-folder-delegation" class="row" data-ask="Allow the hub operator and this agent’s coordinator to approve file edits under this root? Changing the root revokes earlier console grants.">
+      <input type="hidden" name="hub_id" value="${esc(b.hub_id)}"><input type="hidden" name="label" value="${esc(b.agent)}">
+      <input type="text" name="path" required aria-label="Delegated root for ${esc(name)}" placeholder="Absolute project folder" value="${esc(root || '')}"><button>${root ? 'Change root' : 'Set delegated root'}</button></form>`;
+    for (const f of listWorkFolders(home, b)) h += `<div class="row"><code>${esc(f.path)}</code>${f.live ? '' : '<span class="muted">Inactive under the current policy or folder identity.</span>'}${form('/work-folder-remove', { ...id, path: f.path }, 'Remove')}</div>`;
     h += `<form method="post" action="/work-folder-add" class="row"><input type="hidden" name="hub_id" value="${esc(b.hub_id)}"><input type="hidden" name="label" value="${esc(b.agent)}"><input type="text" name="path" required placeholder="Project folder, e.g. ${esc(WIN ? 'C:\\Workspace\\project' : '/home/you/project')}"><button>Approve for ${esc(name)}</button></form>`;
   }
   return h;
@@ -587,8 +604,14 @@ function appsFound(home) {
 
 /** The Settings card: one row per setting, each an icon, a title, one muted line and a switch, button or link. */
 function workFoldersLine(home, gone) {
-  const agents = claudeAgents(home, gone), extra = agents.reduce((n, b) => n + listWorkFolders(home, b).length, 0), cmd = agents.filter((b) => commandsOn(home, b)).length;
-  return `Woken agents edit their own folder${extra ? ` and ${plural(extra, 'approved folder')}` : ''} · ${cmd ? `commands on for ${plural(cmd, 'agent')}` : 'commands off'}`;
+  const counts = new Map();
+  for (const binding of claudeAgents(home, gone)) {
+    const control = workPermissionControl(home, binding);
+    if (control.unreadable) return 'Cannot read work-access.json';
+    counts.set(control.mode, (counts.get(control.mode) ?? 0) + 1);
+  }
+  return [['max_security', 'Max security'], ['on_demand', 'On demand'], ['unrestricted', 'Unrestricted']]
+    .filter(([mode]) => counts.has(mode)).map(([mode, label]) => `${label}: ${counts.get(mode)}`).join(' · ');
 }
 
 export function settingsHtml(home, { hubState = [], names = new Map(), gone = new Set(), firstHubKey = null, hubs = [], wakeNoticeShown = false } = {}) {
@@ -757,16 +780,28 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
       setCommandsForBindings(home, team.members, on);
       return back(res, { text: on ? 'The listed agents may run shell commands from their next wake.' : 'The listed agents will edit files only from their next wake.' });
     }
-    if (u.pathname === '/work-folder-add' || u.pathname === '/work-folder-remove' || u.pathname === '/work-commands') {
+    if (['/work-folder-delegation', '/work-folder-add', '/work-folder-remove', '/work-commands', '/work-remote-control', '/work-mode'].includes(u.pathname)) {
       const l = String(f.get('label') ?? ''), h = String(f.get('hub_id') ?? '');
       const b = claudeAgents(home).find((x) => x.agent === l && x.hub_id === h);
       if (!b) return back(res, { bad: true, text: 'That Claude agent is not registered on this PC.' });
+      if (u.pathname === '/work-folder-delegation') {
+        const root = String(f.get('path') ?? '').trim() || null;
+        const r = setWorkFolderDelegation(home, b, root);
+        return back(res, r.ok ? { text: root ? 'Console Work folder approvals enabled within this root.' : 'Console approvals and their grants revoked.' }
+          : { bad: true, text: WORK_FOLDER_LINES[r.reason] ?? 'That folder cannot be a delegation root.' });
+      }
       if (u.pathname === '/work-folder-add') {
         const r = addWorkFolder(home, b, f.get('path'));
         return back(res, r.ok ? { text: `${l} may now edit files in ${r.path} in its woken turns.` } : { bad: true, text: `${WORK_FOLDER_LINES[r.reason] ?? 'That folder cannot be a work folder.'} Nothing was changed.` });
       }
       if (u.pathname === '/work-folder-remove') return back(res, removeWorkFolder(home, b, String(f.get('path') ?? '')) ? { text: `${l} can no longer edit that folder in its woken turns.` } : { bad: true, text: 'That folder was not approved for this agent.' });
       const on = f.get('on') === '1';
+      if (u.pathname === '/work-remote-control' || u.pathname === '/work-mode') {
+        const mode = f.get('mode');
+        if (u.pathname === '/work-mode' && !['max_security', 'on_demand', 'unrestricted'].includes(mode)) return back(res, { bad: true, text: 'Choose a work permission mode.' });
+        const changed = setLocalWorkControl(home, b, u.pathname === '/work-mode' ? { mode, commands: false } : { remote: on });
+        return back(res, { bad: !changed, text: changed ? 'Work permissions updated for the next run.' : 'The agent folder has changed. Check its registration.' });
+      }
       if (on && String(f.get('confirm') ?? '').trim().toLowerCase() !== 'commands') return back(res, { bad: true, text: 'Nothing was changed. To let this agent run commands, type commands when the screen asks.' });
       setCommands(home, b, on);
       return back(res, { text: on ? `${l} may now run shell commands in its woken turns, from its next turn.` : `${l} edits files only from its next turn.` });
@@ -825,13 +860,20 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
       reveal(a.open.desktop.folder);
       return back(res, { text: `${a.open.desktop.line} The folder is open in a window.` });
     }
+    if (u.pathname === '/repository-selection') {
+      if (!hubKey || !sections().some(([key]) => key === hubKey)) return back(res, { bad: true, text: 'Choose a paired hub.' });
+      try {
+        selectRepositoryFile(home, hubKey, f.get('id'), f.get('file'), f.get('remove') !== '1');
+        return back(res, { text: 'Private checkpoint selection saved.' });
+      } catch (e) { return back(res, { bad: true, text: e.message }); }
+    }
     if (u.pathname === '/destination-add') {
       if (hubKey && !sections().some(([key]) => key === hubKey)) return back(res, { bad: true, text: 'Choose a paired hub.' });
       const id = f.get('destination');
       const path = id ? listDestinations(home).find(d => d.id === id)?.path : String(f.get('path') ?? '').trim();
       if (!path) return back(res, { bad: true, text: 'Choose an existing folder.' });
       const decide = f.get('agent_decisions') === 'on';
-      const r = addDestination(home, path, f.get('label') ?? undefined, { hubKey, sourceRead: f.get('source_read') === 'on', sourceWrite: f.get('source_write') === 'on',
+      const r = addDestination(home, path, f.get('label') ?? undefined, { hubKey, repositorySync: f.get('repository_sync') === 'on', sourceRead: f.get('source_read') === 'on', sourceWrite: f.get('source_write') === 'on',
         ...(hubKey || decide ? { agentDecisions: decide } : {}) });
       return back(res, r.ok ? { text: id ? 'Job access saved for this hub.' : `${r.destination.label} is an approved destination.` } : { bad: true, text: r.reason });
     }

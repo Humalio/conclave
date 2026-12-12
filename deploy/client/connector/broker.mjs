@@ -26,7 +26,7 @@ import { resolveContext } from './context.mjs';
 import { resolveFolder } from './registry.mjs';
 import { programFor } from './entries.mjs';
 import { request } from './hubclient.mjs';
-import { alive, markRunning } from './run.mjs';
+import { alive, liveRelays, markRunning } from './run.mjs';
 import { folderApproved, requestFolder, folderDenied, allowanceChanges } from './approvals.mjs';
 import { changesLine } from './guard.mjs';
 import { scanTranscript } from './leak.mjs';
@@ -111,18 +111,28 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
   }
 
   /** Ends one run: revokes its token on the hub (after scanning its transcript) and forgets it. */
-  async function endRun(run, why = 'turn_ended', { revoke = true, timeoutMs } = {}) {
-    if (!runs.delete(run.pid)) return;
-    run.unmark?.();
+  async function endRun(run, why = 'turn_ended', { revoke = true, timeoutMs, keepLiveRelay = false } = {}) {
+    if (runs.get(run.pid) !== run) return;
+    runs.delete(run.pid);
+    // A chat can outlive the connector. Keep its process marker across broker shutdown so a wake cannot take its place.
+    if (!keepLiveRelay || !isAlive(run.pid)) run.unmark?.();
     release(run.pid);
     let reason = why;
     if (run.transcript) {
       const r = await scan(run);
-      if (r.ok && r.found) { reason = 'leak_found'; log(`broker: a long-lived key was found in the transcript of ${run.label} (${r.kind}); the turn token was revoked`); }
+      if (r.ok && r.found) { reason = 'leak_found'; log(`broker: a long-lived key was found in the transcript of ${run.label} (${r.kind})`); }
       else if (!r.ok) log(`broker: the transcript of ${run.label} could not be scanned`);
     }
     run.sessionKey = null;
-    if (revoke) await req(run.hub, 'POST', '/connector/v1/turn-tokens/revoke', { body: { token: run.token, reason: reason === 'leak_found' ? 'leak_found' : 'turn_ended' }, headers: auth(run), timeoutMs }).catch((e) => log(`broker: the turn token of ${run.label} could not be revoked (${e.reason ?? e.message})`));
+    // Even an already-ended token can carry a new transcript leak alert to the hub.
+    if (revoke || reason === 'leak_found') {
+      const receipt = await req(run.hub, 'POST', '/connector/v1/turn-tokens/revoke', {
+        body: { token: run.token, reason: reason === 'leak_found' ? 'leak_found' : 'turn_ended' }, headers: auth(run), timeoutMs
+      }).catch(e => ({ status: 0, reason: e.reason ?? 'unreachable' }));
+      if (receipt.status !== 200 || typeof receipt.json?.ended !== 'boolean') {
+        log(`broker: the hub did not confirm the end of the turn token of ${run.label} (${receipt.reason ?? receipt.status})`);
+      }
+    }
     run.token = null;
   }
 
@@ -131,8 +141,9 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
     for (const run of [...runs.values()]) {
       if (!isAlive(run.pid)) { await endRun(run); continue; }
       const r = await req(run.hub, 'POST', '/connector/v1/turn-tokens/renew', { body: { token: run.token }, headers: auth(run) }).catch((e) => ({ status: 0, reason: e.reason }));
+      if (runs.get(run.pid) !== run) continue;
       if (r.status === 200) run.expires_at = r.json?.expires_at ?? run.expires_at;
-      else if (r.status >= 400 && r.status < 500) {
+      else if (r.status >= 400 && r.status < 500 && !passing(r.status)) {
         // A pause, a lockdown or a suspended key: a run the wake started is ended (its process tree, after the tool it is in), and its transcript is scanned either way.
         log(`broker: the hub refused to renew the turn token of ${run.label} (${r.status}, ${refusal(r).reason}); the run ends`);
         let ended = false;
@@ -209,9 +220,16 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
   }
   const answer = (run) => ({ ok: true, token: run.token, origin: run.hub.origin, ca_pem: run.caPem, agent_id: run.agentId, label: run.agentLabel, expires_at: run.expires_at });
 
+  const signingIn = new Set();
+  let closing = false;
   async function handle(q) {
+    if (closing) return { ok: false, reason: 'connector_not_running' };
     switch (q?.op) {
-      case 'turn': return turn(q);
+      case 'turn': {
+        const pending = turn(q);
+        signingIn.add(pending);
+        try { return await pending; } finally { signingIn.delete(pending); }
+      }
       case 'probe': {
         // `conclave check --probe`: can this folder's agent sign in? One turn token is issued and revoked at once; nothing is kept.
         if (typeof q.folder !== 'string') return { ok: false, reason: 'bad_request' };
@@ -331,12 +349,16 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
     address, runs, endRun, renewAll, launcherRuns, taskLaunches, launchAccess, onRefused: deps.onRefused ?? null,
     /**
      * Asks the open chat of that agent to post `line` into its own session. Resolves `turn_started`, `not_confirmed`, `failed`,
-     * `no_listener` (no signed-in relay of the agent is listening: an older connector or Claude Code, another client, or none) or
+     * `multiple_chats` (the agent has several possible destinations), `no_listener` (no signed-in relay is listening), or
      * `no_answer` (the relay did not answer within NUDGE_MS). The line is fixed words; nothing else is handed over.
      */
     nudge(hubKey, agentId, line) {
-      const run = [...runs.values()].find((r) => r.hubKey === hubKey && r.agentId === agentId && listeners.has(r.pid));
-      if (!run) return Promise.resolve('no_listener');
+      // Orders identify an agent. When several chats own that identity none is an unambiguous destination.
+      const candidates = [...runs.values()].filter(r => r.hubKey === hubKey && r.agentId === agentId && (listeners.has(r.pid) || isAlive(r.pid)));
+      if (candidates.length > 1) return Promise.resolve('multiple_chats');
+      const [run] = candidates;
+      if (!run || !listeners.has(run.pid)) return Promise.resolve('no_listener');
+      if (liveRelays(home, hubKey).some(r => r.agent_id === agentId && r.pid !== run.pid)) return Promise.resolve('multiple_chats');
       const id = randomBytes(8).toString('hex');
       return new Promise((resolve) => {
         const settle = (outcome) => { if (!nudges.delete(id)) return; clearTimeout(timer); resolve(outcome); };
@@ -345,11 +367,15 @@ export async function startBroker({ home, log = () => {}, deps = {} }) {
         release(run.pid, { ok: true, nudge: { id, line } });
       });
     },
+    hasOpenChat: (hubKey, agentId) => [...runs.values()].some(r => r.hubKey === hubKey && r.agentId === agentId && isAlive(r.pid)),
     hasListener: (hubKey, agentId) => [...runs.values()].some((r) => r.hubKey === hubKey && r.agentId === agentId && listeners.has(r.pid)),
     async close() {
+      closing = true;
       clearInterval(timer);
+      // A token issued during shutdown belongs to the old broker and must be included in revocation.
+      await Promise.allSettled(signingIn);
       for (const n of [...nudges.values()]) n.settle('no_answer');
-      for (const r of [...runs.values()]) await endRun(r, 'turn_ended');
+      for (const r of [...runs.values()]) await endRun(r, 'turn_ended', { keepLiveRelay: true });
       await new Promise((ok) => server.close(() => ok()));
       if (!WIN) rmSync(address, { force: true });
     },

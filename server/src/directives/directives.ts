@@ -85,10 +85,21 @@ const confirmRef = (d: { id: string; version: number }): NoticeRef => ({ kind: '
 const stopRef = (id: string): NoticeRef => ({ kind: 'directive_stop', id });
 /** More specific scopes win when two directives disagree: agent > role > team > project > hub. */
 export const SCOPE_RANK: Record<ScopeKind, number> = { agent: 0, role: 1, team: 2, project: 3, hub: 4 };
+export function precedenceOrder(x: DirectiveRow, y: DirectiveRow): number {
+  return SCOPE_RANK[x.scope_kind] - SCOPE_RANK[y.scope_kind] || x.created_at - y.created_at || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
+}
+
+/** Keep meaningful differences in case, punctuation, and internal whitespace. */
+function sameRuleText(a: string, b: string): boolean {
+  const clean = (s: string) => s.replace(/\r\n/g, '\n').trim();
+  const text = clean(a);
+  return text.length > 0 && text === clean(b);
+}
+
 /** An agent may have this many suggestions waiting for the operator (docs/directives.md#suggestions-from-agents). */
 export const MAX_OPEN_REPORTS = 50;
 /** Two titles name the same rule when they match ignoring case, spaces and punctuation. */
-export const normTitle = (t: string) => t.toLowerCase().replace(/\.md$/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+export const normTitle = (t: string) => t.normalize('NFC').toLowerCase().replace(/\.md$/, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim() || t.trim();
 
 /** A change of a directive or its exemptions, as the Assistant holds it before making it (docs/assistant.md). */
 export type DirectiveChange =
@@ -298,7 +309,7 @@ export class Directives {
     const R = this.resolver();
     return this.rows("SELECT * FROM directives WHERE status='active' ORDER BY created_at")
       .filter((d) => R.applies(d, a))
-      .sort((x, y) => SCOPE_RANK[x.scope_kind] - SCOPE_RANK[y.scope_kind] || x.created_at - y.created_at)
+      .sort(precedenceOrder)
       .map((d) => ({ ...d, acked_version: acks.get(d.id)?.version ?? null, acked_at: acks.get(d.id)?.acked_at ?? null }));
   }
   /**
@@ -347,14 +358,41 @@ export class Directives {
     }
     return L;
   }
-  /** The agent's team for its suggestions: the first live team it is a member of, or none. */
-  private teamOf(agentId: string): string | null {
-    return this.teams.teamsOf(agentId).find((t) => t.status !== 'done' && t.status !== 'stopped')?.id ?? null;
+  /** Team reports can refer to hub rules and rules for this team, its roles or its project. */
+  private reportScope(d: DirectiveRow, team: { id: string; project_id?: string | null } | null): boolean {
+    switch (d.scope_kind) {
+      case 'hub': return true;
+      case 'project': return !!team && d.scope_ref === team.project_id;
+      case 'team': return !!team && d.scope_ref === team.id;
+      case 'role': return !!team && d.scope_ref?.split('|')[0] === team.id;
+      case 'agent': return false;
+    }
   }
-  /** A directive in force for the agent, other than one for it alone, that already says this: the same title or the same text. */
-  private covering(agentId: string, title: string, body: string): DirectiveRow | null {
-    const t = normTitle(title), b = normTitle(body);
-    return this.forAgent(agentId).find((d) => d.scope_kind !== 'agent' && (normTitle(d.title) === t || (!!b && normTitle(d.body) === b))) ?? null;
+
+  /** Match console revision suggestions only to reviewed rules still in force for their reporter. */
+  private revisionFinder() {
+    const rules = this.rows("SELECT * FROM directives WHERE status='active' AND (reviewed_at IS NOT NULL OR reported_by IS NULL)").sort(precedenceOrder);
+    const byTitle = new Map<string, DirectiveRow[]>();
+    for (const d of rules) {
+      const key = normTitle(d.title);
+      const group = byTitle.get(key) ?? [];
+      group.push(d);
+      byTitle.set(key, group);
+    }
+    const reach = this.resolver();
+    return (title: string, agent: Agent | null, team?: { id: string; project_id?: string | null } | null) =>
+      agent && (byTitle.get(normTitle(title)) ?? []).find((d) => reach.applies(d, agent) && (team === undefined || this.reportScope(d, team)))?.id || null;
+  }
+
+  private reportTeam(agentId: string, teamId?: string) {
+    const live = this.teams.teamsOf(agentId).filter((t) => t.status !== 'done' && t.status !== 'stopped');
+    if (teamId !== undefined) {
+      const team = live.find((t) => t.id === teamId);
+      if (!team) throw err('invalid_argument', 'Choose a live team you belong to. Use team_info to list your teams.');
+      return team;
+    }
+    if (live.length > 1) throw err('invalid_argument', 'Choose team_id for this suggestion. Use team_info to list your teams.');
+    return live[0] ?? null;
   }
   /**
    * The agent follows a rule the hub does not list: a suggestion to its team, for the operator to adopt or retire
@@ -362,23 +400,27 @@ export class Directives {
    * already says the same thing, the report is recorded as known, linked to that directive. The same title again
    * updates the agent's open suggestion.
    */
-  report(agentId: string, a: { title: string; source?: string; summary: string; text?: string; category?: string }): ReportRow & { known: DirectiveRow | null; team_label: string | null } {
+  report(agentId: string, a: { title: string; source?: string; summary: string; text?: string; category?: string; team_id?: string }): ReportRow & { known: DirectiveRow | null; team_label: string | null } {
     const title = a.title.trim(), summary = a.summary.trim(), text = a.text?.trim() || null, source = a.source?.trim() || null, now = Date.now(), actor: Actor = { kind: 'agent', id: agentId };
     // An agent only proposes a category; the operator confirms it when adopting (or sets another).
     const proposed = checkCategory(a.category);
-    const teamId = this.teamOf(agentId), teamLabel = teamId ? this.teams.team(teamId)?.name ?? null : null;
-    const known = this.covering(agentId, title, text ?? summary);
+    const team = this.reportTeam(agentId, a.team_id), teamId = team?.id ?? null, teamLabel = team?.name ?? null;
+    const mine = (this.db.prepare("SELECT * FROM directive_reports WHERE agent_id=? AND team_id IS ? AND status='open' ORDER BY created_at, id").all(agentId, teamId) as unknown as ReportRow[])
+      .find((r) => normTitle(r.title) === normTitle(title));
+    const reportText = text ?? (mine?.summary === summary ? mine.text : null);
+    const known = this.forAgent(agentId).find((d) => this.reportScope(d, team) && sameRuleText(d.body, reportText ?? summary));
     if (known) {
-      const rid = `drp_${randomToken(10)}`;
-      this.db.prepare("INSERT INTO directive_reports(id,agent_id,title,source,summary,text,status,directive_id,created_at,decided_at,team_id,category) VALUES (?,?,?,?,?,?,'known',?,?,?,?,?)")
+      const rid = mine?.id ?? `drp_${randomToken(10)}`;
+      if (mine) {
+        this.db.prepare("UPDATE directive_reports SET summary=?, text=?, source=COALESCE(?,source), category=COALESCE(?,category), status='known', directive_id=?, decided_at=? WHERE id=?")
+          .run(summary, reportText, source, proposed, known.id, now, rid);
+      } else this.db.prepare("INSERT INTO directive_reports(id,agent_id,title,source,summary,text,status,directive_id,created_at,decided_at,team_id,category) VALUES (?,?,?,?,?,?,'known',?,?,?,?,?)")
         .run(rid, agentId, title, source, summary, text, known.id, now, now, teamId, proposed);
       this.audit.event(actor, 'directive.report_known', { kind: 'directive', id: known.id }, { title: title.slice(0, 200), source });
       return { ...this.report_(rid), known, team_label: teamLabel };
     }
-    const mine = (this.db.prepare("SELECT * FROM directive_reports WHERE agent_id=? AND status='open' ORDER BY created_at").all(agentId) as unknown as ReportRow[])
-      .find((r) => normTitle(r.title) === normTitle(title));
     if (mine) {
-      this.db.prepare('UPDATE directive_reports SET summary=?, text=COALESCE(?,text), source=COALESCE(?,source), category=COALESCE(?,category), team_id=COALESCE(team_id,?) WHERE id=?').run(summary, text, source, proposed, teamId, mine.id);
+      this.db.prepare('UPDATE directive_reports SET summary=?, text=?, source=COALESCE(?,source), category=COALESCE(?,category) WHERE id=?').run(summary, reportText, source, proposed, mine.id);
       return { ...this.report_(mine.id), known: null, team_label: teamLabel };
     }
     const open = (this.db.prepare("SELECT COUNT(*) n FROM directive_reports WHERE agent_id=? AND status='open'").get(agentId) as { n: number }).n;
@@ -441,7 +483,12 @@ export class Directives {
   /** Directives agents registered that the operator has not reviewed, with the reporter and others reporting the same rule. */
   unreviewed() {
     const rows = this.rows("SELECT * FROM directives WHERE status='active' AND reviewed_at IS NULL ORDER BY created_at");
-    return rows.map((d) => ({ ...d, scope_label: this.scopeLabel(d), reported_by_label: d.reported_by ? this.keys.agent(d.reported_by)?.label ?? d.reported_by : null, project: d.reported_by ? this.keys.agent(d.reported_by)?.project ?? null : null, key: normTitle(d.title) }));
+    const revision = this.revisionFinder();
+    return rows.map((d) => {
+      const agent = d.reported_by ? this.keys.agent(d.reported_by) : null;
+      return { ...d, scope_label: this.scopeLabel(d), reported_by_label: agent?.label ?? d.reported_by ?? null, project: agent?.project ?? null,
+        key: normTitle(d.title), revision_id: revision(d.title, agent) };
+    });
   }
   private report_(id: string): ReportRow { const r = this.db.prepare('SELECT * FROM directive_reports WHERE id=?').get(id) as unknown as ReportRow | undefined; if (!r) throw err('not_found', 'report not found'); return r; }
   /** Suggestions waiting for the operator (Home and the Work tab count them with the rules not reviewed). */
@@ -721,13 +768,16 @@ export class Directives {
         source: r.source ?? `reported by ${this.keys.agent(r.agent_id)?.label ?? r.agent_id}`, category: a.category !== undefined ? a.category : r.category }, actor);
     }
     const now = Date.now();
-    const same = team ? (this.db.prepare("SELECT * FROM directive_reports WHERE status='open' AND team_id=? AND id<>?").all(team, r.id) as unknown as ReportRow[]).filter((x) => normTitle(x.title) === normTitle(r.title)) : [];
+    const R = this.resolver();
+    const same = team ? (this.db.prepare("SELECT * FROM directive_reports WHERE status='open' AND team_id=? AND id<>?").all(team, r.id) as unknown as ReportRow[]).filter((x) => {
+      const reporter = this.keys.agent(x.agent_id);
+      return reporter && R.applies(d, reporter) && normTitle(x.title) === normTitle(r.title) && sameRuleText(x.text ?? x.summary, d.body);
+    }) : [];
     tx(this.db, () => {
       this.db.prepare("UPDATE directive_reports SET status=?, directive_id=?, decided_at=? WHERE id=?").run(a.directive_id ? 'known' : 'adopted', d.id, now, reportId);
       for (const x of same) this.db.prepare("UPDATE directive_reports SET status='known', directive_id=?, decided_at=? WHERE id=?").run(d.id, now, x.id);
     });
     // Only reporters the directive reaches are told to follow it: for the rest (out of scope, exempted, retired) directives_read would answer not_found.
-    const R = this.resolver();
     for (const x of [r, ...same]) {
       const ag = this.keys.agent(x.agent_id);
       if (ag && R.applies(d, ag)) this.keys.notify(x.agent_id, 'directive_changed', `${l2(x.title)}, which you reported following, is now hub directive ${d.id} ("${d.title}", v${d.version}, for ${this.scopeLabel(d)}). Follow the hub's version from now on: directives_read {id: "${d.id}", ack: true}.`, confirmRef(d));
@@ -796,7 +846,12 @@ export class Directives {
   }
   reports(status: 'open' | 'all' = 'open') {
     const rows = this.db.prepare(`SELECT * FROM directive_reports ${status === 'open' ? "WHERE status='open'" : ''} ORDER BY created_at DESC LIMIT 200`).all() as unknown as ReportRow[];
-    return rows.map((r) => ({ ...r, agent_label: this.keys.agent(r.agent_id)?.label ?? r.agent_id, project: this.keys.agent(r.agent_id)?.project ?? null, team_label: r.team_id ? this.teams.team(r.team_id)?.name ?? null : null }));
+    const revision = this.revisionFinder();
+    return rows.map((r) => {
+      const agent = this.keys.agent(r.agent_id), team = r.team_id ? this.teams.team(r.team_id) : null;
+      return { ...r, agent_label: agent?.label ?? r.agent_id, project: agent?.project ?? null, team_label: team?.name ?? null,
+        revision_id: r.status === 'open' ? revision(r.title, agent, team) : null };
+    });
   }
   /** For the agent screen: in force with read state, plus open and decided reports by that agent. */
   agentView(agentId: string) {
@@ -862,7 +917,7 @@ export class Directives {
       const a = d.scope_kind === 'agent' ? members.find((m) => m.id === d.scope_ref) : undefined;
       if (!a) return null;
       const t = normTitle(d.title);
-      const c = wide.filter((w) => normTitle(w.title) === t && R.applies(w, a)).sort((p, q) => rank(p) - rank(q))[0];
+      const c = wide.filter((w) => normTitle(w.title) === t && sameRuleText(w.body, d.body) && R.applies(w, a)).sort((p, q) => rank(p) - rank(q))[0];
       return c ? { id: c.id, title: c.title, scope_kind: c.scope_kind, scope_label: c.scope_label } : null;
     };
     const rows = L.map((x) => ({ ...x, copy_of: x.exempt_here ? null : copyOf(x.d) }));
@@ -936,15 +991,14 @@ export class Directives {
   }
   /**
    * The pairs of active rules that may disagree for at least one of `agents` (default: every agent), by rule id. Two
-   * signals count: the same normalised title (normTitle, as "Already a rule"), and an Overrides link whose rule is still
+   * signals count: the same normalised title (normTitle), and an Overrides link whose rule is still
    * strictly more specific than the one it names. The winner is the rule the agents apply first: SCOPE_RANK, then the
-   * older one, as forAgent orders them. A link that no longer qualifies is kept and shows nothing. No model calls; reach
+   * older one, then directive ID, as forAgent orders them. A link that no longer qualifies is kept and shows nothing. No model calls; reach
    * comes from the resolver the caller already holds.
    */
   clashes(R: Reach = this.resolver(), agents?: Agent[]): Map<string, ClashHints> {
     const act = this.rows("SELECT * FROM directives WHERE status='active' ORDER BY created_at");
     const by = new Map(act.map((d) => [d.id, d])), pool = agents ?? this.keys.agents();
-    const first = (x: DirectiveRow, y: DirectiveRow) => SCOPE_RANK[x.scope_kind] - SCOPE_RANK[y.scope_kind] || x.created_at - y.created_at || (x.id < y.id ? -1 : 1);
     const shared = (x: DirectiveRow, y: DirectiveRow) => pool.some((a) => R.applies(x, a) && R.applies(y, a));
     const pairs = new Map<string, { win: DirectiveRow; lose: DirectiveRow; how: 'link' | 'title' }>();
     const key = (x: DirectiveRow, y: DirectiveRow) => (x.id < y.id ? `${x.id}|${y.id}` : `${y.id}|${x.id}`);
@@ -956,14 +1010,14 @@ export class Directives {
     for (const d of act) { const t = normTitle(d.title); if (t) titles.set(t, [...(titles.get(t) ?? []), d]); }
     for (const g of titles.values()) {
       for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) {
-        const x = g[i]!, y = g[j]!, [w, o] = first(x, y) < 0 ? [x, y] : [y, x];
+        const x = g[i]!, y = g[j]!, [w, o] = precedenceOrder(x, y) < 0 ? [x, y] : [y, x];
         if (!pairs.has(key(w, o)) && shared(w, o)) pairs.set(key(w, o), { win: w, lose: o, how: 'title' });
       }
     }
     const out = new Map<string, ClashHints>();
     const at = (id: string) => { let h = out.get(id); if (!h) { h = { overrides: [], overridden_by: [] }; out.set(id, h); } return h; };
     const ref = (d: DirectiveRow, how: 'link' | 'title'): ClashRef => ({ id: d.id, title: d.title, scope_kind: d.scope_kind, scope_label: this.scopeLabel(d), how });
-    for (const p of [...pairs.values()].sort((x, y) => first(x.win, y.win) || first(x.lose, y.lose))) {
+    for (const p of [...pairs.values()].sort((x, y) => precedenceOrder(x.win, y.win) || precedenceOrder(x.lose, y.lose))) {
       at(p.win.id).overrides.push(ref(p.lose, p.how));
       at(p.lose.id).overridden_by.push(ref(p.win, p.how));
     }

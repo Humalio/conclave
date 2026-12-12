@@ -96,7 +96,7 @@ describe("a collaborator's paper page", () => {
     expect(r.title).toBe('Symmetry, measured');
     expect(r.body).toContain('<p class="meta mu-ikm"><span class="id">PAP-1</span> · Paper · Reading lab</p>');
     const b = r.body;
-    expect(b).toContain('aria-label="Paper summary"');
+    expect(b).toContain('aria-label="Paper overview"');
     expect(b).toContain('<b>1 of 2</b><span class="of">claims supported</span>');
     expect(b).toContain('class="bp-strip" role="img"');
     expect(b).toContain('<h4>Claims by part · 2</h4>');
@@ -208,6 +208,23 @@ describe('moving between item pages', () => {
     expect(b).toContain('<h4>Records</h4>');
   });
 
+  it('gives a risk distinct cards for its narrative, controls, mitigation, and sources', async () => {
+    const item = { ...hyp.item, kind: 'risk', key: 'RK-07', parent: null, status: 'open', fields: {
+      likelihood: 'high', impact: 'medium', control: 'Pin the version.', mitigation: 'Store a digest.', source: 'Research plan.',
+    } };
+    const { bpItemScreen } = load({
+      ...ITEMS,
+      'RK-07': { ...hyp, item, plain: { summary: 'Aliases change.\n\n**Effect**\nResults drift.\n\n**Response**\nRecord the exact version.', records: 'Revision note.' } },
+    });
+    const { b } = await bpItemScreen(PID, 'RK-07', 'member');
+    expect(b).toContain('High likelihood · Medium impact');
+    const headings = [...b.matchAll(/<h4>([^<]+)<\/h4>/g)].map(([, heading]) => heading);
+    expect(headings.slice(0, 6)).toEqual(['Summary', 'Effect', 'Response', 'Controls and mitigation', 'Sources', 'Records']);
+    for (const text of ['Aliases change.', 'Results drift.', 'Record the exact version.', 'Pin the version.', 'Store a digest.', 'Research plan.']) {
+      expect(b.split(text)).toHaveLength(2);
+    }
+  });
+
   it('keeps milestone status in the overview and gives each write-up section its own card', async () => {
     const item = { ...hyp.item, kind: 'milestone', key: 'M25', parent: null, status: 'reached', fields: { exit: 'Pass the check.', evidence: 'Run log.' } };
     const { bpItemScreen } = load({
@@ -279,7 +296,7 @@ describe('moving between item pages', () => {
 
 describe('the page looks like the admin screen', () => {
   it('draws the item cards as cards on the member page too', () => {
-    expect(css).toContain('#workspaceView .bp-sec,#muBody .bp-sec{background:var(--panel);border:1px solid var(--line)');
+    expect(css).toContain('.bp-c,#workspaceView .bp-sec,#muBody .bp-sec,.tk .sec{background:var(--panel-2);border:1px solid var(--line)');
   });
   it('names a vault note the member cannot open by its name only, in the item text as in Sources', () => {
     const draw = decl('async function vlDraw(');

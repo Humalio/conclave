@@ -19,12 +19,13 @@ const render = (stages: Record<string, ReturnType<typeof card>[]>, arg = '', top
   (_i: string, label: string) => `<div class="empty">${label}</div>`,
   { teams: [{ id: 'team-1', project_name: 'Atlas' }, { id: 'team-2', project_name: '' }] },
 )(arg);
-const sectionIds = (b: string) => [...b.matchAll(/<section class="pcard prep-sec" id="prep-(\w+)"/g)].map((m) => m[1]);
+const sectionIds = (b: string) => [...b.matchAll(/<section class="card prep-sec" id="prep-(\w+)"/g)].map((m) => m[1]);
 
 it('keeps the stage switch and search, puts the filters in one Filter menu, and makes the whole card title the task link', async () => {
   const title = 'Review the handoff for a long-running task with several dependencies';
-  const { b } = await render({ ready: [card('task-1', 'ready', title)] }, 'p=project-1');
-  const toolbar = b.slice(b.indexOf('<div class="prep-toolbar">'), b.indexOf('</div>', b.indexOf('</form>')) + 6);
+  const { a: toolbar, b, tabRoot } = await render({ ready: [card('task-1', 'ready', title)] }, 'p=project-1');
+  expect(tabRoot).toBe(true);
+  expect(b).not.toContain('prep-toolbar');
   expect(toolbar).toContain('data-prep-view="preparation"');
   expect(toolbar).toContain('<input type="search" class="inp" aria-label="Search tasks"');
   // Search runs on Enter (the form's submit), so there is no Search button; Project, Tag and Parked are not on the toolbar.
@@ -38,10 +39,10 @@ it('keeps the stage switch and search, puts the filters in one Filter menu, and 
 });
 
 it('shows Clear filters only while a filter is set, and keeps the team when clearing', async () => {
-  const team = (await render({ ready: [card('task-1', 'ready')] }, 'team=team-1')).b;
+  const team = (await render({ ready: [card('task-1', 'ready')] }, 'team=team-1')).a;
   expect(team).not.toContain('data-prep-clear');
   expect(team).toContain('aria-haspopup="menu">Filter</button>');
-  for (const arg of ['team=team-1&q=pump', 'team=team-1&t=ux', 'team=team-1&l=postponed']) expect((await render({}, arg)).b).toContain('data-prep-clear');
+  for (const arg of ['team=team-1&q=pump', 'team=team-1&t=ux', 'team=team-1&l=postponed']) expect((await render({}, arg)).a).toContain('data-prep-clear');
   expect(definition('async function preparationBoard(')).toContain("clear.onclick = () => navigate({p:null, t:null, q:null, l:null})");
 });
 
@@ -164,7 +165,7 @@ it('lists delivery projects when an old URL carries the Parked filter', async ()
       : page;
   }, esc, (content: string) => esc(mdPlain(content)), () => '', () => '1m', (t: string) => t, () => '', { teams: [] })('view=delivery&l=postponed');
   expect(requested.every((url) => !url.includes('list=postponed'))).toBe(true);
-  expect(b).toContain('<section class="pcard">Tasks');
+  expect(b).toContain('<section class="card">Tasks');
   expect(b).not.toContain('prep-head');
   expect(b).toContain('>Delivery-only</span>');
 });

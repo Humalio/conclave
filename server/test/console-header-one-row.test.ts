@@ -16,9 +16,9 @@ describe('one-row page header', () => {
     for (const t of ['team', 'tasks', 'members', 'tsettings', 'tdirs', 'tchats', 'tses', 'decisions', 'task', 'blueprint', 'bp']) expect(teamScreens.has(t), t).toBe(true);
     for (const t of ['vault', 'knowledge', 'security', 'keys', 'pcs', 'pc', 'log', 'feedback', 'fbr', 'ideas', 'idea', 'sessions', 'ses', 'topology', 'chats', 'room', 'directives', 'directive', 'needs', 'backlog']) expect(teamScreens.has(t), t).toBe(false);
     const open = fnSrc('async function openD(');
-    expect(open).toContain("$('#viewHeader').classList.toggle('one', TEAM_SCREENS.has(type) || !!moduleScreens.get(type)?.headerRow || !!r.one);");
+    expect(open).toContain("$('#viewHeader').classList.toggle('one', TEAM_SCREENS.has(type) || type === 'roadmap' || !!moduleScreens.get(type)?.headerRow || !!r.one);");
     expect(open).toContain("classList.toggle('rt', !!r.one && !TEAM_SCREENS.has(type))");
-    expect(open).toMatch(/r\.after && r\.after\(\);\n\s+fitHeader\(\);/);
+    expect(open).toMatch(/const ready = r\.after\?\.\(\);\n\s+fitHeader\(\);/);
   });
 
   it('lets a screen outside the team set put its title at the right end of the back-button row (Needs you)', () => {
@@ -59,17 +59,15 @@ describe('one-row page header', () => {
     expect(ovf).toContain("{ heading: 'Path' }");
   });
 
-  it('never cuts the team page\'s Backlog link: the member text shortens, then the row makes room for the link', () => {
-    // The link is its own part of the title, after the muted line that shortens.
-    expect(fnSrc('VIEWS.team = async')).toContain("<span class=\"tmeta\">${esc(`${plural(nMem, 'member')}${stalled ? ` · ${stalled} stalled` : ''}`)}</span>${blLink('team=' + id, null, 'tmeta tm-bl')}");
-    expect(rule('.dh.one h2 .tmeta.tm-bl')).toBe('flex:none;overflow:visible');
-    // fitHeader() run on a stand-in header, `need` being how many of the three stages it takes before the title's end fits. The
-    // header holds the Backlog link, the status pill, both or neither, and the Teams button or not.
+  it('keeps the team status visible when the header gets tight', () => {
+    const team = fnSrc('VIEWS.team = async');
+    expect(team).not.toContain("blLink('team='");
+    expect(team).toContain('here: { label: t.name, meta: status }');
     const stages = ['tight', 'tighter', 'tightest'];
-    const run = (need: number, link = true, { pill = false, teams = false } = {}) => {
+    const run = (need: number, { pill = true, teams = true } = {}) => {
       const on = new Set<string>(stages);
       const end = { getBoundingClientRect: () => ({ right: stages.filter((c) => on.has(c)).length >= need ? 100 : 140 }), parentElement: { getBoundingClientRect: () => ({ right: 100 }) } };
-      const has: Record<string, unknown> = { '#dT .tm-bl': link ? end : null, '#dT .pill': pill ? end : null, '[data-tm-pop="project"]': teams ? {} : null };
+      const has: Record<string, unknown> = { '#dT .pill': pill ? end : null, '[data-tm-pop="project"]': teams ? {} : null };
       const h = { hidden: false, classList: { add: (c: string) => on.add(c), remove: (...c: string[]) => c.forEach((x) => on.delete(x)), contains: (c: string) => c === 'one' }, querySelector: (sel: string) => has[sel] ?? null };
       new Function('$', '$$', `${fnSrc('function fitHeader(')}\n}\nfitHeader();`)(() => h, () => []);
       return [...on];
@@ -78,14 +76,12 @@ describe('one-row page header', () => {
     expect(run(1)).toEqual(['tight']);
     expect(run(2)).toEqual(['tight', 'tighter']);
     expect(run(3)).toEqual(stages);
-    expect(run(2, false)).toEqual([]);
-    // Without the link, the status pill is kept clear beside Teams.
-    expect(run(2, false, { pill: true })).toEqual([]);
-    expect(run(2, false, { pill: true, teams: true })).toEqual(['tight', 'tighter']);
+    expect(run(2, { pill: false })).toEqual([]);
+    expect(run(2, { teams: false })).toEqual([]);
     // tight: Start, Pause, Resume and Chat keep their icons (their text stays as the name), the title drops its icon and short meta;
     // tighter: the crumbs leave the back button alone.
     expect(rule('.dh.one.tight .dact>:is([data-ta],[data-room])')).toBe('width:28px;padding:0;gap:0;justify-content:center;font-size:0');
-    expect(css).toContain('\n.dh.one.tight h2>svg,.dh.one.tight h2 .tmeta:not(.tm-bl),.dh.one.tighter .dcrumbs{display:none}\n');
+    expect(css).toContain('\n.dh.one.tight h2>svg,.dh.one.tight h2 .tmeta,.dh.one.tighter .dcrumbs{display:none}\n');
     // tightest: ‹ drops the origin's name, and Teams ▾ shows the team icon in place of its words (its name stays).
     expect(rule('.dh.one.tightest .dback-up span')).toBe('display:none');
     expect(rule('.dh.one.tightest .dact>[data-tm-pop=project]')).toBe('gap:var(--s1);font-size:0');

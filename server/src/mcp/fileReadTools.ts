@@ -7,7 +7,7 @@ import type { Graph } from '../graph/graph.js';
 import type { Teams } from '../teams/teams.js';
 import type { Vault } from '../vault/vault.js';
 import { isText } from '../vault/vault.js';
-import { authorize, canReach, explicitlyDenied, reservedOf, NOT_ALLOWED } from '../policy/engine.js';
+import { authorize, canReach, reservedOf, NOT_ALLOWED } from '../policy/engine.js';
 import { sha256Hex } from '../util/crypto.js';
 
 type Out = { text: string; data: Record<string, unknown> };
@@ -67,9 +67,8 @@ export function registerFileReadTools(reg: Reg, d: FileReadToolDeps): void {
   // Task read access: a note the task names, read by its live assignee or reviewer without a grant (specification, "Task read access"); audited.
   // Only when the caller's own rules do not already allow it (the check above has run and been recorded), and only for a read.
   const taskNote = (ctx: any, path: string, quiet = false): boolean => {
-    // The task rule never overrides an operator's deny or a reserved folder.
-    if (ctx.session && (explicitlyDenied(ctx.session.rules, ctx.session.cap, 'fs.read', `path:${path}`) || reservedOf(path))) return false;
-    const tid = ctx.session ? d.teams.noteReader(ctx.session.agent.id, path) : null;
+    const s = ctx.session;
+    const tid = s ? d.teams.noteReader(s.agent.id, path, s.rules, s.cap) : null;
     if (!tid) return false;
     if (!quiet) d.teams.auditTaskRead(ctx.session!.agent.id, 'task.note_read', tid, path);
     return true;

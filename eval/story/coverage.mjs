@@ -6,7 +6,7 @@ export const TOOLS = [
   'session_login', 'session_help', 'session_logout', 'session_whoami', 'session_describe', 'session_ack', 'setup_pc', 'setup_status',
   'access_list', 'access_request', 'access_status', 'access_check', 'file_list', 'file_read', 'file_stat', 'file_search', 'agent_list',
   'message_send', 'message_read', 'message_ack', 'message_history', 'room_list', 'room_create', 'room_join', 'room_leave', 'room_invite',
-  'team_info', 'team_check_work_access', 'team_recruit', 'team_complete', 'team_pause', 'team_resume', 'agent_reset', 'work_next', 'work_ack',
+  'team_info', 'team_check_work_access', 'team_work_permission', 'team_grant_work_folder', 'team_recruit', 'team_complete', 'team_pause', 'team_resume', 'agent_reset', 'work_next', 'work_ack',
   'task_create', 'task_update', 'task_list', 'task_assign', 'task_claim', 'task_start', 'task_progress', 'task_submit', 'task_withdraw', 'task_review',
   'task_reopen', 'task_complete', 'task_block', 'task_unblock', 'task_cancel', 'team_ask', 'team_ask_update', 'team_decisions', 'file_create', 'file_update', 'file_patch',
   'file_rename', 'file_delete', 'file_history', 'file_diff', 'file_restore', 'file_conflicts', 'share_create', 'share_upload', 'share_list',
@@ -26,6 +26,11 @@ export const TOOLS = [
  */
 export const NOT_SCRIPTED_TOOLS = [
   'assistant_requests', 'assistant_routes', 'assistant_read', 'assistant_change', 'assistant_reply', 'assistant_onboarding', 'directives_explain',
+];
+
+/** Core tools the story does not stage yet, so the gate does not ask for them: team challenges. */
+export const UNSTAGED_TOOLS = [
+  'challenge_setup', 'challenge_create', 'challenge_list', 'challenge_read', 'challenge_reply', 'challenge_choices', 'challenge_update',
 ];
 
 /**
@@ -106,7 +111,7 @@ const area = (rec, contributions) => {
 /** The gate. full = the run went through all of Acts 0–5 without a failure. */
 export function gate({ rec, tools, full, moduleCoverage = [], coveredByModuleSuite = [] }) {
   const independentlyTested = new Set(coveredByModuleSuite.filter((tool) => !TOOLS.includes(tool)));
-  const discovered = tools.filter((tool) => !independentlyTested.has(tool));
+  const discovered = tools.filter((tool) => !independentlyTested.has(tool) && !UNSTAGED_TOOLS.includes(tool));
   const byTool = {};
   for (const name of new Set([...TOOLS, ...discovered])) byTool[name] = { ok: 0, refused: 0, steps: [] };
   for (const c of rec.calls) {

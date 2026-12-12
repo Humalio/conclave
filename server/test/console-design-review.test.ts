@@ -102,15 +102,10 @@ describe('the Blueprint Designs filter', () => {
     expect(js).toContain('data-design-item=');
     expect(js).toContain('designDraw(r.design, null,');
   });
-  it('the team page\'s Backlog button counts the open designs from the summary, as a square count, none at 0', () => {
-    const card = js.slice(js.indexOf('function teamDeliveryCard('), js.indexOf('const tiles = [', js.indexOf('function teamDeliveryCard(')));
-    // The button is tmBacklogBtn, shared with the research cards above the board.
-    expect(card).toContain('+ tmBacklogBtn(summary, team);');
-    const btn = js.slice(js.indexOf('const tmBacklogBtn = '), js.indexOf('\n};\n', js.indexOf('const tmBacklogBtn = ')));
-    expect(btn).toContain('const n = summary.open_designs || 0;');
-    expect(btn).toContain("Backlog${n ? `<span class=\"n\" aria-hidden=\"true\">${n}</span>` : ''}</a>");
-    expect(card + btn).not.toMatch(/api\(/);
-    expect(css).toMatch(/\.tm-go \.n\{font:var\(--t-cap\)[^}]*border-radius:var\(--r-chip\)\}/);
+  it('Project Management\'s Backlog row counts the open designs from the summary, none at 0', () => {
+    const at = js.indexOf("bpLine('Backlog', to('des')");
+    expect(at).toBeGreaterThan(-1);
+    expect(js.slice(at, js.indexOf('\n', at))).toContain("bpLine('Backlog', to('des'), s.open_designs ? plural(s.open_designs, 'open design') : '')");
   });
 });
 

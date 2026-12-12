@@ -110,6 +110,9 @@ describe('the pack and the unpack', () => {
     const payload = { checkout_id: CO, agent_id: 'agent-a', key_id: 'keyaaaabbbb1', recipient: key, approve: 'no', full: 'no', clone_folder: '', target_name: 'pc-b' };
     // Another key than the one the folder holds: not bound, nothing runs.
     assert.deepEqual((await runPack(a.home, a.hubKey, { ...payload, key_id: 'keyzzzzzzzz9' }, { hub: {}, auth: {}, request: hub.request, configDir: cfg })).result, { code: 'not_bound' });
+    const refused = await runPack(a.home, a.hubKey, payload, { hub: {}, auth: {}, request: hub.request, stopAgent: () => { throw new Error('process still running'); }, configDir: cfg });
+    assert.deepEqual(refused, { state: 'failed', result: { code: 'stop_failed' } });
+    assert.equal(hub.chunks.size, 0);
     const r = await runPack(a.home, a.hubKey, payload, { hub: {}, auth: {}, request: hub.request, stopAgent: (id) => stopped.push(id), configDir: cfg });
     assert.equal(r.state, 'done', JSON.stringify(r));
     assert.deepEqual(stopped, ['agent-a']);

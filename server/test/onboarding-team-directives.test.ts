@@ -311,11 +311,13 @@ describe('5. a reported rule is a suggestion to the team', () => {
     const [c, w] = agents(2);
     const tid = await teamOf([c!, w!]);
     const d = (await api('POST', '/directives', { title: 'Never push', body: 'Do not push to GitHub.', scope: { kind: 'team', ref: tid } })).body.directive;
-    const byTitle = app.directives.report(w!.id, { title: 'never push.', summary: 'No pushing.' });
-    expect(byTitle).toMatchObject({ status: 'known', directive_id: d.id });
-    expect(byTitle.known?.id).toBe(d.id);
-    const byText = app.directives.report(w!.id, { title: 'Git rule', summary: 'x', text: 'do not push to github' });
+    const byTitle = app.directives.report(w!.id, { title: 'never push.', summary: 'Push after every change.' });
+    expect(byTitle).toMatchObject({ status: 'open', known: null });
+    const byText = app.directives.report(w!.id, { title: 'Git rule', summary: 'x', text: 'Do not push to GitHub.' });
     expect(byText).toMatchObject({ status: 'known', directive_id: d.id });
+    expect((await api('GET', `/teams/${tid}/directives`)).body.open_reports).toBe(1);
+    const corrected = app.directives.report(w!.id, { title: byTitle.title, summary: d.body });
+    expect(corrected).toMatchObject({ id: byTitle.id, status: 'known', directive_id: d.id });
     expect((await api('GET', `/teams/${tid}/directives`)).body.open_reports).toBe(0);
     await api('POST', `/directives/${d.id}/retire`, {});
   });
@@ -323,8 +325,8 @@ describe('5. a reported rule is a suggestion to the team', () => {
     const [c, w1, w2] = agents(3);
     const tid = await teamOf([c!, w1!, w2!]);
     const a = app.directives.report(w1!.id, { title: 'Short replies', summary: 'Keep replies short.', text: 'Keep replies short.', category: 'tokens' });
-    const b = app.directives.report(w2!.id, { title: 'Short replies!', summary: 'Be brief.' });
-    const other = app.directives.report(w2!.id, { title: 'Cite notes', summary: 'Cite the vault note.' });
+    const b = app.directives.report(w2!.id, { title: 'Short replies!', summary: 'Keep replies short.' });
+    const other = app.directives.report(c!.id, { title: 'Short replies', summary: 'Include all the details.' });
     const res = await api('POST', `/directive-reports/${a.id}/adopt`, {});
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(res.body.merged).toBe(1);

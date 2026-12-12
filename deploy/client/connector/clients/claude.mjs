@@ -81,8 +81,8 @@ export function approveInSettings(folder) {
 /** The events the connector's prompt hook is registered for. Never Stop: printed context at Stop makes Claude Code continue the turn (proof 1). */
 export const HOOK_EVENTS = ['UserPromptSubmit', 'SessionStart'];
 /**
- * The events of the silent context hook (`conclave context-hook`, design 3c and 3g review change 3): it reads a
- * hand-opened chat's context numbers and prints nothing, ever, so it may run at Stop.
+ * The events of the context hook (`conclave context-hook`, design 3c and 3g review change 3): it reads a
+ * hand-opened chat's context numbers. Stop returns no output; PostToolUse can request a progress checkpoint.
  */
 export const CONTEXT_HOOK_EVENTS = ['Stop', 'PostToolUse'];
 export const HOOK_TIMEOUT_SEC = 5;
@@ -102,7 +102,7 @@ const quoted = (s) => {
 export function hookCommand({ node, connector, folder }) {
   return `${quoted(node)} ${quoted(connector)}${HOOK_MARK}${quoted(folder)}`;
 }
-/** The silent context hook's command line, built the same way. */
+/** The context hook's command line, built the same way. */
 export function contextHookCommand({ node, connector, folder }) {
   return `${quoted(node)} ${quoted(connector)}${CONTEXT_MARK}${quoted(folder)}`;
 }
@@ -127,7 +127,7 @@ function setAt(hooks, events, ours, mine) {
 
 /**
  * Sets the connector's hooks in the folder's own `.claude/settings.json`, one entry at a time: the prompt hook at
- * HOOK_EVENTS and the silent context hook at CONTEXT_HOOK_EVENTS. Any other hook, setting and entry stays as it was, and
+ * HOOK_EVENTS and the context hook at CONTEXT_HOOK_EVENTS. Any other hook, setting and entry stays as it was, and
  * an earlier entry of ours is replaced in place. Never the user's own settings. Returns `{before, installed}` (the `hooks`
  * value before and after) for the manifest.
  */
@@ -152,14 +152,14 @@ export function hasHookEntries(folder) {
   try { return hasAt(hooksOf(folder), HOOK_EVENTS, isOurs); } catch { return false; }
 }
 
-/** True if the folder's settings hold the silent context hook at both its events. */
+/** True if the folder's settings hold the context hook at both its events. */
 export function hasContextHookEntries(folder) {
   try { return hasAt(hooksOf(folder), CONTEXT_HOOK_EVENTS, isOurContext); } catch { return false; }
 }
 
 /**
  * Gate G1 (proofs.md, proof 1): true if the folder's settings register a hook of ours where it could print into a turn:
- * the prompt hook (which prints context) at any event outside HOOK_EVENTS, above all Stop, or the silent context hook at
+ * the prompt hook (which prints context) at any event outside HOOK_EVENTS, above all Stop, or the context hook at
  * any event outside CONTEXT_HOOK_EVENTS. The context hook itself prints nothing; a test runs it to prove that.
  */
 export function hasStrayHook(folder) {
@@ -315,11 +315,12 @@ export const claude = {
    * Lists go last, each behind its own flag: --add-dir and --allowedTools take several values and would swallow a word after them.
    * Without `dirs` (an older caller) the run gets the hub tools alone, as before.
    */
-  wakeArgs: ({ prompt, session, resume, dirs = null, commands = false }) => {
-    const deny = [...(commands ? [] : ['Bash']), ...(dirs?.length ? settingsDenyRules(dirs) : [])];
+  wakeArgs: ({ prompt, session, resume, dirs = null, commands = false, unrestricted = false }) => {
+    const deny = unrestricted ? [] : [...(commands ? [] : ['Bash']), ...(dirs?.length ? settingsDenyRules(dirs) : [])];
     return [
       '-p', prompt, '--output-format', 'stream-json', '--verbose', resume ? '--resume' : '--session-id', session,
-      ...(dirs?.length ? ['--permission-mode', 'acceptEdits', '--add-dir', ...dirs] : []),
+      ...(unrestricted ? ['--permission-mode', 'bypassPermissions'] : dirs?.length ? ['--permission-mode', 'acceptEdits'] : []),
+      ...(dirs?.length ? ['--add-dir', ...dirs] : []),
       ...(deny.length ? ['--disallowedTools', ...deny] : []),
       '--allowedTools', `mcp__${SERVER_NAME}`, ...(commands ? ['Bash'] : []),
     ];

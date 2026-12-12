@@ -23,7 +23,7 @@ const SANDBOX = "sandbox; default-src 'none'";
 /** A mockup is static: inline styles, and images and fonts that are data in the file itself. Never script, network, forms or a base URL. */
 const MOCKUP_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'";
 
-export interface AttachmentApiDeps { attachments: TaskAttachments; store: VaultStore; teams: Teams; approvals: TeamApprovals; audit: Audit }
+export interface AttachmentApiDeps { knowledge?: import('../teams/taskKnowledge.js').TaskKnowledge; attachments: TaskAttachments; store: VaultStore; teams: Teams; approvals: TeamApprovals; audit: Audit }
 
 export function registerAttachmentApi(api: FastifyInstance, d: AttachmentApiDeps, actor: (req: FastifyRequest) => Actor): void {
   /**
@@ -46,13 +46,14 @@ export function registerAttachmentApi(api: FastifyInstance, d: AttachmentApiDeps
     if (!t || t.team_id !== id) throw NO_TASK();
     const by = reader(req, t.id, NO_TASK);
     const view = d.attachments.consoleView(t.id), operator_brief = t.operator_brief ?? null;
-    if (!by) return { attachments: view, operator_brief };
+    const relevant_knowledge = d.knowledge?.console(t.id,t.team_id,req.member,d.approvals) ?? [];
+    if (!by) return { attachments: view, operator_brief, relevant_knowledge };
     for (const [role, versions] of [['brief', view.brief ? [view.brief] : []], ['submission', view.rounds]] as const) {
       const share = d.attachments.setOf(t.id, role);
       if (share && versions.length) d.audit.event(by, 'share.read', { kind: 'share', id: share.id }, { task: t.id, role, versions: versions.map((v) => v.version) });
     }
     const own = <V extends { copied_from: unknown }>(v: V) => ({ ...v, copied_from: null });
-    return { attachments: { brief: view.brief && own(view.brief), rounds: view.rounds.map(own) }, operator_brief };
+    return { attachments: { brief: view.brief && own(view.brief), rounds: view.rounds.map(own) }, operator_brief, relevant_knowledge };
   });
 
   api.get('/api/tasks/:id/attachments/:role/file', async (req: FastifyRequest, reply) => {

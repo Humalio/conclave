@@ -229,7 +229,9 @@ describe('the console', () => {
   });
 
   it('offers Unblock on a blocked task in the phone overflow too', () => {
-    expect(between('VIEWS.task = async', '    after() {')).toContain("k.status === 'blocked' ? { label: 'Unblock', icon: 'play', fn: () => unblockSheet(unbBtn()) } : null");
+    expect(between('VIEWS.task = async', '    after() {')).toContain("k.status === 'blocked' ? { label: 'Unblock', icon: 'play', shortcut: true, fn: () => unblockSheet(unbBtn()) } : null");
+    // The menu calls fn with no button, or with the app bar's own icon: the sheet needs the one carrying the task.
+    expect(between('VIEWS.task = async', '    after() {')).toContain("const unbBtn = () => { const b = document.createElement('button'); b.dataset.unb = `${teamId}|${k.id}`; return b; };");
   });
 
   it('asks which of the three, with an optional Why, and confirms a cancel once', () => {
@@ -238,4 +240,22 @@ describe('the console', () => {
     expect(sheet).toContain('Why (optional, the team sees it)');
     expect(sheet).toContain("if (way === 'cancel') arm(go, send, 'Yes, cancel the task'); else go.onclick = send;");
   });
+});
+
+it('lets the operator close a task in review and records the reason without inventing a verdict', async () => {
+  const X = await team(), id = await at(X, 'in_review');
+  const version = app.teams.task(id)!.version;
+  const path = `/teams/${X.id}/tasks/${id}/close`;
+  expect((await api('POST', path, { version: version - 1, note: 'Completed outside the hub.' })).status).toBe(409);
+  expect(openTurn(id)).toMatchObject({ holder_agent_id: X.r.id });
+  expect(() => app.teams.adminClose(X.id, id, { version, note: 'Completed outside the hub.' }, { kind: 'agent', id: X.c.id })).toThrow(/Only the operator/);
+  const closed = await api('POST', path, { version, note: 'Completed outside the hub.' });
+  expect(closed.status).toBe(200);
+  expect(closed.body.task.status).toBe('done');
+  expect(openTurn(id)).toBeUndefined();
+  expect(lastEvent(id)).toMatchObject({ from_status: 'in_review', to_status: 'done', actor_kind: 'admin', tool: 'admin_close', note: 'Completed outside the hub.' });
+  expect(audits('task.close', id)).toHaveLength(1);
+  for (const agent of [X.c, X.w, X.r]) expect(notices(agent.id, id, 'task_done')).toHaveLength(1);
+  expect((await api('POST', path, { version, note: 'Repeat' })).status).toBe(409);
+  expect(audits('task.close', id)).toHaveLength(1);
 });

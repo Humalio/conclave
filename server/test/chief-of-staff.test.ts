@@ -231,11 +231,17 @@ describe('the link gives direct messages and nothing else', () => {
     expect((await quiet.coord.call('message_read', {})).error).toBeTruthy();
     await choose(chief.id);
     await talk(chief, quiet.coord);
+    for (const [action, resource] of [['message.send', `agent:${quiet.coord.id}`], ['tool.invoke', 'tool:message_send']]) {
+      expect((await chief.call('access_check', { action, resource })).data.allowed).toBe(true);
+      const sim = await api('POST', '/simulate', { credential_id: chief.cred.id, action, resource });
+      expect(sim.body.decision).toMatchObject({ allowed: true, source: 'link' });
+    }
     // Another key rule refusing the tool is respected.
     app.keys.setRules(chief.cred.policy_id, [{ effect: 'deny', actions: ['tool.invoke'], resource: 'tool:message_send' }], 'test', sys);
     const denied = await send(chief, quiet.coord, 'Refused by my own key.');
     expect(denied.error).toBeTruthy();
     expect(denied.text).toContain('missing grant');
+    expect((await chief.call('access_check', { action: 'tool.invoke', resource: 'tool:message_send' })).data.allowed).toBe(false);
     await choose(null);
     const after = await quiet.coord.call('message_read', {});
     expect(after.error).toBeTruthy();

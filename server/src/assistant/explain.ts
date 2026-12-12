@@ -4,13 +4,13 @@
  * title or a text at two scopes. Whether two rules contradict each other is the reader's own reading, not the hub's.
  */
 import type { Db } from '../db/db.js';
-import { normTitle, SCOPE_RANK, type Directives, type ScopeKind } from '../directives/directives.js';
+import { normTitle, precedenceOrder, type Directives } from '../directives/directives.js';
 import { KeyError } from '../keys/keys.js';
 
 export interface ExplainKit { db: Db; directives: Directives }
 export type ExplainOf = { agent: string } | { team: string } | { project: string };
 
-const PRECEDENCE = 'When two directives disagree, the more specific one wins: agent, then role, then team, then project, then all agents (precedence 1 is the most specific). The hub orders them; it does not compare their texts.';
+const PRECEDENCE = 'When two directives disagree, the more specific one wins: agent, then role, then team, then project, then all agents (precedence 1 is the most specific). Within a scope level, the oldest rule wins, then the lower directive ID.';
 
 interface Found { id: string; exempted_here?: string }
 
@@ -55,16 +55,17 @@ export function explainDirectives(k: ExplainKit, a: { agent?: string; team?: str
   const all = new Map(k.directives.list('active').map((d) => [d.id, d]));
   const held = new Set((k.db.prepare("SELECT target FROM assistant_changes WHERE status='held'").all() as { target: string }[])
     .map((x) => x.target.split(':')).filter((x) => x[0] === 'directive' || x[0] === 'exemption').map((x) => x[1]!));
-  const rows = found.flatMap((f) => {
+  const ordered = found.flatMap((f) => {
     const d = all.get(f.id);
-    if (!d) return [];
+    return d ? [d] : [];
+  }).sort(precedenceOrder);
+  const rows = ordered.map((d, index) => {
     const detail = k.directives.detail(d.id);
     const reach = k.directives.reach(d);
-    return [{ id: d.id, title: d.title, body: d.body, version: d.version, scope_kind: d.scope_kind, scope_label: d.scope_label, precedence: SCOPE_RANK[d.scope_kind as ScopeKind] + 1,
+    return { id: d.id, title: d.title, body: d.body, version: d.version, scope_kind: d.scope_kind, scope_label: d.scope_label, precedence: index + 1,
       reach: { agents: reach.length, here: reach.filter((x) => agents.includes(x.id)).map((x) => ({ id: x.id, label: x.label })), label: d.reach_label },
-      exemptions: detail.exemptions.map((e) => ({ id: e.id, kind: e.target_kind, ref: e.target_ref, label: e.label, note: e.note })), change_held: held.has(d.id) }];
+      exemptions: detail.exemptions.map((e) => ({ id: e.id, kind: e.target_kind, ref: e.target_ref, label: e.label, note: e.note })), change_held: held.has(d.id) };
   });
-  if (kind !== 'agent') rows.sort((x, y) => x.precedence - y.precedence);
 
   // Two rules say they are about the same thing when they share a title or the same text, at two different scopes.
   const overlaps: { directives: string[]; same: ('title' | 'text')[] }[] = [];

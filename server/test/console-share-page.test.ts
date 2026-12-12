@@ -105,6 +105,17 @@ describe('a task submission', () => {
     DR.type = 'shares'; DR.arg = undefined;
     expect(sub((await page(submission, V)).b)).toContain('· v2 ·');
   });
+  it('accepts a pinned share address on refresh and rejects malformed versions', () => {
+    const validate = vm.runInNewContext(line('const RID = ') + '\n(' + slice("share: (a) => {", "}, app:").slice(7) + "})");
+    for (const arg of ['shr_1', 'shr_1|1', 'shr_1|23']) expect(validate(arg)).toBe(true);
+    for (const arg of ['shr_1|', 'shr_1|0', 'shr_1|1.5', 'shr_1|1|2', 'shr_1|9007199254740993']) expect(validate(arg)).toBe(false);
+  });
+  it('opens the exact version attached to a completed task even after a newer publication', async () => {
+    await page(submission, [version(1, [png('reviewed.png', 512)], 512), version(2, two, 126976)]);
+    const pinned = await VIEWS.share('shr_1|1');
+    expect(pinned.b).toContain('path=reviewed.png&amp;v=1');
+    await expect(VIEWS.share('shr_1|3')).rejects.toThrow('attached share version is unavailable');
+  });
   it('opens no file of a revoked share, and offers only Delete', async () => {
     const r = await page({ ...submission, status: 'revoked' }, [version(1, two, 126976)]);
     expect(r.b).not.toContain('<img');

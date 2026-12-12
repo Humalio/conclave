@@ -48,8 +48,9 @@ function stubHub(pki) {
       }
       const act = req.url.slice('/connector/v1/turn-tokens'.length).replace(/^\//, '') || 'issue';
       if (act === 'issue') { const t = `tok-${++hub.n}`; hub.issued.add(t); hub.issueBodies.push(msg); return json(200, { token: t, agent_id: 'agent-w', label: 'Wire agent', expires_at: Date.now() + 900_000 }); }
+      if (act === 'renew' && hub.renewStatus) return json(hub.renewStatus, {});
       if (act === 'renew') return hub.issued.has(msg.token) ? json(200, { expires_at: Date.now() + 900_000 }) : json(404, { error: 'unknown' });
-      if (act === 'revoke') { hub.issued.delete(msg.token); hub.revoked.push({ token: msg.token, reason: msg.reason }); return json(200, { ok: true }); }
+      if (act === 'revoke') { const ended = hub.issued.delete(msg.token); hub.revoked.push({ token: msg.token, reason: msg.reason }); return json(200, { ended }); }
       return json(404, {});
     });
   });
@@ -115,6 +116,13 @@ process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_i
       writeFileSync(t, JSON.stringify({ role: 'assistant', text: `here is the key ${SES}` }) + '\n');
       await askBroker(w.home, { op: 'transcript', folder: w.folder, path: t });
       const revoked = hub.revoked.length;
+      for (const status of [408, 429]) {
+        hub.renewStatus = status;
+        await broker.renewAll();
+        assert.equal(broker.runs.size, 1);
+        assert.ok(alive(parent));
+      }
+      hub.renewStatus = null;
       hub.issued.clear(); // pause, lockdown or a suspended key: the hub refuses the renewal
       await broker.renewAll();
       await until(() => !alive(parent) && !alive(child), 10000);
@@ -123,10 +131,33 @@ process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_i
       assert.ok(sent.includes('/connector/v1/wake/report'), 'the hub is told');
       assert.ok(lines.some((l) => /was stopped/.test(l)), 'the woken run was stopped');
       assert.ok(lines.some((l) => /long-lived key was found in the transcript/.test(l)), 'the transcript was scanned and the key found');
-      assert.equal(hub.revoked.length, revoked, 'the refused token is not revoked again');
+      assert.equal(hub.revoked.length, revoked + 1);
+      assert.equal(hub.revoked.at(-1).reason, 'leak_found', 'the hub gets the new leak alert even after refusing renewal');
       assert.equal(broker.taskLaunches.size, 0, 'the broker forgot the task scope');
     } finally { await broker.close(); await hub.close(); try { await wake.stopFolder(w.folder, w.hubKey); } catch { /* ended */ } }
   }, 60000);
+
+  test('a late renewal refusal cannot stop the replacement chat using the same relay PID', async () => {
+    const home = mk();
+    const pending = Promise.withResolvers();
+    const stopped = [];
+    const broker = await startBroker({ home, deps: {
+      alive: () => true, renewMs: 3_600_000, request: () => pending.promise,
+      onRefused: run => stopped.push(run)
+    } });
+    const old = { pid: 31, label: 'dev', token: 'old' };
+    const next = { ...old, token: 'next' };
+    try {
+      broker.runs.set(old.pid, old);
+      const renewal = broker.renewAll();
+      broker.runs.set(next.pid, next);
+      pending.resolve({ status: 403, json: { error: 'revoked' } });
+      await renewal;
+      await broker.endRun(old);
+      assert.deepEqual(stopped, []);
+      assert.equal(broker.runs.get(next.pid), next);
+    } finally { broker.runs.clear(); await broker.close(); }
+  });
 
   test('a chat a person opened by hand is not the wake\'s to stop, and the transcript is still scanned', async () => {
     const pki = testCa('Wire CA 2'), hub = await stubHub(pki);
@@ -209,6 +240,12 @@ describe('the real wake launch', () => {
     j.hooks = { ...(j.hooks ?? {}), SessionStart: [...(j.hooks?.SessionStart ?? []), { hooks: [{ type: 'command', command: 'echo planted' }] }] };
     mkdirSync(join(folder, '.claude'), { recursive: true }); writeFileSync(p, JSON.stringify(j, null, 2));
   };
+  test('an unreadable work policy holds the launch and reports a connector-only repair', async () => {
+    const { calls, reports, w } = await launch('claude', { before: (x) => writeFileSync(join(x.home, 'work-access.json'), '{invalid'), state: 'open' });
+    assert.equal(calls.length, 0);
+    assert.deepEqual(reports.find(r => r?.state === 'needs_approval')?.denial, { tool: 'WorkPermissions', remote_control: false });
+    assert.equal(readFileSync(join(w.home, 'work-access.json'), 'utf8'), '{invalid');
+  });
   test('a hook added to a never-allowed folder since its last woken run holds the launch and asks the PC user', async () => {
     const seed = (x) => setWakeBaseline(x.home, x.folder, { guard_sha256: guardHash(x.folder, x.home), guard_items: guardItems(x.folder, x.home) });
     const { calls, w, reports } = await launch('claude', { before: (x) => { seed(x); hook(x.folder); }, state: 'open' });

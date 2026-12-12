@@ -22,8 +22,10 @@
     "@fastify/cookie": "^11.1.5",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "fastify": "^5.12.8",
+    "marked": "16.4.2",
     "mermaid": "12.3.0",
     "pino": "^10.4.0",
+    "yaml": "2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

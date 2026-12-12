@@ -3,7 +3,7 @@
  * that covers one, or `*`. access_request, an approval, the admin's key rules and access_check refuse anything else with a
  * message naming the nearest real actions; a request or grant stored before that is marked as having no effect.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, mkdirSync } from 'node:fs';
 import { createRequestsView, renderPendingRequest } from '../public/requests.js';
 import { tmpdir } from 'node:os';
@@ -120,6 +120,32 @@ describe('access requests and approvals', () => {
 });
 
 describe('rules and access_check', () => {
+  it('shows only grants inside their time window in login, whoami and access_list', async ({ onTestFinished }) => {
+    const a = mk('ka-windows', []);
+    const now = Date.now(), by = (app.db.prepare('SELECT id FROM admin_users LIMIT 1').get() as { id: string }).id;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    onTestFinished(() => { clock.mockRestore(); });
+    const insert = app.db.prepare("INSERT INTO temporary_grants(id,credential_id,actions,resource,resource_kind,not_before,not_after,granted_by,created_at) VALUES (?,?,?,?,'path',?,?,?,?)");
+    for (const [name, start, end] of [['future', now + 1, now + 2], ['expired', now - 1, now], ['current', now, now + 1]] as const) {
+      insert.run(newId.grant(), a.cred.id, '["fs.read"]', `path:/vault/${name}`, start, end, by, now);
+    }
+    const effective = await api('GET', `/keys/${a.cred.id}/effective`);
+    expect(effective.body.rules.map((r: any) => r.resource)).toContain('path:/vault/current');
+    expect(effective.body.rules.map((r: any) => r.resource)).not.toContain('path:/vault/future');
+    for (const [name, allowed] of [['current', true], ['future', false], ['expired', false]] as const) {
+      const sim = await api('POST', '/simulate', { credential_id: a.cred.id, action: 'fs.read', resource: `/vault/${name}` });
+      expect(sim.body.decision.allowed).toBe(allowed);
+    }
+    const S = await login(a.secret);
+    const signedIn = await S('session_login', { session_key: a.secret });
+    for (const r of [signedIn, await S('session_whoami'), await S('access_list')]) {
+      const shown = JSON.stringify(r.structuredContent.grants);
+      expect(shown).toContain('path:/vault/current');
+      expect(shown).not.toContain('path:/vault/future');
+      expect(shown).not.toContain('path:/vault/expired');
+    }
+  });
+
   it('refuses key rules that name an unknown action', async () => {
     const a = mk('ka-rules', []);
     const r = await api('PUT', `/keys/${a.cred.id}/rules`, { rules: [{ effect: 'allow', actions: ['fs.write'], resource: 'path:/vault/**' }] });

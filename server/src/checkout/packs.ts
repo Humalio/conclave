@@ -26,7 +26,7 @@ export const STOP_WAIT_MS = 10 * 60_000;
 export const PACK_KEEP_MS = 24 * 3600_000;
 export const PACK_MIN_VERSION = '1.0.6';
 /** Why a pack failed: fixed words, never free text. The first six are the connector's, the rest the hub's own. */
-export const PACK_ERRORS = ['not_bound', 'no_folder', 'too_big', 'denied', 'git_failed', 'upload_failed', 'bad_pack', 'no_key'] as const;
+export const PACK_ERRORS = ['not_bound', 'no_folder', 'too_big', 'denied', 'stop_failed', 'git_failed', 'upload_failed', 'bad_pack', 'no_key'] as const;
 export type PackState = 'stopping' | 'packing' | 'staged' | 'unpacked' | 'failed' | 'expired';
 const B64URL = /^[A-Za-z0-9_-]+$/;
 export const validPublicKey = (k: unknown): k is string => typeof k === 'string' && k.length === 43 && B64URL.test(k);

@@ -176,7 +176,7 @@ export function summary(db: Db, log: Log, query: unknown, scope: { enrich?: Enri
   if (opts.agent) { where.push('agent_id=?'); args.push(opts.agent); }
   if (opts.tool ?? opts.action) { where.push('tool=?'); args.push((opts.tool ?? opts.action)!); }
   if (opts.credential) { where.push('(credential_id=? OR app_credential_id=?)'); args.push(opts.credential, opts.credential); }
-  const denied = db.prepare('SELECT id, credential_id, app_credential_id, created_at, result FROM tool_invocations WHERE ' + where.join(' AND ') +
+  const denied = db.prepare('SELECT id, credential_id, app_credential_id, created_at, result, error_code FROM tool_invocations WHERE ' + where.join(' AND ') +
     ' ORDER BY created_at DESC LIMIT ?').all(...args, ALLOWED_NOW_SCAN + 1) as EventRow[];
   const allowed = scope.enrich(denied.slice(0, ALLOWED_NOW_SCAN)).filter((row) => row.now_allowed === true);
   if (!allowed.length) return denied.length > ALLOWED_NOW_SCAN ? { ...counted, estimated: true } : counted;

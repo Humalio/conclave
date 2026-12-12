@@ -9,17 +9,22 @@ import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
 import type { Keys, Credential } from '../keys/keys.js';
 import { KeyError } from '../keys/keys.js';
+import { registerKnowledgeIdentity } from './knowledgeIdentity.js';
+import { registerKnowledgeCitations } from './knowledgeCitations.js';
+import { knowledgeSessions } from './taskKnowledgeSessions.js';
+import { TaskKnowledge } from '../teams/taskKnowledge.js';
 import { registerAttachmentApi } from './attachmentApi.js';
 import type { TaskAttachments } from '../shares/taskAttachments.js';
 import type { Handovers } from '../keys/handover.js';
 import type { Audit, Actor } from '../audit/audit.js';
 import type { Vault } from '../vault/vault.js';
 import type { Config } from '../config.js';
-import { authorize, canReach, validateRules, parseResource, explicitlyDenied } from '../policy/engine.js';
+import { canReach, validateRules, parseResource } from '../policy/engine.js';
 import type { Rule, Cap } from '../policy/engine.js';
 import type { OwnerScope } from '../policy/ownerScope.js';
 import type { PersonScope } from '../modules/people.js';
-import { BASE_TOOLS } from '../policy/catalogue.js';
+import { assertKnownActions } from '../policy/catalogue.js';
+import { currentRules, inspectPermission } from '../mcp/accessPolicy.js';
 import { hashPassword, randomToken, safeEqualHex, sha256Hex, verifyPasswordAsync } from '../util/crypto.js';
 import { newId } from '../util/ids.js';
 import { PASS_HEADER } from '../assistant/pass.js';
@@ -91,7 +96,7 @@ import { wakeBlocks } from '../connector/deliveryWhy.js';
 const COOKIE = 'ah_admin';
 const SESSION_MS = 12 * 60 * 60 * 1000;
 
-export interface AdminDeps { /** Public or Private certificate mode of the hub. */ hubCertificate?: HubCertificate; /** The module registry (src/modules); default: every module on. */ modules?: ModuleRegistry; /** Switches modules (Hub settings → Modules). */ moduleSwitch?: ModuleSwitch; chiefOfStaff: import('../links/chiefOfStaff.js').ChiefOfStaff; users: People; additionalAccounts?: () => boolean; approvals: TeamApprovals; demo?: DemoController; db: Db; keys: Keys; audit: Audit; vault: Vault; store: VaultStore; config: Config; loginLimit: RateLimit; setup: Setup; links: Links; messaging: Messaging; teams: Teams; phase5: Omit<Phase5Deps, 'db' | 'keys' | 'audit' | 'vault'>; graph: Graph; feedback: Feedback; decisions: Decisions; /** Requests (docs/workflow-reference.md, "Requests"). */ requests?: Requests; directives: Directives; /** The agent library and briefs (docs/agent-library.md). */ library?: import('../library/library.js').Library; onboarding: Onboarding; clientFiles: ClientFiles; blueprint: Blueprint; checkouts?: Checkouts; checkoutKeys?: CheckoutKeys; packs?: TransferPacks; delegations?: Delegations; mirror?: Mirror; ownerScope?: OwnerScope; handovers?: Handovers; taskAttachments?: TaskAttachments; connector?: Connector; vaultSync?: VaultSync; relays?: Relays; /** The hub's own copy of the approved connector release (docs/connector.md). */ releaseCache?: ReleaseCache | null; /** Signed connector releases uploaded to the hub (docs/connector.md, "Releases on the hub"). */ hubReleases?: HubReleases | null; /** The Assistant (docs/assistant.md). */ assistant?: AssistantService }
+export interface AdminDeps { projectRepositories?: import('../repository/repositories.js').ProjectRepositories; /** Public or Private certificate mode of the hub. */ hubCertificate?: HubCertificate; /** The module registry (src/modules); default: every module on. */ modules?: ModuleRegistry; /** Switches modules (Hub settings → Modules). */ moduleSwitch?: ModuleSwitch; chiefOfStaff: import('../links/chiefOfStaff.js').ChiefOfStaff; users: People; additionalAccounts?: () => boolean; approvals: TeamApprovals; demo?: DemoController; db: Db; keys: Keys; audit: Audit; vault: Vault; store: VaultStore; config: Config; loginLimit: RateLimit; setup: Setup; links: Links; messaging: Messaging; teams: Teams; phase5: Omit<Phase5Deps, 'db' | 'keys' | 'audit' | 'vault'>; graph: Graph; feedback: Feedback; decisions: Decisions; /** Requests (docs/workflow-reference.md, "Requests"). */ requests?: Requests; directives: Directives; /** The agent library and briefs (docs/agent-library.md). */ library?: import('../library/library.js').Library; onboarding: Onboarding; clientFiles: ClientFiles; blueprint: Blueprint; checkouts?: Checkouts; checkoutKeys?: CheckoutKeys; packs?: TransferPacks; delegations?: Delegations; mirror?: Mirror; ownerScope?: OwnerScope; handovers?: Handovers; taskAttachments?: TaskAttachments; connector?: Connector; vaultSync?: VaultSync; relays?: Relays; /** The hub's own copy of the approved connector release (docs/connector.md). */ releaseCache?: ReleaseCache | null; /** Signed connector releases uploaded to the hub (docs/connector.md, "Releases on the hub"). */ hubReleases?: HubReleases | null; /** The Assistant (docs/assistant.md). */ assistant?: AssistantService }
 interface AdminCtx { id: string; username: string; csrf: string; totp: boolean; role: 'admin' | 'member'; user: Person }
 declare module 'fastify' { interface FastifyRequest { admin?: AdminCtx; member?: PersonScope } }
 
@@ -680,18 +685,23 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
       if (!t) return { id, title: null, status: null, team_id: null, origin_owner: null };
       return { id: t.id, title: t.title, status: t.status, team_id: t.team_id, origin_owner: t.o && d.ownerScope ? d.ownerScope.label(t.o) : null };
     };
-    /** The key's tools as the Tools tab shows them: base tools always, default tools unless denied, the rest by rule. */
-    function effectiveTools(c: Credential, capCred: Credential | null = null): { tool: string; allowed: boolean; reason: string; source?: unknown }[] {
-      const rules = [...keys.rules(c.policy_id), ...linkRulesOf(c)], cap = withCeilings(c, capCred ? keys.rules(capCred.policy_id) : []);
-      return [...BASE_TOOLS, ...defaultTools, ...grantedTools].map((t) => {
-        if ((BASE_TOOLS as readonly string[]).includes(t)) return { tool: t, allowed: true, reason: 'always available when logged in' };
-        if (defaultTools.includes(t)) {
-          const no = explicitlyDenied(rules, cap, 'tool.invoke', `tool:${t}`);
-          return { tool: t, allowed: !no, reason: no ? 'refused by an explicit deny rule' : 'on by default for every logged-in session' };
-        }
-        const dec = authorize(rules, cap, 'tool.invoke', `tool:${t}`);
-        return { tool: t, allowed: dec.allowed, reason: dec.reason, source: dec.source };
+    function inspection(c: Credential, appKey: Credential | null) {
+      d.moduleSwitch?.ensureTools();
+      const rules = keys.rulesFor(c.id);
+      let linked: Rule[] | undefined, off: Set<string> | undefined, teamOff: Set<string> | undefined, assistant: boolean | undefined;
+      const unavailable = (name: string, tokenless: boolean) => {
+        off ??= modules.offTools();
+        if (off.has(name)) return true;
+        if (tokenless || !c.agent_id) return false;
+        teamOff ??= modules.offToolsForAgent(c.agent_id);
+        return teamOff.has(name);
+      };
+      const cap = withCeilings(c, appKey ? keys.rulesFor(appKey.id) : []);
+      const check = (action: string, resource: string) => inspectPermission(action, resource, {
+        rules, cap, withLinks: () => linked ??= [...rules, ...linkRulesOf(c)], agentId: c.agent_id, machineId: appKey?.machine_id ?? null,
+        modules, unavailable, teams: d.teams, lockdown: d.phase5.lockdown, offersAssistant: () => assistant ??= !!c.agent_id && !!d.assistant?.offers(c.agent_id),
       });
+      return { rules, cap, check };
     }
     /**
      * A session key's key prompt (docs/onboarding.md#key-prompts-a-new-rotated-or-reissued-session-key). A known PC gets a
@@ -707,9 +717,9 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
       // way: team rules give it, so a team member that a deny rule or the app key refuses is not told it has it.
       const capApp = t.pc ? db.prepare(`SELECT id FROM credentials WHERE kind='app_key' AND machine_id=? AND status='active' AND (expires_at IS NULL OR expires_at>?)
         ORDER BY (app_name=?) DESC, created_at DESC LIMIT 1`).get(t.pc.id, Date.now(), t.client_app ?? '') as { id: string } | undefined : undefined;
-      const rules = [...keys.rulesFor(c.id), ...linkRulesOf(c)], cap = withCeilings(c, capApp ? keys.rulesFor(capApp.id) : []);
+      const { check } = inspection(c, capApp ? keys.credential(capApp.id) ?? null : null);
       const tools = toolsLine([...defaultTools, ...grantedTools, 'task_list'].map((tool) => ({ tool,
-        allowed: defaultTools.includes(tool) ? !explicitlyDenied(rules, cap, 'tool.invoke', `tool:${tool}`) : authorize(rules, cap, 'tool.invoke', `tool:${tool}`).allowed })));
+        allowed: check('tool.invoke', `tool:${tool}`).allowed })));
       const text = secretPrompt({ secret: r.secret, agent, tools, reason });
       return { key: view(c), secret: r.secret, prompt: { text, mode: 'secret' as const, pc: null, session_var: t.session_var, client: clientOf(t.client_app) }, handoff: text };
     }
@@ -717,15 +727,17 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
     api.get('/api/keys/:id/effective', async (req) => {
       const c = cred(idOf(req));
       const q = req.query as { app_key_id?: string };
-      const rules = keys.rules(c.policy_id);
       const capCred = q.app_key_id ? cred(q.app_key_id) : null;
-      const cap = withCeilings(c, capCred ? keys.rules(capCred.policy_id) : []);
-      const tools = effectiveTools(c, capCred);
+      const { rules, cap, check } = inspection(c, capCred);
+      const tools = [...(modules.mcpTools?.names ?? [])].map((tool) => {
+        const { allowed, reason, source } = check('tool.invoke', `tool:${tool}`);
+        return { tool, allowed, reason, source };
+      });
       const folders = (await vault.list([])).filter((e) => e.type === 'folder').map((e) => ({
         path: e.path, list: canReach(rules, cap, 'fs.list', e.path), read: canReach(rules, cap, 'fs.read', e.path),
       }));
       const root = `/${vault.alias}`;
-      return { rules, app_key_cap: [...cap], owner_ceilings: ceilingsView(cap), tools, folders, root: { path: root, list: canReach(rules, cap, 'fs.list', root), read: canReach(rules, cap, 'fs.read', root) } };
+      return { rules: currentRules(rules), app_key_cap: currentRules(cap), owner_ceilings: ceilingsView(cap), tools, folders, root: { path: root, list: canReach(rules, cap, 'fs.list', root), read: canReach(rules, cap, 'fs.read', root) } };
     });
 
     api.post('/api/simulate', async (req) => {
@@ -733,19 +745,28 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
       const c = cred(b.credential_id), app = b.app_credential_id ? cred(b.app_credential_id) : null;
       const resource = withSlash(b.resource);
       try { parseResource(resource); } catch (e) { throw new KeyError('invalid_argument', (e as Error).message); }
-      const cap = withCeilings(c, app ? keys.rules(app.policy_id) : []);
-      const decision = authorize(keys.rules(c.policy_id), cap, b.action, resource);
-      return { decision: decision.owner ? { ...decision, owner: { owner_id: decision.owner.owner, owner: decision.owner.label, basis: decision.owner.basis, task: taskRef(decision.owner.task), via: decision.owner.via ?? null } } : decision, owner_ceilings: ceilingsView(cap) };
+      assertKnownActions([b.action], (message) => new KeyError('invalid_argument', message));
+      const { cap, check } = inspection(c, app);
+      const decision = check(b.action, resource);
+      return { decision: 'owner' in decision && decision.owner ? { ...decision, owner: { owner_id: decision.owner.owner, owner: decision.owner.label, basis: decision.owner.basis, task: taskRef(decision.owner.task), via: decision.owner.via ?? null } } : decision, owner_ceilings: ceilingsView(cap) };
     });
 
     registerPhase2(api, { db, keys, setup: d.setup, links: d.links, chiefOfStaff: d.chiefOfStaff, config, audit, connector: d.connector,
       recruitPlacementReady: id => d.onboarding?.recruitPlacementReady(id) ?? false }, actor);
+    d.projectRepositories?.registerAdmin(api);
     if (d.connector) registerConnectorApi(api, { keys, connector: d.connector, messaging: d.messaging, hubReleases: d.hubReleases ?? null, machineWork: d.teams.machineWork ?? null }, actor);
     registerPhase3(api, { db, keys, messaging: d.messaging }, actor);
     registerVaultAccess(api, { db, keys, vault, ...(d.ownerScope ? { ownerScope: d.ownerScope } : {}), ...(d.vaultSync ? { vaultSync: d.vaultSync } : {}), teams: d.teams });
     registerVaultPathRule(api, { keys, vault, ...(d.vaultSync ? { vaultSync: d.vaultSync } : {}) }, actor);
-    registerTeams(api, { db, keys, teams: d.teams, requests: d.requests, connector: d.connector, approvals: d.approvals, openPart: (id, a, o) => { d.blueprint.openTeamPart(id, { kind: 'operator', id: a.id }, o); }, waitingOf: d.connector ? (ids) => d.connector!.waitingFor(ids) : undefined, setupOf: (id) => d.onboarding.setupOfTeam(id), attachments: d.taskAttachments, teamStart: d.connector ? new TeamStart(d.teams, keys, d.connector, audit) : undefined }, actor);
-    if (d.taskAttachments) registerAttachmentApi(api, { attachments: d.taskAttachments, store: d.store, teams: d.teams, approvals: d.approvals, audit }, actor);
+    registerKnowledgeIdentity(api, db, d.store, modules, audit);
+    registerKnowledgeCitations(api, db, vault, d.store, modules, config.publicUrl);
+    const knowledge = new TaskKnowledge(db, vault, d.store, d.decisions, d.teams, () => modules.isOn('vault'),
+      route => users.readyRoutes.has(route), agentId => {
+        d.moduleSwitch?.ensureTools();
+        return modules.mcpTools ? knowledgeSessions(db, keys, agentId, inspection) : null;
+      });
+    registerTeams(api, { db, keys, knowledge, teams: d.teams, decisions:d.decisions, requests: d.requests, connector: d.connector, approvals: d.approvals, openPart: (id, a, o) => { d.blueprint.openTeamPart(id, { kind: 'operator', id: a.id }, o); }, waitingOf: d.connector ? (ids) => d.connector!.waitingFor(ids) : undefined, setupOf: (id) => d.onboarding.setupOfTeam(id), attachments: d.taskAttachments, teamStart: d.connector ? new TeamStart(d.teams, keys, d.connector, audit) : undefined }, actor);
+    if (d.taskAttachments) registerAttachmentApi(api, { knowledge, attachments: d.taskAttachments, store: d.store, teams: d.teams, approvals: d.approvals, audit }, actor);
     registerWorkFeed(api, { db });
     registerPhase5(api, { db, keys, audit, vault, approvals: d.approvals, ...d.phase5 }, actor);
     registerResetApi(api, { db, audit, config, loginLimit, users, maintenance: d.phase5.maintenance, modules: d.modules?.all }, actor);
@@ -771,7 +792,7 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
       agentProvider: (a) => { const c = keys.agent(a)?.client; return c === 'codex' ? 'codex' : c === 'hermes' ? 'hermes' : 'claude_code'; },
       stale: new StaleAgents(db, keys, audit), releasesOf: d.connector ? (id) => d.connector!.releasesOf(id) : undefined, restoreNotesOf: d.connector ? (id) => d.connector!.restoreNotesOf(id) : undefined }, actor);
     registerDecisionsApi(api, { db, decisions: d.decisions, teams: d.teams, vault, approvals: d.approvals, blueprint: d.blueprint, keys, attachments: d.taskAttachments, store: d.store }, actor);
-    if (d.requests) registerRequestsApi(api, { requests: d.requests }, actor);
+    if (d.requests) registerRequestsApi(api, { requests: d.requests, connector: d.connector }, actor);
     // Every module's routes (src/modules), inside this scoped plugin, after every hook above; the gate answers for those off.
     const moduleKit = { api, d: { ...d, bpRouting }, actor };
     modules.adminRoutes(moduleKit, 'builtin');
@@ -819,8 +840,7 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
      */
     const nowAllowed = (rows: Record<string, unknown>[]) => {
       const ev = db.prepare("SELECT action, path FROM resource_access_events WHERE credential_id=? AND decision='deny' AND created_at BETWEEN ? AND ? ORDER BY ABS(created_at-?) LIMIT 1");
-      const rulesOf = new Map<string, Rule[]>(), changedOf = new Map<string, number | null>();
-      const rules = (id: string) => { if (!rulesOf.has(id)) rulesOf.set(id, keys.rulesFor(id)); return rulesOf.get(id)!; };
+      const checks = new Map<string, ReturnType<typeof inspection>>(), changedOf = new Map<string, number | null>();
       const changed = (credId: string) => {
         if (!changedOf.has(credId)) {
           const c = keys.credential(credId);
@@ -831,14 +851,16 @@ export function registerAdminApi(f: FastifyInstance, d: AdminDeps): string[] {
         return changedOf.get(credId)!;
       };
       return rows.map((r) => {
-        if (r.result !== 'denied' || typeof r.credential_id !== 'string') return r;
+        if (r.result !== 'denied' || r.error_code === 'paused' || r.error_code === 'lockdown' || typeof r.credential_id !== 'string') return r;
 
         const at = Number(r.created_at), e = ev.get(r.credential_id, at - 5000, at + 5000, at) as { action: string; path: string } | undefined;
-        if (!e) return r;
+        if (!e || !e.path.startsWith('/')) return r;
         const c = keys.credential(r.credential_id);
-        if (!c || keys.effectiveStatus(c) !== 'active') return { ...r, now_allowed: false };
-        const cap = typeof r.app_credential_id === 'string' ? rules(r.app_credential_id) : [];
-        const ok = authorize(rules(r.credential_id), cap, e.action, `path:${e.path}`).allowed;
+        const appKey = typeof r.app_credential_id === 'string' ? keys.credential(r.app_credential_id) : null;
+        if (!c || keys.effectiveStatus(c) !== 'active' || (r.app_credential_id && (!appKey || keys.effectiveStatus(appKey) !== 'active'))) return { ...r, now_allowed: false };
+        const pair = `${c.id}/${appKey?.id ?? ''}`;
+        if (!checks.has(pair)) checks.set(pair, inspection(c, appKey));
+        const ok = checks.get(pair)!.check(e.action, `path:${e.path}`).allowed;
         return { ...r, now_allowed: ok, denied_action: e.action, denied_path: e.path, ...(ok ? { access_changed_at: changed(r.credential_id) } : {}) };
       });
     };

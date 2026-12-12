@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { mkdtempSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { COORDINATOR_WORK_LINE, HANDOFF_LINE, ON_DEMAND_PLAYBOOKS } from '../src/teams/teams.js';
@@ -362,6 +362,148 @@ describe('the reviewer hears about a submission', () => {
     // 8.A5 (turn side): one work item and one open review turn the reviewer has not seen yet.
     expect(items(X.r.id, t.id)).toBe(1);
     expect(reviewTurns(t.id)).toEqual([{ holder_agent_id: X.r.id, seen_at: null }]);
+  });
+});
+
+describe('delegated Work folders', () => {
+  it('resumes the held paper task after its coordinator approves a connector write', async () => {
+    const { grantDelegatedWorkFolder, runFolders, setLocalWorkControl } = await import('../../deploy/client/connector/workaccess.mjs');
+    const { canonicalFolder, folderIdentity } = await import('../../deploy/client/connector/paths.mjs');
+    const X = await team(), agent_id = X.w1.id;
+    const task = await started(X, { title: 'CAD Flex: write main.tex' });
+    const pc = app.keys.createMachine('paper-workstation', null, sys).id;
+    const member = app.teams.members(X.tid).find((m) => m.agent_id === agent_id)!;
+    app.db.prepare('UPDATE credentials SET bound_machine_id=? WHERE id=?').run(pc, member.credential_id);
+    app.connector.checkIn(pc, { version: '1.0.28' });
+    const fixture = mkdtempSync(join(tmpdir(), 'paper-run-'));
+    try {
+      const home = join(fixture, 'connector'), workspace = join(fixture, 'agent'), paper = join(fixture, 'paper', 'latex');
+      for (const dir of [home, workspace, paper]) mkdirSync(dir, { recursive: true });
+      const binding = { hub_id: 'paper-hub', agent: agent_id, path: canonicalFolder(workspace), identity: folderIdentity(workspace) };
+      expect(setLocalWorkControl(home, binding, { approver: 'coordinator' })).toBe(true);
+      const file = join(paper, 'main.tex');
+      expect(runFolders(home, binding)).not.toContain(canonicalFolder(paper));
+      const note = 'Outline is ready. Next write the methods section in main.tex.';
+      expect(code(await X.W1('task_progress', { task_id: task.id, note }))).toBe('ok');
+      expect(code(await X.W2('task_progress', { task_id: task.id, note: 'Checked the bibliography.' }))).toBe('ok');
+      const currentTurn = () => app.db.prepare('SELECT id, holder_agent_id FROM task_turns WHERE task_id=? AND closed_at IS NULL').get(task.id) as { id: string; holder_agent_id: string };
+      const held = currentTurn();
+      expect(held.holder_agent_id).toBe(agent_id);
+      const attempt = { agent_id, task: task.id, run: 'paper-write', session_id: 'paper-session', turn: held.id };
+      app.connector.wakeReport(pc, { ...attempt, state: 'running' });
+      app.connector.wakeReport(pc, { ...attempt, state: 'needs_approval', denial: { tool: 'Write', path: file } });
+      const questions = (await X.C('team_work_permission', { team_id: X.tid })).structuredContent.questions;
+      expect(questions).toHaveLength(1);
+      expect(questions[0]).toMatchObject({ task_id: task.id, agent_id, path: file });
+      const pending = X.C('team_work_permission', { team_id: X.tid, agent_id, episode: questions[0].episode });
+      let order;
+      for (let i = 0; i < 80 && !order; i++) {
+        order = app.connector.fetchOrders(pc).find((o) => o.payload.operation === 'work_grant');
+        if (!order) await delay(25);
+      }
+      expect(order?.payload).toMatchObject({ agent_id, team_id: X.tid, coordinator: true, mode: 'requested_path', folder: file });
+      const grant = order!.payload;
+      const result = grantDelegatedWorkFolder(home, binding, grant.folder, grant.mode, { coordinator: grant.coordinator, team: grant.team_id });
+      app.connector.reportOrder(pc, order!.id, 'done', { code: result });
+      expect((await pending).structuredContent).toMatchObject({ code: 'granted', retry: 'queued' });
+      expect(app.connector.workPermissionQuestions(X.tid)).toHaveLength(0);
+      const delivery = app.connector.fetchOrders(pc).filter((o) => o.kind === 'deliver');
+      expect(delivery).toHaveLength(1);
+      expect(delivery[0]!.payload.items).toContainEqual(expect.objectContaining({ task: task.id }));
+      expect(app.connector.wakeValidate(pc, { agent_id, task: task.id, order: delivery[0]!.id })).toMatchObject({ state: 'ready', turn: held.id });
+      const recovered = await X.W1('task_list', { task_id: task.id });
+      expect(recovered.structuredContent.tasks[0].latest_progress).toMatchObject({ note, agent_id, trust: 'L2' });
+      expect(recovered.content[0].text).toContain(note);
+      expect(currentTurn()).toEqual(held);
+      expect(runFolders(home, binding)).toContain(canonicalFolder(paper));
+      writeFileSync(file, '% CAD Flex fixture\n', { flag: 'wx' });
+      expect(readFileSync(file, 'utf8')).toBe('% CAD Flex fixture\n');
+      expect(code(await X.C('team_work_permission', { team_id: X.tid, agent_id, episode: questions[0].episode }))).toBe('invalid_state');
+    } finally { rmSync(fixture, { recursive: true, force: true }); }
+  });
+  it('turns the current connector refusal into a question and sends the recorded location on approval', async () => {
+    const X = await team(), Y = await team();
+    const pc = app.keys.createMachine('question-pc', null, sys).id;
+    const member = app.teams.members(X.tid).find(member => member.agent_id === X.w1.id)!;
+    app.db.prepare('UPDATE credentials SET bound_machine_id=? WHERE id=?').run(pc, member.credential_id);
+    app.connector.checkIn(pc, { version: '1.0.28' });
+    const agent_id = X.w1.id, path = '/work/paper/latex/main.tex';
+    app.connector.wakeReport(pc, { agent_id, state: 'running', run: 'qa-run' });
+    app.connector.wakeReport(pc, { agent_id, state: 'needs_approval', run: 'qa-run', denial: { tool: 'Write', path } });
+    expect(app.connector.workPermissionQuestions(Y.tid)).toEqual([]);
+    const [question] = app.connector.workPermissionQuestions(X.tid);
+    expect(question).toMatchObject({ agent_id, tool: 'Write', path, team_id: X.tid });
+    const answer = `/agents/${agent_id}/work-permission/answer`;
+    expect((await api('POST', answer, { team_id: Y.tid, episode: question!.episode, mode: 'specific' })).status).toBe(409);
+    const pending = api('POST', answer, { team_id: X.tid, episode: question!.episode, mode: 'specific' });
+    let order: ReturnType<typeof app.connector.fetchOrders>[number] | undefined;
+    for (let attempt = 0; !order && attempt < 40; attempt++) {
+      order = app.connector.fetchOrders(pc).find(candidate => candidate.payload.operation === 'work_grant');
+      if (!order) await delay(25);
+    }
+    expect(order?.payload).toMatchObject({ operation: 'work_grant', agent_id, team_id: X.tid, mode: 'requested_path', folder: path });
+    app.connector.reportOrder(pc, order!.id, 'done', { code: 'granted' });
+    expect(await pending).toEqual({ status: 200, body: { code: 'granted', retry: 'manual' } });
+    expect(app.connector.workPermissionQuestions(X.tid)).toEqual([]);
+
+    app.connector.wakeReport(pc, { agent_id, state: 'running', run: 'qa-local' });
+    app.connector.wakeReport(pc, { agent_id, state: 'needs_approval', run: 'qa-local', denial: { tool: 'Bash', remote_control: false } });
+    expect(app.connector.workPermissionQuestions(X.tid)).toEqual([]);
+
+    app.connector.wakeReport(pc, { agent_id, state: 'running', run: 'qa-coordinator' });
+    app.connector.wakeReport(pc, { agent_id, state: 'needs_approval', run: 'qa-coordinator', denial: { tool: 'Bash' } });
+    const [shell] = app.connector.workPermissionQuestions(X.tid);
+    expect(code(await X.W1('team_work_permission', { team_id: X.tid }))).toBe('denied');
+    expect((await X.C('team_work_permission', { team_id: X.tid })).structuredContent).toMatchObject({ questions: [{ episode: shell!.episode }] });
+    const delegated = X.C('team_work_permission', { team_id: X.tid, agent_id, episode: shell!.episode });
+    order = undefined;
+    for (let attempt = 0; !order && attempt < 40; attempt++) {
+      order = app.connector.fetchOrders(pc).find(candidate => candidate.payload.operation === 'work_grant');
+      if (!order) await delay(25);
+    }
+    expect(order?.payload).toMatchObject({ operation: 'work_grant', agent_id, team_id: X.tid, mode: 'commands', coordinator: true });
+    app.connector.reportOrder(pc, order!.id, 'done', { code: 'operator_required' });
+    expect((await delegated).structuredContent).toEqual({ code: 'operator_required' });
+    expect(app.connector.workPermissionQuestions(X.tid)).toHaveLength(1);
+  });
+
+  it('only accepts same-team coordinator requests and reports the bound connector’s answer', async () => {
+    const X = await team(), Y = await team();
+    const args = { team_id: X.tid, agent_id: X.w1.id, folder: '/work/paper/latex' };
+    expect(code(await X.W1('team_grant_work_folder', args))).toBe('denied');
+    expect(code(await X.C('team_grant_work_folder', { ...args, agent_id: Y.w1.id }))).toBe('denied');
+    expect(code(await X.C('team_grant_work_folder', { ...args, folder: '/work/../latex' }))).toBe('invalid_argument');
+    const pc = app.keys.createMachine('delegation-pc', null, sys).id;
+    const device = app.keys.createAppKey({ machineId: pc, appName: 'conclave-connector', maxLiveSessions: 10 }, sys);
+    const member = app.teams.members(X.tid).find(member => member.agent_id === X.w1.id)!;
+    app.db.prepare('UPDATE credentials SET bound_machine_id=? WHERE id=?').run(pc, member.credential_id);
+    app.connector.checkIn(pc, { version: '1.0.26' });
+    expect(code(await X.C('team_grant_work_folder', args))).toBe('invalid_state');
+    app.connector.checkIn(pc, { version: '1.0.27' });
+    const pending = X.C('team_grant_work_folder', args);
+    let order: ReturnType<typeof app.connector.fetchOrders>[number] | undefined;
+    for (let attempt = 0; !order && attempt < 40; attempt++) {
+      order = app.connector.fetchOrders(pc).find(candidate => candidate.payload.operation === 'work_grant');
+      if (!order) await delay(25);
+    }
+    expect(order?.payload).toMatchObject({ operation: 'work_grant', ...args });
+    const reply = await fetch(base + '/connector/v1/orders/' + order!.id + '/result', {
+      method: 'POST', headers: { authorization: 'Bearer ' + device.secret, 'content-type': 'application/json' },
+      body: JSON.stringify({ state: 'done', result: { code: 'granted' } }),
+    });
+    expect(reply.status).toBe(200);
+    expect((await pending).structuredContent).toEqual({ code: 'granted' });
+    expect((app.db.prepare('SELECT payload FROM pc_actions WHERE id=?').get(order!.id) as { payload: string }).payload).not.toContain(args.folder);
+
+    const operator = api('POST', '/agents/' + X.w1.id + '/work-folder', { team_id: X.tid, folder: args.folder });
+    order = undefined;
+    for (let attempt = 0; !order && attempt < 40; attempt++) {
+      order = app.connector.fetchOrders(pc).find(candidate => candidate.payload.operation === 'work_grant');
+      if (!order) await delay(25);
+    }
+    expect(order?.payload).toMatchObject({ operation: 'work_grant', ...args });
+    app.connector.reportOrder(pc, order!.id, 'done', { code: 'delegation_disabled' });
+    expect(await operator).toEqual({ status: 200, body: { code: 'delegation_disabled' } });
   });
 });
 

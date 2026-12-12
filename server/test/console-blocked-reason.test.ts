@@ -27,7 +27,10 @@ describe('blocked task reason', () => {
     expect(js).not.toMatch(/text: k\.blocked_reason/);
     expect(js).not.toContain('esc(k.blocked_reason');
     expect(js.match(/text: tkReason\(k\.blocked_reason\)/g)?.length).toBe(2);
-    expect(js).toContain('trunc(tkReason(k.blocked_reason), 90)');
+    // The task page's progress line: the whole reason, plain, escaped, folded when long.
+    expect(js).toContain("tkReason(k.blocked_reason || '')].filter(Boolean).join(' · ') : '';");
+    expect(js).toContain('<span class="lc-reason-preview">${esc(note)}</span>');
+    expect(js).toContain('<details class="lc-reason"><summary>Full blocking reason</summary><p>${esc(note)}</p></details>');
     expect(js).toContain("e.note ? ': ' + tkReason(e.note)");
   });
 

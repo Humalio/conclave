@@ -18,9 +18,10 @@ import { moduleOff, type ModuleId, type ModuleRegistry } from './registry.js';
 const off = (name: string) => moduleOff(name);
 
 /** What teams ask of Blueprint: a team's project, and the status, plan and refine requests that live there. */
-export type TeamsBlueprint = Pick<Blueprint, 'soleTeam' | 'keepsProjectLevel' | 'releaseLead' | 'projectOfTeam' | 'ensureTeamProject' | 'requestReport' | 'requestPlan' | 'requestRefine' | 'openRefineOf'>;
+export type TeamsBlueprint = Pick<Blueprint, 'coordinatorSummaryReviews' | 'soleTeam' | 'keepsProjectLevel' | 'releaseLead' | 'projectOfTeam' | 'ensureTeamProject' | 'requestReport' | 'requestPlan' | 'requestRefine' | 'openRefineOf'>;
 /** Blueprint off: no team owns a whole project or its project-level items, no project is made, and a request for a report or plan is refused plainly. */
 export const NO_BLUEPRINT_FOR_TEAMS: TeamsBlueprint = {
+  coordinatorSummaryReviews: () => [],
   soleTeam: () => null,
   keepsProjectLevel: () => false,
   releaseLead: () => {},
@@ -33,9 +34,10 @@ export const NO_BLUEPRINT_FOR_TEAMS: TeamsBlueprint = {
 };
 
 /** What decisions ask of Blueprint: record an answer as a decision entry, clear an unclear mark, find a question's design. */
-export type DecisionsBlueprint = Pick<Blueprint, 'recordDecision' | 'clarify' | 'designOf'>;
+export type DecisionsBlueprint = Pick<Blueprint, 'recordDecision' | 'clarify' | 'designOf' | 'proposedDesign'>;
 /** Blueprint off: decisions are kept in the hub only, with nothing written to a blueprint and no design to review. */
 export const NO_BLUEPRINT_FOR_DECISIONS: DecisionsBlueprint = {
+  proposedDesign: () => null,
   recordDecision: () => null,
   clarify: () => null,
   designOf: () => null,

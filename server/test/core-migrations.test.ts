@@ -112,6 +112,18 @@ describe('the packaged core baseline', () => {
         expect.objectContaining({ module: '', version: 280, name: '0280_budget_managers.sql' }),
         expect.objectContaining({ module: '', version: 281, name: '0281_project_external_ids.sql' }),
         expect.objectContaining({ module: '', version: 282, name: '0282_project_budget_handoffs.sql' }),
+        expect.objectContaining({ module: '', version: 283, name: '0283_library_resources.sql' }),
+        expect.objectContaining({ module: '', version: 284, name: '0284_library_brief_mode.sql' }),
+        expect.objectContaining({ module: '', version: 285, name: '0285_agent_brief_team.sql' }),
+        expect.objectContaining({ module: '', version: 286, name: '0286_seat_profile_additions.sql' }),
+        expect.objectContaining({ module: '', version: 287, name: '0287_brief_receipt_text.sql' }),
+        expect.objectContaining({ module: '', version: 288, name: '0288_team_challenges.sql' }),
+        expect.objectContaining({ module: '', version: 289, name: '0289_challenge_turns.sql' }),
+        expect.objectContaining({ module: '', version: 290, name: '0290_challenge_questions.sql' }),
+        expect.objectContaining({ module: '', version: 291, name: '0291_project_repositories.sql' }),
+        expect.objectContaining({ module: '', version: 292, name: '0292_repository_status.sql' }),
+        expect.objectContaining({ module: '', version: 293, name: '0293_task_knowledge.sql' }),
+        expect.objectContaining({ module: '', version: 294, name: '0294_portable_note_identity.sql' }),
       ]);
       db.exec("INSERT INTO machines(id,name,created_at) VALUES ('test-pc','Test PC',1)");
       migrate(db);
@@ -333,6 +345,18 @@ describe('a release 2.0.0 database', () => {
         expect.objectContaining({ module: '', version: 280 }),
         expect.objectContaining({ module: '', version: 281 }),
         expect.objectContaining({ module: '', version: 282 }),
+        expect.objectContaining({ module: '', version: 283 }),
+        expect.objectContaining({ module: '', version: 284 }),
+        expect.objectContaining({ module: '', version: 285 }),
+        expect.objectContaining({ module: '', version: 286 }),
+        expect.objectContaining({ module: '', version: 287 }),
+        expect.objectContaining({ module: '', version: 288 }),
+        expect.objectContaining({ module: '', version: 289 }),
+        expect.objectContaining({ module: '', version: 290 }),
+        expect.objectContaining({ module: '', version: 291 }),
+        expect.objectContaining({ module: '', version: 292 }),
+        expect.objectContaining({ module: '', version: 293 }),
+        expect.objectContaining({ module: '', version: 294 }),
         { module: 'orchard', version: 1, name: 'orchard/0001_notes.sql', checksum: 'a'.repeat(64) },
       ]);
       expect(db.prepare('SELECT id FROM machines').all()).toEqual([{ id: 'orchard-pc' }]);
@@ -378,7 +402,7 @@ describe('a release 2.0.0 database', () => {
       expect(rows.map((r) => r.adopt_rowid)).toEqual([1, 4, 3]);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1);
-      expect(db.prepare("SELECT version FROM schema_migrations WHERE module='' ORDER BY version").all()).toEqual(Array.from({ length: 53 }, (_, i) => ({ version: 230 + i })));
+      expect(db.prepare("SELECT version FROM schema_migrations WHERE module='' ORDER BY version").all()).toEqual(Array.from({ length: 65 }, (_, i) => ({ version: 230 + i })));
     } finally { db.close(); }
   });
 
@@ -386,7 +410,7 @@ describe('a release 2.0.0 database', () => {
     const db = release20({ moduleLedger: false });
     try {
       migrate(db);
-      expect((ledger(db) as { module: string; version: number }[]).map((r) => `${r.module}:${r.version}`)).toEqual(Array.from({ length: 53 }, (_, i) => `:${230 + i}`));
+      expect((ledger(db) as { module: string; version: number }[]).map((r) => `${r.module}:${r.version}`)).toEqual(Array.from({ length: 65 }, (_, i) => `:${230 + i}`));
     } finally { db.close(); }
   });
 

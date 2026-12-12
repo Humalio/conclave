@@ -1,16 +1,7 @@
-/**
- * What a woken Claude Code worker may touch (docs/connector.md, "Work folders"). A woken run edits files with Claude Code's own tools
- * (`--permission-mode acceptEdits`), confined to the agent's own folder and the work folders the PC user approved for that agent on the
- * connector screen; nothing else. Shell commands stay off (`--disallowedTools Bash`) unless the PC user set the agent to
- * **Files and commands** there. On Windows the shell is not confined to those folders, which the screen says before it asks.
- *
- * Stored in work-access.json, per hub and label (`<hub id>/<label>`, as wake.json), so a same-named agent of another hub
- * inherits nothing: `{version: 1, agents: {"hub/label": {folders: [{path, identity}], commands: bool}}}`. The hub never sees a
- * path: the coordinator's work access check sends a digest of the folder it means, which the connector matches here.
- */
-import { join, dirname } from 'node:path';
+/** Local enforcement of work modes, folder grants, and shell access for connector-started Claude Code turns. */
+import { join, dirname, isAbsolute, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { constants, closeSync, fsyncSync, lstatSync, openSync, rmSync, writeSync } from 'node:fs';
+import { constants, closeSync, fsyncSync, lstatSync, openSync, realpathSync, rmSync, writeSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { readJson, atomicWrite, canonicalFolder, folderIdentity, pathKey, reparsePointsAsync, WIN, withLock } from './paths.mjs';
 import { sameOrInside } from './syncpath.mjs';
@@ -22,16 +13,29 @@ const commandScope = b => JSON.stringify([b.ca_sha256, b.team, b.agent_id, b.pat
 export const teamCommandKey = b => b.hub_id && b.ca_sha256 && b.team ? JSON.stringify([b.hub_id, b.ca_sha256, b.team]) : null;
 
 function load(home) {
-  const j = readJson(workAccessPath(home), null);
-  const d = j && typeof j === 'object' && j.agents && typeof j.agents === 'object' ? j : { version: 1, agents: {} };
+  const d = readJson(workAccessPath(home));
+  if (d === undefined) return { version: 1, agents: {}, guards: {}, commandTeams: [] };
+  if (!d || d.version !== 1 || !d.agents || typeof d.agents !== 'object' || Array.isArray(d.agents)) {
+    return { unreadable: true, agents: {}, guards: {}, commandTeams: [] };
+  }
   if (!d.guards || typeof d.guards !== 'object') d.guards = {};
   if (!Array.isArray(d.commandTeams)) d.commandTeams = [];
   return d;
 }
-const save = (home, d) => atomicWrite(workAccessPath(home), JSON.stringify({ version: 1, agents: d.agents, guards: d.guards, commandTeams: d.commandTeams }, null, 2) + '\n');
+const requireReadable = d => {
+  if (d.unreadable) throw new Error('Cannot read work-access.json. Restore the connector work permissions file before changing access or starting a managed run.');
+  return d;
+};
+function save(home, d) {
+  requireReadable(d);
+  atomicWrite(workAccessPath(home), JSON.stringify({ version: 1, agents: d.agents, guards: d.guards, commandTeams: d.commandTeams }, null, 2) + '\n');
+}
 const entryOf = (d, b) => {
+  if (d.unreadable) return { folders: [], commands: false, control: { unreadable: true, remote: false, mode: 'max_security' } };
   const e = d.agents[keyOf(b)];
   return { folders: Array.isArray(e?.folders) ? e.folders.filter((f) => f && typeof f.path === 'string' && f.path) : [], commands: e?.commands === true, ...(typeof e?.commandScope === 'string' ? { commandScope: e.commandScope } : {}),
+    ...(e?.delegation ? { delegation: e.delegation } : {}),
+    ...(e?.control ? { control: e.control } : {}),
     ...(typeof e?.denyTeamCommands === 'string' ? { denyTeamCommands: e.denyTeamCommands } : {}) };
 };
 
@@ -40,17 +44,145 @@ const entryOf = (d, b) => {
  * folder or a link put at the same path), is left out until the PC user approves it again.
  */
 export function workFolders(home, binding) {
-  return entryOf(load(home), binding).folders.filter((f) => canonicalFolder(f.path) === f.path && (!f.identity || folderIdentity(f.path) === f.identity)).map((f) => f.path);
+  return liveWorkFolders(entryOf(load(home), binding), binding);
+}
+function liveWorkFolders(entry, binding) {
+  const control = workControl(entry, binding);
+  if (control.mode === 'max_security') return [];
+  const delegation = liveDelegation(entry, binding);
+  return entry.folders.filter((f) => (!f.delegation || f.delegation === delegation?.id || f.delegation === control.id)
+    && canonicalFolder(f.path) === f.path && (!f.identity || folderIdentity(f.path) === f.identity)).map((f) => f.path);
 }
 /** Every approved folder, live or not, for the screen: `{path, live}`. */
 export function listWorkFolders(home, binding) {
-  const live = new Set(workFolders(home, binding));
-  return entryOf(load(home), binding).folders.map((f) => ({ path: f.path, live: live.has(f.path) }));
+  const entry = entryOf(load(home), binding);
+  const live = new Set(liveWorkFolders(entry, binding));
+  return entry.folders.map((f) => ({ path: f.path, live: live.has(f.path), ...(f.delegation ? { delegated: true } : {}) }));
 }
+function liveDelegation(entry, binding) {
+  const policy = entry.delegation;
+  const valid = policy?.id && policy.scope === commandScope(binding) && policy.identity
+    && binding.identity && canonicalFolder(binding.path) === binding.path && folderIdentity(binding.path) === binding.identity
+    && canonicalFolder(policy.path) === policy.path && folderIdentity(policy.path) === policy.identity;
+  return valid ? policy : null;
+}
+export function workFolderDelegation(home, binding) {
+  return liveDelegation(entryOf(load(home), binding), binding)?.path ?? null;
+}
+export function configuredWorkFolderDelegation(home, binding) {
+  const entry = entryOf(load(home), binding);
+  return entry.delegation ? { path: entry.delegation.path, live: Boolean(liveDelegation(entry, binding)) } : null;
+}
+
+function verifiedWorkBinding(binding) {
+  return binding.identity && canonicalFolder(binding.path) === binding.path && folderIdentity(binding.path) === binding.identity;
+}
+function workControl(entry, binding) {
+  const control = entry.control;
+  if (control?.unreadable) return control;
+  // A folder replacement must never lift a local opt-out, or inherit the earlier folder's access.
+  if (control?.scope !== commandScope(binding) || !verifiedWorkBinding(binding)) return { remote: control?.remote !== false, mode: 'on_demand' };
+  return control;
+}
+export const workPermissionControl = (home, binding) => workControl(entryOf(load(home), binding), binding);
+export const unrestrictedWorkOn = (home, binding) => workPermissionControl(home, binding).mode === 'unrestricted';
+
+export function setLocalWorkControl(home, binding, changes) {
+  if (!verifiedWorkBinding(binding)) return false;
+  return withLock(workAccessPath(home), () => {
+    const d = load(home), entry = entryOf(d, binding), control = workControl(entry, binding);
+    if (changes.remote === false) {
+      entry.folders = entry.folders.filter(f => !f.delegation);
+      delete control.commands;
+      if (control.mode === 'unrestricted' && !control.localMode) control.mode = 'on_demand';
+    }
+    entry.control = { ...control, ...changes, ...(changes.mode ? { localMode: true } : {}), scope: commandScope(binding), id: control.id ?? randomBytes(16).toString('hex') };
+    d.agents[keyOf(binding)] = entry;
+    save(home, d);
+    return true;
+  });
+}
+
+/** Set one opt-in root for this agent. Changing or clearing it revokes grants made under that policy. */
+export function setWorkFolderDelegation(home, binding, folderArg) {
+  const folder = folderArg ? canonicalFolder(folderArg) : null;
+  const why = folderArg && (!isAbsolute(folderArg) || !binding.identity || folderIdentity(binding.path) !== binding.identity
+    ? 'not_found' : workFolderRefusal(home, folder));
+  const identity = folder && folderIdentity(folder);
+  if (why || (folderArg && !identity)) return { ok: false, reason: why || 'not_found' };
+  return withLock(workAccessPath(home), () => {
+    const d = load(home), entry = entryOf(d, binding);
+    if (folder && liveDelegation(entry, binding)?.path === folder) return { ok: true };
+    entry.folders = entry.folders.filter(f => !f.delegation);
+    delete entry.delegation;
+    if (folder) entry.delegation = { path: folder, identity, scope: commandScope(binding), id: randomBytes(16).toString('hex') };
+    d.agents[keyOf(binding)] = entry;
+    save(home, d);
+    return { ok: true };
+  });
+}
+
+/** Apply an authenticated hub order within the PC user's live root. The root and grant are checked under one lock. */
+export function grantDelegatedWorkFolder(home, binding, folderArg, mode = 'folder', { coordinator = false, approver, team } = {}) {
+  if ((mode === 'folder' || mode === 'requested_path') && (!isAbsolute(folderArg) || folderArg.split(/[\\/]/).includes('..'))) return 'outside_delegated_root';
+  return withLock(workAccessPath(home), () => {
+    const d = load(home), entry = entryOf(d, binding), policy = liveDelegation(entry, binding);
+    const control = workControl(entry, binding);
+    if (!verifiedWorkBinding(binding) || !control.remote) return 'remote_control_disabled';
+    if (coordinator && (control.approver === 'operator' || (control.approverTeam && control.approverTeam !== team)
+      || (mode !== 'folder' && control.approver !== 'coordinator'))) return 'operator_required';
+    if (mode === 'unrestricted' || mode === 'max_security' || mode === 'on_demand') {
+      if (coordinator) return 'operator_required';
+      entry.control = { ...control, mode, localMode: false, ...(mode === 'on_demand' && approver ? { approver, approverTeam: team } : {}), commands: false,
+        scope: commandScope(binding), id: control.id ?? randomBytes(16).toString('hex') };
+      d.agents[keyOf(binding)] = entry;
+      save(home, d);
+      return 'granted';
+    }
+    if (control.mode === 'max_security') return 'max_security_enabled';
+    if (mode === 'commands') {
+      entry.control = { ...control, commands: true, scope: commandScope(binding), id: control.id ?? randomBytes(16).toString('hex') };
+      d.agents[keyOf(binding)] = entry;
+      save(home, d);
+      return 'granted';
+    }
+    if (!policy && (mode === 'folder' || entry.delegation)) return 'delegation_disabled';
+    const root = policy?.path;
+    if (mode === 'requested_path') {
+      const requested = resolve(folderArg);
+      if ((root && !sameOrInside(requested, root, process.platform)) || requested.split(/[\\/]/).some(part => ['.git', '.claude', '.codex', '.mcp.json'].includes(part.toLowerCase()))) return 'outside_delegated_root';
+      if (!canonicalFolder(requested)) {
+        try {
+          if (lstatSync(requested).isSymbolicLink() || pathKey(realpathSync.native(requested)) !== pathKey(requested)) return 'outside_delegated_root';
+        } catch (err) { if (err.code !== 'ENOENT') return 'outside_delegated_root'; }
+        folderArg = dirname(requested);
+      }
+    }
+    const folder = canonicalFolder(folderArg);
+    if (!folder || workFolderRefusal(home, folder) || folder.split(/[\\/]/).some(part => ['.claude', '.codex', '.mcp.json'].includes(part.toLowerCase()))
+      || pathKey(folder) !== pathKey(resolve(folderArg))
+      || (root && !sameOrInside(folder, root, process.platform))) return 'outside_delegated_root';
+    const identity = folderIdentity(folder);
+    if (!identity) return 'outside_delegated_root';
+    const existing = entry.folders.find(f => pathKey(f.path) === pathKey(folder));
+    const grantId = policy?.id ?? control.id ?? randomBytes(16).toString('hex');
+    if (existing?.identity === identity && (!existing.delegation || existing.delegation === grantId)) return 'granted';
+    if (!existing && entry.folders.length >= MAX_WORK_FOLDERS) return 'too_many_work_folders';
+    entry.folders = entry.folders.filter(f => f !== existing).concat({ path: folder, identity, delegation: grantId });
+    if (!policy) entry.control = { ...control, scope: commandScope(binding), id: grantId };
+    d.agents[keyOf(binding)] = entry;
+    save(home, d);
+    return 'granted';
+  });
+}
+
 /** Whether this agent's woken runs may use the shell (Files and commands). Off unless the PC user turned it on. */
 export function commandsOn(home, binding, verifiedTeam) {
   const d = load(home), entry = entryOf(d, binding);
+  const control = workControl(entry, binding);
+  if (control.mode === 'max_security') return false;
   if (entry.commands && (entry.commandScope === undefined || entry.commandScope === commandScope(binding))) return true;
+  if (control.mode === 'unrestricted' || control.commands) return true;
   const key = teamCommandKey(binding);
   return Boolean(key && verifiedTeam === binding.team && entry.denyTeamCommands !== key && d.commandTeams.includes(key) &&
     binding.identity && canonicalFolder(binding.path) === binding.path && folderIdentity(binding.path) === binding.identity);
@@ -129,6 +261,10 @@ function writeCommands(home, bindings, on, scopeToBinding) {
       const entry = entryOf(d, binding);
       delete entry.commandScope;
       delete entry.denyTeamCommands;
+      if (!on && entry.control) {
+        delete entry.control.commands;
+        if (entry.control.mode === 'unrestricted') entry.control.mode = 'on_demand';
+      }
       const key = teamCommandKey(binding);
       d.agents[keyOf(binding)] = { ...entry, commands: on === true, ...(scopeToBinding ? { commandScope: commandScope(binding) } : {}),
         ...(!on && key ? { denyTeamCommands: key } : {}) };
@@ -143,7 +279,7 @@ export const setCommands = (home, binding, on) => writeCommands(home, [binding],
  * What a folder's settings were when the wake last started a Claude Code run there: `{guard_sha256, guard_items}` (guard.mjs), keyed by the
  * folder. A folder the PC user never allowed is held to this instead (wake.mjs): a change since a run there is a change no person made on purpose.
  */
-export const wakeBaseline = (home, folder) => load(home).guards[pathKey(folder)] ?? null;
+export const wakeBaseline = (home, folder) => requireReadable(load(home)).guards[pathKey(folder)] ?? null;
 export function setWakeBaseline(home, folder, rec) {
   withLock(workAccessPath(home), () => {
     const d = load(home), k = pathKey(folder);

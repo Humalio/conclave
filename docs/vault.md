@@ -6,6 +6,18 @@ The vault is a configured Obsidian-compatible directory. Paths are of the form `
 
 Use `file_list` to browse, `file_stat` for metadata and readable backlinks, `file_read` for current text, and `file_search` for case-insensitive text search. Set `path_prefix` to scope a search to a folder or a single file. Search looks at up to 20,000 files the session may read and search, reads up to 5,000 files and 64 MiB, and skips files over 2 MiB. Incomplete searches return `partial: true` with a `gaps` entry for each reason (`entry_cap`, `size_skip`, `budget`, or `unavailable` if a path could not be opened or read). Search can also stop after finding the requested number of hits. Paginate text with byte offsets and use history and diff tools for revision inspection or authorized downloads for binary content. Writes, external changes and recovery follow the [filesystem consistency design](filesystem-consistency.md). The [dashboard](design-guidelines.md#vault-workspace) exposes these operations from a folder or file context.
 
+## Moving a note linked to a task
+
+**Relevant knowledge** normally follows the vault file ID when you rename or move a note through Conclave. For a Markdown note that you also reorganize in Obsidian or through sync, open **Note identity** on the linked note in the task. Enabling recovery adds a YAML property at the top of the file, so the ID travels with the note. For example:
+
+```yaml
+---
+conclave_note_id: 0b28f271-dd30-4c28-a7d3-672a1a64fcc7
+---
+```
+
+Let Conclave generate the value. Adding the property creates a new vault revision. A compatible property already present can be adopted without editing the note. Copying a note also copies its property, so the marker alone cannot prove which copy was intended. After an external rename and edit in the same folder, the hub can reconnect a unique match when the filesystem confirms it is the same file. A cross-folder move, a sync replacement or competing matches can require confirmation. Open **Repair link** in the task and choose the intended note. The hub keeps the revision originally cited. Removing the task link leaves the property in the file. The recovery feature supports UTF-8 Markdown notes up to 256 KiB. Recovery applies to the reference, with access checked at the destination. A path pasted into prose still needs to be updated separately.
+
 ## Deriving knowledge
 
 The graph is an aid to find evidence and review the effects of a change. The hub runs no model. It splits notes into sections with heading anchors and normalized hashes. Vault changes update section state and signals such as links, embeds, frontmatter dependencies, near-duplicates and read-before-write provenance. Candidate impact is a ranking with reasons, not a verdict; weak signals such as tags or co-changes do not trigger impact checks alone. Duplicate checks stay inside one project: a note belongs to the project whose folder holds it (its vault roots, Projects/<name>/ or Projects/<KEY>/), and near-duplicates, entity merges and contradictions never pair notes of two different projects, so one project's "Action 3" is not another's.

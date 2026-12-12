@@ -61,6 +61,107 @@ beforeAll(async () => {
 });
 afterAll(async () => { await app?.close(); rmSync(root, { recursive: true, force: true }); });
 
+describe('per-seat job profile instructions', () => {
+  it('updates one seat, preserves inherited edits and on-demand text, and rejects stale or out-of-scope writes', async () => {
+    const { lead, dev, team } = await world();
+    const profile = item('role', 'Designer', 'Prepare a proposal.', { kind: 'team', ref: team });
+    const path = '/agents/' + dev.id + '/brief/profiles/' + profile.id;
+    const save = (addition: string, expected: string) => api('PUT', path, { addition, expected });
+    const addition = 'Include a working example.';
+    const previous = app.library!.build(lead.id)!.version;
+    const saved = await save(addition, '');
+    expect(saved.status).toBe(200);
+    expect(saved.body.brief.profile_additions[profile.id]).toBe(addition);
+    expect(saved.body.brief.text).toContain(addition);
+    expect((await save('Conflicting change', '')).status).toBe(409);
+    expect(app.library!.build(lead.id)!.version).toBe(previous);
+    expect(app.library!.itemText(lead.id, profile.id).text).toBe(profile.body);
+    expect((await api('PATCH', '/library/' + profile.id, { body: 'Prepare two proposals.' })).status).toBe(200);
+    expect((await api('PATCH', '/library/' + profile.id, { body: 'Stale content', expected_version: profile.version })).status).toBe(409);
+    expect(app.library!.itemText(dev.id, profile.id).text).toContain('Prepare two proposals.\n\n**Seat instructions**\n\n' + addition);
+    expect((await save('', addition)).body.brief.text).not.toContain(addition);
+    const privateProfile = item('role', 'Private', 'Just for the lead.', { kind: 'agent', ref: lead.id });
+    expect((await api('PUT', '/agents/' + dev.id + '/brief/profiles/' + privateProfile.id, { addition, expected: '' })).status).toBe(404);
+  });
+});
+
+describe('assigned resources', () => {
+  it('publishes an agent’s demo to its team only after operator approval', async () => {
+    const W = await world(), outsider = await world();
+    app.teams.start(W.team, sys);
+    const key = app.keys.createAppKey({ machineId: W.pc, appName: 'claude-code', maxLiveSessions: 10 }, sys).secret;
+    const m = new Client({ name: 'publication-test', version: '1' });
+    await m.connect(new StreamableHTTPClientTransport(new URL(base + '/mcp'), { requestInit: { headers: { Authorization: `Bearer ${key}` } } }));
+    try {
+      const { structuredContent } = await m.callTool({ name: 'session_login', arguments: { session_key: W.dev.secret } });
+      const proposal = { kind: 'library_resource', title: 'Preview demo', summary: 'Explore a sample result.',
+        resource: { type: 'demo', location: 'https://demo.example.org/preview', access: 'public' } };
+      const propose = (change: typeof proposal) => m.callTool({ name: 'team_ask', arguments: {
+        session_token: structuredContent?.session_token, team_id: W.team, team_change: change,
+      } });
+      const before = (await api('GET', '/library?kind=resource')).body.items.length;
+      const unsafe = await propose({ ...proposal, resource: { ...proposal.resource, location: 'http://example.org/demo' } });
+      expect(unsafe.isError).toBe(true);
+      expect(JSON.stringify(unsafe.content)).toContain('without credentials');
+      const pending = await propose(proposal);
+      expect(pending.isError, JSON.stringify(pending.content)).toBeFalsy();
+      const decision = pending.structuredContent?.decision_id;
+      expect(typeof decision).toBe('string');
+      expect((await api('GET', '/library?kind=resource')).body.items).toHaveLength(before);
+      const answer = (id: unknown, option: string) => api('POST', `/decisions/${id}/answer`, { option });
+      expect((await answer(decision, 'approve')).status).toBe(200);
+      expect((await answer(decision, 'approve')).status).toBeGreaterThanOrEqual(400);
+      const live = (await api('GET', '/library?kind=resource')).body.items;
+      expect(live).toHaveLength(before + 1);
+      const published = live.find((item: { title: string }) => item.title === proposal.title);
+      expect(published.resource).toEqual(proposal.resource);
+      expect(app.library!.readItem(W.dev.id, published.id).text).toContain(proposal.resource.location);
+      expect(() => app.library!.readItem(outsider.dev.id, published.id)).toThrow('No such item');
+      const rejected = await propose({ ...proposal, title: 'Declined demo' });
+      expect((await answer(rejected.structuredContent?.decision_id, 'reject')).status).toBe(200);
+      expect((await api('GET', '/library?kind=resource')).body.items).toHaveLength(before + 1);
+    } finally { await m.close(); }
+  });
+
+  it('keeps resources out of guides and delivers access and usage only to the assigned agent', async () => {
+    const W = await world();
+    const resource = { type: 'git', location: 'git@example.org:research/model.git', access: 'configured', instructions: 'Use the read-only deploy key configured on the work PC.' };
+    const created = await api('POST', '/library', { kind: 'resource', title: 'Model repository', body: 'Read the contribution guide before proposing changes.', resource });
+    expect(created.status).toBeLessThan(300);
+    const id = created.body.item.id;
+    expect((await api('GET', '/library?kind=resource')).body.items).toContainEqual(expect.objectContaining({ id, resource, reach: 0 }));
+    expect((await api('GET', '/library?kind=guide')).body.items).not.toContainEqual(expect.objectContaining({ id }));
+    expect(() => app.library!.readItem(W.dev.id, id)).toThrow('No such item');
+    const given = await api('POST', `/library/${id}/assignments`, { kind: 'agent', ref: W.dev.id });
+    expect(given.status).toBeLessThan(300);
+    const first = app.library!.build(W.dev.id)!;
+    expect(first.text).toContain('## Resources');
+    expect(first.text).toContain(resource.location);
+    expect(first.text).toContain(resource.instructions);
+    expect(app.library!.readItem(W.dev.id, id).text).toContain('Read the contribution guide');
+    expect(() => app.library!.readItem(W.lead.id, id)).toThrow('No such item');
+    expect(app.library!.build(W.lead.id)!.text).not.toContain(resource.location);
+    const next = { ...resource, access: 'request', instructions: 'Ask the repository maintainer for read access.' };
+    expect((await api('PATCH', `/library/${id}`, { resource: next })).body.item.version).toBe(2);
+    expect((await api('GET', `/library/${id}`)).body.versions.map((v: { resource: unknown }) => v.resource)).toEqual([next, resource]);
+    expect(app.library!.build(W.dev.id)!.version).not.toBe(first.version);
+    await api('DELETE', `/library/${id}/assignments/${given.body.assignment.id}`);
+    expect(() => app.library!.readItem(W.dev.id, id)).toThrow('No such item');
+  });
+
+  it('requires an access route for protected resources and rejects credentials', async () => {
+    const metadata = { type: 'mcp', location: 'https://tools.example.org/mcp', access: 'request' };
+    const base = { kind: 'resource', title: 'Search', body: 'Use it to look up documentation.' };
+    for (const resource of [
+      metadata,
+      { ...metadata, access: 'public', location: 'https://secret@tools.example.org/mcp' },
+      { ...metadata, access: 'public', location: 'https://tools.example.org/mcp?token=secret' },
+      { ...metadata, instructions: '-----BEGIN OPENSSH PRIVATE KEY-----\n' + 'A'.repeat(80) + '\n-----END OPENSSH PRIVATE KEY-----' },
+    ]) expect((await api('POST', '/library', { ...base, resource })).status).toBe(400);
+    expect((await api('POST', '/library', { ...base, resource: { ...metadata, instructions: 'Ask the tool administrator to grant the search scope.' } })).body.item.kind).toBe('resource');
+  });
+});
+
 describe('the brief', () => {
   it('has the fixed order, no team goal, and a version over its body and files', async () => {
     const W = await world();
@@ -89,6 +190,65 @@ describe('the brief', () => {
     const lead = app.library!.build(W.lead.id)!;
     expect(lead.items.map((x) => x.id)).toEqual([dir.id, guide.id]);
     expect(lead.files).toEqual([]);
+  });
+
+  it('retains the scoped catalog when references and fixed context exceed the UTF-8 limit', async () => {
+    const W = await world(), scope = { kind: 'agent' as const, ref: W.dev.id };
+    const lib = app.library!, skills = lib.skills;
+    try {
+      lib.skills = () => [{ name: 'large', description: '漢'.repeat(BRIEF_BUDGET) }];
+      const dir = app.directives.create({ title: 'Priority rule', body: 'Preserve the checks.', scope }, sys);
+      const guides = Array.from({ length: 64 }, (_, n) =>
+        item('guide', n + '漢'.repeat(115), '同'.repeat(195) + '\n' + 'Long tail. '.repeat(400), scope));
+      const b = lib.build(W.dev.id)!;
+      expect(b.size).toBe(Buffer.byteLength(b.text));
+      expect(b.size).toBeLessThanOrEqual(BRIEF_BUDGET);
+      expect(b.text).toContain('team_info');
+      expect(b.text).toContain('brief_read {index: true}');
+      expect(b.text).toContain(dir.body);
+      const omitted = guides.find((g) => !b.text.includes(g.id) && !b.text.includes('### ' + g.title + '\n'))!;
+      expect(b.shortened).toContainEqual(expect.objectContaining({ id: omitted.id }));
+      expect(b.items.map((i) => i.id)).toHaveLength(guides.length + 1);
+      expect(lib.itemText(W.dev.id, omitted.id).text).toBe(omitted.body);
+      expect(() => lib.itemText(W.lead.id, omitted.id)).toThrow();
+      lib.refresh([W.dev.id]);
+      lib.update(omitted.id, { body: omitted.body + 'Changed tail.' }, sys);
+      const updated = lib.refresh([W.dev.id])[W.dev.id];
+      expect(updated).not.toBe(b.version);
+      const notice = app.db.prepare("SELECT body FROM agent_notices WHERE agent_id=? AND kind='brief_changed' ORDER BY seq DESC LIMIT 1").get(W.dev.id);
+      expect(notice?.body).toContain(updated);
+      expect(lib.build(W.dev.id)!.size).toBeLessThanOrEqual(BRIEF_BUDGET);
+    } finally { lib.skills = skills; }
+  });
+
+  it('versions the operator’s reference choice and keeps the full resource accessible', async () => {
+    const W = await world();
+    const res = await api('POST', '/library', { kind: 'resource', title: 'Manual', body: 'Detailed procedure',
+      resource: { type: 'other', location: '/docs/manual', access: 'public' }, scope: { kind: 'agent', ref: W.dev.id } });
+    const id = res.body.item.id;
+    expect(res.body.item.brief_mode).toBe('inline');
+    expect((await api('PATCH', '/library/' + id, { brief_mode: 'reference' })).body.item.version).toBe(2);
+    const lib = app.library!, b = lib.build(W.dev.id)!;
+    expect(b.referenced.map((i) => i.id)).toContain(id);
+    expect(b.shortened).toEqual([]);
+    expect(b.text).toContain(id);
+    expect(b.text).not.toContain('Detailed procedure');
+    expect(lib.itemText(W.dev.id, id).text).toContain('/docs/manual');
+    expect(lib.detail(id).versions.map((v) => v.brief_mode)).toEqual(['reference', 'inline']);
+    expect((await api('PATCH', '/library/' + id, { brief_mode: 'inline' })).body.item.version).toBe(3);
+    expect(lib.build(W.dev.id)!.text).toContain('Detailed procedure');
+  });
+
+  it('keeps subagents beyond connector file limits available as procedures', async () => {
+    const W = await world(), scope = { kind: 'agent' as const, ref: W.dev.id };
+    const large = item('subagent', 'Large', '漢'.repeat(23000), scope, { name: 'large-' + n, description: 'Large procedure' });
+    const subs = Array.from({ length: 33 }, (_, i) => item('subagent', 'Procedure ' + i, 'Run check ' + i, scope,
+      { name: 'check-' + n + '-' + i, description: 'Run the check' }));
+    const lib = app.library!, b = lib.build(W.dev.id)!;
+    expect(b.files).toHaveLength(32);
+    expect(b.procedure_only).toHaveLength(2);
+    expect(b.procedure_only.map((i) => i.id)).toContain(large.id);
+    for (const s of [large, ...subs]) expect(lib.itemText(W.dev.id, s.id).text).toBe(s.body);
   });
 
   it('is the same text for every client: only the connector adds file names and header lines', async () => {
@@ -189,7 +349,20 @@ describe('connector', () => {
     expect(role.body.instructions).toContain('## Playbook');
   });
 
-  it('a run started with the current brief counts as having read its directives', async () => {
+  it('keeps the text fetched by the connector when the hub changes before its launch receipt', async () => {
+    const W = await world();
+    const old = (await cn('GET', `/brief/${W.dev.id}`, W.key)).body;
+    app.directives.create({ title: `Changed after fetch ${n}`, body: 'Use the new checklist.', scope: { kind: 'agent', ref: W.dev.id } }, sys);
+    await cn('POST', '/wake/report', W.key, { agent_id: W.dev.id, state: 'running', brief_version: old.version });
+    const card = app.library!.view(W.dev.id).brief!;
+    expect(card.version).not.toBe(old.version);
+    expect(card.delivered_text).toBe(old.text);
+    expect(card.text).toContain('Use the new checklist.');
+    await cn('POST', '/wake/report', W.key, { agent_id: W.dev.id, state: 'running', brief_version: '000000000000' });
+    expect(app.library!.view(W.dev.id).brief!.delivered_text).toBeNull();
+  });
+
+  it('a launch records delivery and leaves the directives unread', async () => {
     const W = await world();
     const d = app.directives.create({ title: `Ack rule ${n}`, body: 'Say hello.', scope: { kind: 'agent', ref: W.dev.id } }, sys);
     const v = (await cn('POST', '/check-in', W.key, REPORT)).body.briefs[W.dev.id] as string;
@@ -198,7 +371,7 @@ describe('connector', () => {
     expect((await cn('POST', '/wake/report', W.key, { agent_id: W.dev.id, state: 'running', run: 'run-old-1', brief_version: '000000000000' })).status).toBe(200);
     expect(app.directives.unreadIds(W.dev.id)).toContain(d.id);
     expect((await cn('POST', '/wake/report', W.key, { agent_id: W.dev.id, state: 'running', run: 'run-new-1', brief_version: v })).status).toBe(200);
-    expect(app.directives.unreadIds(W.dev.id)).not.toContain(d.id);
+    expect(app.directives.unreadIds(W.dev.id)).toContain(d.id);
     const row = app.db.prepare('SELECT delivered_version FROM agent_briefs WHERE agent_id=?').get(W.dev.id) as { delivered_version: string };
     expect(row.delivered_version).toBe(v);
     expect((await cn('POST', '/wake/report', W.key, { agent_id: W.dev.id, state: 'running', brief_version: 'not-a-version' })).status).toBe(400);
@@ -223,12 +396,19 @@ describe('a shortened directive is not read', () => {
     // Start report with the current version.
     const v = (await cn('POST', '/check-in', W.key, REPORT)).body.briefs[W.dev.id] as string;
     expect((await cn('POST', '/wake/report', W.key, { agent_id: W.dev.id, state: 'running', run: 'run-cut-1', brief_version: v })).status).toBe(200);
-    check(W.dev.id, devRules);
+    expect(app.directives.unreadIds(W.dev.id)).toEqual(expect.arrayContaining(devRules.map((d) => d.id)));
     // brief_read {ack: true}.
     const appKey = app.keys.createAppKey({ machineId: W.pc, appName: 'claude-code', maxLiveSessions: 10 }, sys).secret;
     const m = new Client({ name: 't', version: '1' });
     await m.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${appKey}` } } }));
     const token = ((await m.callTool({ name: 'session_login', arguments: { session_key: W.lead.secret } })) as any).structuredContent.session_token as string;
+    const index = await m.callTool({ name: 'brief_read', arguments: { session_token: token, index: true } });
+    expect(index.structuredContent?.total).toBeGreaterThanOrEqual(leadRules.length);
+    const brief = app.library!.build(W.lead.id)!;
+    const fullRule = leadRules.find((r) => !brief.shortened.some((s) => s.id === r.id))!;
+    await m.callTool({ name: 'brief_read', arguments: { session_token: token, item: fullRule.id, ack: true } });
+    expect(app.library!.view(W.lead.id).brief?.seen_version).toBeNull();
+    expect(app.directives.unreadIds(W.lead.id).filter((id) => leadRules.some((r) => r.id === id))).toHaveLength(3);
     expect(((await m.callTool({ name: 'brief_read', arguments: { session_token: token, ack: true } })) as any).isError).toBeFalsy();
     check(W.lead.id, leadRules);
     // A shortened directive counts once it is read in full with brief_read {item}.
@@ -242,6 +422,21 @@ describe('a shortened directive is not read', () => {
 });
 
 describe('admin API and console card', () => {
+  it('lets the operator select a member team playbook and return to automatic selection', async () => {
+    const w = await world(), other = await world();
+    const url = '/agents/' + w.dev.id + '/brief/team';
+    expect((await api('PUT', url, { team_id: other.team })).status).toBe(400);
+    app.teams.addMember(other.team, { agent_id: w.dev.id, role: 'worker', credential_id: w.dev.cred }, sys);
+    for (const team_id of [w.team, other.team]) {
+      const result = await api('PUT', url, { team_id });
+      expect(result.status, JSON.stringify(result.body)).toBe(200);
+      expect(result.body.brief).toMatchObject({ preferred_team: team_id, playbook_team: team_id });
+    }
+    expect((await api('PUT', url, { team_id: null })).body.brief.preferred_team).toBeNull();
+    await api('PUT', url, { team_id: other.team });
+    app.teams.removeMember(other.team, w.dev.id, sys);
+    expect((await api('GET', '/agents/' + w.dev.id + '/brief')).body.brief).toMatchObject({ preferred_team: null, playbook_team: w.team });
+  });
   it('creates, warns on rule-like roles, assigns, and shows the brief', async () => {
     const W = await world();
     const ruley = await api('POST', '/library', { kind: 'role', title: `Ruley ${n}`, body: '- Never push.\n- Always rebase.\n- Do not tag.' });

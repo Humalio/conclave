@@ -1,11 +1,11 @@
 # How a job gets done
 
-Write the outcome you want. Use **Ask** to give it to an existing team. Use **New → New on-demand task** for work that needs its own temporary workspace. Choose the PC and agent type for an on-demand job. Choose `team` if you want a temporary team to divide the work. Ask for review in the brief when the result needs it.
+Open **New → New on-demand task**. Select **Use an existing agent** to send a named team member an **Ask**. To have a coordinator assign the work, send the Ask from the team board. Select **Start a temporary worker** for an on-demand job in its own workspace. Pick the PC and agent type, and choose a solo agent or a temporary team. Ask for review in the brief when the result needs it. [Use the connector](connector-guide.md)
 
 | Step | Who decides and what happens |
 | --- | --- |
 | Send | The operator gives the brief. The hub saves the exact words and sends an Ask to the team's coordinator, or to the member the operator names. For an on-demand job, the hub sends the work to the chosen PC. |
-| Pick up | The hub finds the PC paired to that team's key. The connector on that PC starts the agent with the local client and settings. The hub records the state. The connector and agent do the work on the PC. |
+| Pick up | For an Ask, a connected member can pick up the notice. Automatic pickup requires an available paired PC, valid agent access and enabled delivery. The hub records the state. The connector and agent do the work on the PC. |
 | Decide how to work | An existing team's coordinator can answer directly or delegate and arrange review as the work requires. An on-demand team works in one temporary workspace on the chosen PC. Its coordinator decides who does what. A solo agent makes the same decisions for its own work. |
 | Use tools | The PC controls allowed folders, commands and SSH aliases. With **Let jobs decide within PC permissions** enabled for an approved on-demand destination, the coordinator or solo agent can use standing permissions as needs arise. If an essential action needs additional access, the agent can request the exact access and keep its work for resumption. The person authorized to grant it decides. |
 | Finish | The existing team links its work and final reply to the Ask. The operator reads the result in that thread. An on-demand job makes its answer or files available under **Active jobs**. The operator keeps what they want and selects **Accept and clean up**. The connector removes the temporary workspace and confirms cleanup to the hub. |

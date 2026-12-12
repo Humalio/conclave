@@ -385,7 +385,7 @@ export class BlueprintViews {
     }
     if (!it.deleted_at && it.kind === 'paper') {
       const pp = this.bp.paper(p.id, key)!;
-      out['paper'] = { ready: pp.ready, supported: pp.supported, total: pp.total, holding: pp.holding, claims: pp.claims.map((c) => ({ ...c, part: this.bp.item(p.id, c.key)?.fields['part'] ?? null, chain: this.bp.chain(p.id, c.key) })) };
+      out['paper'] = { summary_review:pp.summary_review, ready: pp.ready, supported: pp.supported, total: pp.total, holding: pp.holding, claims: pp.claims.map((c) => ({ ...c, part: this.bp.item(p.id, c.key)?.fields['part'] ?? null, chain: this.bp.chain(p.id, c.key) })) };
       // A dropped paper: the status it had, the operator's reason and when, read from all its revisions (history keeps ten).
       const drop = paperDrop(revs.map((r) => ({ rev: r.rev, at: r.at, note: r.change_note, snapshot: r.snapshot })));
       if (drop) out['dropped'] = drop;

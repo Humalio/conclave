@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { KeyError } from '../keys/keys.js';
 import type { Keys } from '../keys/keys.js';
 import type { Setup } from '../setup/setup.js';
-import type { Db } from '../db/db.js';
+import { tx, type Db } from '../db/db.js';
 import type { ConnectorCall, ConnectorRoute } from '../modules/contributions.js';
 import { LONG_POLL_MAX_S } from './stream.js';
 import { counterSchema } from './wakeBudget.js';
@@ -17,7 +17,7 @@ import { approvalId } from './workDestination.js';
 import { SUSPENDED_PC_LINE } from './identity.js';
 import type { TransferPacks } from '../checkout/packs.js';
 import { PACK_CHUNK_MAX, PACK_CHUNKS_MAX, PACK_MEMBER_MAX, PACK_ERRORS } from '../checkout/packs.js';
-import { Connector, CLIENTS, WAKE_PROBLEMS, DELIVER_REASONS, DELIVER_VIA, WORK_ACCESS_CODES, WAKE_STATES, ISOLATION, LEFTOVER_KIND_WORDS, KEY_STORES, DESTINATION_RE, PC_REPORTED, RESET_RESULT_CODES, VERSION_RE, MODULE_SWITCH_RE, type OrderResultRejection } from './connector.js';
+import { Connector, CLIENTS, WAKE_PROBLEMS, DELIVER_REASONS, DELIVER_VIA, WORK_ACCESS_CODES, WORK_GRANT_CODES, WAKE_STATES, ISOLATION, LEFTOVER_KIND_WORDS, KEY_STORES, DESTINATION_RE, PC_REPORTED, RESET_RESULT_CODES, VERSION_RE, MODULE_SWITCH_RE, type OrderResultRejection } from './connector.js';
 
 const STATUS: Record<string, number> = { invalid_argument: 400, contains_key: 400, forbidden: 403, not_found: 404, conflict: 409, invalid_state: 409, too_large: 413, lockdown: 423 };
 const version = z.string().max(40).regex(VERSION_RE);
@@ -44,7 +44,7 @@ const CheckInBody = z.object({
   hermes_models: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,79}$/)).max(200).optional(),
   agents: z.array(z.object({ agent_id: z.string().max(100), state: z.enum(PC_REPORTED), profile: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/).optional(), profile_hidden: z.literal(true).optional() }).strict()).max(200).optional(),
   // Restore destinations the PC's user approved: an id and a plain label, never a path.
-  destinations: z.array(z.object({ id: z.string().regex(DESTINATION_RE), label: z.string().min(1).max(80), approval: approvalId.optional(), source_read: z.literal(true).optional(), source_approval: approvalId.optional(), source_write: z.literal(true).optional() }).strict()).max(20)
+  destinations: z.array(z.object({ id: z.string().regex(DESTINATION_RE), label: z.string().min(1).max(80), approval: approvalId.optional(), source_read: z.literal(true).optional(), source_approval: approvalId.optional(), source_write: z.literal(true).optional(), repository_approval: approvalId.optional() }).strict()).max(20)
     .refine((d) => new Set(d.map((x) => x.id)).size === d.length, 'destination ids must be unique').optional(),
   // How full each agent's context is (design 3c): numbers and a model id only, never text.
   context: z.array(ContextRow).max(100).optional(),
@@ -88,7 +88,7 @@ export type ModuleConnectorRoute = (r: ConnectorRoute, on: () => boolean, name: 
 /** The agent brief as the connector gets it (docs/agent-library.md §7, §10): the Library, or a stand-in in tests. */
 export interface BriefSource {
   versions(agentIds: readonly string[]): Record<string, string>;
-  build(agentId: string): { version: string; text: string; files: { kind: string; name: string; content: string; sha256: string }[]; size: number; shortened: { id: string }[] } | null;
+  forConnector(agentId: string): { version: string; text: string; files: { kind: string; name: string; content: string; sha256: string }[]; size: number; shortened: { id: string }[] } | null;
   delivered(agentId: string, version: string): void;
 }
 
@@ -172,7 +172,7 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     const checkedIn = connector.checkIn(pc, { ...CheckInBody.parse(body), switches }, cred);
     // Each agent's brief version, next to the skills manifest (docs/agent-library.md §7.2); a measure-only PC runs no agents.
     const briefVersions = briefs && !checkedIn.measure_only ? briefs.versions([...connector.agentsOf(pc)]) : null;
-    return { ...checkedIn, ...(briefVersions ? { briefs: briefVersions } : {}), token_wake_budget: true, stop_only_orders: true,
+    return { ...checkedIn, project_repositories:true, ...(connector.recoveryPending(pc)?{recovery_pending:true}:{}), ...(briefVersions ? { briefs: briefVersions } : {}), token_wake_budget: true, stop_only_orders: true, denial_receipts: true,
       ...(switches.solo_job_opt_in ? { solo_jobs: true } : {}), ...(switches.solo_files_opt_in ? { solo_files: true, solo_folder_access: true, solo_folder_preflight: true, solo_additional_source: true, solo_project_edits: true, solo_teams: true, solo_apply: true } : {}),
       ...(switches.solo_claude_opt_in ? { solo_claude: true } : {}), ...(switches.solo_hermes_opt_in ? { solo_hermes: true, solo_hermes_job_model: true } : {}),
       ...(switches.solo_files_opt_in && switches.solo_ssh_evidence_opt_in ? { solo_ssh: true, solo_ssh_evidence: true } : {}) };
@@ -204,7 +204,8 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     const stopOnly = query.stop_only === '1';
     return run(reply, async () => {
       // Short polls let a worker retry an update it deferred while draining local work. Long polls keep the normal retry delay.
-      let orders = connector.fetchOrders(who.pc, w <= 0, stopOnly);
+      const rehanded = req.headers['x-conclave-order-replay'] === '1' ? new Set<string>() : undefined;
+      let orders = connector.fetchOrders(who.pc, w <= 0, stopOnly, rehanded);
       if (!orders.length && w > 0 && !connector.measureOnly(who.pc)) {
         const ac = new AbortController();
         req.raw.once('close', () => ac.abort());
@@ -213,9 +214,9 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
         // Access may have ended while waiting: the same check as at the start.
         const again = pcOf(req, false);
         if ('refused' in again) return withPc(() => null)(req, reply);
-        orders = connector.fetchOrders(who.pc, false, stopOnly);
+        orders = connector.fetchOrders(who.pc, false, stopOnly,rehanded);
       }
-      return { orders };
+      return { orders, ...(rehanded?.size ? {rehanded:[...rehanded]} : {}) };
     });
   });
   // The push stream: Server-Sent Events that only say "orders waiting". One per PC; a measure-only PC opens none (docs/connector.md, "The push stream").
@@ -245,6 +246,14 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     const b = z.object({ job_id: jobId, order: z.string().regex(/^pca_[A-Za-z0-9_-]{1,80}$/), alias: soloSshTarget }).strict().parse(req.body ?? {});
     return connector.soloJobs.registerSshTarget(pc, b.order, b.job_id, b.alias);
   }));
+  f.post('/connector/v1/recovery-receipts',withPc((pc,req)=>{
+    const {ids}=z.object({ids:z.array(z.string().regex(/^pca_[A-Za-z0-9_-]{1,80}$/)).max(100)}).strict().parse(req.body);
+    return {needed:connector.recoveryReceipts(pc,ids)};
+  }));
+  f.post('/connector/v1/orders/:id/uncertain',withPc((pc,req)=>{
+    const {id}=req.params as {id:string};
+    return connector.holdUncertain(pc,id);
+  }));
   const orderResultRoute = '/connector/v1/orders/:id/result';
   // Log the route pattern only. The unmatched URL, parser error, schema paths and request body can include private data.
   f.addHook('onResponse', async (req, reply) => {
@@ -262,6 +271,7 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
       z.null().optional().parse(b.result);
       return connector.reportOrder(pc, id, 'done', null);
     }
+    if (kind === 'work_grant' && b.state === 'done') return connector.reportOrder(pc, id, 'done', z.object({ code: z.enum(WORK_GRANT_CODES) }).strict().parse(b.result));
     if (kind === 'work_access' && b.state === 'done') return connector.reportOrder(pc, id, 'done', z.object({ code: z.enum(WORK_ACCESS_CODES) }).strict().parse(b.result));
     if (kind === 'transfer_key') return connector.reportOrder(pc, id, b.state, TransferKeyResult.parse(b.result ?? {}));
     if (kind === 'pack') {
@@ -363,7 +373,15 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     return connector.revokeTurn(pc, b.token, b.reason);
   }));
   // Folders the connector allowed without a click at the upgrade to turn tokens (registered before it, unchanged since): one audit entry each.
-  f.post('/connector/v1/folders-denied', withPc((pc, req) => connector.foldersDenied(pc, z.object({ denied: z.array(z.discriminatedUnion('what', [z.object({ what: z.literal('folder'), agent: z.string().max(100) }).strict(), z.object({ what: z.literal('pickup'), request: z.string().max(100) }).strict()])).max(50) }).strict().parse(req.body ?? {}).denied)));
+  const denialReceipt = z.string().regex(/^[a-f0-9]{64}$/).optional();
+  const denialBatch = z.object({ denied: z.array(z.discriminatedUnion('what', [
+    z.object({ what: z.literal('folder'), agent: z.string().max(100), receipt: denialReceipt }).strict(),
+    z.object({ what: z.literal('pickup'), request: z.string().max(100), receipt: denialReceipt }).strict(),
+  ])).max(50) }).strict();
+  f.post('/connector/v1/folders-denied', withPc((pc, req) => {
+    const { denied } = denialBatch.parse(req.body ?? {});
+    return tx(db, () => connector.foldersDenied(pc, denied));
+  }));
   f.post('/connector/v1/folders-allowed-with-pickup', withPc((pc, req) => connector.foldersAllowedWithPickup(pc, z.object({ allowed: z.array(z.object({ agent_id: z.string().max(100), ref: z.string().max(100) }).strict()).max(100) }).strict().parse(req.body ?? {}).allowed)));
   f.post('/connector/v1/folders-grandfathered', withPc((pc, req) => connector.foldersGrandfathered(pc, z.object({ agents: z.array(z.string().max(100)).max(200) }).strict().parse(req.body ?? {}).agents)));
   // The agent folders the connector registered: each becomes a proposed folder row, for the operator to approve (docs/connector.md, "Folders").
@@ -382,12 +400,11 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   f.get('/connector/v1/brief/:agent', withPc((pc, req) => {
     const agent = wakeId.parse((req.params as { agent: string }).agent);
     const mine = !!briefs && connector.agentsOf(pc).has(agent);
-    if (mine) briefs!.versions([agent]); // stored and audited as the check-in would
-    const b = mine ? briefs!.build(agent) : null;
+    const b = mine ? briefs!.forConnector(agent) : null;
     if (!b) throw new KeyError('not_found', 'Agent not found on this PC');
     return { version: b.version, text: b.text, files: b.files, size: b.size, shortened: b.shortened.map((x) => x.id) };
   }));
-  f.post('/connector/v1/wake/report', withPc((pc, req) => reportWithBrief(pc, z.object({ brief_version: z.string().regex(/^[0-9a-f]{12}$/).optional(), agent_id: wakeId, state: z.enum(WAKE_STATES), run: wakeId.optional(), turn: wakeId.optional(), task: wakeId.optional(), route_epoch: count.optional(), session_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/).optional(), last_activity: count.optional(), resumes_at: count.optional(), waiting_on: wakeId.optional(), problem: z.enum(WAKE_PROBLEMS).optional(), denial: z.object({ tool: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/), path: z.string().max(200).optional() }).strict().optional() }).strict().parse(req.body ?? {}))));
+  f.post('/connector/v1/wake/report', withPc((pc, req) => reportWithBrief(pc, z.object({ brief_version: z.string().regex(/^[0-9a-f]{12}$/).optional(), agent_id: wakeId, state: z.enum(WAKE_STATES), run: wakeId.optional(), turn: wakeId.optional(), task: wakeId.optional(), route_epoch: count.optional(), session_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/).optional(), last_activity: count.optional(), resumes_at: count.optional(), waiting_on: wakeId.optional(), problem: z.enum(WAKE_PROBLEMS).optional(), denial: z.object({ tool: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/), path: z.string().max(200).optional(), remote_control: z.literal(false).optional() }).strict().optional() }).strict().parse(req.body ?? {}))));
   f.post('/connector/v1/wake/check', withPc((pc, req) => {
     const b = z.object({ agent_id: wakeId, task: wakeId.optional(), route_epoch: count.optional() }).strict().parse(req.body ?? {});
     return connector.wakeCheck(pc, b.agent_id, b.task, b.route_epoch);

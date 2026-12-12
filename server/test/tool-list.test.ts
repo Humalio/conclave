@@ -58,6 +58,57 @@ afterAll(async () => { await app?.close(); });
 const COORDINATOR_ONLY = ['task_create', 'task_update', 'task_assign', 'task_complete', 'task_reopen', 'task_cancel', 'team_complete', 'team_pause', 'team_resume', 'agent_reset', 'agent_set_model', 'bp_report'];
 
 describe('the tool list follows the session', () => {
+  it('loads the messaging links once per tool list', async () => {
+    const links = vi.spyOn(app.messaging, 'linkRules');
+    try {
+      await list(tok.worker);
+      expect(links).toHaveBeenCalledTimes(1);
+    } finally { links.mockRestore(); }
+  });
+
+  it('checks base, default, unknown and explicitly denied tools against the invocation rules', async () => {
+    const check = async (name: string) => (await rpc('tools/call', { name: 'access_check', arguments: { action: 'tool.invoke', resource: `tool:${name}` } }, tok.lone)).body.result.structuredContent.allowed;
+    const saved = app.keys.rules(policy.lone);
+    try {
+      app.keys.setRules(policy.lone, [], 'test', sys);
+      expect(await check('session_help')).toBe(true);
+      expect(await check('directives_list')).toBe(true);
+      expect(await check('assistant_routes')).toBe(false);
+      expect(await check('file_read')).toBe(false);
+      app.keys.setRules(policy.lone, [{ effect: 'deny', actions: ['tool.invoke'], resource: 'tool:*' }], 'test', sys);
+      expect(await check('session_whoami')).toBe(true);
+      expect(await check('directives_list')).toBe(false);
+      app.keys.setRules(policy.lone, [{ effect: 'allow', actions: ['tool.invoke'], resource: 'tool:*' }], 'test', sys);
+      expect(await check('unknown_tool')).toBe(false);
+      app.lockdown.set('writes', undefined, true, null);
+      expect(await check('file_create')).toBe(false);
+      expect(await check('file_read')).toBe(true);
+    } finally {
+      app.lockdown.set('writes', undefined, false, null);
+      app.keys.setRules(policy.lone, saved, 'test', sys);
+    }
+  });
+
+  it('explains a team pause and a team lockdown consistently for checks and calls', async () => {
+    const call = async (name: string, args: Record<string, unknown>) => (await rpc('tools/call', { name, arguments: args }, tok.coord)).body.result.structuredContent;
+    const check = () => call('access_check', { action: 'task.create', resource: `team:${team}` });
+    const create = () => call('task_create', { team_id: team, title: 'Held work', found_from: 'team' });
+    const auditResult = () => app.db.prepare("SELECT result, error_code FROM tool_invocations WHERE tool='task_create' ORDER BY rowid DESC LIMIT 1").get();
+    expect((await check()).allowed).toBe(true);
+    app.teams.pause(team, 'test', sys);
+    try {
+      expect(await check()).toMatchObject({ allowed: false, reason: 'paused' });
+      expect((await create()).error).toBe('paused');
+      expect(auditResult()).toEqual({ result: 'denied', error_code: 'paused' });
+    } finally { app.teams.resume(team, sys); }
+    app.lockdown.set('team', team, true, null);
+    try {
+      expect(await check()).toMatchObject({ allowed: false, reason: 'lockdown' });
+      expect((await create()).error).toBe('lockdown');
+      expect(auditResult()).toEqual({ result: 'denied', error_code: 'lockdown' });
+    } finally { app.lockdown.set('team', team, false, null); }
+  });
+
   it('the list is much smaller for a worker and a coordinator', async () => {
     const size = async (token?: string) => JSON.stringify((await list(token)).tools).length;
     const full = await size(), coord = await size(tok.coord), worker = await size(tok.worker);

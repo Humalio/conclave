@@ -25,8 +25,9 @@ describe('Modules screen (console)', () => {
     expect(js).toMatch(/if \(p\.refusal\)/);
     expect(js).toMatch(/dbhSheet\(\{ title: `\$\{want \? 'Turn on'/);
   });
-  it('stacks the rows on a phone with no sideways scroll', () => {
-    expect(css).toMatch(/@media \(max-width:767px\)\{\.mods \.lrow\{flex-wrap:wrap/);
+  it('lets module cards stack on a phone and keeps their actions touch-sized', () => {
+    expect(css).toContain('repeat(auto-fit,minmax(min(100%,21rem),1fr))');
+    expect(css).toContain('.mod-actions .btn{min-height:var(--h-touch)}');
     expect(css).toMatch(/\.mods \.mod-tools\{[^}]*overflow-x:hidden|\.mods \.mod-tool \.meta\{white-space:normal/);
   });
 });
@@ -74,18 +75,23 @@ describe('Modules screen: modules from a folder', () => {
     const views = new Function(...Object.keys(helpers), `${src}; return VIEWS;`)(...Object.values(helpers)) as { mods(): Promise<{ b: string }> };
     return (await views.mods()).b;
   };
-  const mod = (over: object) => ({ id: 'example', name: 'Example', version: '1.0.0', on: true, tool_count: 4, setting_specs: {}, ...over });
+  const mod = (over: object) => ({ id: 'example', name: 'Example', summary: 'Organize <project> evidence.', version: '1.0.0', on: true, tool_count: 4, setting_specs: {}, ...over });
 
-  it('shows no version, hash or refused list without them', async () => {
+  it('shows the escaped manifest summary on an individual card', async () => {
     const b = await render({ modules: [mod({})] });
-    expect(b).toContain('mod-row: Example | 4 tools |');
-    expect(b).not.toMatch(/moduleApi|hash|Not loaded|mod-ext/);
+    expect(b).toContain('<article class="card mod-card" aria-labelledby="modTitle-example">');
+    expect(b).toContain('<p class="mod-sum">Organize &lt;project> evidence.</p>');
+    expect(b).toContain('<p class="meta mod-meta">4 tools</p>');
+    expect(b).not.toMatch(/moduleApi|hash|Not loaded/);
   });
-  it('gives a folder module its version, moduleApi and hash, and each refused folder its reason', async () => {
+  it('keeps build metadata in Details and shows each refused folder with its reason', async () => {
     const hash = '0123456789abcdef'.repeat(4);
     const b = await render({ modules: [mod({}), mod({ id: 'probe', name: 'Probe', version: '0.1.0', tool_count: 1, folder: { module_api: 1, hash } })],
       refused: [{ name: 'later', reason: 'It is built for module interface 2; this hub takes 1 (moduleApi).' }] });
-    expect(b).toContain('mod-row mod-ext: Probe | 1 tool · version 0.1.0 · moduleApi 1 · hash 0123456789ab |');
+    expect(b).toContain('<h3 id="modTitle-probe">Probe</h3>');
+    expect(b).toContain('<div class="mod-det" id="modDet-probe" hidden></div>');
+    expect(b).not.toContain('0123456789ab');
+    expect(src).toContain("kv('Hash (SHA-256)', esc(d.folder.hash)");
     expect(b).toContain('# Not loaded 1');
     expect(b).toContain('mod-ref: later | It is built for module interface 2; this hub takes 1 (moduleApi). | [Refused]');
   });

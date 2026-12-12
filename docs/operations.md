@@ -6,6 +6,8 @@ The hub keeps its state in one SQLite file. **Settings → Database** in the con
 
 The Database page uses standalone cards in two columns on wide screens. It stacks them on narrower screens.
 
+**Hub capacity** shows how much room is left on the data and backup disks and how much memory the container can still use. A shared disk appears once. Choose **Refresh** for a new reading. **Running low** means 15% or less remains, and **Critical** means 5% or less. A disk can also run low on file slots (inodes) while it still has bytes available. Container memory is marked unknown when the hub cannot determine its limit.
+
 - **Integrity** shows when the hub last checked the database and whether the check passed. **Check integrity** runs a full check.
 - **Storage** shows how much space the database, vault store and backups use. **Compact** reclaims disk space.
 - **Records by area** shows the largest categories and any growth warning. **Show all** opens the remaining counts. Seven- and 30-day changes appear once the hub has enough history.
@@ -110,9 +112,26 @@ Before every run the hub writes a backup. It keeps one of its own backups (`heal
 
 Reset writes a folder `reset-<date>-<time>` before it deletes anything: SQLite's online backup of the database (`agent-hub.db`), the stored files (`blobs/`), a copy of the vault folder (`vault/`) and `config.env` with the settings the hub runs with (including `KEY_PEPPER`; the folder and file are readable only by the hub's account), and `SHA256SUMS` with the checksum of each file. It is written under a temporary name and renamed when complete. If any part fails, the folder is removed and the reset does not run: nothing is deleted, no `system.reset` event is written, and the console shows the reason. The confirmation names the folder it will write, and the answer and the audit event name the one it did.
 
+A connector release uploaded to the hub is recoverable from the database and blob store together. On the isolated restored hub, download the manifest, signature, bundle, installer, and checksums from the versioned release endpoint and verify them with the connector’s trusted signing key. If you serve files from a separately configured `CONNECTOR_RELEASE_DIR`, back up and restore that directory as well.
+
 ### Going back after an upgrade
 
 A core migration can change tables so that an older release no longer reads them, for example when it [parks a module's columns](modules.md#module-data-parked-by-core). Such a database is refused by the older release ("This database was upgraded by a newer hub … Nothing was changed."). To go back, stop the hub and restore the backup taken before the upgrade (database, vault, blobs and configuration together); anything done since that backup is lost. A deploy writes that backup before it starts the new release.
+### Restore with connector work in flight
+
+Before starting the restored hub or allowing connectors to reconnect, run the following against the restored SQLite file. The runtime image includes this script.
+
+```sh
+node scripts/recover-orders.mjs /data/agent-hub.db hold
+node scripts/recover-orders.mjs /data/agent-hub.db list
+```
+
+`hold` marks every outstanding ordinary connector order as needing attention, including work shown as queued at snapshot time. An updated connector can replay a saved outcome on its next check-in. The hub validates it against the original order and machine before processing it. Orders missing reliable receipts stay held across restarts. Open the PC details in the console to see each held order ID, its operation, agent and creation time. Inspect the machine and any external outputs. After reconciling one order, use `node scripts/recover-orders.mjs /data/agent-hub.db retire <order-id>` to retire it. If work is still needed, issue it through its normal controls after independently verifying that repeating it is safe.
+
+If a PC has a checkout restore in progress, upgrade its connector to 1.0.29 or later before letting it reconnect to the restored hub. Earlier connectors can resume a checkout from their local journal even while the hub holds its order. Version 1.0.29 checks that the hub still has an open order for that PC before advancing the checkout.
+
+The connector keeps a private, bounded history of up to 500 outcomes and 8 MiB per hub. Larger or evicted outcomes, lost connector state, and older connectors can require operator reconciliation. Orders created after the snapshot are absent from that hub. Disconnect cleanup uses its separate receipt credential and must be checked separately. Compare the PC’s actual grants and active sessions with restored policy before resuming automation. A hub restore cannot undo an external effect or attest to activity that neither side retained.
+
 
 To check an upgrade that moved columns out of core on a copy first, keep the copy from before and compare: `node deploy/moved-columns-compare.mjs <before.db> <after.db>` opens both read-only and prints, for each moved column, how many values were adopted by their module, are still parked, went with their row, or changed or went missing. It prints counts only, never a value, and exits with 1 when a value changed or went missing.
 

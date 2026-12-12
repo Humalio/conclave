@@ -85,7 +85,7 @@ the hub has no route by which a reader writes to the vault.
 
 ## Console page
 
-The console's **Vault → Readers** tab (`#vreaders`) is the administrator's page for readers; it uses only the admin routes above.
+The console's **Vault → Vault readers** tab (`#vreaders`) is the administrator's page for readers; it uses only the admin routes above.
 
 - The list is dense: one two-line row per reader (name and state; PC, scope, last sync, files, size), with a **Large** chip when a mirror is over 1 GiB or 50,000 files.
 - **Add reader** takes a name, a PC, the owner, the folders it may mirror and the folders it never may. These become ordinary allow and deny rules. The sheet then shows the pairing code once.

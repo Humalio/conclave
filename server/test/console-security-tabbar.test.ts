@@ -160,11 +160,11 @@ describe('the Settings header keeps every button on the tabs\' line', () => {
     const asked: string[] = [];
     const lines = ['const SCROLL_TABS = ', 'const tabsFade = ', 'const tabsReveal = '].map((a) => part(a, '\n')).join('');
     new Function('$$', 'tabsFadeOne', `${lines}\ntabsFade({}); tabsReveal({});`)((q: string) => { asked.push(q); return []; }, () => {});
-    expect(asked).toEqual(['.tabs,#securityBar .ws-tabs', '.tabs,#securityBar .ws-tabs']);
+    expect(asked).toEqual(['.tabs,#securityBar .ws-tabs,.ag-tabs,.lib-kinds', '.tabs,#securityBar .ws-tabs,.ag-tabs,.lib-kinds']);
     expect(js).toContain("if (e.target.matches?.(SCROLL_TABS)) tabsFadeOne(e.target); }, true);");
-    expect(css).toContain('#securityBar .ws-tabs.fade-l{--fl:var(--s6)}');
-    expect(css).toContain('#securityBar .ws-tabs.fade-r{--fr:var(--s6)}');
-    expect(css).toMatch(/#securityBar \.ws-tabs\{position:relative;--fl:0px;--fr:0px;-webkit-mask-image:linear-gradient/);
+    expect(css).toContain(':is(#securityBar .ws-tabs,.ag-tabs,.lib-kinds).fade-l{--fl:var(--s6)}');
+    expect(css).toContain(':is(#securityBar .ws-tabs,.ag-tabs,.lib-kinds).fade-r{--fr:var(--s6)}');
+    expect(css).toMatch(/:is\(#securityBar \.ws-tabs,\.ag-tabs,\.lib-kinds\)\{position:relative;--fl:0px;--fr:0px;-webkit-mask-image:linear-gradient/);
   });
 
   it('is described in the design guidelines', () => {

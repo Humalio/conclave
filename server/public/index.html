@@ -36,6 +36,9 @@
 <symbol id="i-out" viewBox="0 0 24 24"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/></symbol>
 <symbol id="i-kbd" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
 <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
+<symbol id="i-checklist" viewBox="0 0 24 24"><path d="m3 7 2 2 4-5m-6 12 2 2 4-5M12 7h9m-9 9h9"/></symbol>
+<symbol id="i-overview" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18m-11 0v11"/></symbol>
+<symbol id="i-route" viewBox="0 0 24 24"><circle cx="5" cy="18" r="2"/><path d="M7 18h5a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h5m0 4V3l6 2-6 2"/></symbol>
 <symbol id="i-note" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/></symbol>
 <symbol id="i-logo" viewBox="0 0 1254 1254"><rect width="1254" height="1254" rx="256" fill="#3d2b1f"/><path fill="#c4503a" d="M143 290H698L910 502V691L577 928V724Z"/><path fill="#fbf2da" d="M910 691H1114L785 1008L458 1010Z"/></symbol>
 <symbol id="i-hub" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="20" r="2"/><path d="M6.6 7.2l3.2 3M17.4 7.2l-3.2 3M12 15v3"/></symbol>
@@ -120,10 +123,10 @@
     <h1 id="pageTitle">Work</h1>
     <nav class="pinbar" id="pinBar" aria-label="Pinned projects and teams" hidden></nav>
     <span class="grow"></span>
-    <button class="ibtn show-m" id="appAct" data-new-key aria-label="New key" hidden><svg class="i"><use href="#i-plus"/></svg></button>
+    <button class="ibtn phone-pins" data-phone-pins aria-label="Pinned projects and teams" title="Pinned projects and teams" aria-haspopup="dialog"><svg class="i"><use href="#i-pin"/></svg></button><button class="ibtn show-m" id="appAct" data-new-key aria-label="New key" title="New key" hidden><svg class="i"><use href="#i-key"/></svg></button>
     <span class="clock"><span class="dot pulse" id="liveDot"></span><span id="clock">--:--:--</span></span>
     <button class="btn bad lk hide-m" id="lk" data-go="lock" aria-label="Lockdown"><svg class="i"><use href="#i-lock"/></svg>Lockdown</button>
-    <button class="btn pri join sm" id="joinBtn" data-add aria-haspopup="dialog"><svg class="i"><use href="#i-plus"/></svg>New</button>
+    <button class="btn pri join sm" id="joinBtn" data-add aria-label="New" title="New" aria-haspopup="dialog"><svg class="i"><use href="#i-plus"/></svg><span class="hide-m">New</span></button>
     <button class="ibtn show-m" data-go="asks" data-asks-entry aria-label="Requests" hidden><svg class="i"><use href="#i-bot"/></svg></button>
     <button class="ibtn show-m" id="moreBtn" aria-label="More" aria-haspopup="dialog"><svg class="i"><use href="#i-more"/></svg><i class="amb" id="moreDot" hidden></i></button>
   </header>
@@ -180,7 +183,7 @@
       <button data-vault-tab="act"><svg class="i"><use href="#i-pulse"/></svg>Activity</button>
       <button data-vault-tab="conf"><svg class="i"><use href="#i-warn"/></svg>Conflicts</button>
       <button data-go="knowledge"><svg class="i"><use href="#i-graph"/></svg>Knowledge</button>
-      <button data-go="vreaders"><svg class="i"><use href="#i-pc"/></svg>Readers</button>
+      <button data-go="vreaders"><svg class="i"><use href="#i-pc"/></svg>Vault readers</button>
     </nav>
     <nav class="tabs only-m" role="tablist" aria-label="Vault views">
       <button type="button" role="tab" data-vault-tab="contents">Contents</button>
@@ -188,7 +191,7 @@
       <button type="button" role="tab" data-vault-tab="act">Activity</button>
       <button type="button" role="tab" data-vault-tab="conf">Conflicts</button>
       <button type="button" role="tab" data-go="knowledge">Knowledge</button>
-      <button type="button" role="tab" data-go="vreaders">Readers</button>
+      <button type="button" role="tab" data-go="vreaders">Vault readers</button>
     </nav>
   </section>
   <section class="workspace-bar section-bar" id="auditBar" aria-labelledby="auditTitle" hidden>
@@ -250,10 +253,10 @@
 </main>
 
 <nav class="bnav" aria-label="Navigation">
-  <button class="on" data-go="agents"><svg class="i"><use href="#i-home"/></svg>Work<i class="bdg" data-work-badge hidden></i></button>
-  <button data-go="vault"><svg class="i"><use href="#i-vault"/></svg>Vault</button>
-  <button data-go="security"><svg class="i"><use href="#i-gear"/></svg>Settings<i class="bdg" data-request-badge hidden></i></button>
-  <button data-go="log"><svg class="i"><use href="#i-log"/></svg>Audit</button>
+  <button class="on" data-go="agents"><svg class="i"><use href="#i-home"/></svg><span class="bnav-label">Work</span><i class="bdg" data-work-badge hidden></i></button>
+  <button data-go="vault"><svg class="i"><use href="#i-vault"/></svg><span class="bnav-label">Vault</span></button>
+  <button data-go="security"><svg class="i"><use href="#i-gear"/></svg><span class="bnav-label">Settings</span><i class="bdg" data-request-badge hidden></i></button>
+  <button data-go="log"><svg class="i"><use href="#i-log"/></svg><span class="bnav-label">Audit</span></button>
 </nav>
 
 <!-- Member shell (see the optional module documentation) and the setup / two-factor gate. Kept after the admin rail and bottom nav. -->

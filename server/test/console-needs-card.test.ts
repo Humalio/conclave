@@ -136,7 +136,7 @@ describe('Home: the Needs you card', () => {
   it('on a phone the header wraps, the tabs take their own row and scroll inside it, nothing scrolls sideways', () => {
     expect(css).toMatch(/\.bl-card>\.hd\{flex-wrap:wrap\}/);
     expect(css).toMatch(/@media \(max-width:767\.98px\)\{\.ny-seg\{order:5;flex:1 1 100%;width:100%\}/);
-    expect(css).toContain('.seg{display:flex;height:36px;padding:2px;background:var(--panel-2);border-radius:var(--r-md);max-width:100%;overflow-x:auto');
+    expect(css).toMatch(/\n\.seg\{display:flex;height:36px;padding:2px;[^}]*max-width:100%;overflow-x:auto/);
   });
 
   it('the banner keeps the single top item and has no "N more" row', () => {

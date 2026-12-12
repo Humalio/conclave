@@ -16,7 +16,7 @@
  *   never guessed: a context larger than the table's window (a long-context beta, say) also reads unknown.
  *
  * The reader is incremental: its state (byte offset and a few numbers, no text) is a plain object, so the worker keeps it
- * in memory for the runs the connector started, and the silent hook keeps it in a small file for hand-opened chats. One
+ * in memory for the runs the connector started, and the context hook keeps it in a small file for hand-opened chats. One
  * call reads at most READ_BUDGET bytes, so a hook exits quickly even the first time it meets a long transcript.
  */
 import { join, resolve, relative, isAbsolute } from 'node:path';
@@ -75,7 +75,7 @@ function isPrompt(row) {
 
 function claudeRow(s, row) {
   if (row.sessionId !== s.session_id || !sameFolder(row.cwd, s.folder)) return;
-  if (row.type === 'system' && row.subtype === 'compact_boundary') { s.compacts++; s.compacted_at = tsOf(row.timestamp) ?? Date.now(); return; }
+  if (row.type === 'system' && row.subtype === 'compact_boundary') { s.compacts++; s.compacted_at = tsOf(row.timestamp) ?? Date.now(); s.context = null; delete s.pressureWarned; return; }
   if (isPrompt(row)) { s.turn_tokens = 0; s.turn_ids = []; return; }
   if (row.type !== 'assistant' || row.isApiErrorMessage === true || row.isSidechain === true) return;
   const m = row.message, u = m && m.usage;
@@ -164,7 +164,7 @@ export function numbersOf(s) {
   };
 }
 
-// ───── hand-opened chats: the silent hook's own file ─────
+// ───── hand-opened chats: the context hook's own file ─────
 
 const hubHash = (hubKey) => createHash('sha256').update(hubKey).digest('hex').slice(0, 24);
 const chatDir = (home, hubKey) => join(home, 'context', hubHash(hubKey));
@@ -181,7 +181,7 @@ export function isClaudeTranscript(p, env = process.env) {
 }
 
 /**
- * The silent hook's work (Stop and PostToolUse in a hand-opened chat): reads the transcript Claude Code named, at most
+ * The context hook's work (Stop and PostToolUse in a hand-opened chat): reads the transcript Claude Code named, at most
  * once a minute unless `force` (Stop), and keeps the numbers in the connector's own file for the next check-in. Prints
  * nothing, sends nothing; resolves `{state}` for tests: `read`, `throttled`, `connector_run` (a run the connector started,
  * which it reads itself), `opted_out`, `skipped`.
@@ -197,11 +197,18 @@ export function recordChatContext(home, { hubKey, label, folder, sessionId, tran
   if (!force && s && typeof prev.read_at === 'number' && now - prev.read_at < CONTEXT_EVERY_MS) return { state: 'throttled' };
   if (!s) s = newState('claude_code', sessionId, folder);
   if (!readMore(s, transcript)) return { state: 'skipped' };
-  atomicWrite(p, JSON.stringify({ label, agent_id: agentId ?? prev?.agent_id ?? null, read_at: now, state: s, numbers: numbersOf(s) }) + '\n');
-  return { state: 'read' };
+  const numbers = numbersOf(s);
+  let checkpoint = false;
+  if (numbers?.window && numbers.at !== null && now - numbers.at >= 0 && now - numbers.at <= 2 * CONTEXT_EVERY_MS) {
+    const fill = numbers.context_tokens / numbers.window;
+    if (fill < 0.75) delete s.pressureWarned;
+    if (!force && fill >= 0.8 && !s.pressureWarned) { checkpoint = true; s.pressureWarned = true; }
+  }
+  atomicWrite(p, JSON.stringify({ label, agent_id: agentId ?? prev?.agent_id ?? null, read_at: now, state: s, numbers }) + '\n');
+  return checkpoint ? { state: 'read', checkpoint: true } : { state: 'read' };
 }
 
-/** What the silent hook recorded for this hub: `[{label, agent_id, numbers}]`. */
+/** What the context hook recorded for this hub: `[{label, agent_id, numbers}]`. */
 export function chatContexts(home, hubKey) {
   let names = [];
   try { names = readdirSync(chatDir(home, hubKey)).filter((x) => x.endsWith('.json')); } catch { return []; }

@@ -83,7 +83,7 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
   });
 
   api.get('/api/pcs/:id/setup-timeline', async (req) => cn.timeline(pc(req)));
-  api.get('/api/pcs/:id/actions', async (req) => ({ actions: cn.actions(pc(req)) }));
+  api.get('/api/pcs/:id/actions', async (req) => ({ actions: cn.actions(pc(req)), held_orders: cn.heldOrders(pc(req)) }));
   api.post('/api/pcs/:id/actions', async (req) => {
     const b = z.object({ kind: z.enum(ACTION_KINDS), checkout_id: z.string().max(100).optional(), destination_id: z.string().regex(DESTINATION_RE).optional(), version: z.string().max(40).optional() }).strict().parse(req.body ?? {});
     return { action: cn.createAction(pc(req), b, actor(req)) };
@@ -103,6 +103,24 @@ export function registerConnectorApi(api: FastifyInstance, d: { keys: Keys; conn
   });
   // The agent's woken runs and the operator's Stop (docs/connector.md, "The wake"). Admin only, as every route here.
   const agent = (req: FastifyRequest) => { const id = idOf(req); if (!keys.agent(id)) throw new KeyError('not_found', 'agent not found'); return id; };
+  api.post('/api/agents/:id/work-folder', async (req) => {
+    const b = z.object({ team_id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), folder: z.string().trim().min(1).max(600) }).strict().parse(req.body ?? {});
+    return cn.grantWorkFolder(agent(req), b.folder, b.team_id, actor(req));
+  });
+  const workId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
+  api.get('/api/work-permission-questions', async (req) => {
+    const q = z.object({ team: workId.optional(), project: workId.optional(), agent: workId.optional() }).strict().parse(req.query ?? {});
+    return { questions: cn.workPermissionQuestions(q.team, q.project, q.agent) };
+  });
+  api.post('/api/agents/:id/work-permission', async (req) => {
+    const b = z.object({ team_id: workId, mode: z.enum(['unrestricted', 'max_security', 'on_demand']), approver: z.enum(['operator', 'coordinator']).optional() }).strict()
+      .refine(b => !b.approver || b.mode === 'on_demand').parse(req.body ?? {});
+    return cn.grantWorkFolder(agent(req), '', b.team_id, actor(req), undefined, b.mode, b.approver);
+  });
+  api.post('/api/agents/:id/work-permission/answer', async (req) => {
+    const b = z.object({ team_id: workId, episode: z.string().regex(/^\d{1,20}$/), mode: z.enum(['specific', 'unrestricted']) }).strict().parse(req.body ?? {});
+    return cn.answerWorkPermission(agent(req), b.team_id, b.episode, b.mode, actor(req));
+  });
   api.get('/api/agents/:id/wake', async (req) => {
     const runs = cn.wakeRunsOf(agent(req));
     return { run: runs[0] ?? null, runs };

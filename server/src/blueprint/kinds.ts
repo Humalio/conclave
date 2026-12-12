@@ -36,9 +36,9 @@ const PRIORITY = ['must', 'should', 'could'] as const;
 const REQ_STATUS = ['draft', 'agreed', 'built', 'verified', 'dropped'] as const;
 
 export const KINDS: Record<string, KindSpec> = {
-  summary: { key: /^SUM$/, format: 'SUM (one per project)', example: 'SUM', single: true, fields: { vision: 'str', objective: 'str', value: 'str' } },
+  summary: { key: /^SUM$/, format: 'SUM (one per project)', example: 'SUM', single: true, fields: { vision: 'str', objective: 'str', value: 'str', roadmap: 'obj' } },
   stakeholder: { key: /^SH-\d+$/, format: 'SH-n', example: 'SH-1', pad: 1, fields: { role: 'str', decides: 'bool', seat: 'str', contact: 'str' } },
-  module: { key: /^[A-Z]{2,6}$/, format: '2 to 6 capitals', example: 'TEAM', track: true, fields: { epic: 'str' } },
+  module: { key: /^[A-Z]{2,6}$/, format: '2 to 6 capitals', example: 'TEAM', track: true, fields: { epic: 'str', roadmap: 'obj' } },
   fr: {
     key: /^FR-[A-Z]{2,6}-\d{2,}$/, format: 'FR-<module>-nn', example: 'FR-TEAM-04', pad: 2, parents: ['module'], parentRequired: true, statuses: REQ_STATUS,
     fields: { priority: PRIORITY, stories: 'strs', unclear: 'bool', unclear_ask: 'str', evidence: 'str', source: 'str' },
@@ -51,7 +51,7 @@ export const KINDS: Record<string, KindSpec> = {
     key: /^.+\/AC\d+$/, format: '<parent>/ACn', example: 'FR-TEAM-04/AC1', pad: 0, parents: ['fr', 'nfr'], parentRequired: true, statuses: ['open', 'passing', 'failing', 'waived'],
     fields: { given: 'str', when: 'str', then: 'str', evidence: 'str' },
   },
-  line: { key: /^L\d+(\.\d+)?$/, format: 'Ln, or Ln.m under a line', example: 'L1', parents: ['line'], track: true, statuses: ['active', 'parked', 'closed'], fields: { mode: ['validate', 'explore'], question: 'str' }, required: ['mode'] },
+  line: { key: /^L\d+(\.\d+)?$/, format: 'Ln, or Ln.m under a line', example: 'L1', parents: ['line'], track: true, statuses: ['active', 'parked', 'closed'], fields: { mode: ['validate', 'explore'], question: 'str', roadmap: 'obj' }, required: ['mode'] },
   hypothesis: {
     key: /^H-L\d+(\.\d+)?-\d{2,}$/, format: 'H-<line>-nn', example: 'H-L1-02', pad: 2, parents: ['line'], parentRequired: true,
     statuses: ['untested', 'testing', 'confirmed', 'refuted', 'inconclusive', 'dropped'], fields: { statement: 'str', criteria: 'str', evidence: 'str' },
@@ -71,7 +71,7 @@ export const KINDS: Record<string, KindSpec> = {
   },
   paper: {
     key: /^PAP-\d+$/, format: 'PAP-n', example: 'PAP-1', pad: 0, statuses: ['planned', 'drafting', 'submitted', 'accepted', 'rejected', 'published', 'dropped'],
-    fields: { venue: 'str', type: ['paper', 'preprint', 'report', 'thesis'], target_at: 'num', authors: 'strs', manuscript: 'str' },
+    fields: { venue: 'str', type: ['paper', 'preprint', 'report', 'thesis'], target_at: 'num', authors: 'strs', manuscript: 'str', evidence_review: 'str' },
   },
   // `support` is computed on read (support.ts), never written.
   claim: { key: /^PAP-\d+\/C\d+$/, format: '<paper>/Cn', example: 'PAP-1/C3', pad: 0, parents: ['paper'], parentRequired: true, statuses: ['draft', 'final', 'cut'], fields: { part: ['intro', 'method', 'results', 'discussion'] } },

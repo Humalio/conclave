@@ -90,7 +90,7 @@ export async function runPack(home, hubKey, payload, deps) {
       return { state: 'wait' };
     }
   }
-  try { await deps.stopAgent?.(payload.agent_id); } catch { /* its run may already be over */ }
+  try { await deps.stopAgent?.(payload.agent_id); } catch { return fail('stop_failed'); }
   const ownIn = (dir) => new Set(manifestEntries(home).filter((m) => m.folder && pathKey(m.folder) === pathKey(dir) && m.kind !== 'agent_folder')
     .map((m) => relative(dir, m.target).split(sep).join('/').toLowerCase()).filter((r) => r && !r.startsWith('..')));
   let built;

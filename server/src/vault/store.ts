@@ -14,6 +14,8 @@ import { sha256Hex } from '../util/crypto.js';
 import { newId } from '../util/ids.js';
 import { Vault, VaultError, isText } from './vault.js';
 import { unifiedDiff } from './diff.js';
+import { PortableNotes } from './portableNotes.js';
+import { PORTABLE_BYTES } from './portableMarkdown.js';
 import { peopleOf } from '../modules/people.js';
 
 export const MAX_BLOB = 16 * 1024 * 1024;         // platform pre-images / new content kept as blobs
@@ -44,6 +46,7 @@ const sha = (b: Buffer) => `sha256:${sha256Hex(b)}`;
 
 export class VaultStore {
   readonly blobsDir: string;
+  readonly portable: PortableNotes;
   /** Test seams around staging a write: just before the temporary file is opened, and just after it is written. */
   hooks: { beforeTmp?: (abs: string) => void | Promise<void>; afterTmp?: (abs: string) => void | Promise<void> } = {};
   /** Resolves when the startup recovery and first scan are done. */
@@ -52,6 +55,7 @@ export class VaultStore {
   readonly listeners: ((e: RevisionEvent) => void)[] = [];
   /** Tell every listener (the graph); false if one threw, so the caller keeps the write intent for a retry. */
   private emit(e: RevisionEvent): boolean {
+    this.portable.observe(e);
     let ok = true;
     for (const l of this.listeners) { try { l(e); } catch (err) { ok = false; console.error('revision listener failed', err); } }
     return ok;
@@ -86,6 +90,7 @@ export class VaultStore {
   private scanning: Promise<ScanResult> | null = null;
 
   constructor(private readonly db: Db, readonly vault: Vault, private readonly audit: Audit, dataDir: string) {
+    this.portable = new PortableNotes(db, vault);
     this.blobsDir = join(dataDir, 'blobs');
     mkdirSync(this.blobsDir, { recursive: true });
   }
@@ -338,7 +343,7 @@ export class VaultStore {
   private upsertFile(path: string, revision: string | null, size: number | null, mtime: number | null, isTextFile: boolean): FileRow {
     const now = Date.now();
     const row = this.fileByPath(path, true);
-    if (row) {
+    if (row && !(row.deleted_at !== null && revision !== null && this.portable.retainedHistory(row.id))) {
       this.db.prepare('UPDATE files SET current_revision=?, size=?, mtime=?, is_text=?, deleted_at=?, updated_at=? WHERE id=?')
         .run(revision, size, mtime, isTextFile ? 1 : 0, revision === null ? now : null, now, row.id);
       return this.fileById(row.id)!;
@@ -365,8 +370,9 @@ export class VaultStore {
     const path = VaultStore.key(rel);
     const row = this.fileByPath(path);
     let abs: string, st: Stat;
-    try { ({ abs, st } = await this.safeAbs(rel)); } catch { return 'absent'; }
+    try { ({ abs, st } = await this.safeAbs(rel)); } catch { if (row && this.portable.managed(row.id)) this.portable.unavailable(row.id); return 'absent'; }
     if (!st || !st.isFile()) {
+      if (st && row && this.portable.managed(row.id)) this.portable.unavailable(row.id);
       if (!st && row?.current_revision) {
         tx(this.db, () => {
           this.insertRevision({ fileId: row.id, revision: 'tombstone', parent: row.current_revision, path, op: 'delete', origin: 'external_observed', size: null });
@@ -376,24 +382,35 @@ export class VaultStore {
       }
       return 'absent';
     }
-    if (st.size > MAX_TRACK) return 'absent';
+    if (st.size > MAX_TRACK) { if (row && this.portable.managed(row.id)) this.portable.unavailable(row.id); return 'absent'; }
     if (!row && await this.caseAlias(rel)) return 'absent'; // the file is tracked under its own name, not this alias
     const mtime = Math.round(st.mtimeMs);
-    if (!known && row?.current_revision && row.size === st.size && row.mtime === mtime) return row.current_revision;
+    const managed = row && this.portable.managed(row.id);
+    if (!known && row?.current_revision && row.size === st.size && row.mtime === mtime && (!managed || this.portable.unchanged(row))) return row.current_revision;
     const bytes = known?.bytes ?? await fs.readFile(abs);
     const hash = sha(bytes);
     const txt = isText(bytes);
-    if (row?.current_revision === hash) {
+    // A replacement may occupy the old path before a scan ever sees its disappearance.
+    // Keep an enrolled note's history on its old file row, including when a copy has identical bytes.
+    const replaced = !!(row && managed && this.portable.replaced(row,hash));
+    if (row?.current_revision === hash && !replaced) {
       this.db.prepare('UPDATE files SET size=?, mtime=?, is_text=? WHERE id=?').run(bytes.length, mtime, txt ? 1 : 0, row.id);
+      if (managed) this.portable.observe({fileId:row.id,path,revision:hash,op:'observe',origin:'external_observed',agentId:null,bytes:txt ? bytes : null});
       return hash;
     }
     await this.putBlob(bytes, txt ? MAX_EXTERNAL_BLOB : 0);
     const origin: Origin = forceOrigin ?? (this.setting('vault.initial_scan_done') === true ? 'external_observed' : 'initial_scan');
     const fid = tx(this.db, () => {
+      if (replaced && row) {
+        this.insertRevision({fileId:row.id,revision:'tombstone',parent:row.current_revision,path,op:'delete',origin:'external_observed',size:null});
+        this.upsertFile(path,null,null,null,false);
+        this.portable.unavailable(row.id);
+      }
       const f = this.upsertFile(path, hash, bytes.length, mtime, txt);
-      this.insertRevision({ fileId: f.id, revision: hash, parent: row?.current_revision ?? null, path, op: 'observe', origin, size: bytes.length });
+      this.insertRevision({ fileId: f.id, revision: hash, parent: replaced ? null : row?.current_revision ?? null, path, op: 'observe', origin, size: bytes.length });
       return f.id;
     });
+    if (replaced && row) this.emit({fileId:row.id,path,revision:'tombstone',op:'delete',origin:'external_observed',agentId:null,bytes:null});
     this.emit({ fileId: fid, path, revision: hash, op: 'observe', origin, agentId: null, bytes: txt ? bytes : null });
     return hash;
   }
@@ -429,6 +446,8 @@ export class VaultStore {
     }
     const done = new Set<string>();
     for (const g of disappeared) {
+      // A digest cannot distinguish a moved note from a copy. Enrolled notes use verified identity and distinct file histories.
+      if (this.portable.managed(g.id)) continue;
       const m = appeared.find((a) => a.hash === g.current_revision && !done.has(a.path));
       if (!m) continue;
       await this.lockAll([g.path, m.path], async () => {
@@ -449,6 +468,7 @@ export class VaultStore {
       await this.observe(p.split('/'));
       if (!hadRow) this.linkSyncConflict(p);
     }
+    this.portable.reconcile();
     result.changed = count() - before;
     return result;
   }
@@ -468,6 +488,24 @@ export class VaultStore {
     }
   }
 
+  /** Existing vault rows may predate the marker index. Only after enrollment, visit their cached
+   * note revisions once, at most 64 per regular full scan. Task and review reads never do this. */
+  private discoverExistingMarkers(): void {
+    const key = 'vault.portable_marker_cursor', cursor = this.setting(key);
+    if (cursor === 'done' || !this.db.prepare('SELECT 1 FROM task_note_identities LIMIT 1').get()) return;
+    const batch = this.db.prepare(`SELECT rowid AS cursor,id,path,current_revision FROM files
+      WHERE rowid>? AND deleted_at IS NULL AND current_revision IS NOT NULL AND is_text=1 AND size<=?
+      AND lower(path) LIKE '%.md' AND NOT EXISTS(SELECT 1 FROM vault_note_markers m WHERE m.file_id=files.id)
+      ORDER BY rowid LIMIT 64`).all(typeof cursor === 'number' ? cursor : 0, PORTABLE_BYTES) as {cursor:number;id:string;path:string;current_revision:string}[];
+    for (const f of batch) {
+      if (!this.portable.safePath(f.path)) continue;
+      const bytes = this.getBlobSync(f.current_revision) ?? this.portable.snapshot(f.path)?.bytes;
+      if (bytes?.includes('conclave_note_id'))
+        this.portable.observe({fileId:f.id,path:f.path,revision:f.current_revision,op:'observe',origin:'initial_scan',agentId:null,bytes});
+    }
+    this.setSetting(key,batch.length < 64 ? 'done' : batch[batch.length - 1]!.cursor);
+  }
+
   /** Full reconciliation: every file on disk plus every file the DB believes exists. */
   scan(): Promise<ScanResult> {
     if (this.scanning) return this.scanning;
@@ -477,6 +515,7 @@ export class VaultStore {
       const paths = new Set<string>();
       for await (const f of this.vault.walk([])) paths.add(f.rel.join('/'));
       for (const r of this.db.prepare('SELECT path FROM files WHERE deleted_at IS NULL').all() as { path: string }[]) paths.add(r.path);
+      this.discoverExistingMarkers();
       const res = await this.reconcile([...paths]);
       this.setSetting('vault.initial_scan_done', true);
       this.setSetting('vault.last_scan', { at: Date.now(), checked: res.checked, changed: res.changed });

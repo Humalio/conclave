@@ -136,9 +136,9 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
     hub = c.hub; token = r.token; agentLabel = r.label ?? null; agentId = r.agent_id ?? null;
     return { ok: true };
   };
-  const refresh = (stale) => {
+  const refresh = (stale, fresh = true) => {
     if (token !== stale) return Promise.resolve({ ok: true });
-    relogin ??= getToken(true).finally(() => { relogin = null; });
+    relogin ??= getToken(fresh).finally(() => { relogin = null; });
     return relogin;
   };
   const headers = () => ({ 'X-Agent-Hub-Session': token, ...(protocolVersion ? { 'mcp-protocol-version': protocolVersion } : {}), ...(sessionId ? { 'mcp-session-id': sessionId } : {}) });
@@ -364,7 +364,7 @@ export async function runMcp(folderArg, { home, input = process.stdin, output = 
   const ended = new Promise((res) => rl.on('close', res));
   connectNow();
   // Into the open chat (openchat.mjs): while signed in, this relay can be asked to post one fixed line into its own session.
-  const stopListening = listenForNudges({ home, ready: () => mode === 'relay' && !closed, calledSince: (t) => lastCallAt > t, log: (w) => logLine(`${w} folder=${folder}`) });
+  const stopListening = listenForNudges({ home, ready: () => mode === 'relay' && !closed, reconnect: () => refresh(token, false), calledSince: (t) => lastCallAt > t, log: (w) => logLine(`${w} folder=${folder}`) });
   await ended;
   stopListening();
   await Promise.allSettled([...pending]);

@@ -134,6 +134,13 @@ describe('work in flight, settings and restart', () => {
     const r = await fetch(`${base}/api/modules`);
     expect(r.status).toBe(401);
   });
+  it('returns the manifest summary with the state list and details', async () => {
+    const { body } = await api('GET', '/modules');
+    const feedback = body.modules.find((m: { id: string }) => m.id === 'feedback');
+    const manifest = BUILTIN_MODULES.find((m) => m.id === 'feedback')!;
+    expect(feedback.summary).toBe(manifest.summary);
+    expect((await api('GET', '/modules/feedback')).body.module.summary).toBe(manifest.summary);
+  });
   it('a switch lasts across a restart: the stored state builds the registry', () => {
     flipStored('feedback', false);
     expect(storedModules(app.db, BUILTIN_MODULES)).not.toContain('feedback');

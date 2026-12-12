@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { bindFolder } from './connector/registry.mjs';
-import { procStartMs } from './connector/processes.mjs';
+import { processesPath, procStartMs } from './connector/processes.mjs';
 import { RETRY_MAX_MS, createWake, setRunEnv, setProfileOf, setWake, setAgentMessages, promptFor, readRun, codexLimitAt, runEnvironment, WAKE_CAP_MS } from './connector/wake.mjs';
 import { clientProgram, programFor } from './connector/entries.mjs';
 import { setPathSetting } from './connector/settings.mjs';
@@ -71,7 +71,7 @@ function world({ mode = 'quick', hub = {}, start = 1_800_000_000_000, log = () =
     if (path === '/connector/v1/wake/answer-plan') return { status: 200, json: { plan: state.answerPlan ?? null } };
     if (path === '/connector/v1/wake/answer-result') return state.answerResult ?? { status: 200, json: { ok: true } };
     if (path.endsWith('/wake/validate')) return state.validation ?? { status: 200, json: { state: 'ready', turn: 'turn_fixture' } };
-    return { status: 200, json: {} };
+    return { status: 200, json: { ok: true } };
   };
   const launcherRuns = new Set();
   const restart = () => createWake({ home, log, broker: { launcherRuns }, deps: {
@@ -158,16 +158,30 @@ describe('a turn starts for the agent', () => {
     const w = world({ provider: 'codex', mode: 'hang', hub: {
       budgetPollMs: 20,
       codexCheckpoint: async () => counters,
-      args: () => [FAKE, 'hang', session, join(w.home, 'args.log'), 'fresh'],
+      args: (_p, opts) => [FAKE, w.state.mode, opts.session ?? session, join(w.home, 'args.log'), opts.resume ? 'resume' : 'fresh'],
     } });
     w.ctx.wakeBudget = true;
+    w.state.validation = { status: 200, json: { state: 'ready', turn: 'turn_reassigned', route_epoch: 2 } };
     w.state.budget = { state: 'admitted', input_cap: 20, deadline: w.state.t + 5000 };
     try {
       await w.wake.onDeliver(w.ctx, w.order('budget-stop', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
       await w.until(() => w.sent('/wake/settle').length > 0);
       assert.deepEqual(w.sent('/wake/settle')[0].body.counters, counters);
       assert.equal(w.sent('/wake/settle')[0].body.budget_stop, true);
-      assert.equal(w.wake.state('hk').agents['agent-dev'].run, null);
+      const stopped = w.sent('/wake/report').find(r => r.body.state === 'stopped').body;
+      assert.equal(stopped.turn, 'turn_reassigned');
+      assert.equal(stopped.route_epoch, 2);
+      const restarted = w.restart();
+      const recovered = restarted.state('hk').agents['agent-dev'];
+      assert.equal(recovered.run, null);
+      assert.equal(recovered.sessions[TASK_A].id, session);
+      assert.equal(recovered.sessions[TASK_A].route_epoch, 2);
+      w.state.mode = 'quick';
+      w.state.budget = { state: 'admitted', input_cap: null, deadline: null };
+      await restarted.onDeliver(w.ctx, w.order('resume-budget', 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+      await w.until(() => w.started().length === 2 && !restarted.state('hk').agents['agent-dev'].run);
+      await restarted.finishAll();
+      assert.deepEqual(w.started().map(({ argv }) => [argv[1], argv[3]]), [[session, 'fresh'], [session, 'resume']]);
     } finally { await w.wake.stop(w.ctx, 'agent-dev'); }
   });
 
@@ -357,6 +371,18 @@ describe('a turn starts for the agent', () => {
     assert.equal(w.started()[2].argv[3], 'fresh');
     assert.notEqual(w.started()[2].argv[1], s[0].argv[1]);
     assert.equal(w.wake.state('hk').agents['agent-dev'].inbox.id, s[0].argv[1]);
+  });
+
+  test('a delayed challenge wake resumes the nominated lead inbox once', async () => {
+    const w = world();
+    const wake = id => w.order(id, 'agent-dev', [item(null, 'plan_request')]);
+    await w.wake.onDeliver(w.ctx, wake(1), ORDER_REASONS); await w.idle();
+    w.state.t += 60 * 60_000;
+    await w.wake.onDeliver(w.ctx, wake(2), ORDER_REASONS); await w.idle();
+    const [opening, recommendation] = w.started();
+    assert.equal(w.started().length, 2);
+    assert.deepEqual([opening.argv[3], recommendation.argv[3]], ['fresh', 'resume']);
+    assert.equal(recommendation.argv[1], opening.argv[1]);
   });
 
   test('an inbox session older than 12 hours starts fresh and the new session is remembered', async () => {
@@ -582,6 +608,18 @@ describe('one turn at a time per agent', () => {
     assert.equal(count, 3, 'exactly one new turn, not two at once');
   });
 
+  test('when the OS refuses termination, the connector keeps the run and its process record', async () => {
+    let refuse = true;
+    const w = world({ mode: 'hang', hub: { kill(pid) { if (refuse) return false; process.kill(pid); return true; } } });
+    await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+    const run = w.wake.state('hk').agents['agent-dev'].run;
+    try {
+      await assert.rejects(w.wake.stop(w.ctx, 'agent-dev', run.id), /could not stop/);
+      assert.equal(w.wake.state('hk').agents['agent-dev'].run.id, run.id);
+      assert.ok(JSON.parse(readFileSync(processesPath(w.home), 'utf8')).processes.some(p => p.pid === run.pid));
+      assert.ok(!w.sent('/wake/report').some(c => c.body.state === 'stopped'));
+    } finally { refuse = false; await w.wake.stop(w.ctx, 'agent-dev', run.id); }
+  });
   test('a stop ends the run, is reported as stopped, and keeps the task\'s session', async () => {
     const w = world({ mode: 'hang' });
     await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
@@ -589,6 +627,7 @@ describe('one turn at a time per agent', () => {
     const pid = w.wake.state('hk').agents['agent-dev'].run.pid;
     assert.equal(await w.wake.stop(w.ctx, 'agent-dev'), true);
     assert.ok(w.sent('/wake/report').some((c) => c.body.state === 'stopped'));
+    assert.ok(!JSON.parse(readFileSync(processesPath(w.home), 'utf8')).processes.some(p => p.pid === pid), 'Disconnect cannot act on this finished PID later');
     assert.equal(w.wake.state('hk').agents['agent-dev'].run, null);
     await w.until(() => { try { process.kill(pid, 0); return false; } catch { return true; } });
     assert.equal(await w.wake.stop(w.ctx, 'agent-dev'), false, 'nothing left to stop');
@@ -798,6 +837,63 @@ describe('when a turn ends', () => {
     assert.equal(w.launches.length, 2);
   });
 
+  test('CAD Flex resumes the denied session and writes main.tex after its coordinator approves the requested folder', async () => {
+    const paper = join(mk(), 'paper', 'latex');
+    mkdirSync(paper, { recursive: true });
+    const target = join(paper, 'main.tex'), provider = join(fakeDir, 'cad-flex.mjs'), launches = [];
+    // The local provider fixture consumes the real Claude flags and emits the same denial/result events.
+    writeFileSync(provider, [
+      "import { writeFileSync } from 'node:fs';",
+      "import { dirname } from 'node:path';",
+      "const [target, ...args] = process.argv.slice(2);",
+      "const dirs = args.slice(args.indexOf('--add-dir') + 1);",
+      "const allowed = dirs.slice(0, dirs.findIndex(a => a.startsWith('--'))).includes(dirname(target));",
+      "if (allowed) writeFileSync(target, '% CAD Flex manuscript\\n', { flag: 'wx' });",
+      "const session = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];",
+      "console.log(JSON.stringify({ type: 'result', is_error: false, session_id: session,",
+      "  permission_denials: allowed ? [] : [{ tool_name: 'Write', tool_input: { file_path: target } }] }));",
+    ].join('\n'));
+    const w = world({ provider: 'claude', hub: { args: (kind, access) => {
+      const flags = clientFor(kind).wakeArgs(access);
+      launches.push(flags);
+      return [provider, target, ...flags];
+    } } });
+    const agent_id = 'agent-dev', team_id = 'team_lab';
+    bindFolder(w.home, w.folder, {
+      hubId: w.ctx.section.hub_id, caSha256: SHA, agent: 'dev', agentId: agent_id, provider: 'claude', team: { id: team_id, name: 'LAB' },
+    });
+    w.state.validation = { status: 200, json: { state: 'ready', turn: 'cad-flex-turn', route_epoch: 2, team_id } };
+    const grant = async (payload) => {
+      const checked = validateOrder({ id: 'pca_cad', kind: 'check', payload: {
+        operation: 'work_grant', agent_id, team_id, expires_at: w.state.t + 60000, ...payload,
+      } });
+      assert.equal(checked.ok, true);
+      return w.wake.grantWorkFolder(w.ctx, checked.order.payload);
+    };
+    await w.wake.onDeliver(w.ctx, w.order('cad', agent_id, [item(TASK_A)]), ORDER_REASONS);
+    await w.idle();
+    const denied = w.sent('/wake/report').find(c => c.body.state === 'needs_approval');
+    assert.equal(denied?.body.task, TASK_A);
+    assert.deepEqual(denied.body.denial, { tool: 'Write', path: target });
+    assert.equal(existsSync(target), false);
+    const request = { mode: 'requested_path', folder: target, coordinator: true };
+    assert.equal(await grant(request), 'operator_required');
+    assert.equal(await grant({ mode: 'on_demand', approver: 'coordinator' }), 'granted');
+    assert.equal(await grant(request), 'granted');
+    const restarted = w.restart();
+    await restarted.tick(w.ctx);
+    await w.until(() => !restarted.state('hk').agents[agent_id]?.run);
+    await restarted.finishAll();
+    assert.equal(readFileSync(target, 'utf8'), '% CAD Flex manuscript\n');
+    assert.equal(launches.length, 2);
+    assert.ok(launches[0].includes('--session-id') && launches[1].includes('--resume'));
+    assert.equal(launches[1][launches[1].indexOf('--resume') + 1], denied.body.session_id);
+    assert.equal(launches[0][launches[0].indexOf('--session-id') + 1], denied.body.session_id);
+    assert.ok(launches[1].includes(canonicalFolder(paper)));
+    assert.ok(launches[1].includes('acceptEdits'));
+    assert.ok(launches[1].includes('Bash') && launches[1].indexOf('Bash') < launches[1].indexOf('--allowedTools'));
+  });
+
   test('a folder denial waits for the matching approved folder and does not stop another task', async () => {
     const external = mk();
     const project = join(external, 'project-with-a-long-local-directory-identifier');
@@ -940,6 +1036,25 @@ describe('what keeps a turn from starting', () => {
     } finally { un(); }
   });
 
+  for (const quick of [false, true]) test(`a chat that connects during ${quick ? 'quick-answer' : 'regular'} budget admission keeps its turn`, async () => {
+    const { markRunning } = await import('./connector/run.mjs');
+    let quickRuns = 0, unmark;
+    const w = world({ hub: { answerOnly: async () => { quickRuns++; return 'answer'; } } });
+    w.ctx.wakeBudget = true;
+    w.state.budget = w.state.answerBudget = { state: 'admitted', input_cap: 10, deadline: null };
+    if (quick) w.state.answerPlan = { id: 'req_example', attempt: 0, text: 'Which total is greater?' };
+    w.state.onAdmit = () => { unmark = markRunning(w.home, 'hk', 'dev', 'agent-dev'); };
+    const order = w.order('chat-on-admission', 'agent-dev', [quick ? item(null, 'request') : item(TASK_A)]);
+    try {
+      await w.wake.onDeliver(w.ctx, order, ORDER_REASONS);
+      await w.wake.tick(w.ctx);
+      assert.equal(quickRuns, 0);
+      assert.equal(w.started().length, 0);
+      assert.equal(w.wake.state('hk').agents['agent-dev'].run, null);
+      assert.ok(w.sent('/wake/settle').some(c => c.body.cancelled === true));
+      assert.equal(w.sent('/orders/pca_chat-on-admission/result').at(-1)?.body.result.code, 'chat_in_use');
+    } finally { unmark?.(); }
+  });
   test('a chat that connects during the model lookup keeps its turn', async () => {
     const { markRunning } = await import('./connector/run.mjs');
     let unmark;
@@ -1220,18 +1335,25 @@ describe('a connector restart', () => {
     await w.until(() => w.started().length === 1);
     const run = w.wake.state('hk').agents['agent-dev'].run;
     // a new worker (same home): the process is alive and its start time is the recorded one -> adopted, still running
-    const same = createWake({ home: w.home, log: () => {}, deps: { request: async () => ({ status: 200, json: {} }), startTime: () => run.started } });
+    const broker = { launcherRuns: new Set(), launchAccess: new Map() };
+    const same = createWake({ home: w.home, broker, log: () => {}, deps: { request: async () => ({ status: 200, json: {} }), startTime: () => run.started } });
     await same.adopt(w.ctx);
+    assert.deepEqual(broker.launchAccess.get(pathKey(w.folder)), { shell: false, folders: false }, 'the resumed broker reports the original capabilities of this running client');
     await same.tick(w.ctx);
     assert.ok(same.state('hk').agents['agent-dev'].run, 'still its run');
     // a reused pid: alive, but a different start time -> not adopted; the run is closed out
-    const reused = createWake({ home: w.home, log: () => {}, deps: { request: async () => ({ status: 200, json: { held: [], task_open: true } }), startTime: () => run.started + 60_000, kill: () => {} } });
+    const killed = [];
+    const reused = createWake({ home: w.home, log: () => {}, deps: { request: async () => ({ status: 200, json: { held: [], task_open: false } }), startTime: () => run.started + 500, kill: (pid) => killed.push(pid) } });
     await reused.adopt(w.ctx);
+    assert.equal(await reused.stop(w.ctx, 'agent-dev', run.id), false);
+    assert.deepEqual(killed, [], 'a Stop between adoption and the first tick must leave a reused PID alone');
     await reused.tick(w.ctx);
     await reused.finishAll();
     assert.equal(reused.state('hk').agents['agent-dev'].run, null, 'a reused process id is never adopted');
     await w.wake.stop(w.ctx, 'agent-dev').catch(() => {});
     process.kill(run.pid);
+    await w.until(() => { try { process.kill(run.pid, 0); return false; } catch { return true; } });
+    await w.wake.finishAll();
   });
 });
 

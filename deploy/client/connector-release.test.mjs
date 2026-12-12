@@ -83,6 +83,9 @@ describe('releasing a moved team from its old PC', () => {
     const p = pc();
     const dev = agent(p, 'dev', 'agent-dev', 'keydev000001');
     const stopped = [];
+    const refused = await runRelease(p.home, p.hubKey, order(['agent-dev', 'keydev000001']), { stopAgent: () => { throw new Error('process still running'); } });
+    assert.deepEqual(refused, { removed: [], kept: [{ agent_id: 'agent-dev', reason: 'in_use' }] });
+    assert.ok(existsSync(dev));
     const r = await runRelease(p.home, p.hubKey, order(['agent-dev', 'keydev000001']), { stopAgent: async (id) => { stopped.push(id); }, gitBin: 'git', claudeJson: p.claudeJson });
     assert.deepEqual(r, { removed: ['agent-dev'], kept: [] });
     assert.deepEqual(stopped, ['agent-dev']);

@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { HAS_ACCOUNT_PROVIDER } from './builtins.js';
-import { mkdtempSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, renameSync, unlinkSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
@@ -29,7 +29,8 @@ let team = '', task = '', worker = { id: '', cred: '' }, coord: Who;
 
 beforeAll(async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ah-attach-console-'));
-  mkdirSync(join(dir, 'vault'), { recursive: true });
+  mkdirSync(join(dir, 'vault', 'Evidence'), { recursive: true });
+  writeFileSync(join(dir, 'vault', 'Evidence', 'review-source.md'), '# Private review evidence\nUnique scope-checked finding.');
   app = await buildApp(testConfig(dir, { modulesUnsafeDev: HAS_ACCOUNT_PROVIDER }));
   await app.store.ready;
   await app.fastify.listen({ port: 0, host: '127.0.0.1' });
@@ -63,6 +64,120 @@ beforeAll(async () => {
 afterAll(async () => { await app?.close(); });
 
 const view = async (who = admin) => (await call(who, 'GET', `/teams/${team}/tasks/${task}`)).body.task;
+
+it('checks only the attached note on this task, against its project, when the operator requests it', async () => {
+  const project = app.teams.mustTeam(team).project_id!;
+  const ref = `[Reviewed finding F-L3-25, rev 1](#bp/${project}%7CF-L3-25)`;
+  writeFileSync(join(app.config.vaultDir,'citation.md'),ref);
+  app.db.prepare(`INSERT INTO bp_items(id,project_id,kind,key,title,created_by_kind,created_at,updated_by_kind,updated_at,rev)
+    VALUES('fixture-pin',?,'finding','F-L3-25','Finding','admin',1,'admin',1,1)`).run(project);
+  const route = `/teams/${team}/tasks/${task}/knowledge`;
+  const r = await call(admin,'POST',route,{kind:'note',source:'/vault/citation.md',reason:'Check the reviewed finding.'});
+  const path = route + '/' + r.body.relevant_knowledge[0].id + '/citations';
+  expect((await call(admin,'GET',path)).body).toMatchObject({state:'current',citations:[{key:'F-L3-25',revision:1,current_revision:1}]});
+  app.db.prepare("UPDATE bp_items SET archived=1 WHERE id='fixture-pin'").run();
+  expect((await call(admin,'GET',path)).body).toMatchObject({state:'unverified',citations:[{key:'F-L3-25',current_revision:null}]});
+  app.db.prepare("UPDATE bp_items SET rev=2,archived=0 WHERE id='fixture-pin'").run();
+  expect((await call(admin,'GET',path)).body).toMatchObject({state:'needs_review',citations:[{key:'F-L3-25',current_revision:2}]});
+  app.db.prepare("UPDATE bp_items SET deleted_at=3 WHERE id='fixture-pin'").run();
+  expect((await call(admin,'GET',path)).body).toMatchObject({state:'unverified',citations:[{key:'F-L3-25',current_revision:null}]});
+  expect((await call(admin,'GET',path.replace('/tasks/'+task,'/tasks/other'))).status).toBe(404);
+  if (HAS_ACCOUNT_PROVIDER) expect((await call(lena,'GET',path)).status).toBe(403);
+});
+
+it('enrolls one linked note, preserves earlier evidence and safely follows a continuous same-folder move across two scans', async () => {
+  const root=app.config.vaultDir, old='Portable Original.md', dest='Portable Renamed.md', path=(name:string)=>'/vault/'+name;
+  writeFileSync(join(root,old),'---\r\ntags: [paper]\r\n---\r\nOriginal evidence\r\n');
+  const route=`/teams/${team}/tasks/${task}/knowledge`;
+  const r=await call(admin,'POST',route,{kind:'note',source:path(old),reason:'Prior evidence.'});
+  const ref=r.body.relevant_knowledge.find((x:any)=>x.source===path(old));
+  const identity=route+'/'+ref.id+'/identity';
+  const revised=readFileSync(join(root,old),'utf8')+'An external edit.\r\n';
+  writeFileSync(join(root,old),revised);
+  await app.store.observe([old]);
+  const preview=(await call(admin,'GET',identity)).body;
+  expect(preview.state).toBe('untracked');
+  expect((await call(admin,'POST',identity+'/enable',{base_revision:ref.revision})).status).toBe(409);
+  expect(readFileSync(join(root,old),'utf8')).toBe(revised);
+  const x=await call(admin,'POST',identity+'/enable',{base_revision:preview.revision});
+  expect(x.body,x.text).toMatchObject({state:'tracked',source:path(old)});
+  const id=x.body.portable_id;
+  expect(readFileSync(join(root,old),'utf8')).toBe(revised.replace('---\r\n','---\r\nconclave_note_id: '+id+'\r\n'));
+  const original=app.store.fileByPath(old)!;
+  expect(await app.store.revisionText(original,preview.revision)).toBe(revised);
+  const get=async()=>(await call(admin,'GET',`/teams/${team}/tasks/${task}`)).body.relevant_knowledge.find((n:any)=>n.id===ref.id);
+  expect((await get()).revision).toBe(ref.revision);
+  renameSync(join(root,old),join(root,dest));
+  writeFileSync(join(root,dest),readFileSync(join(root,dest),'utf8')+'Moved and edited.\r\n');
+  await app.store.reconcile([dest]);
+  await app.store.reconcile([old]);
+  expect((await call(admin,'GET',identity)).body).toMatchObject({state:'tracked',source:path(dest),portable_id:id});
+  expect(await get()).toMatchObject({source:path(dest),revision:ref.revision,status:null});
+  const moved=app.store.fileByPath(dest)!;
+  expect(moved.id).not.toBe(original.id);
+  expect(app.store.hasRevision(moved.id,ref.revision)).toBe(false);
+  writeFileSync(join(root,old),'An unrelated new document at the former path.');
+  await app.store.reconcile([old]);
+  expect(app.store.fileByPath(old)!.id).not.toBe(original.id);
+  expect((await call(admin,'GET',`/teams/${team}/tasks/other/knowledge/${ref.id}/identity`)).status).toBe(404);
+  if(HAS_ACCOUNT_PROVIDER) expect((await call(lena,'GET',identity)).status).toBe(403);
+});
+
+it('keeps duplicates, replaced old paths and cross-folder matches unresolved until an operator confirms this reference', async()=>{
+  const root=app.config.vaultDir, old='Identity Parent.md', a='Moved/a.md', b='Copy/b.md';
+  for (const dir of ['Moved','Copy']) mkdirSync(join(root,dir),{recursive:true});
+  writeFileSync(join(root,old),'Source notes.\n');
+  const route=`/teams/${team}/tasks/${task}/knowledge`;
+  const attached=await call(admin,'POST',route,{kind:'note',source:'/vault/'+old,reason:'Confidential rationale.'});
+  const ref=attached.body.relevant_knowledge.find((x:any)=>x.source==='/vault/'+old);
+  const endpoint=route+'/'+ref.id+'/identity';
+  const enabled=(await call(admin,'POST',endpoint+'/enable',{base_revision:ref.revision})).body;
+  expect(enabled.state).toBe('tracked');
+  const original=app.store.fileByPath(old)!;
+  copyFileSync(join(root,old),join(root,b));
+  await app.store.observe(b.split('/'));
+  // An upgraded vault may have an unchanged, already indexed copy from before portable markers existed.
+  app.db.prepare('DELETE FROM vault_note_markers WHERE file_id=?').run(app.store.fileByPath(b)!.id);
+  app.db.prepare("DELETE FROM system_settings WHERE key='vault.portable_marker_cursor'").run();
+  await app.store.scan();
+  expect((await call(admin,'GET',endpoint)).body.reason).toContain('Other files');
+  renameSync(join(root,old),join(root,a));
+  // Replace the source before the hub has ever observed its disappearance.
+  writeFileSync(join(root,old),'Unrelated file replacing the original.\n');
+  await app.store.reconcile([b,a,old]);
+  expect(app.store.fileByPath(old)!.id).not.toBe(original.id);
+  const view=(await call(admin,'GET',endpoint)).body;
+  expect(view).toMatchObject({state:'ambiguous',source:'/vault/'+old});
+  expect(view.candidates.map((x:any)=>x.source).sort()).toEqual(['/vault/'+b,'/vault/'+a].sort());
+  const missing=(await call(admin,'GET',`/teams/${team}/tasks/${task}`)).body.relevant_knowledge.find((x:any)=>x.id===ref.id);
+  expect(missing).toMatchObject({status:'missing',current_revision:null,source:'/vault/'+old});
+  expect((await call(admin,'GET',route+'/'+ref.id+'/citations')).body.state).toBe('unverified');
+  const c=view.candidates.find((x:any)=>x.source==='/vault/'+a);
+  writeFileSync(join(root,a),readFileSync(join(root,a),'utf8')+'Edited after preview.\n');
+  expect((await call(admin,'POST',endpoint+'/confirm',{source:c.source,base_revision:c.revision})).status).toBe(409);
+  unlinkSync(join(root,b));
+  await app.store.reconcile([b,a]);
+  const fresh=(await call(admin,'GET',endpoint)).body;
+  expect(fresh.state).toBe('missing');
+  expect(fresh.candidates).toHaveLength(1);
+  expect((await call(admin,'POST',endpoint+'/confirm',{source:fresh.candidates[0].source,base_revision:fresh.candidates[0].revision})).body)
+    .toMatchObject({state:'tracked',source:'/vault/'+a});
+  expect(app.store.hasRevision(app.store.fileByPath(a)!.id,ref.revision)).toBe(false);
+});
+
+it('shows current acceptance criteria for completed work, matching either the criterion or its parent once', async () => {
+  const project = app.teams.mustTeam(team).project_id;
+  const closed = app.teams.create_task(coord, { team_id: team, title: 'Reviewed change', description: 'Check the outcome', operator_request: { source: 'Test', start_now: true } });
+  app.db.prepare("UPDATE tasks SET status='done',plan_refs=? WHERE id=?").run(JSON.stringify(['FR-01', 'FR-01/AC1']), closed.id);
+  app.db.prepare(`INSERT INTO bp_items(id,project_id,kind,key,parent_key,title,status,created_by_kind,created_at,updated_by_kind,updated_at)
+    VALUES('fixture-ac',?,'ac','FR-01/AC1','FR-01','Passes on the target device','open','admin',1,'admin',1)`).run(project!);
+  const path = `/teams/${team}/tasks/${closed.id}`;
+  expect((await call(admin, 'GET', path)).body.task.criteria).toEqual([{ key:'FR-01/AC1', title:'Passes on the target device', status:'open' }]);
+  // Every project grant includes Blueprint, so a member who may read the task reads its criteria too.
+  if (HAS_ACCOUNT_PROVIDER) expect((await call(lena, 'GET', path)).body.task.criteria).toHaveLength(1);
+  app.db.prepare("UPDATE bp_items SET archived=1 WHERE id='fixture-ac'").run();
+  expect((await call(admin, 'GET', path)).body.task.criteria).toEqual([]);
+});
 /** The worker hands in a round of files, as task_submit does. */
 async function submitRound(files: { path: string; content: string }[]) {
   const A = app.taskAttachments, w = { agentId: worker.id, credId: worker.cred, actor: { kind: 'agent' as const, id: worker.id } };
@@ -131,6 +246,14 @@ describe('review rounds', () => {
       team_id: team, title: 'Review the acceptance brief', description: 'Implementation notes.', operator_brief: brief,
     });
     const detail = `/teams/${team}/tasks/${t.id}`, review = detail + '/review-files';
+    const source = '/vault/Evidence/review-source.md', reason = 'Read the restricted evidence before reviewing.';
+    const question = app.decisions.ask(coord, { team_id: team, question: 'Use the shared decision?' }).id;
+    const privateGoal = 'A private proposed team objective.';
+    const privateDecision = app.decisions.proposeTeamChange(coord, team, { kind: 'goal', goal: privateGoal });
+    expect((await call(admin, 'POST', detail + '/knowledge', { kind: 'note', source, reason })).status).toBe(200);
+    expect((await call(admin, 'POST', detail + '/knowledge', { kind: 'decision', source: question, reason: 'Read the team decision.' })).status).toBe(200);
+    expect((await call(admin, 'POST', detail + '/knowledge', { kind: 'decision', source: privateDecision.id, reason: 'Read the operator-only decision.' })).status).toBe(200);
+    app.db.prepare('UPDATE tasks SET read_notes=? WHERE id=?').run(JSON.stringify([source]), t.id);
     expect(await call(lena, 'GET', review)).toMatchObject({ status: 404 });
     expect((await call(admin, 'PUT', `/teams/${team}/deciders`, { user_ids: [lenaId] })).status).toBe(200);
     const retired = app.keys.createAgent('Former reviewer', null, sys);
@@ -143,7 +266,34 @@ describe('review rounds', () => {
       const assignee: Who = { agentId: worker.id, credId: worker.cred, tokenHash: 'fixture-assignee', rules: app.keys.rulesFor(worker.cred), cap: [] };
       app.teams.start_task(assignee, t.id);
       expect(app.teams.submit(assignee, { task_id: t.id, summary: 'Ready to review' })).toMatchObject({ status: 'in_review', reviewer_agent_id: null });
-      expect(await call(lena, 'GET', review)).toMatchObject({ status: 200, body: { operator_brief: brief } });
+      const readNote = () => call(lena, 'GET', '/vault/preview?path=' + encodeURIComponent(source));
+      const expectVisible = async (mayRead: boolean) => {
+        const [taskOut, reviewOut, fileOut, decisionOut, privateOut] = await Promise.all([
+          call(lena, 'GET', detail), call(lena, 'GET', review), readNote(), call(lena, 'GET', '/decisions/' + question),
+          call(lena, 'GET', '/decisions/' + privateDecision.id),
+        ]);
+        expect(taskOut.status).toBe(200);
+        expect(reviewOut).toMatchObject({ status: 200, body: { operator_brief: brief } });
+        expect(decisionOut).toMatchObject({ status: 200, body: { decision: { question: 'Use the shared decision?' } } });
+        expect(privateOut.status).toBe(404);
+        for (const hidden of [privateDecision.id, privateDecision.question, privateGoal, 'Read the operator-only decision.'])
+          expect(taskOut.text + reviewOut.text + privateOut.text).not.toContain(hidden);
+        expect(taskOut.body.task.notes).toEqual(mayRead ? [source] : []);
+        expect(reviewOut.body.relevant_knowledge).toEqual(taskOut.body.relevant_knowledge);
+        expect(reviewOut.body.relevant_knowledge.map((ref: { source: string }) => ref.source)).toEqual(mayRead ? [source, question] : [question]);
+        expect(reviewOut.text).not.toContain('"access"');
+        if (mayRead) expect(fileOut.text).toContain('Unique scope-checked finding.');
+        else {
+          expect(fileOut.status).not.toBe(200);
+          for (const hidden of [source, 'review-source.md', 'Private review evidence', 'Unique scope-checked finding', reason])
+            expect(taskOut.text + reviewOut.text + fileOut.text).not.toContain(hidden);
+        }
+      };
+      await expectVisible(false);
+      expect((await call(admin, 'PUT', `/users/${lenaId}/folder-grants`, { grants: [{ path: '/Evidence/', mode: 'read' }] })).status).toBe(200);
+      await expectVisible(true);
+      expect((await call(admin, 'PUT', `/users/${lenaId}/folder-grants`, { grants: [] })).status).toBe(200);
+      await expectVisible(false);
       expect((await call(lena, 'GET', detail)).body.task).not.toHaveProperty('operator_brief');
       app.db.prepare('UPDATE tasks SET reviewer_agent_id=? WHERE id=?').run(coord.agentId, t.id);
       expect(await call(lena, 'GET', review)).toMatchObject({ status: 404 });
@@ -152,6 +302,7 @@ describe('review rounds', () => {
     } finally {
       app.teams.removeMember(team, retired.id, sys);
       await call(admin, 'PUT', `/teams/${team}/deciders`, { user_ids: [] });
+      await call(admin, 'PUT', `/users/${lenaId}/folder-grants`, { grants: [] });
     }
   });
 

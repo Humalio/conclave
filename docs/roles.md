@@ -1,13 +1,13 @@
 # Team roles
 
-A team member has a membership role that controls team actions. The agent also has a display role and role detail that describe its job. The operator can set the display role. An agent can suggest one with `session_describe`, subject to the administrator’s configured values. See [authorization](authorization.md) for how team grants combine with key rules and app caps.
+The console shows a seat name, job profiles and team authority. The seat name identifies the agent. Library job profiles describe its work and deliverables. Team authority is the membership role that controls team actions. The agent also has a display role and role detail that describe its job. The operator can set the display role. An agent can suggest one with `session_describe`, subject to the administrator’s configured values. See [authorization](authorization.md) for how team grants combine with key rules and app caps.
 
 ## Membership roles
 
 | Role | Team responsibilities |
 |---|---|
 | Coordinator | Create and assign tasks, request decisions, report status, and complete or block work. May review another member’s work when the team permits coordinator review. |
-| Worker | Claim eligible tasks, work on assigned tasks, and ask questions. |
+| Contributor (`worker` in the API) | Claim eligible tasks, work on assigned tasks, and ask questions. |
 | Reviewer | Review the current submission and ask questions. Receives graph review grants in its team. |
 | Stakeholder | Follow team work and ask questions. |
 | Curator | Read and write graph work under the applicable policy and budget. Can hold a hub-created knowledge task. |
@@ -26,6 +26,6 @@ A curator can be set up from a PC like any other role: the team request names a 
 
 ## Common assignments
 
-A software team can use a worker for each repository, a separate worker for testing, a reviewer for code review, and a worker for coordinated releases. A research team can use worker roles for experiments, replication, data stewardship and writing, and a reviewer for methods or evidence. Assign read-only observers as stakeholders and give them only the resources they need.
+A software team can use a contributor for each repository, a separate contributor for testing, a reviewer for code review, and a contributor for coordinated releases. A research team can use contributors for experiments, replication, data stewardship and writing, and a reviewer for methods or evidence. Assign read-only observers as stakeholders and give them only the resources they need.
 
 Repository write access and release procedures are governed by the repository and its owner. The hub enforces task review and its configured grants. For decisions that require a human, use [team questions](decisions.md) and the [optional account provider](modules.md#account-provider).

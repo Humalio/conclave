@@ -106,7 +106,7 @@ export function authFor(home, rec) {
   const kf = readKeyFile(home);
   if (!kf.ok) return null;
   const f = findHub(kf.data, rec.hub_id, rec.ca_sha256);
-  if (!f.ok) return null;
+  if (!f.ok || f.section.disconnected_at) return null;
   const k = agentKey(f.section, rec.label);
   return k ? `Bearer ${k}` : null;
 }

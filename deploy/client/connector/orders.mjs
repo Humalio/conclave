@@ -109,6 +109,18 @@ export function validateOrder(o) {
       ? { ok: true, order: { id: o.id, kind: o.kind, payload: { operation: p.operation, job_id: p.job_id } } }
       : { ok: false, reason: 'invalid_order' };
   }
+  if (o.kind === 'check' && p.operation === 'work_grant') {
+    return keys.every(k => ['operation', 'agent_id', 'team_id', 'folder', 'mode', 'expires_at', 'coordinator', 'approver'].includes(k))
+      && typeof p.agent_id === 'string' && AGENT_RE.test(p.agent_id)
+      && typeof p.team_id === 'string' && AGENT_RE.test(p.team_id)
+      && (p.mode === undefined || ['requested_path', 'commands', 'unrestricted', 'max_security', 'on_demand'].includes(p.mode))
+      && (p.coordinator === undefined || p.coordinator === true)
+      && (p.approver === undefined || (p.mode === 'on_demand' && ['operator', 'coordinator'].includes(p.approver)))
+      && (p.mode === undefined || p.mode === 'requested_path'
+        ? typeof p.folder === 'string' && p.folder.length > 0 && p.folder.length <= 600 : p.folder === undefined)
+      && typeof p.expires_at === 'number' && Number.isSafeInteger(p.expires_at)
+      ? { ok: true, order: { id: o.id, kind: o.kind, payload: p } } : { ok: false, reason: 'invalid_order' };
+  }
   if (o.kind === 'check' && p.operation === 'work_access') {
     const team = p.team_id;
     return keys.every(k => ['operation', 'agent_id', 'folder_digest', 'team_id'].includes(k)) &&
@@ -138,20 +150,33 @@ const seenPath = (home, hubKey) => join(home, 'orders', `${createHash('sha256').
  * An order is HANDLED once its result is durable or a restore has begun: `wasHandled` / `markHandled`.
  * The hub hands an order out again until its result arrives, so one lost in a crash runs on the next fetch and a handled one is skipped.
  */
-export function wasHandled(home, hubKey, id) { return (readJson(seenPath(home, hubKey), { ids: [] })?.ids ?? []).includes(id); }
-export function markHandled(home, hubKey, id) {
-  const p = seenPath(home, hubKey), seen = readJson(p, { ids: [] })?.ids ?? [];
-  if (!seen.includes(id)) atomicWrite(p, JSON.stringify({ ids: [...seen, id].slice(-500) }) + '\n');
+function orderJournal(home, hubKey) {
+  const file=seenPath(home,hubKey);
+  const doc=readJson(file,{ids:[]});
+  if (!Array.isArray(doc?.ids) || (doc.started !== undefined && !Array.isArray(doc.started)))
+    throw new Error('The local order journal is unreadable. Restore it or review outstanding orders.');
+  return {file, ids:doc.ids, started:doc.started ?? []};
 }
-/** True the first time an order id is seen for that hub, false on any replay. Keeps the last 500 ids. (Marks at once; the worker uses wasHandled and markHandled.) */
-export function firstTime(home, hubKey, id) {
-  const p = seenPath(home, hubKey);
-  const seen = readJson(p, { ids: [] })?.ids ?? [];
-  if (seen.includes(id)) return false;
-  atomicWrite(p, JSON.stringify({ ids: [...seen, id].slice(-500) }) + '\n');
-  return true;
+function writeJournal(journal) {
+  atomicWrite(journal.file,JSON.stringify({ids:journal.ids,started:journal.started})+'\n',true);
 }
-
+export function wasHandled(home,hubKey,id) { return orderJournal(home,hubKey).ids.includes(id); }
+export function executionStarted(home,hubKey,id) { return orderJournal(home,hubKey).started.includes(id); }
+export function beginExecution(home,hubKey,id) {
+  const journal=orderJournal(home,hubKey);
+  if (!journal.started.includes(id)) {journal.started.push(id);writeJournal(journal);}
+}
+export function finishExecution(home,hubKey,id,handled=true) {
+  const journal=orderJournal(home,hubKey);
+  journal.started=journal.started.filter(other=>other!==id);
+  if (handled && !journal.ids.includes(id)) journal.ids=[...journal.ids,id].slice(-500);
+  writeJournal(journal);
+}
+export function markHandled(home,hubKey,id) { finishExecution(home,hubKey,id); }
+export function firstTime(home,hubKey,id) {
+  if(wasHandled(home,hubKey,id))return false;
+  markHandled(home,hubKey,id);return true;
+}
 /** The fixed sentences a failed order reports (at most 200 characters; never text from the order). */
 export const ORDER_REASONS = {
   invalid_order: 'The order was refused: it is not one of the fixed PC actions with its typed fields.',

@@ -81,12 +81,16 @@ describe('telemetry spend and context', () => {
     use.run(current, today, a.id, 'sample', 9, 8, 7, 6, now);
     use.run(previous, today, a.id, 'sample', 1, 2, 300, 40, now);
     use.run(previous, yesterday, a.id, 'sample', 100, 0, 0, 0, now);
+    use.run(previous, yesterday, noUsage.id, 'claude-sonnet-4-5', 1_000_000, 0, 0, 0, now);
     use.run(current, today, noUsage.id, 'unknown', 0, 0, 0, 0, now);
     const spend = (await api('GET', '/telemetry?days=1&team=tm_cross_pc')).body;
     const source = (await api('GET', `/agents/${a.id}/usage?days=1`)).body.total;
     expect(spend.spend).toMatchObject({ agents_reported: 1, input_tokens: 10, output_tokens: 10, cache_read_tokens: 307, cache_write_tokens: 46, total_tokens: 373 });
     expect(spend.usage.find((u: any) => u.agent_id === a.id)).toMatchObject({ reported: true, input_tokens: source.input_tokens, cache_read_tokens: source.cache_read_tokens });
-    expect(spend.usage.find((u: any) => u.agent_id === noUsage.id)).toMatchObject({ shared: true, reported: false });
+    expect(spend.since).toBe(Date.parse(today));
+    expect(spend.usage.find((u: any) => u.agent_id === noUsage.id)).toMatchObject({ shared: true, reported: false, eur: null });
+    const week = (await api('GET', '/telemetry?days=7&team=tm_cross_pc')).body;
+    expect(week.usage.find((u: any) => u.agent_id === noUsage.id)).toMatchObject({ reported: true, total_tokens: 1_000_000, eur: expect.any(Number) });
   });
 
   it('Tasks done counts a task its assignee finished, closed or approved, and each client reports its own tokens', async () => {
@@ -106,7 +110,7 @@ describe('telemetry spend and context', () => {
   it('the Agents list and an agent page show the client of the agent itself, not the app key it logged in through', () => {
     const js = readFileSync(join(__dirname, '..', 'public', 'app.js'), 'utf8');
     expect(js).toContain("const HUB_CLIENT = { claude: 'claude_code', codex: 'codex', hermes: 'hermes' };");
-    expect(js.split('agentClientName(').length - 1).toBe(5); // the five lines that show a login, the Team page's Overview among them
+    expect(js.split('agentClientName(').length - 1).toBe(4); // the four lines that show a login, the Team page's Overview among them
     expect(js).not.toContain("(l.app || '—')");
   });
 

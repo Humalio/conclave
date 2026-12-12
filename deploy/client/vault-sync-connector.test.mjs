@@ -528,6 +528,13 @@ describe('the service loop', () => {
     host.ensure(section, {}, ac.signal);
     host.ensure(section, {}, ac.signal); // a second check-in starts nothing new
     assert.equal(host.running().length, 1);
+    const hubKey = Object.keys(kf.data.hubs)[0];
+    assert.deepEqual([...host.hubs()], [hubKey]);
+    host.stop('another-hub');
+    assert.equal(host.running().length, 1);
+    host.stop(hubKey);
+    assert.deepEqual(host.running(), []);
+    host.ensure(section, {}, ac.signal);
     const until = async (ok, ms = 5000) => { const t0 = Date.now(); while (Date.now() - t0 < ms && !ok()) await sleep(10); return ok(); };
     assert.ok(await until(() => existsSync(join(findSync(home, 'm').folder, 'a.md'))));
     h.put('a.md', 'a2');

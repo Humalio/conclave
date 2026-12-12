@@ -241,6 +241,8 @@ export const moduleOff = (name: string): KeyError =>
   new KeyError('module_disabled', `The ${name} module is off on this hub, so this is not available. An administrator can switch it on under Hub settings → Modules.`);
 
 export class ModuleRegistry {
+  /** Names registered by the last MCP build, including core and optional module tools. */
+  mcpTools?: { names: ReadonlySet<string>; tokenless: ReadonlySet<string> };
   private readonly on: Set<ModuleId>;
   /** The tool names each module registered (filled when an MCP server is built; every build registers the same). */
   private readonly toolsBy = new Map<ModuleId, string[]>();

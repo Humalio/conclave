@@ -266,14 +266,15 @@ describe('Transfer members, Soul and data', () => {
     expect((await api('POST', `/checkouts/${co}/members/${d1.agent_id}/soul-only`)).status).toBe(409);
   });
 
-  it('goes on without the report after 10 minutes, asks the source PC user when another person owns the target, and refuses a chunk over the limit', async () => {
+  it.each(['denied', 'stop_failed'])('requests source approval when needed, rejects oversize chunks and reports a pack failure of %s', async (code) => {
     const s = await onboarded();
     const b = await pcOf();
     const d1 = s.devs[0]!;
     if (HAS_ACCOUNT_PROVIDER) {
       // B was paired by a collaborator's invite: another person owns it.
-      app.db.prepare("INSERT INTO admin_users(id,username,password_hash,created_at) VALUES ('usr_packowner','pack-owner','x',1)").run();
-      app.db.prepare("INSERT INTO user_accounts(user_id,role) VALUES ('usr_packowner','member')").run();
+      app.db.prepare("INSERT OR IGNORE INTO admin_users(id,username,password_hash,created_at) VALUES ('usr_packowner','pack-owner','x',1)").run();
+      app.db.prepare("INSERT OR IGNORE INTO user_accounts(user_id,role) VALUES ('usr_packowner','member')").run();
+      app.db.prepare("DELETE FROM onboarding_invites WHERE id='inv_pack'").run(); // the fixture's id is fixed, and this test runs once per case
       accountFixture.invitePc(app.db, s.teamId, b.pc);
     }
     const m = await api('POST', `/teams/${s.teamId}/transfer`, { machine_id: b.pc, members: [data(d1.agent_id)] });
@@ -291,10 +292,9 @@ describe('Transfer members, Soul and data', () => {
     // In process: over a socket the hub answers 413 before the body is read and closes the connection.
     const big = await app.fastify.inject({ method: 'PUT', url: `/connector/v1/packs/${co}/${d1.agent_id}/0`, headers: { 'content-type': 'application/octet-stream', authorization: `Bearer ${s.key}` }, payload: randomBytes(PACK_CHUNK_MAX + 1) });
     expect(big.statusCode).toBe(413);
-    // Denied on the connector screen: the pack fails with that word.
     const order = orders(s.pc, 'pack')[0]!;
-    expect((await cn('POST', `/orders/${order.id}/result`, s.key, { state: 'failed', result: { code: 'denied' } })).status).toBe(200);
-    expect(member(co, d1.agent_id)).toMatchObject({ pack_state: 'failed', pack_error: 'denied' });
+    expect((await cn('POST', `/orders/${order.id}/result`, s.key, { state: 'failed', result: { code } })).status).toBe(200);
+    expect(member(co, d1.agent_id)).toMatchObject({ pack_state: 'failed', pack_error: code });
   });
 
   it('cancel deletes every staged pack and the target key and gives the held key back', async () => {

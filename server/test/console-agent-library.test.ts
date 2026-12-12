@@ -26,7 +26,7 @@ type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 /** The library block with stubs for the console helpers it calls. */
 function load(S: Any, DIR_PROJ: Any[]) {
   const stubs = {
-    S, DIR_PROJ, VIEWS: {}, RID: /^[a-z]+[_-][A-Za-z0-9_-]+$/, AG: (id: string) => S.agents.find((a: Any) => a.id === id),
+    S, DIR_PROJ, VIEWS: {}, modOn: () => false, RID: /^[a-z]+[_-][A-Za-z0-9_-]+$/, AG: (id: string) => S.agents.find((a: Any) => a.id === id),
     esc: (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
     ic: (n: string) => `<i data-ic="${n}"></i>`, pill: (k: string, t: string) => `<span class="pill ${t}">${k}</span>`,
     row: (o: Any) => `<div class="row">${o.title}${o.trail || ''}</div>`, overline: (t: string, n?: number) => `<div class="overline">${t}${n ?? ''}</div>`,
@@ -34,7 +34,7 @@ function load(S: Any, DIR_PROJ: Any[]) {
     dirFirstLine: (b: string) => String(b).split('\n')[0], DIR_V: { list: null }, dirLiveTeams: () => S.teams,
   };
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  return new Function(...Object.keys(stubs), `${helpers}\n${lib}\nreturn { libArgs, libArgStr, libHere, libAt, libRow, libNodes, libWho, libReachLine, libScopeName, libGuideFields, briefParts, briefState, briefCardBody, briefRoleRows };`)(...Object.values(stubs));
+  return new Function(...Object.keys(stubs), `${helpers}\n${lib}\nreturn { libArgs, libArgStr, libKindsHtml, libHere, libAt, libRow, libResourceCard, libNodes, libWho, libReachLine, libScopeName, libGuideFields, briefParts, briefState, briefCardBody, briefRoleRows };`)(...Object.values(stubs));
 }
 const S = { teams: [{ id: 'tm_a', name: 'Case Command', project_id: 'prj_1', agent_ids: ['ag_1', 'ag_2'] }, { id: 'tm_b', name: 'Signals Lab', project_id: 'prj_2', agent_ids: ['ag_3'] }],
   agents: [{ id: 'ag_1', label: 'Quentin' }, { id: 'ag_2', label: 'Mira' }, { id: 'ag_3', label: 'Orla' }] };
@@ -44,11 +44,21 @@ const item = (id: string, assignments: Any[], extra: Any = {}) => ({ id, kind: '
 const asg = (scope_kind: string, scope_ref: string | null, id = 'lia_' + scope_kind) => ({ id, scope_kind, scope_ref, label: scope_kind });
 
 describe('Library route', () => {
+  it('uses the same kinds and selected resource count in desktop tabs and the phone picker', () => {
+    const toolbar = L.libKindsHtml('resource', { directive: 5, resource: 3 });
+    expect(toolbar).toContain('lib-kinds only-d');
+    expect(toolbar).toContain('lib-kind-pick only-m');
+    expect(toolbar).toContain('<option value="resource" selected>Resources · 3</option>');
+    expect(toolbar).toContain('<option value="directive">Rules · 5</option>');
+  });
   it('reads and writes the kind, the scope, the search and Retired, and refuses what it never writes', () => {
     expect(L.libArgs('')).toEqual({ k: 'role', sc: 'hub', q: '', st: 'active' });
     const f = L.libArgs('k=guide&sc=team:tm_a&q=commit&s=retired');
     expect(f).toEqual({ k: 'guide', sc: 'team:tm_a', q: 'commit', st: 'retired' });
     expect(L.libArgs(L.libArgStr(f))).toEqual(f);
+    expect(L.libArgs('k=resource&q=mcp')).toEqual({ k: 'resource', sc: 'all', q: 'mcp', st: 'active' });
+    const wholeHub = { k: 'resource', sc: 'hub', q: '', st: 'active' };
+    expect(L.libArgs(L.libArgStr(wholeHub))).toEqual(wholeHub);
     for (const bad of ['k=directive', 'x=1', 'sc=agent:ag_1', 'k=role&s=gone', 'sc=team:']) expect(L.libArgs(bad), bad).toBeNull();
   });
   it('is registered under Work, highlights the Library tab, and renders controls in the Rules toolbar', () => {
@@ -73,6 +83,19 @@ describe('Library editing', () => {
 });
 
 describe('Library list', () => {
+  it('opens active hosted demos directly from their cards', () => {
+    const r = item('lib_demo', [asg('team', 'tm_a')], { kind: 'resource', title: 'Preview', resource: {
+      type: 'demo', access: 'public', location: 'https://demo.example.org/preview',
+    } });
+    expect(L.libNodes({ k: 'resource' }, [r])[0]).toMatchObject({ label: 'All resources', n: 1 });
+    expect(L.libResourceCard(r)).toContain('href="https://demo.example.org/preview" target="_blank" rel="noopener noreferrer"');
+    expect(L.libResourceCard({ ...r, status: 'retired' })).not.toContain('target="_blank"');
+    expect(L.libResourceCard({ ...r, resource: { ...r.resource, location: 'javascript:alert(1)' } })).not.toContain('href=');
+  });
+  it('shows the resource type, access route and location in the list', () => {
+    const r = item('lib_r', [], { kind: 'resource', resource: { type: 'mcp', access: 'request', location: 'https://tools.example.org/mcp' } });
+    expect(L.libRow(r, 'hub', null)).toContain('MCP server · Request access first · https://tools.example.org/mcp');
+  });
   const A = item('Code reviewer', [asg('team_role', 'tm_a|worker')], { reach: 3 }), B = item('Commit style', [asg('hub', null)], { kind: 'guide' });
   const C = item('Researcher', []), D = item('Spec writer', [asg('agent', 'ag_3')]);
   it('the tree filters on where an item is given; an item given to nobody shows under the whole hub', () => {
@@ -143,13 +166,22 @@ describe('Brief card', () => {
     expect(L.briefState(b({ delivered_version: null }))).toBe('none');
     const cur = L.briefCardBody(b());
     expect(cur).toContain('<span class="pill ok">Current</span>');
-    expect(cur).toContain('written 2h ago');
+    expect(cur).toContain('reported by PC 2h ago');
+    expect(cur).toContain('Awaiting acknowledgement');
+    expect(L.briefCardBody(b({ seen_version: b().version, explicit_full_read: true }))).toContain('Agent acknowledged this version');
     expect(L.briefCardBody(b({ delivered_version: '000000000000' }))).toContain('<span class="pill warn">PC behind</span>');
     const none = L.briefCardBody(b({ delivered_version: null, delivered_at: null }));
     expect(none).toContain('Not on the PC yet');
     expect(none).not.toContain('written');
     // The operator: no version codes on the card; the preview skips the header line that carries one.
     for (const h of [cur, none]) { expect(h).not.toContain('abcdef123456'); expect(h).not.toContain('000000000000'); }
+  });
+  it('shows the playbook choice only for agents with multiple eligible teams', () => {
+    const teams = [{ id: 'a', name: 'Research' }, { id: 'b', name: 'Implementation' }];
+    expect(L.briefCardBody(b({ playbook_teams: teams.slice(0, 1) }))).not.toContain('data-brf-team');
+    const card = L.briefCardBody(b({ playbook_teams: teams, preferred_team: 'b', playbook_team: 'b' }));
+    expect(card).toContain('value="b" selected>Implementation');
+    expect(card).toContain('value="">Automatic</option>');
   });
   it('lists what was shortened only when something was, with a count on the size line', () => {
     expect(L.briefCardBody(b())).not.toContain('Shortened');

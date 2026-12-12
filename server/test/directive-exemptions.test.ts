@@ -219,12 +219,11 @@ describe('reach: scope minus exemptions', () => {
     const rw = app.directives.report(W.w.id, { title: 'Tabs not spaces', summary: 'Indent with tabs.' });
     expect([rc.status, rw.status]).toEqual(['open', 'open']);
     const res = app.directives.adopt(rc.id, { directive_id: team.id }, sys);
-    expect(res.merged).toBe(1);
+    expect(res.merged).toBe(0);
     const notices = (agentId: string) => (app.db.prepare("SELECT body FROM agent_notices WHERE agent_id=? AND kind='directive_changed' AND body LIKE ?").all(agentId, `%Tabs not spaces%`) as { body: string }[]).map((r) => r.body);
     expect(notices(W.c.id).some((b) => b.includes(`directives_read {id: "${team.id}", ack: true}`))).toBe(true);
-    expect(notices(W.w.id)).toHaveLength(1);
-    expect(notices(W.w.id)[0]).not.toContain('directives_read');
-    expect(notices(W.w.id)[0]).toContain('does not apply to you');
+    expect(notices(W.w.id)).toHaveLength(0);
+    expect(app.directives.reports('open').some((x) => x.id === rw.id)).toBe(true);
     retire(team);
   });
 });

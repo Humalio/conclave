@@ -104,7 +104,7 @@ describe('the entrances', () => {
     expect(b.acts[0]).toContain('data-clarify="p1|AN-R1"');
     expect(b.acts[0]).toContain('btn pri');
     expect(b.acts[1]).toContain('Open requirement');
-    expect(b.meta).toEqual(['Should']);
+    expect(b.meta).toEqual(['Priority · Should have']);
     expect(L.nyBody({ ...row, ask: undefined }, open, 'ny').sum).toBe('The team didn&#39;t say what is unclear.');
     expect(L.nyBody({ ...row, ask: undefined, reason: 'Marked unclear · its question was declined' }, open, 'ny').sum).toBe('The team&#39;s question was declined.');
   });

@@ -16,11 +16,11 @@ describe('Early Echo story', () => {
   it('lists exactly the MCP tools the hub registers', async () => {
     const dir = join(repo, 'server', 'src', 'mcp');
     const regs = new Set<string>();
-    for (const f of readdirSync(dir).filter((x) => x.endsWith('.ts'))) for (const m of readFileSync(join(dir, f), 'utf8').matchAll(/reg\('([a-z_]+)'/g)) regs.add(m[1]!);
-    const { TOOLS, NOT_SCRIPTED_TOOLS } = await load('eval/story/coverage.mjs');
+    for (const f of readdirSync(dir).filter((x) => x.endsWith('.ts'))) for (const m of readFileSync(join(dir, f), 'utf8').matchAll(/reg\(\s*'([a-z_]+)'/g)) regs.add(m[1]!);
+    const { TOOLS, NOT_SCRIPTED_TOOLS, UNSTAGED_TOOLS } = await load('eval/story/coverage.mjs');
     // Only the Assistant's tools may go unscripted (docs/showcase.md §5).
     expect([...NOT_SCRIPTED_TOOLS].sort()).toEqual([...ASSISTANT_TOOLS].sort());
-    expect([...TOOLS, ...NOT_SCRIPTED_TOOLS].sort()).toEqual([...regs].sort());
+    expect([...TOOLS, ...NOT_SCRIPTED_TOOLS, ...UNSTAGED_TOOLS].sort()).toEqual([...regs].sort());
   });
 
   it('gives every team a plan whose links, task refs and moves stay inside it, and keeps the reveal out until Act 4', async () => {

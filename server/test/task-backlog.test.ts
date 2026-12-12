@@ -151,13 +151,13 @@ describe('Wait for me intake', () => {
     const t = await create(X, { claimable: true });
     const as = await X.c.call('task_assign', { task_id: t.id, agent_id: X.w.id });
     expect(code(as)).toBe('invalid_state');
-    expect(text(as)).toMatch(/only the operator can accept it/);
+    expect(text(as)).toMatch(/until the operator accepts it/);
     const cl = await X.w.call('task_claim', { task_id: t.id, version: t.version, start: true });
     expect(code(cl)).toBe('invalid_state');
-    expect(text(cl)).toMatch(/operator can accept/);
+    expect(text(cl)).toMatch(/until the operator accepts it/);
     const st = await X.w.call('task_start', { task_id: t.id });
     expect(code(st)).toBe('invalid_state');
-    expect(text(st)).toMatch(/operator can accept/);
+    expect(text(st)).toMatch(/until the operator accepts it/);
     expect(code(await X.c.call('task_block', { task_id: t.id, reason: 'x' }))).toBe('invalid_state');
     expect(code(await X.w.call('task_cancel', { task_id: t.id, reason: 'x' }))).toBe('denied');
     const wn = ok(await X.w.call('work_next', { wait_seconds: 0 }));
