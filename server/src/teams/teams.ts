@@ -1,7 +1,8 @@
 /** Autonomous teams (SPECIFICATION F4): wiring, task workflow, leases, work queue, guardrails. All state lives in SQLite. */
 import { l2, splitNotice, l2Block } from '../notices/l2.js';
 import { REQUEST_NOTICE_ATTEMPT_SQL } from '../notices/operatorRequest.js';
-import { NOT_ALLOWED } from '../policy/engine.js';
+import { NOT_ALLOWED, reservedPrefixes } from '../policy/engine.js';
+import { READ_OPS } from '../policy/vaultLevels.js';
 import { EventEmitter } from 'node:events';
 import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
@@ -235,6 +236,19 @@ export const ROLE_ACTIONS: Record<string, string[]> = {
 const TEAM_TOOLS = ['tool:team_*', 'tool:work_*', 'tool:task_*', 'tool:bp_*', 'tool:checkout_*', 'tool:agent_reset', 'tool:agent_set_model', 'tool:request_*'];
 /** tool:feedback_resolve: a coordinator closes feedback reports (it also needs task.complete, which the team already gives it); the other feedback tools are base tools for everyone (docs/feedback.md). */
 const feedbackToolsOf = (role: string): string[] => (role === 'coordinator' ? ['tool:feedback_resolve'] : []);
+/**
+ * Folders every coordinator reads (docs/authorization.md, "Folders every coordinator reads"): shared folders such as
+ * templates, so a coordinator can give them to its team. Vault-relative, set in Settings; this list until then.
+ */
+export const COORDINATOR_FOLDERS_KEY = 'coordinator.read_folders';
+export const COORDINATOR_FOLDERS_DEFAULT: readonly string[] = ['90 Templates'];
+export const COORDINATOR_FOLDERS_MAX = 20;
+/** Read (list, read, search, history) and download: a template is often a binary file. Never a write. */
+const COORDINATOR_FOLDER_OPS = [...READ_OPS, 'fs.download'];
+/** The file tools those need; file_download hands the bytes over a channel the coordinator reads with channel_receive. */
+const COORDINATOR_FOLDER_TOOLS = ['tool:file_list', 'tool:file_read', 'tool:file_search', 'tool:file_stat', 'tool:file_history', 'tool:file_download', 'tool:channel_receive'];
+/** The note on those team rules: it keeps them out of task read access (teamPathAllows), which is about the team's own folders. */
+export const COORDINATOR_FOLDER_NOTE = 'folders every coordinator reads';
 /** The blueprint writing rule in coordinator and worker playbooks (docs/blueprint.md §2.7); migration 0102 adds it to unedited copies. */
 export const BP_RULE_COORDINATOR = 'Write the blueprint for the operator, who reads it in the console: a plain title, a first sentence that says the requirement or result, no private codes (say them in words, or propose one glossary term each, all in one write), hashes, paths and raw statistics under "## Records" at the end of the body, and given, when and then on every acceptance criterion.';
 export const BP_RULE_WORKER = 'The operator reads what you write to the blueprint in the console: a plain title, a first sentence that states the result, no private codes, and hashes, paths and raw numbers under "## Records" at the end of the body.';
@@ -770,8 +784,9 @@ export class Teams {
   }
   /** Is this vault path inside the team's own path rules (the allow rules its members hold from the team, for reading)? */
   teamPathAllows(teamId: string, path: string): boolean {
-    const rows = this.db.prepare('SELECT id, effect, actions, resource FROM permission_rules WHERE team_id=?').all(teamId) as { id: string; effect: 'allow' | 'deny'; actions: string; resource: string }[];
-    const rules: Rule[] = rows.filter((r) => r.resource.startsWith('path:')).map((r) => ({ id: r.id, effect: r.effect, actions: JSON.parse(r.actions) as string[], resource: r.resource }));
+    const rows = this.db.prepare('SELECT id, effect, actions, resource, note FROM permission_rules WHERE team_id=?').all(teamId) as { id: string; effect: 'allow' | 'deny'; actions: string; resource: string; note: string | null }[];
+    // The folders every coordinator reads are the coordinator's, not the team's: a task naming a note there gives its assignee and reviewer nothing.
+    const rules: Rule[] = rows.filter((r) => r.resource.startsWith('path:') && !(r.note ?? '').endsWith(COORDINATOR_FOLDER_NOTE)).map((r) => ({ id: r.id, effect: r.effect, actions: JSON.parse(r.actions) as string[], resource: r.resource }));
     return authorize(rules, [] as unknown as Cap, 'fs.read', `path:${path}`).allowed;
   }
   /** One audited read through the task rule. */
@@ -1401,9 +1416,10 @@ export class Teams {
     const beforeOf = new Map(ms.map((m) => { const p = this.keys.credential(m.credential_id)?.policy_id; return [m.agent_id, p ? this.keys.rules(p).filter((r) => r.team_id === teamId) : []]; }));
     this.deleteTeamRules(teamId);
     const policyOf = (credId: string) => this.keys.credential(credId)!.policy_id;
-    const add = (policy: string, actions: string[], resource: string, pos: number) =>
+    const add = (policy: string, actions: string[], resource: string, pos: number, note = `team ${t.name}`) =>
       this.db.prepare('INSERT INTO permission_rules(id,policy_id,position,effect,actions,resource,note,team_id,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
-        .run(newId.rule(), policy, pos, 'allow', JSON.stringify(actions), resource, `team ${t.name}`, teamId, now);
+        .run(newId.rule(), policy, pos, 'allow', JSON.stringify(actions), resource, note, teamId, now);
+    const folders = this.coordinatorFolderResources();
     for (const m of ms) {
       const pol = policyOf(m.credential_id);
       let pos = TEAM_RULE_POS;
@@ -1411,6 +1427,13 @@ export class Teams {
       const acts = this.roleActions(t, m.role, m.agent_id);
       // checkout.handout: every member hands in its handout during a move (docs/checkout.md §7), whatever its role.
       add(pol, [...acts, 'checkout.handout'], `team:${teamId}`, pos++);
+      // Folders every coordinator reads: read and download only, as team rules, so they follow the role and no key save drops them.
+      if (m.role === 'coordinator' && folders.length) {
+        const note = `team ${t.name}: ${COORDINATOR_FOLDER_NOTE}`;
+        for (const r of COORDINATOR_FOLDER_TOOLS) add(pol, ['tool.invoke'], r, pos++, note);
+        add(pol, ['channel.use'], 'channel:any', pos++, note);
+        for (const f of folders) add(pol, COORDINATOR_FOLDER_OPS, f, pos++, note);
+      }
       if (m.role === 'curator' || m.role === 'reviewer') {
         add(pol, ['tool.invoke'], 'tool:graph_*', pos++);
         add(pol, m.role === 'curator' ? ['graph.read', 'graph.write'] : ['graph.read', 'graph.review'], 'graph:*', pos++);
@@ -3631,9 +3654,47 @@ export class Teams {
       // Every member reads the shares made for its team, whatever its role.
       const unread = tools.size > 0 && !!this.db.prepare(`SELECT 1 FROM team_members m JOIN credentials c ON c.id=m.credential_id WHERE m.team_id=? AND m.removed_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM permission_rules r WHERE r.policy_id=c.policy_id AND r.team_id=m.team_id AND r.resource='share:*' AND r.actions LIKE '%"share.read"%')`).get(t.id);
-      if ((rules.length && rules.every((r) => want.some((a) => !r.actions.includes(`"${a}"`)))) || missingTool || missingPair || unread) { this.wire(t.id); n++; }
+      // The folders every coordinator reads: a coordinator holds exactly the current list (it changed, or the team predates it).
+      const folders = this.coordinatorFolderResources().sort().join('\n');
+      const staleFolders = tools.size > 0 && ms.filter((m) => m.role === 'coordinator').some((m) => (this.db.prepare(`SELECT r.resource FROM permission_rules r JOIN credentials c ON c.policy_id=r.policy_id
+        WHERE c.id=? AND r.team_id=? AND r.resource LIKE 'path:%' AND r.note LIKE ?`).all(m.credential_id, t.id, `%${COORDINATOR_FOLDER_NOTE}`) as { resource: string }[]).map((r) => r.resource).sort().join('\n') !== folders);
+      if ((rules.length && rules.every((r) => want.some((a) => !r.actions.includes(`"${a}"`)))) || missingTool || missingPair || unread || staleFolders) { this.wire(t.id); n++; }
     }
     return n;
+  }
+  /** The vault's alias, for the path rules of the folders every coordinator reads (app.ts sets it from the config). */
+  vaultAlias = 'vault';
+  /** The folders every coordinator reads, vault-relative (docs/authorization.md, "Folders every coordinator reads"). */
+  coordinatorFolders(): string[] {
+    const row = this.db.prepare('SELECT value FROM system_settings WHERE key=?').get(COORDINATOR_FOLDERS_KEY) as { value: string } | undefined;
+    if (!row) return [...COORDINATOR_FOLDERS_DEFAULT];
+    try { const v = JSON.parse(row.value) as unknown; return Array.isArray(v) ? v.filter((f): f is string => typeof f === 'string') : []; } catch { return []; }
+  }
+  private coordinatorFolderResources(): string[] { return this.coordinatorFolders().map((f) => `path:/${this.vaultAlias}/${f}/**`); }
+  /**
+   * Set the folders every coordinator reads, and give or take them now in every live team. A folder is a vault path
+   * without its alias ("90 Templates"); the reserved folder and the whole vault are refused. An empty list gives none.
+   */
+  setCoordinatorFolders(input: string[], actor: Actor): { folders: string[]; defaults: string[]; teams: number } {
+    const folders: string[] = [];
+    for (const raw of input) {
+      const segs = raw.replace(/\\/g, '/').split('/').map((x) => x.trim()).filter(Boolean);
+      if (segs[0] === this.vaultAlias) segs.shift();
+      if (!segs.length) throw err('invalid_argument', 'Name a folder inside the vault, such as "90 Templates", not the whole vault.');
+      if (segs.some((x) => x === '.' || x === '..' || x.includes('*'))) throw err('invalid_argument', `"${raw}" is not a folder path.`);
+      const at = `/${this.vaultAlias}/${segs.join('/')}`;
+      if (reservedPrefixes().some((r) => at === r || at.startsWith(`${r}/`) || r.startsWith(`${at}/`))) throw err('invalid_argument', `"${raw}" is or holds a folder only the hub writes; it cannot be shared this way.`);
+      if (!folders.includes(segs.join('/'))) folders.push(segs.join('/'));
+    }
+    if (folders.length > COORDINATOR_FOLDERS_MAX) throw err('invalid_argument', `At most ${COORDINATOR_FOLDERS_MAX} folders.`);
+    const before = this.coordinatorFolders();
+    let n = 0;
+    tx(this.db, () => {
+      this.db.prepare('INSERT INTO system_settings(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').run(COORDINATOR_FOLDERS_KEY, JSON.stringify(folders), Date.now());
+      for (const t of this.teams().filter((x) => x.status !== 'done' && x.status !== 'stopped')) if (this.members(t.id).some((m) => m.role === 'coordinator')) { this.wire(t.id); n++; }
+    });
+    if (before.join('\n') !== folders.join('\n')) this.audit.event(actor, 'settings.coordinator_folders', { kind: 'setting', id: COORDINATOR_FOLDERS_KEY }, { before, after: folders, teams: n });
+    return { folders, defaults: [...COORDINATOR_FOLDERS_DEFAULT], teams: n };
   }
   // ───── team plan: requirements and milestones, kept by the coordinator ─────
   /**

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { COORDINATOR_FOLDER_NOTE } from '../src/teams/teams.js';
 import { buildApp, type App } from '../src/app.js';
 import { testConfig, adminLogin } from './hub.js';
 
@@ -71,7 +72,7 @@ afterAll(async () => { await app.close(); });
 const READER = [{ effect: 'allow', actions: ['tool.invoke'], resource: 'tool:file_*' }, { effect: 'allow', actions: ['fs.list', 'fs.read'], resource: 'path:/vault/Notes/**' }];
 
 describe("a recruit template is checked against the team's ceiling", () => {
-  it('a coordinator with only team rules recruits with a template inside the ceiling, and gets no file access itself', async () => {
+  it('a coordinator with only team rules recruits with a template inside the ceiling, and gets no file access itself beyond the folders every coordinator reads', async () => {
     const X = await team(READER);
     const before = JSON.stringify(app.keys.rules(X.policy));
     const r = await recruit(X, 'Reader');
@@ -79,7 +80,8 @@ describe("a recruit template is checked against the team's ceiling", () => {
     expect(r).toMatchObject({ status: 'created' });
     // Least access: the coordinator holds no standing rule and no path rule of any kind, before or after.
     expect(app.keys.rules(X.policy, false)).toEqual([]);
-    expect(app.keys.rules(X.policy).some((x) => x.resource.startsWith('path:'))).toBe(false);
+    // Its only path rules are the folders every coordinator reads (docs/authorization.md), which are not the team's ceiling.
+    expect(app.keys.rules(X.policy).some((x) => x.resource.startsWith('path:') && !(x as { note?: string | null }).note?.endsWith(COORDINATOR_FOLDER_NOTE))).toBe(false);
     expect(JSON.stringify(app.keys.rules(X.policy))).toBe(before);
     expect(ceilingAudits(X.tid).at(-1)).toEqual({ template: X.tpl, owner: null, within: true, members: 2 });
   });

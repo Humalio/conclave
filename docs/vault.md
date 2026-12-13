@@ -192,10 +192,11 @@ Blueprint items cite vault files as their sources, and the console resolves each
 - One folder per project, `Projects/<KEY>/`, with `Notes/`, `Records/` (ledgers, registers, experiment logs), `Papers/` and `Reviews/`.
 - Keep one working copy and use separate backups for recovery.
 - Each team's grants point at its project folder, so source lookup finds the files.
+- Shared material every team may need, such as slide and document templates, goes in `90 Templates`: every coordinator reads it ([folders every coordinator reads](authorization.md)), and the operator can name more such folders in Settings.
 
 ## Effective access
 
-`GET /api/agents/:id/access?path=/vault/Folder` (operator only; add `children=1` for the folder's subfolders, at most 300) answers what the agent can really do there: `level` None, Read or Write, `source` (own rule, parent folder with its path, team rule, temporary grant with `expires_at`, or the deny rule that wins) and `blocked`, why the next level up is not reached (no rule, app key cap, owner ceiling, pause, reserved folder). Read is list, read, search and history; Write adds create and update. It decides with the same engine as every tool call. `session_keys` lists the agent's keys; `single_key_id` is set only when exactly one is active, and each key's own answer is in `keys`. The agent's `level` is its best key's.
+`GET /api/agents/:id/access?path=/vault/Folder` (operator only; add `children=1` for the folder's subfolders, at most 300) answers what the agent can really do there: `level` None, Read or Write, `source` (own rule, parent folder with its path, team rule (a coordinator's folders every coordinator reads among them), temporary grant with `expires_at`, or the deny rule that wins) and `blocked`, why the next level up is not reached (no rule, app key cap, owner ceiling, pause, reserved folder). Read is list, read, search and history; Write adds create and update. It decides with the same engine as every tool call. `session_keys` lists the agent's keys; `single_key_id` is set only when exactly one is active, and each key's own answer is in `keys`. The agent's `level` is its best key's.
 
 ## One folder's rule on a key
 

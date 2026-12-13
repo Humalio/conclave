@@ -412,6 +412,8 @@ export const ROUTE_SCOPES: Record<string, Scope> = {
   'GET /api/settings/checkout': 'admin',
   'PUT /api/settings/checkout': 'admin',
   'GET /api/settings/chief-of-staff': 'admin',
+  'GET /api/settings/coordinator-folders': 'admin',
+  'PUT /api/settings/coordinator-folders': 'admin',
   'PUT /api/settings/chief-of-staff': 'admin',
   'GET /api/settings/keywords': 'admin',
   'PUT /api/settings/keywords': 'admin',

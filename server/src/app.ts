@@ -227,6 +227,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
   messaging.onSent = (m, to) => { for (const a of to) connector.deliver(a, { notice: 'message', from: m.sender_agent_id === null ? 'operator' : 'agent' }); };
   const teams = new Teams(db, keys, links, messaging, audit);
   teams.contrib = modules.contributions; // before refreshGrants: a role's tools come from the loaded modules too
+  teams.vaultAlias = config.vaultAlias; // the folders every coordinator reads are path rules in this vault
   // The Chief of Staff (docs/authorization.md#chief-of-staff): its links follow every change to a team's members.
   const chiefOfStaff = new ChiefOfStaff(db, keys, links, ownerScope, audit);
   teams.onWired = () => chiefOfStaff.sync();

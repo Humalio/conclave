@@ -128,6 +128,7 @@ export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
   'onboarding.settings': 'agents',
   'onboarding.source_set': 'agents',
   'settings.chief_of_staff': 'agents',
+  'settings.coordinator_folders': 'agents',
   'team.attention': 'agents',
   'team.complete': 'agents',
   'team.create': 'agents',

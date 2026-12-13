@@ -16,6 +16,7 @@ import type { Vault } from '../vault/vault.js';
 import { authorize, type Rule } from '../policy/engine.js';
 import { classifySource } from './plain.js';
 import { hasExt, resolveLinks, tailMatch, type LinkLookup } from '../vault/links.js';
+import { COORDINATOR_FOLDER_NOTE } from '../teams/teams.js';
 
 export interface Source { text: string; where: 'vault' | 'missing' | 'outside'; path?: string; cited?: string }
 
@@ -30,13 +31,15 @@ export class Sources {
   /**
    * The vault folders (vault-relative, '' for the whole vault) the team's current members may read: allow rules on
    * `path:` resources with fs.read in their credentials' policies. A project-level item (no team) gets the union of the
-   * project's teams.
+   * project's teams. The folders
+   * every coordinator reads are the coordinator's own, not a team's, so they are left out.
    */
   folders(projectId: string, teamId: string | null): string[] {
     const teams = teamId ? [teamId] : (this.db.prepare('SELECT id FROM teams WHERE project_id=?').all(projectId) as { id: string }[]).map((t) => t.id);
     if (!teams.length) return [];
     const rows = this.db.prepare(`SELECT DISTINCT r.resource, r.actions FROM team_members m JOIN credentials c ON c.id=m.credential_id JOIN permission_rules r ON r.policy_id=c.policy_id
-      WHERE m.removed_at IS NULL AND m.team_id IN (${teams.map(() => '?').join(',')}) AND r.effect='allow' AND r.resource LIKE 'path:%'`).all(...teams) as { resource: string; actions: string }[];
+      WHERE m.removed_at IS NULL AND m.team_id IN (${teams.map(() => '?').join(',')}) AND r.effect='allow' AND r.resource LIKE 'path:%'
+        AND COALESCE(r.note,'') NOT LIKE ?`).all(...teams, `%${COORDINATOR_FOLDER_NOTE}`) as { resource: string; actions: string }[];
     const out = new Set<string>();
     for (const r of rows) {
       let acts: unknown;

@@ -135,6 +135,7 @@ const READ = list(`
   GET /api/settings/blueprint
   GET /api/settings/checkout
   GET /api/settings/chief-of-staff
+  GET /api/settings/coordinator-folders
   GET /api/settings/keywords
   GET /api/settings/onboarding
   GET /api/settings/vault
@@ -454,6 +455,7 @@ const NEVER = list(`
   PUT /api/settings/blueprint
   PUT /api/settings/checkout
   PUT /api/settings/chief-of-staff
+  PUT /api/settings/coordinator-folders
   PUT /api/settings/keywords
   PUT /api/settings/onboarding
   PUT /api/settings/vault

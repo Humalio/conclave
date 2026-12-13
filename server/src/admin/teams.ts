@@ -7,7 +7,7 @@ import type { Keys } from '../keys/keys.js';
 import type { Actor } from '../audit/audit.js';
 import type { Teams, TaskRow } from '../teams/teams.js';
 import type { Requests } from '../teams/requests.js';
-import { tagFilter, parseTags, parseTagList } from '../teams/teams.js';
+import { tagFilter, parseTags, parseTagList, COORDINATOR_FOLDERS_DEFAULT, COORDINATOR_FOLDERS_MAX } from '../teams/teams.js';
 import { wakeText } from '../teams/turns.js';
 import { SHORT_SUMMARY_MAX } from '../teams/shortSummary.js';
 import { KeyError } from '../keys/keys.js';
@@ -204,6 +204,12 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
     d.db.prepare('INSERT INTO system_settings(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at')
       .run(pinKey(req), JSON.stringify(ids), Date.now());
     return { team_ids: ids };
+  });
+  // Folders every coordinator reads (docs/authorization.md): the operator's alone; the hub gives or takes them in every live team at once.
+  api.get('/api/settings/coordinator-folders', async () => ({ folders: teams.coordinatorFolders(), defaults: [...COORDINATOR_FOLDERS_DEFAULT], vault_alias: teams.vaultAlias }));
+  api.put('/api/settings/coordinator-folders', async (req) => {
+    const b = body(z.object({ folders: z.array(z.string().min(1).max(500)).max(COORDINATOR_FOLDERS_MAX) }).strict(), req);
+    return { ...teams.setCoordinatorFolders(b.folders, actor(req)), vault_alias: teams.vaultAlias };
   });
   // Project shortcuts share the Home team's visibility and live beside the separate team preferences.
   const projectPinKey = (req: FastifyRequest) => `home.pinned_projects:${req.admin!.id}`;
