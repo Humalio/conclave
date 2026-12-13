@@ -17,6 +17,7 @@ import { adminOnly } from './scopes.js';
 import { Blueprint, type BpActor, type Item, type Op, type Proposal } from '../blueprint/blueprint.js';
 import { statusMeanings, MEANING_KINDS } from '../blueprint/blueprint.js';
 import { BlueprintViews } from '../blueprint/views.js';
+import { reviewDiff } from '../blueprint/proposalReview.js';
 import { assignBudgetManager, budgetManager, budgetMilestones, budgetUpdate, readBudget, saveBudget } from '../blueprint/budget.js';
 import { browse, itemActions, paperDrop, paperStep, PAPER_DROP_NOTE, PAPER_STEPS, PAPER_STEP_NOTE, BROWSE_MAX, type PaperStep } from '../blueprint/browse.js';
 import { BlueprintArchive } from '../blueprint/archive.js';
@@ -695,7 +696,7 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     if (!req.member) { // newest first, paged in SQL
       const r = q.id ? { proposals: target && !offset ? [target] : [], total: target ? 1 : 0 }
         : bp.proposalsPage(p.id, { status: q.status, limit, offset });
-      return { project: pref(p), proposals: r.proposals, total: r.total, next_cursor: cursorOf('proposals', offset + limit < r.total ? offset + limit : null) };
+      return { project: pref(p), proposals: r.proposals.map(withReview), total: r.total, next_cursor: cursorOf('proposals', offset + limit < r.total ? offset + limit : null) };
     }
     // A person who approves lists the proposals routed to the teams they approve for now, and reads those of their teams that wait for
     // the admin (`needs_admin`, never theirs to decide); filtered before paging.
@@ -703,8 +704,10 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     const list = !mine.size ? [] : q.id ? (target ? [target] : []) : bp.proposals(p.id, { status: q.status });
     const routes = d.bpRouting?.routes(p.id, list) ?? new Map<string, string | null>();
     const all = list.flatMap((x) => { const t = routes.get(x.id) ?? null; return t && mine.has(t) ? [x] : d.bpRouting && heldForAdmin(x, t, mine) ? [{ ...x, needs_admin: true }] : []; }).reverse(); // newest first
-    return { project: pref(p), proposals: all.slice(offset, offset + limit).map(unnamed), total: all.length, next_cursor: cursorOf('proposals', offset + limit < all.length ? offset + limit : null) };
+    return { project: pref(p), proposals: all.slice(offset, offset + limit).map(unnamed).map(withReview), total: all.length, next_cursor: cursorOf('proposals', offset + limit < all.length ? offset + limit : null) };
   });
+  /** The review diff of a proposal: what it sends out, brings in or replaces (proposalReview.ts). */
+  const withReview = <T extends Proposal>(pr: T) => ({ ...pr, diff: reviewDiff(db, bp, pr) });
   /** A person reads no other person's name (§1.5): where a kept change line lists the approvers, theirs names the team. */
   const unnamed = <T extends Proposal>(pr: T): T => {
     if (!pr.verdicts) return pr;

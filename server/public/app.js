@@ -11981,7 +11981,139 @@ function bpOpContent(o) {
 const BP_DIFF_MAX = 50;
 /* Whose a proposal is, in its meta line: Project for a project-level one in a team's view, else the team's name. */
 const bpPropTeam = (pr) => bpOwn(pr) || (pr.team_id ? S.teams.find((x) => x.id === pr.team_id)?.name : '');
+/* The review diff of a proposal (task_cv534zmx4vixhio2). The hub works it out (proposalDiff.ts, proposalReview.ts); this only draws
+   what comes back: track changes for text, the Roadmap charts before and after, and every other item field by field. The two view
+   switches are checkboxes beside the sheet, so they need no re-draw: Only changes / Everything hides or shows the unchanged parts,
+   Inline / Side by side picks the text layout. */
+const PD_ST = { new: ["New", "info"], removed: ["Removed", "bad"], changed: ["Changed", "warn"], moved: ["Moved", "idle"], linked: ["Linked", "idle"], unlinked: ["Unlinked", "idle"], unchanged: ["No visible change", "idle"] };
+const PD_CH = { new: ["New", "info"], removed: ["Removed", "bad"], redrawn: ["Redrawn", "ok"], unchanged: ["Unchanged", ""] };
+const pdChip = (label, tone) => `<span class="pill ${tone || "idle"}">${esc(label)}</span>`;
+const pdSr = (word, s) => `<span class="pd-sr">${word}</span>${esc(s)}`;
+/* Track changes: unchanged plain, removed struck through in red, added underlined in green; a screen reader hears the word too. */
+function pdTrack(segs, which) {
+  return segs.filter((x) => which === "all" || x.t === "same" || (which === "before" ? x.t === "del" : x.t === "add")).map((x) => {
+    if (x.t === "add") return `<ins class="pd-ins">${pdSr("Added: ", x.s)}</ins>`;
+    if (x.t === "del") return `<del class="pd-del">${pdSr("Removed: ", x.s)}</del>`;
+    return esc(x.s);
+  }).join("");
+}
+/* One text: inline, or two columns (Today and Proposed) when Side by side is on. */
+function pdText(t, id) {
+  if (!t || !t.changed) return `<div class="pd-text">${esc(t?.segs?.[0]?.s ?? "")}</div>`;
+  return `<div class="pd-text pd-inline">${pdTrack(t.segs, "all")}</div>`
+    + `<div class="pd-text pd-side"><div class="pd-col"><h6>Today</h6>${pdTrack(t.segs, "before")}</div><div class="pd-col"><h6>Proposed</h6>${pdTrack(t.segs, "after")}</div></div>`;
+}
+/* The bars of one chart: a row per label, a bar per series, the value at its end; a missing value is named. */
+function pdBars(c) {
+  const vals = c.series.flatMap((x) => x.values.filter((v) => typeof v === "number").map(Math.abs));
+  const max = Math.max(1e-9, ...vals);
+  const tone = ["info", "ok", "warn", "bad"];
+  const rows = c.labels.map((l, i) => `<div class="pd-row"><span class="pd-lbl">${esc(l)}</span><div class="pd-bars">${c.series.map((s, k) => {
+    const v = s.values[i];
+    if (typeof v !== "number") return `<span class="pd-miss">${esc(s.label)}: no value</span>`;
+    return `<span class="pd-bar"><i class="pd-${tone[k % 4]}" style="width:${(Math.abs(v) / max * 100).toFixed(1)}%"></i><b>${esc(v)}${c.unit && c.unit !== "" ? " " + esc(c.unit) : ""}</b></span>`;
+  }).join("")}</div></div>`).join("");
+  const legend = c.series.length > 1 ? `<div class="pd-leg">${c.series.map((s, k) => `<span><i class="pd-${tone[k % 4]}"></i>${esc(s.label)}</span>`).join("")}</div>` : "";
+  return rows + legend;
+}
+const pdBox = (what) => `<div class="pd-empty">${esc(what)}</div>`;
+/* One chart pair: today and proposed side by side (stacked on a phone), what differs in a line below. */
+function pdChartCard(p) {
+  const st = PD_CH[p.status] || PD_CH.unchanged;
+  const head = `<div class="pd-chh">${pdChip(st[0], st[1])}<span class="pd-ct">${esc(p.proposed?.title ?? p.today?.title ?? "")}</span></div>`;
+  if (p.status === "unchanged") {
+    const was = p.today?.title ?? "", now = p.proposed?.title ?? "";
+    return `<li class="pd-chart pd-${p.status}">${head}<div class="pd-old"><span class="pd-del">${esc(was)}</span> → <span class="pd-ins">${esc(now)}</span></div></li>`;
+  }
+  const left = p.today ? `<h6>Today</h6>${pdBars(p.today)}` : pdBox("Nothing today");
+  const right = p.proposed ? `<h6>Proposed</h6>${pdBars(p.proposed)}` : pdBox("Removed");
+  const differs = p.differs.length ? `<div class="meta pd-what">${esc(p.differs.join(" · "))}</div>` : "";
+  return `<li class="pd-chart pd-${p.status}">${head}<div class="pd-chcols"><div class="pd-col${p.today ? "" : " pd-gone"}">${left}</div><div class="pd-col${p.proposed ? "" : " pd-gone"}">${right}</div></div>${differs}</li>`;
+}
+/* A chart that only changed its title or place: one line of the old and new title, in the one list of renamed charts. */
+function pdRename(r) {
+  const moved = r.moved ? `<span class="meta">${r.from === r.to ? "Moved" : "Moved and renamed"}</span>` : "";
+  const names = r.from === r.to ? `<span class="pd-ct">${esc(r.to)}</span>` : `<span class="pd-del">${esc(r.from)}</span> → <span class="pd-ins">${esc(r.to)}</span>`;
+  return `<li>${pdChip("Renamed", "warn")}${names}${moved}</li>`;
+}
+/* A field row: long text as track changes, a short value as from → to, a date with its difference in days. */
+function pdField(r) {
+  if (r.text) return `<div class="pd-f"><dt>${esc(r.label)}</dt><dd>${pdText(r.text)}</dd></div>`;
+  const days = typeof r.days === "number" ? ` <span class="meta">(${r.days > 0 ? "+" : ""}${r.days} days)</span>` : "";
+  if (r.kind === "add") return `<div class="pd-f"><dt>${esc(r.label)}</dt><dd><ins class="pd-ins">${esc(r.to ?? "")}</ins></dd></div>`;
+  if (r.kind === "remove") return `<div class="pd-f"><dt>${esc(r.label)}</dt><dd><del class="pd-del">${esc(r.from ?? "")}</del></dd></div>`;
+  return `<div class="pd-f"><dt>${esc(r.label)}</dt><dd><span class="pd-from">${esc(r.from ?? "none")}</span> → <span class="pd-to">${esc(r.to ?? "none")}</span>${days}</dd></div>`;
+}
+/* A row of a removed item: why it was removed, and what breaks with it (warning chips). */
+const pdRow = (label, html) => `<div class="pd-f"><dt>${esc(label)}</dt><dd>${html}</dd></div>`;
+function pdOp(o) {
+  const st = PD_ST[o.status] || PD_ST.unchanged;
+  const kind = o.kind ? esc(BP_KIND[o.kind] || o.kind) : "";
+  const head = `<div class="pd-oph">${pdChip(st[0], st[1])}<span class="pd-ct">${bpK(o.key)} ${esc(o.title)}</span>${kind ? `<span class="meta">${kind}</span>` : ""}</div>`;
+  const removed = o.status === "removed";
+  const reason = !removed && o.reason ? `<div class="meta">${esc(o.reason)}</div>` : "";
+  const why = removed && o.reason ? pdRow("Why removed", esc(o.reason)) : "";
+  const breaks = removed && o.takes_with.length ? pdRow("Links that break", `<span class="pd-takes">${o.takes_with.map((t) => `<span class="pill warn">${esc(t.title)} · ${esc(t.kind === "task" ? "open task" : BP_KIND[t.kind] || t.kind)}</span>`).join("")}</span>`) : "";
+  const rows = o.rows.length || why || breaks ? `<dl class="pd-fs">${o.rows.map(pdField).join("")}${why}${breaks}</dl>` : "";
+  return `<li class="pd-op pd-${o.status}">${head}${reason}${rows}</li>`;
+}
+
+/* The whole review: counts, the two switches, then the charts and the items. */
+/* The review sheet of a proposal with its diff: the header and the reasons, Reject and Apply while it is open, then the diff. */
+function bpProposalDiffSheet(pr, rp) {
+  const open = pr.status === "open", replan = pr.type === "replan";
+  const who = pr.agent_id ? agLabel(pr.agent_id) : !replan || rp?.source === "import" ? "Docs import" : "You";
+  const title = replan ? `Starting over · ${esc(rp ? rpScope(rp) : "a part")}` : open ? "Proposal review" : "Proposal";
+  // A start over is sent back (not rejected), and its apply is named plainly.
+  const reject = replan ? `<button type="button" class="btn sm" data-bp-rej="${esc(pr.id)}" data-bp-rej-t="Send it back" data-bp-rej-l="Send back">${ic("x")}Send back</button>` : `<button type="button" class="btn sm" data-bp-rej="${esc(pr.id)}">${ic("x")}Reject</button>`;
+  const apply = `<button type="button" class="btn pri sm" data-bp-apply="${esc(pr.id)}">${ic("check")}${replan ? "Apply" : "Apply proposal"}</button>`;
+  const meta = [who + viaTxt(pr), bpPropTeam(pr), `${ago(pr.created_at)} ago`, `Based on version ${pr.base_version}`].filter(Boolean).map(esc).join(" · ");
+  return `<article class="bp-rf-review bp-prop-review"><section class="bp-c bp-rf-overview"><header class="bp-prop-h"><div class="bp-prop-t"><h3>${title}</h3><span class="meta">${meta}</span></div>${bpSt(open ? "proposed" : pr.status)}</header>`
+    + (pr.reason ? `<div class="bp-rf-summary"><h4>Reason for the proposal</h4>${prose(pr.reason)}</div>` : "")
+    + (pr.note ? `<div class="bp-rf-summary"><h4>Review note</h4>${prose(pr.note)}</div>` : "") + "</section>"
+    + (open ? `<div class="bp-rf-bar"><span class="meta">${plural(pr.ops.length, "change")}</span><div class="bp-acts">${reject}${apply}</div></div>` : "")
+    + bpProposalDiff(pr) + "</article>";
+}
+function bpProposalDiff(pr) {
+  const d = pr.diff, id = "pd" + String(pr.id).replace(/[^A-Za-z0-9]/g, "");
+  const c = d.counts, ch = c.charts || { redrawn: 0, new: 0, removed: 0, renamed: 0, unchanged: 0 }, items = c.items;
+  // The counts that are not zero, items first, as plain text (not buttons). A proposal with no charts says nothing about charts.
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  const parts = [
+    items.new && n(items.new, "new item", "new items"),
+    items.removed && `${items.removed} removed`,
+    items.changed && `${items.changed} changed`,
+    items.moved && `${items.moved} moved`,
+    items.linked && n(items.linked, "link added", "links added"),
+    ch.redrawn && n(ch.redrawn, "chart redrawn", "charts redrawn"),
+    ch.new && n(ch.new, "new chart", "new charts"),
+    ch.removed && n(ch.removed, "chart removed", "charts removed"),
+    ch.renamed && `${ch.renamed} renamed`,
+    c.texts.reworded && n(c.texts.reworded, "text reworded", "texts reworded"),
+    items.unchanged && `${items.unchanged} unchanged`,
+    ch.unchanged && n(ch.unchanged, "chart unchanged", "charts unchanged"),
+  ].filter(Boolean);
+  const counts = `<p class="pd-counts">${parts.map(esc).join(" · ")}</p>`;
+  const notice = [d.stale ? `<p class="bp-rf-stale">Based on version ${esc(d.base_version)}; the Blueprint is at version ${esc(d.current_version)} now. This compares with the current items.</p>` : "",
+    d.against === "base" ? `<p class="meta">Read only: compares with the items as they were when this was proposed.</p>` : ""].join("");
+  const charts = d.charts ? d.charts.charts : [], renames = d.charts ? d.charts.renames : [];
+  const chartList = charts.length ? `<section class="pd-sec"><h4>Roadmap charts <span class="meta">${charts.length}</span></h4><ol class="pd-charts">${charts.map(pdChartCard).join("")}</ol></section>` : "";
+  const renameList = renames.length ? `<section class="pd-sec"><h4>Renamed charts <span class="meta">${renames.length}</span></h4><ul class="pd-renames">${renames.map(pdRename).join("")}</ul></section>` : "";
+  // A re-plan is grouped by track (team): one heading and its items per team, in the order the ops name them.
+  const grouped = pr.type === "replan" && d.tracks.length > 1;
+  const itemsOf = (ops) => `<ol class="pd-ops">${ops.map(pdOp).join("")}</ol>`;
+  const opList = d.ops.length ? `<section class="pd-sec"><h4>Items <span class="meta">${d.total_ops}${d.ops.length < d.total_ops ? " · first " + d.ops.length + " shown" : ""}</span></h4>`
+    + (grouped ? d.tracks.map((t) => { const ops = d.ops.filter((o) => o.track === t.id); return ops.length ? `<div class="pd-track"><h5>${esc(t.name)} <span class="meta">${t.ops}</span></h5>${itemsOf(ops)}</div>` : ""; }).join("") : itemsOf(d.ops))
+    + "</section>" : "";
+  // The switches name the view on: the label shows the current choice, and the checkbox state is read by screen readers.
+  const sw = (cls, forId, off, on) => `<label for="${forId}" class="btn sm pd-sw ${cls}"><span class="pd-off">${esc(off)}</span><span class="pd-on">${esc(on)}</span></label>`;
+  return `<div class="pd" id="${id}"><input type="checkbox" class="pd-tgl pd-tgl-all" id="${id}-all" aria-label="Show everything"><input type="checkbox" class="pd-tgl pd-tgl-side" id="${id}-side" aria-label="Side by side">`
+    + `<div class="pd-top">${counts}<div class="pd-opts">${sw("pd-sw-all", id + "-all", "Only changes", "Everything")}${sw("pd-sw-side", id + "-side", "Inline", "Side by side")}</div></div>${notice}`
+    + `<div class="pd-body">${chartList}${renameList}${opList}</div></div>`;
+}
+
 function bpProposal(pr, cur) {
+  if (pr.diff) return bpProposalDiffSheet(pr);
   // A proposal from no agent is the docs import's acceptance criteria.
   const who = pr.agent_id ? agLabel(pr.agent_id) : 'Docs import', open = pr.status === 'open';
   const meta = [who + viaTxt(pr), bpPropTeam(pr), `${ago(pr.created_at)} ago`, `Based on version ${pr.base_version}`].filter(Boolean).map(esc).join(' · ');
@@ -12564,7 +12696,7 @@ VIEWS.blueprint = async (arg) => {
     const L = (props?.proposals ?? []).filter((p) => proposalId ? p.id === proposalId : every || bpPropIn(p, team))
       .map((p) => (bpPart(team) && p.team_id === null ? { ...p, project_level: true } : p));
     const empty = !props ? 'Proposals could not be loaded' : proposalId ? 'This proposal is no longer available for review' : 'No proposals wait for you';
-    body = L.length ? L.map((p) => (p.type === 'replan' ? bpReplanReview(p, rps.open.find((r) => r.id === p.replan_id)) : p.request_id != null && p.status === 'open' ? bpRefineReview(p, cur) : bpProposal(p, cur))).join('') : `<div class="bp-c">${none(props ? 'check' : 'warn', empty, true)}</div>`;
+    body = L.length ? L.map((p) => (p.type === 'replan' ? (p.diff ? bpProposalDiffSheet(p, rps.open.find((r) => r.id === p.replan_id)) : bpReplanReview(p, rps.open.find((r) => r.id === p.replan_id))) : p.request_id != null && p.status === 'open' ? bpRefineReview(p, cur) : bpProposal(p, cur))).join('') : `<div class="bp-c">${none(props ? 'check' : 'warn', empty, true)}</div>`;
   } else if (tab === 'needs') {
     // Blueprint Review is the project's entrance to Needs you (proposals and unclear requirements), counted as Home counts
     // them, with its For awareness rows (claims not supported, missed milestones) and the failing ACs.

@@ -5071,6 +5071,69 @@ span.vp-tw{cursor:default}
 .bp-rf-roadmap-text dd .prose>:first-child{margin-top:0}
 .bp-rf-roadmap-text dd .prose>:last-child{margin-bottom:0}
 
+/* The proposal review diff (task_cv534zmx4vixhio2): the hub sends the diff, these classes draw it. Changes are marked by strike and
+   underline (plus a screen-reader word), never by colour alone. The two switches are checkboxes beside the diff: Everything shows the
+   unchanged parts, Side by side shows the two texts in columns. */
+.pd{position:relative;display:grid;gap:var(--s3);min-width:0}
+.pd-tgl{position:absolute;width:1px;height:1px;opacity:0;margin:0;pointer-events:none}
+.pd-top{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s2) var(--s3)}
+.pd-opts{display:flex;flex-wrap:wrap;gap:var(--s2);margin-inline-start:auto}
+.pd-opts label{cursor:pointer}
+.pd-counts{margin:0;font:var(--t-meta);color:var(--muted)}
+.pd-sw .pd-on{display:none}
+.pd-tgl-all:checked ~ .pd-top .pd-sw-all .pd-on,.pd-tgl-side:checked ~ .pd-top .pd-sw-side .pd-on{display:inline}
+.pd-tgl-all:checked ~ .pd-top .pd-sw-all .pd-off,.pd-tgl-side:checked ~ .pd-top .pd-sw-side .pd-off{display:none}
+.pd-tgl:focus-visible ~ .pd-top .pd-opts label{outline:2px solid var(--accent);outline-offset:2px}
+.pd-body{display:grid;gap:var(--s4);min-width:0}
+.pd-sec h4{margin:0 0 var(--s2);font:var(--t-title);display:flex;gap:var(--s2);align-items:baseline}
+.pd-charts,.pd-ops{list-style:none;margin:0;padding:0;display:grid;gap:var(--s3);min-width:0}
+.pd-chart,.pd-op{min-width:0;padding:var(--s3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel-2);overflow-wrap:anywhere}
+.pd-chh,.pd-oph{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2)}
+.pd-ct{font:var(--t-title)}
+.pd-chcols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s3);margin-top:var(--s2)}
+.pd-col h6{margin:0 0 var(--s1);font:var(--t-cap);letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.pd-col.pd-gone{opacity:.55}
+.pd-empty{border:1px dashed var(--line-2);border-radius:var(--r-md);padding:var(--s4);text-align:center;color:var(--faint);font:var(--t-meta)}
+.pd-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:var(--s1) var(--s2);align-items:center;margin-bottom:var(--s1)}
+.pd-lbl{font:var(--t-meta);color:var(--muted);min-width:0}
+.pd-bars{display:grid;gap:2px;min-width:0}
+.pd-bar{position:relative;display:block;height:14px;background:var(--panel-3);border-radius:var(--r-chip);overflow:hidden}
+.pd-bar i{position:absolute;inset:0 auto 0 0;display:block;height:100%}
+.pd-bar b{position:absolute;right:var(--s1);top:0;font:600 11px/14px var(--font-sans);color:var(--text)}
+.pd-miss{font:var(--t-meta);color:var(--faint)}
+.pd-leg{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s3);margin-top:var(--s2);font:var(--t-meta);color:var(--muted)}
+.pd-leg i{display:inline-block;width:8px;height:8px;border-radius:var(--r-chip);margin-inline-end:var(--s1)}
+.pd-info{background:var(--info)} .pd-ok{background:var(--ok)} .pd-warn{background:var(--warn)} .pd-bad{background:var(--bad)}
+.pd-what,.pd-old{margin-top:var(--s2)}
+.pd-what,.pd-old .meta{white-space:normal;overflow-wrap:anywhere}
+.pd-fs{display:grid;gap:var(--s2);margin:var(--s2) 0 0;min-width:0}
+.pd-f{display:grid;grid-template-columns:minmax(96px,max-content) minmax(0,1fr);gap:var(--s1) var(--s3)}
+.pd-f dt{font:var(--t-meta);color:var(--muted)}
+.pd-f dd{margin:0;min-width:0}
+.pd-text{white-space:pre-wrap;font:var(--t-body);min-width:0}
+.pd-side{display:none;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s3)}
+.pd-side .pd-col h6{margin-bottom:var(--s1)}
+.pd-ins{color:var(--ok-t);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px;background:var(--ok-soft)}
+.pd-del{color:var(--bad-t);text-decoration:line-through;background:var(--bad-soft)}
+.pd-from{color:var(--muted)} .pd-to{color:var(--text);font-weight:600}
+.pd-takes{display:flex;flex-wrap:wrap;gap:var(--s1);align-items:center;margin-top:var(--s2)}
+.pd-renames{list-style:none;margin:0;padding:0;display:grid;gap:var(--s2)}
+.pd-renames li{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s2);align-items:center}
+.pd-track{margin-top:var(--s4)}
+.pd-track h5{margin:0 0 var(--s2);font:var(--t-meta);color:var(--muted)}
+.pd-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.pd-unchanged{display:none}
+.bp-rf-stale{margin:0;color:var(--warn-t)}
+.pd-tgl-all:checked ~ .pd-body .pd-unchanged{display:list-item}
+.pd-tgl-side:checked ~ .pd-body .pd-inline{display:none}
+.pd-tgl-side:checked ~ .pd-body .pd-side{display:grid}
+@media (max-width:767.98px){
+  .pd-chcols,.pd-side{grid-template-columns:minmax(0,1fr)}
+  .pd-row{grid-template-columns:minmax(0,1fr)}
+  .pd-f{grid-template-columns:minmax(0,1fr)}
+  .pd-opts{margin-inline-start:0}
+}
+
 #workspaceView:has(> .db > #relayList){background:none;border:0;border-radius:0}
 #workspaceView > .db:has(> #relayList){padding:0;overflow:visible}
 /* Settings → Database (docs/operations.md) */
