@@ -1355,6 +1355,29 @@ describe('a connector restart', () => {
     await w.until(() => { try { process.kill(run.pid, 0); return false; } catch { return true; } });
     await w.wake.finishAll();
   });
+
+  test('takes up a live run whose start time was only guessed at launch, so no second turn starts beside it', async () => {
+    // The launch could not read the process's start time: it kept the launch clock, marked as a guess.
+    const w = world({ mode: 'hang', hub: { startTime: () => null } });
+    await w.wake.onDeliver(w.ctx, w.order(1, 'agent-dev', [item(TASK_A)]), ORDER_REASONS);
+    await w.until(() => w.started().length === 1);
+    const run = w.wake.state('hk').agents['agent-dev'].run;
+    assert.equal(run.started_guess, true);
+    // After a restart the system reports the real start, a few seconds before the guess: the same process, still running.
+    const later = createWake({ home: w.home, log: () => {}, deps: { request: async () => ({ status: 200, json: {} }), startTime: () => run.started - 3000 } });
+    await later.adopt(w.ctx);
+    await later.tick(w.ctx);
+    assert.equal(later.state('hk').agents['agent-dev'].run?.id, run.id, 'a guessed start within the tolerance is the same run');
+    // A start time that cannot be read now counts as still running too.
+    const unread = createWake({ home: w.home, log: () => {}, deps: { request: async () => ({ status: 200, json: {} }), startTime: () => null } });
+    await unread.tick(w.ctx);
+    assert.equal(unread.state('hk').agents['agent-dev'].run?.id, run.id, 'an unreadable start time keeps the run');
+    assert.equal(w.started().length, 1, 'no second turn started');
+    await w.wake.stop(w.ctx, 'agent-dev').catch(() => {});
+    try { process.kill(run.pid); } catch { /* already stopped */ }
+    await w.until(() => { try { process.kill(run.pid, 0); return false; } catch { return true; } });
+    await w.wake.finishAll();
+  });
 });
 
 describe('the start time on Linux', () => {

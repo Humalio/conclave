@@ -494,3 +494,95 @@ describe('the text counts', () => {
     expect(edited.counts.texts.reworded).toBe(1);
   });
 });
+
+describe('long rewrites stay fast (finding 1 of the review of the pushed main)', () => {
+  const longText = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_x, i) => f(i)).join(' ');
+
+  it('a 16,000-character body rewritten sentence by sentence is worked out in well under 200 ms, removed text then added text', () => {
+    const a = longText(480, (i) => `Item ${i} keeps team ${i % 7} in good order.`);
+    const b = longText(480, (i) => `Line ${i} covers group ${i % 5} from now.`);
+    expect(a.length).toBeGreaterThan(16_000);
+    const t0 = performance.now();
+    const d = diffText(a, b);
+    const ms = performance.now() - t0;
+    expect(ms).toBeLessThan(200);
+    expect(d.changed).toBe(true);
+    expect(words(side(d.segs, 'before'))).toBe(words(a));
+    expect(words(side(d.segs, 'after'))).toBe(words(b));
+    expect(d.segs.map((s) => s.t)).toEqual(['del', 'add']);
+  });
+
+  it('a small changed block is still paired sentence by sentence and edited word by word', () => {
+    const a = longText(200, (i) => `Point ${i} stays as it is.`) + ' The reader checks every reference first. ' + longText(200, (i) => `Tail ${i} stays too.`);
+    const b = longText(200, (i) => `Point ${i} stays as it is.`) + ' The reader checks every citation first. ' + longText(200, (i) => `Tail ${i} stays too.`);
+    const d = diffText(a, b);
+    expect(d.counts.reworded).toBe(1);
+    expect(d.segs.filter((x) => x.t === 'del').map((x) => x.s.trim())).toEqual(['reference']);
+  });
+
+  it('one long paragraph with one word changed is shown word by word, and quickly', () => {
+    const para = (w: string) => longText(1500, (i) => (i === 700 ? w : `word${i % 40}`));
+    const t0 = performance.now();
+    const d = diffText(para('alpha'), para('beta'));
+    expect(performance.now() - t0).toBeLessThan(200);
+    expect(d.segs.filter((x) => x.t !== 'same').map((x) => x.s.trim())).toEqual(['alpha', 'beta']);
+  });
+
+  it('a long text is worked out once: the same two sides give back the same diff', () => {
+    const a = longText(100, (i) => `Kept sentence ${i} for the cache.`), b = a + ' One more sentence.';
+    expect(diffText(a, b)).toBe(diffText(a, b));
+  });
+});
+
+describe('a Roadmap wording change with no charts (finding 10)', () => {
+  const today = [view('results', [chart({ title: 'Recall' })], 'Results')];
+  const op: Op = { op: 'upsert', kind: 'summary', key: 'SUM', fields: { roadmap: { title: 'Roadmap', summary: 'Where we are.', objective: 'Ship the new reader.' } } };
+  const summary = cur({ key: 'SUM', kind: 'summary', fields: { roadmap: { title: 'Roadmap', summary: 'Where we are.', objective: 'Ship the reader.', views: today } } });
+
+  it('compares the charts with today\'s, so none shows as removed', () => {
+    const d = run([op], [summary], { roadmapToday: today, roadmapProposed: () => null });
+    expect(d.charts!.counts).toMatchObject({ removed: 0, new: 0, unchanged: 1 });
+  });
+
+  it('shows the wording change as text rows', () => {
+    const d = run([op], [summary], { roadmapToday: today, roadmapProposed: () => null });
+    const rows = d.ops[0]!.rows;
+    expect(rows.map((r) => r.label)).toEqual(['Roadmap objective']);
+    expect(rows[0]).toMatchObject({ kind: 'change', from: 'Ship the reader.', to: 'Ship the new reader.' });
+    expect(rows[0]!.text?.changed).toBe(true);
+  });
+});
+
+describe('what a person reads in a proposal review (findings 12 and 13)', () => {
+  const liveRow = { id: 'bpi_1', kind: 'fr', key: 'FR-TEAM-40', title: 'Now', body: null, status: 'draft', team_id: null, parent_key: null, fields: {}, rev: 5 };
+  const db = { prepare: (sql: string) => ({ all: () => (sql.includes('FROM tasks') ? [{ title: 'Another team\'s task' }] : []), get: () => undefined }) } as unknown as Parameters<typeof reviewDiff>[0];
+  const bp = { project: () => ({ version: 9 }), item: (_p: string, key: string) => (key === 'FR-TEAM-40' ? liveRow : undefined), links: () => [],
+    revisions: () => [{ rev: 2, snapshot: { title: 'Then', body: null, status: 'draft', fields: {}, team_id: null, parent_key: null } }] } as unknown as Parameters<typeof reviewDiff>[1];
+  const proposal = (over: Partial<Proposal>): Proposal => ({
+    id: 'prop_3', project_id: 'proj_1', team_id: 't', agent_id: 'a', ops: [{ op: 'upsert', kind: 'fr', key: 'FR-TEAM-40', title: 'Renamed' }], base_version: 9,
+    reason: null, status: 'open', decided_by: null, decided_at: null, note: null, created_at: 0, revs: { 'FR-TEAM-40': 2 }, type: 'ops', replan_id: null,
+    request_id: null, declined: null, applied_ops: null, ...over,
+  } as Proposal);
+  const member = (tasks: boolean, owns = false) => ({ member: { tasks, owns: () => owns } });
+  const removal = proposal({ ops: [{ op: 'remove', key: 'FR-TEAM-40' }] });
+
+  it('a removal lists the open tasks that name the item only for a reader who may see tasks', () => {
+    expect(reviewDiff(db, bp, removal).ops[0]!.takes_with.map((t) => t.title)).toEqual(['Another team\'s task']);
+    expect(reviewDiff(db, bp, removal, member(true)).ops[0]!.takes_with.map((t) => t.title)).toEqual(['Another team\'s task']);
+    expect(reviewDiff(db, bp, removal, member(false)).ops[0]!.takes_with).toEqual([]);
+  });
+
+  it('a decided proposal shows a person no earlier values of an item they did not create', () => {
+    const applied = proposal({ status: 'applied' });
+    expect(reviewDiff(db, bp, applied).ops[0]!.rows[0]).toMatchObject({ from: 'Then', to: 'Renamed' });
+    const r = reviewDiff(db, bp, applied, member(true));
+    expect(r.ops[0]!.rows[0]).toMatchObject({ from: 'Now', to: 'Renamed' });
+    expect(r.earlier_hidden).toBe(true);
+  });
+
+  it('a person still sees the earlier values of an item they created', () => {
+    const r = reviewDiff(db, bp, proposal({ status: 'applied' }), member(true, true));
+    expect(r.ops[0]!.rows[0]).toMatchObject({ from: 'Then', to: 'Renamed' });
+    expect(r.earlier_hidden).toBeUndefined();
+  });
+});

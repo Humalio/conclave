@@ -638,6 +638,22 @@ function dropUnconfirmedKeys(home, hubKey, s) {
   s.keys_written_for = null; save(home, s);
 }
 
+/**
+ * What the hub's answer to a restore's progress check means (`permit` is the response): 'open' (carry it on), 'absent' (no answer
+ * that says either way: kept as it is), 'gone' (the order is not found, counted on `s.gone`, which the caller saves) or 'ended' (not
+ * found `answers` times in a row over at least `ms`: the hub closed or expired it, so the restore stops instead of retrying forever).
+ * A restored hub can answer not found for a while, hence both limits; any open answer starts the count over.
+ */
+export function restoreAnswer(s, permit, at, { answers = 5, ms = 6 * 3600_000 } = {}) {
+  if (permit?.status === 404 && permit.json?.error === 'not_found') {
+    s.gone = { answers: (s.gone?.answers ?? 0) + 1, since: s.gone?.since ?? at };
+    return s.gone.answers >= answers && at - s.gone.since >= ms ? 'ended' : 'gone';
+  }
+  if (permit?.status !== 200 || permit.json?.ok !== true) return 'absent';
+  delete s.gone;
+  return 'open';
+}
+
 /** Marks a restore over (done, failed or ended): it is not resumed again. */
 export function finishRestore(home, s, phase) {
   s.finished = true; s.phase = phase; save(home, s);

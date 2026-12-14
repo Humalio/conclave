@@ -234,7 +234,7 @@ describe('the Teams popup, a team switcher', () => {
   });
 
   it('is opened by the team page with the project\'s other teams and their kinds, and routes its buttons', () => {
-    expect(team).toContain("const others = t.project_id ? S.teams.filter((x) => x.project_id === t.project_id && x.id !== id) : [];");
+    expect(team).toContain("const others = S.teams.filter((x) => x.project_id === t.project_id && x.id !== id);");
     // It opens at once, with the kinds read last time; each kind is read after and written into its row.
     expect(team).toContain('const openTeam = (anchor) => {');
     expect(team).not.toContain('await Promise.all(others.map');
@@ -244,7 +244,7 @@ describe('the Teams popup, a team switcher', () => {
     expect(team).toContain("teamPop(anchor, 'Teams', tmSwitchH(t, { others, kinds, project: bps?.project.name || t.project_name || '', use: tmSwUse(WC?.teams[id], tUse), canNew: adm }), [], (r) => {");
     expect(team).toContain("if (r.matches('[data-tpage]')) openD('tpage', r.dataset.tpage);");
     expect(team).toContain("else if (r.matches('[data-tm-switch]')) openD('team', r.dataset.tmSwitch);");
-    expect(team).toContain("else if (r.matches('[data-tm-new]')) go('tbuild', bps && prjTakesTeam(bps.project) ? bps.project.id : undefined);");
+    expect(team).toContain("else if (r.matches('[data-tm-new]')) newTeam();");
     expect(fn('function teamPop(')).toContain("const r = e.target.closest('.lrow:not([data-gtoggle]),[data-bpv],[data-tm-row]');");
   });
 
@@ -257,7 +257,7 @@ describe('the Teams popup, a team switcher', () => {
   });
 
   it('opens a dialog from the Teams icon without a dropdown arrow and uses full-width cards on phones', () => {
-    expect(team).toContain("popBtn('team', 'Teams', 'team')");
+    expect(team).toContain("popBtn('team', 'Teams', 'team', 0, !soleTeam)");
     expect(line('  const popBtn = ')).not.toContain("ic('cdown')");
     expect(css).toContain('.tsw-card{width:100%');
     expect(css).toContain('.tm-pop .tsw-card .t-avs{display:flex;flex-wrap:wrap}');
@@ -406,14 +406,14 @@ describe('a popup', () => {
 describe('the team page', () => {
   it('puts Teams next to Ask on the board and in the phone Tasks section', () => {
     expect(team).toContain("a: prim(true) + popBtn('project', 'Project Management', 'graph', blkN) + projectNav");
-    expect(team).toContain("const teamTaskActions = askBtn + popBtn('team', 'Teams', 'team');");
+    expect(team).toContain("const teamTaskActions = askBtn + popBtn('team', 'Teams', 'team', 0, !soleTeam);");
     expect(css).toContain('.bh-acts>.btn{height:var(--board-action-height)}');
     expect(team).toContain('<span class="bh-acts">${teamTaskActions}');
     expect(team).toContain('<div class="tm-task-acts">${teamTaskActions}</div>');
     expect(team).not.toContain("'Briefings'");
     expect(team).toContain('const popOpen = { project: openProject, team: openTeam };');
     expect(team).toContain('popOpen[b.dataset.tmPop](b)');
-    expect(team).toContain('aria-haspopup="dialog"');
+    expect(team).toContain("${popup ? ' aria-haspopup=\"dialog\"' : ''}");
     expect(team).toContain("{ label: 'Project Management', icon: 'checklist', shortcut: 'Manage', phone: true, n: blkN, nLabel: blkL, fn: (btn) => openProject(btn) }");
     expect(team).toContain("label: 'Project Overview', icon: 'overview', view: 'blueprint', shortcut: 'Overview'");
     expect(team).toContain("label: 'Roadmap', icon: 'route', view: 'roadmap', shortcut: 'Roadmap'");
@@ -425,7 +425,7 @@ describe('the team page', () => {
     expect(team).not.toMatch(/hasProjectSettings|openSettings/);
     expect(team).toContain("[['Project tools', projectActions.filter(item => !item.bad)], ['Reports', reports], ['Meetings', meetings]");
     expect(team).toContain("const projectActions = [...prjPopActs(bps, id),");
-    expect(team).toContain("label: 'Task drafts & backlog', icon: 'note', fn: () => openD('prep', blArg({ team: id }))");
+    expect(team).toContain("label: 'Task drafts & backlog', icon: 'note', accent: true, fn: () => openD('prep', blArg({ team: id }))");
     // The current team card opens the Team page.
     for (const r of ["title: 'Way of working'", "title: 'Directives'", "title: 'Chats'", "title: 'Members'", "title: 'Settings'", "'data-tdyn'", "'data-tdirs'", "'data-tchats'", "'data-members'", "'data-tsettings'"]) expect(team).not.toContain(r);
     expect(team).toContain("tmSwitchH(t, {");
@@ -499,5 +499,63 @@ describe('the team page', () => {
 
   it('keeps a popup row to one line of meta', () => {
     expect(css).toContain('.tm-pop-b .lrow-meta{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}');
+  });
+});
+
+describe('Teams with one team in the project', () => {
+  const lineOf = (head: string) => { const i = team.indexOf(head); expect(i, head).toBeGreaterThan(-1); return team.slice(i, team.indexOf('\n', i)); };
+  const sole = (teams: { id: string; project_id: string | null }[], t: { project_id: string | null }, id: string) =>
+    new Function('S', 't', 'id', `${lineOf('const soleTeam = ')}\nreturn soleTeam;`)({ teams }, t, id) as boolean;
+  const popBtn = (n = 0, popup = true) => new Function('ic', 'blkL', `${lineOf('const popBtn = ')}\nreturn popBtn;`)(() => '', '')('team', 'Teams', 'team', n, popup) as string;
+
+  it('knows a project with one team, two teams, and a team with no project', () => {
+    expect(sole([{ id: 'tm_a', project_id: 'prj_1' }], { project_id: 'prj_1' }, 'tm_a')).toBe(true);
+    expect(sole([{ id: 'tm_a', project_id: 'prj_1' }, { id: 'tm_x', project_id: 'prj_2' }], { project_id: 'prj_1' }, 'tm_a')).toBe(true);
+    expect(sole([{ id: 'tm_a', project_id: 'prj_1' }, { id: 'tm_b', project_id: 'prj_1' }], { project_id: 'prj_1' }, 'tm_a')).toBe(false);
+    expect(sole([{ id: 'tm_a', project_id: null }, { id: 'tm_b', project_id: null }], { project_id: null }, 'tm_a')).toBe(true);
+  });
+
+  it('opens the Team page at once with one team, and the popup as before with two or more', () => {
+    expect(team).toContain("if (soleTeam) { openD('tpage', id); return; }");
+    expect(team.indexOf("if (soleTeam) { openD('tpage', id); return; }")).toBeLessThan(team.indexOf("teamPop(anchor, 'Teams', tmSwitchH("));
+    // The same button sits on the desktop board and in the phone Tasks section, so both open the page directly.
+    expect(team).toContain('<span class="bh-acts">${teamTaskActions}');
+    expect(team).toContain('<div class="tm-task-acts">${teamTaskActions}</div>');
+  });
+
+  it('says it opens a popup only when it does', () => {
+    expect(team).toContain("const teamTaskActions = askBtn + popBtn('team', 'Teams', 'team', 0, !soleTeam);");
+    expect(popBtn(0, false)).not.toContain('aria-haspopup');
+    expect(popBtn(0, false)).toContain('data-tm-pop="team"');
+    expect(popBtn(0, true)).toContain('aria-haspopup="dialog"');
+  });
+
+  it('keeps New team in Project Management for the admin when the popup is skipped', () => {
+    expect(team).toContain("if (S.me?.role === 'admin' && soleTeam) projectActions.push({ label: 'New team', icon: 'plus', fn: newTeam });");
+    expect(team).toContain("const newTeam = () => go('tbuild', bps && prjTakesTeam(bps.project) ? bps.project.id : undefined);");
+    expect(team).toContain("else if (r.matches('[data-tm-new]')) newTeam();");
+  });
+});
+
+describe('highlighted project tools', () => {
+  it('marks Budget, Bring a challenge and Task drafts & backlog with an accent flag, not by their labels', () => {
+    expect(fn('function prjPopActs(')).toContain("{ label: 'Budget', icon: 'note', accent: true, fn:");
+    expect(team).toContain("{ label: 'Bring a challenge', icon: 'plus', accent: true, fn:");
+    expect(team).toContain("{ label: 'Task drafts & backlog', icon: 'note', accent: true, fn:");
+    // The other project tools stay plain.
+    for (const label of ['Project repository', 'Export', 'Challenges', 'Log work…', 'Discarded']) {
+      const at = js.indexOf(`label: '${label}'`);
+      expect(at, label).toBeGreaterThan(-1);
+      expect(js.slice(at, js.indexOf('fn:', at)), label).not.toContain('accent');
+    }
+  });
+
+  it('draws a flagged row with one class, and the class colours its icon and title in the orange text tone', () => {
+    const rows: { cls: string }[] = [];
+    const teamPop = new Function('openSheet', 'closeSheet', 'ic', 'esc', 'row', 'overline', `${fn('function teamPop(')}\nreturn teamPop;`)(
+      () => ({ addEventListener: () => {} }), () => {}, () => '', (s: string) => s, (o: { cls: string }) => { rows.push(o); return ''; }, String);
+    teamPop('btn', 'T', '', [['Project tools', [{ label: 'Budget', accent: true }, { label: 'Export' }, { label: 'Start over', bad: true, accent: true }]]]);
+    expect(rows.map((r) => r.cls)).toEqual(['tm-pop-action tm-pop-accent', 'tm-pop-action', 'tm-pop-action bad-t']);
+    expect(css).toContain('.tm-pop-accent .lrow-lead,.tm-pop-accent .lrow-title{color:var(--accent-t)}');
   });
 });

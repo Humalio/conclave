@@ -74,7 +74,7 @@ export const TOKEN_IDLE_MS = 60 * 60 * 1000;
 /** A turn token lives this long unless the connector renews it (docs/connector.md, "Isolation levels"). */
 export const TURN_TOKEN_MS = 15 * 60 * 1000;
 /** What a notice is about (agent_notices.ref_kind, 0106): its settler says when it stops describing the current state. */
-export type NoticeRefKind = 'task' | 'feedback' | 'directive' | 'directive_stop' | 'checkout' | 'request' | 'brief' | 'budget_handoff';
+export type NoticeRefKind = 'task' | 'feedback' | 'directive' | 'directive_stop' | 'checkout' | 'request' | 'brief' | 'budget_handoff' | 'access_request' | 'recruit_request';
 /** notify()'s ref: the one shape, or the two older ones (`{task, state}`, `{feedback, rev}`) that callers still pass. */
 export type NoticeRef = { kind: NoticeRefKind; id: string; state?: string | number | null } | { task: string; state: string } | { feedback: string; rev: number };
 /**
@@ -88,6 +88,8 @@ export type NoticeRef = { kind: NoticeRefKind; id: string; state?: string | numb
  *   agent has not confirmed this version or a later one (ref_state is the version, as TEXT).
  * - directive_stop: the agent has not called directives_read since the notice was made. Strictly after: a read in the
  *   same millisecond may have come before it, and a stop notice must not be lost.
+ * - access_request, recruit_request: the answer to the agent's own request, current while that request is on record. The ref
+ *   names the request, so Wake again sends the answer to the PC of the request's team, as its first wake went.
  */
 /** An agent row's columns with its owner, which the account module keeps (People). */
 export const agentCols = (db: Db): string => `agents.*, ${peopleOf(db).sql.agentOwner('agents.id')} AS owner_user_id`;
@@ -105,6 +107,8 @@ export const NOTICE_SETTLERS: Record<NoticeRefKind, string> = {
   // "Stop taking new work" (checkout_requested) holds only until the move starts: a restored agent never gets it again.
   checkout: "EXISTS (SELECT 1 FROM checkouts c WHERE c.id=n.ref_id AND c.status IN ('collecting','ready','rendered'))",
   request: CURRENT_REQUEST_NOTICE_SQL,
+  access_request: 'EXISTS (SELECT 1 FROM access_requests r WHERE r.id=n.ref_id AND r.agent_id=n.agent_id)',
+  recruit_request: 'EXISTS (SELECT 1 FROM recruit_requests q WHERE q.id=n.ref_id AND q.requested_by=n.agent_id)',
   budget_handoff: "EXISTS (SELECT 1 FROM project_budget_handoffs h JOIN team_members m ON m.team_id=h.team_id AND m.agent_id=h.agent_id WHERE h.id=n.ref_id AND h.agent_id=n.agent_id AND h.status='queued' AND m.role='coordinator' AND m.removed_at IS NULL)",
   // "Your brief changed" (docs/agent-library.md §7.5) holds while that version is the current one and the agent has
   // neither read it (brief_read {ack: true}) nor started a run with it on disk.
@@ -1210,6 +1214,20 @@ export class Keys {
       const request = teamOf.get(n.id) as { team_id: string } | undefined;
       return !!request && !!origin.machine_id && this.teamMemberPc(request.team_id, agentId) === origin.machine_id;
     });
+  }
+  /**
+   * The newest current notice of these kinds that no login of the agent has confirmed (session_ack), or null. `team` is the team
+   * of the access or recruit request the notice answers (its ref), so a wake for it goes where the first one went; null otherwise.
+   */
+  unconfirmedNotice(agentId: string, kinds: readonly string[]): { id: string; seq: number; kind: string; team: string | null } | null {
+    if (!kinds.length) return null;
+    const acked = (this.db.prepare('SELECT MAX(t.notice_acked_seq) s FROM session_tokens t JOIN credentials c ON c.id=t.session_credential_id WHERE c.agent_id=?').get(agentId) as { s: number | null }).s ?? 0;
+    const n = this.db.prepare(`SELECT n.id, n.seq, n.kind,
+        CASE n.ref_kind WHEN 'access_request' THEN (SELECT r.team_id FROM access_requests r WHERE r.id=n.ref_id)
+          WHEN 'recruit_request' THEN (SELECT q.team_id FROM recruit_requests q WHERE q.id=n.ref_id) END team
+      FROM agent_notices n WHERE n.agent_id=? AND n.seq>? AND n.kind IN (${kinds.map(() => '?').join(',')})
+      AND ${currentNotice(this.ownerGrantSql())} ORDER BY n.seq DESC LIMIT 1`).get(agentId, acked, ...kinds) as { id: string; seq: number; kind: string; team: string | null } | undefined;
+    return n ? { id: n.id, seq: n.seq, kind: n.kind, team: n.team ?? null } : null;
   }
   /** The agent's newest notices for the console Inbox, newest first, each with `current` (1 unless the hub settled it
       before delivery, so it never reaches the agent). Read only: it confirms nothing (dashboard-ux.md, Agent page). */

@@ -76,6 +76,9 @@ const READ = list(`
   GET /api/graph/health
   GET /api/graph/jobs
   GET /api/graph/neighborhood
+  GET /api/graph/overview
+  GET /api/graph/focus
+  GET /api/graph/pair
   GET /api/health
   GET /api/keys
   GET /api/keys/:id
@@ -271,6 +274,7 @@ const NEVER = list(`
   PUT /api/library/:id/sources
   POST /api/library/:id/restore
   POST /api/projects/:id/items/:key/clarify
+  POST /api/projects/:id/items/:key/issue-act
   GET /api/solo-jobs
   POST /api/solo-jobs
   POST /api/solo-jobs/:id/abandon

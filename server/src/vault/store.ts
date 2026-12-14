@@ -51,11 +51,16 @@ export class VaultStore {
   hooks: { beforeTmp?: (abs: string) => void | Promise<void>; afterTmp?: (abs: string) => void | Promise<void> } = {};
   /** Resolves when the startup recovery and first scan are done. */
   ready: Promise<void> = Promise.resolve();
-  /** Listeners must not throw into the writer; errors are logged and swallowed. */
+  /** Listeners must not throw into the writer; errors are logged and swallowed. Note tracking is guarded the same way. */
   readonly listeners: ((e: RevisionEvent) => void)[] = [];
   /** Tell every listener (the graph); false if one threw, so the caller keeps the write intent for a retry. */
   private emit(e: RevisionEvent): boolean {
-    this.portable.observe(e);
+    // Note tracking must not stop the listeners (the graph, vault change notices). If it fails, the note's link is no longer
+    // verified, so it is never trusted on a change the tracker did not see.
+    try { this.portable.observe(e); } catch (err) {
+      console.error('note tracking failed', err);
+      try { this.portable.unavailable(e.fileId); } catch { /* the database itself failed; the listeners still run */ }
+    }
     let ok = true;
     for (const l of this.listeners) { try { l(e); } catch (err) { ok = false; console.error('revision listener failed', err); } }
     return ok;

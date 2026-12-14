@@ -63,7 +63,11 @@ export class TaskKnowledge {
   }
 
   remove(task: string, id: string): void {
-    this.db.prepare('DELETE FROM task_knowledge WHERE task_id=? AND id=?').run(task,id);
+    tx(this.db, () => {
+      const file = (this.db.prepare('SELECT file_id FROM task_knowledge WHERE task_id=? AND id=?').get(task,id) as { file_id: string | null } | undefined)?.file_id ?? null;
+      this.db.prepare('DELETE FROM task_knowledge WHERE task_id=? AND id=?').run(task,id);
+      this.store.portable.prune(file); // the linked file's own history row goes with the last reference that names it
+    });
   }
 
   console(task: string, team: string, member: PersonScope | undefined, approvals: TeamApprovals): KnowledgeReference[] {

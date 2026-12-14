@@ -314,7 +314,7 @@ if (cmd === 'mcp') {
   } else usage('job-ssh takes list, allow <alias>, or revoke <alias>');
 } else if (cmd === 'destinations') {
   const d = await import('./connector/destinations.mjs');
-  const f = flags(rest, ['--label', '--hub'], ['--json', '--source-read', '--source-write', '--repository-sync', '--no-repository-sync', '--agent-decisions', '--operator-decisions']);
+  const f = flags(rest, ['--label', '--hub', '--repository-project'], ['--json', '--source-read', '--source-write', '--repository-sync', '--no-repository-sync', '--agent-decisions', '--operator-decisions']);
   const [sub, arg, file] = f._;
   if (sub === 'include' || sub === 'exclude') {
     const [hubKey] = await choosePairedHub(home, f.hub);
@@ -327,11 +327,12 @@ if (cmd === 'mcp') {
     const agentDecisions = f['agent-decisions'] ? true : f['operator-decisions'] ? false : undefined;
     if (f['repository-sync'] && f['no-repository-sync']) usage('Choose one repository sync mode');
     const repositorySync = f['repository-sync'] ? true : f['no-repository-sync'] ? false : undefined;
+    if (repositorySync && !f['repository-project']) usage('--repository-sync needs --repository-project <project id>: the one hub project this folder syncs with');
     const changeSource = sourceRead || sourceWrite || (sub === 'access' && agentDecisions === undefined && repositorySync === undefined);
     const [hubKey] = sub === 'access' || sourceRead || sourceWrite || agentDecisions !== undefined || repositorySync !== undefined ? await choosePairedHub(home, f.hub) : [];
     const folder = sub === 'add' ? resolve(arg) : d.resolveDestination(home, arg)?.path;
     if (!folder) usage('no destination with that id');
-    const r = d.addDestination(home, folder, f.label, { hubKey, ...(changeSource ? { sourceRead, sourceWrite } : {}), agentDecisions, repositorySync });
+    const r = d.addDestination(home, folder, f.label, { hubKey, ...(changeSource ? { sourceRead, sourceWrite } : {}), agentDecisions, repositorySync, repositoryProject: f['repository-project'] });
     if (!r.ok) { process.stderr.write(`conclave: ${r.reason}\n`); process.exit(1); }
     process.stdout.write(`${r.existed ? 'already approved' : 'approved'}: ${r.destination.label} (${r.destination.id}). The hub sees the label only, never the folder.\n`);
   } else if (sub === 'remove') {
@@ -342,7 +343,7 @@ if (cmd === 'mcp') {
     if (f.json) process.stdout.write(JSON.stringify(list.map(({ id, label }) => ({ id, label }))) + '\n');
     else if (!list.length) process.stdout.write('no restore destination is approved on this PC (conclave destinations add <folder>)\n');
     else for (const x of list) process.stdout.write(`${x.id}  ${x.label}  ${x.path}\n`);
-  } else usage('destinations takes add <folder>, access <id> [--hub id] [--repository-sync | --no-repository-sync] [--source-read] [--source-write] [--agent-decisions | --operator-decisions], include|exclude <id> <relative-file> --hub id, remove <id> or nothing');
+  } else usage('destinations takes add <folder>, access <id> [--hub id] [--repository-sync --repository-project <project id> | --no-repository-sync] [--source-read] [--source-write] [--agent-decisions | --operator-decisions], include|exclude <id> <relative-file> --hub id, remove <id> or nothing');
   process.exit(0);
 } else if (cmd === 'restores') {
   // The start lines of the teams restored on this PC (also on the local screen): one command per agent.

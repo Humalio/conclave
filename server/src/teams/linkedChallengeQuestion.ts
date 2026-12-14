@@ -69,6 +69,16 @@ export function linkedChallenge(db: Db, question: string) {
     .get(question) as { id: string; revision: number; stage: string; status: string } | undefined;
 }
 // Called within the canonical question settlement transaction; normal question delivery owns the single wake.
+/**
+ * The question no longer decides its challenge (declined, as the withdraw trigger of 0290_challenge_questions.sql does for a
+ * withdrawn one): the link goes, the challenge stays open with its recommendation, and its revision changes.
+ */
+export function unlinkChallengeQuestion(db: Db, question: string, now: number) {
+  db.prepare(`UPDATE challenges SET revision=revision+1,updated_at=?
+    WHERE status='open' AND id=(SELECT challenge_id FROM challenge_questions WHERE question_id=?)`).run(now, question);
+  db.prepare('DELETE FROM challenge_questions WHERE question_id=?').run(question);
+}
+
 export function settleChallengeQuestion(
   db: Db,
   question: string,

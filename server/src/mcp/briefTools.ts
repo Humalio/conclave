@@ -24,6 +24,8 @@ export function registerBriefTools(reg: Reg, library: Library, ToolError: ToolEr
         data: { trust: 'L0', items: page, total: items.length, next_offset: offset + page.length < items.length ? offset + page.length : null } };
     }
     if (a.item) {
+      // ack records a read of the whole brief; with one item it would be dropped silently (the notice would stay).
+      if (a.ack) throw new ToolError('invalid_argument', 'Choose either one item or a whole-brief read with ack.');
       const i = run(() => library.readItem(me, a.item));
       return { text: '## ' + i.title + ' (' + i.id + ' v' + i.version + ')\n\n' + i.text,
         data: { trust: 'L0', item: i } };

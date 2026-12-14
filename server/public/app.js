@@ -110,6 +110,12 @@ function copy(text, ok) {
   else fb();
   function fb() { const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); let r = false; try { r = document.execCommand('copy'); } catch { r = false; } t.remove(); if (r) done(); else failed(); }
 }
+/* A text Copy button reads "Copied" for a moment after a copy that worked (the resource card's address row). */
+function copiedFlash(b) {
+  clearTimeout(b._copied);
+  b.textContent = 'Copied';
+  b._copied = setTimeout(() => { b.textContent = 'Copy'; }, 1600);
+}
 const codeBox = (text, big) => `<div class="code mono" data-v="${esc(text)}">${esc(text)}<button class="btn ${big ? 'pri' : 'ic'} sm cp" data-copy aria-label="Copy">${ic('copy')}</button></div>`;
 const sec = (h, b, extra = '') => `<section class="sec"><h4>${h}${extra}</h4>${b}</section>`;
 /* act: one text action (trusted markup), such as Clear filters under a filtered list that came out empty. */
@@ -392,6 +398,122 @@ function closeSheet(force) {
   opener && opener.isConnected && opener.focus && opener.focus({ preventScroll: true });
   onClose && onClose();
 }
+/* Agent picker (docs/modules.md, Console building blocks): a select of agents that shows each one's app as a logo, its name and the
+   model it runs now as a chip, under its team as a heading. agentPicker({ id, agents, value, extra, label }) returns the markup: a
+   hidden input #id, which the form reads as it read the select, and the button that opens the list (a popover under it on a desktop,
+   a bottom sheet on a phone: openSheet). agents: [{ id, label, name?, client, model?, team_name? }], shown by name (label when none);
+   extra: the choices before the agents, [{ value, label, note?, icon? }]. The list is a listbox and works like a select: arrow keys,
+   Home, End, Enter or Space to choose, Esc to close, and type-ahead. A choice sets the input and fires its change event.
+   agentPickerSet(id, { agents, extra, value }) draws it again after its data changed. */
+const AP_APPS = { claude: ['Claude Code', 'cl'], codex: ['Codex', 'cx'], hermes: ['Hermes', 'hm'] };
+const AP = new Map(); // picker id -> { agents, extra, label }
+/** A model id or label as its short name (Opus, Sonnet, Haiku, GPT-5, Qwen 3…), or '' when it is not known: the chip is then left out. */
+function apModel(m) {
+  const s = String(m ?? '').trim();
+  if (!s || /^(unknown|default|pc[ _-]?default|null|none)$/i.test(s)) return '';
+  const fam = /\b(fable|opus|sonnet|haiku)\b/i.exec(s.replace(/[-_./:]/g, ' '));
+  if (fam) return cap(fam[1].toLowerCase());
+  const gpt = /gpt[-_ ]?(\d+(?:\.\d+)?)(?:[-_ ]?(mini|nano|pro)\b)?/i.exec(s);
+  if (gpt) return 'GPT-' + gpt[1] + (gpt[2] ? ' ' + gpt[2].toLowerCase() : '');
+  const qwen = /qwen[-_ ]?(\d+(?:\.\d+)?)/i.exec(s);
+  if (qwen) return 'Qwen ' + qwen[1];
+  const last = s.split('/').pop().split(':')[0];
+  return last.length > 16 ? last.slice(0, 15) + '…' : last;
+}
+const apApp = (client) => (AP_APPS[client] || [client ? cap(String(client)) : 'Agent'])[0];
+/** The choices in list order: the extra ones, then the agents team by team (each team where its first agent was). */
+function apChoices(id) {
+  const p = AP.get(id); if (!p) return [];
+  const teams = [];
+  for (const a of p.agents) if (!teams.includes(a.team_name || '')) teams.push(a.team_name || '');
+  return [...p.extra.map((x) => ({ value: String(x.value), label: x.label, note: x.note || '', icon: x.icon || 'chat', extra: true })),
+    ...teams.flatMap((t) => p.agents.filter((a) => (a.team_name || '') === t)
+      .map((a) => ({ value: String(a.id), label: a.name || a.label, client: a.client || '', model: apModel(a.model), team: t })))];
+}
+const apMark = (c) => c.extra ? `<span class="ap-logo ap-no" aria-hidden="true">${ic(c.icon)}</span>`
+  : `<span class="ap-logo ap-${AP_APPS[c.client]?.[1] || 'no'}" role="img" aria-label="${esc(apApp(c.client))}" title="${esc(apApp(c.client))}">${ic(AP_APPS[c.client] ? 'app-' + c.client : 'bot')}</span>`;
+const apChip = (c) => (c.model ? `<span class="ap-model${/^(Fable|Opus)$/.test(c.model) ? ' top' : ''}">${esc(c.model)}</span>` : '');
+const apFace = (c) => (c ? apMark(c) + `<span class="ap-name">${esc(c.label)}</span>` + apChip(c) : '') + '<span class="ap-caret" aria-hidden="true">▾</span>';
+const apSays = (c, label) => label + ': ' + (c ? [c.label, c.extra ? '' : apApp(c.client), c.model].filter(Boolean).join(', ') : 'none');
+function agentPicker({ id, agents = [], value, extra = [], label = 'Send to' }) {
+  AP.set(id, { agents, extra, label });
+  const cs = apChoices(id), cur = cs.find((c) => c.value === String(value ?? '')) || cs[0];
+  return `<span class="ap"><input type="hidden" id="${esc(id)}" name="${esc(id)}" value="${esc(cur?.value ?? '')}">`
+    + `<button type="button" class="ap-btn" data-ap-btn="${esc(id)}" aria-haspopup="listbox" aria-expanded="false" aria-label="${esc(apSays(cur, label))}">${apFace(cur)}</button></span>`;
+}
+/** The open list's options, each team's agents in a group under its heading. */
+function apList(id, cur) {
+  let html = '', team = null, g = 0;
+  apChoices(id).forEach((c, n) => {
+    if (!c.extra && c.team !== team) {
+      if (team) html += '</div>';
+      team = c.team;
+      if (team) { g++; html += `<div role="group" aria-labelledby="${esc(id)}-g${g}"><div class="ap-grp" id="${esc(id)}-g${g}">${esc(team)}</div>`; }
+    }
+    const on = c.value === cur;
+    html += `<div role="option" class="ap-opt" id="${esc(id)}-o${n}" data-ap-i="${n}" aria-selected="${on}">${apMark(c)}<span class="ap-n">${esc(c.label)}`
+      + `${c.note ? `<small>${esc(c.note)}</small>` : ''}</span>${apChip(c)}<span class="ap-ck" aria-hidden="true">${on ? '✓' : ''}</span></div>`;
+  });
+  return html + (team ? '</div>' : '');
+}
+/** One key in the open list: where the active option goes, and whether it is chosen. Type-ahead finds the next name that starts with
+   what was typed in the last 700 ms. null: a key the list leaves alone (Tab, Esc: the sheet's). */
+function apKey(key, at, labels, ta, now) {
+  const end = labels.length - 1;
+  if (key === 'ArrowDown') return { at: Math.min(end, at + 1), ta };
+  if (key === 'ArrowUp') return { at: Math.max(0, at - 1), ta };
+  if (key === 'Home' || key === 'PageUp') return { at: 0, ta };
+  if (key === 'End' || key === 'PageDown') return { at: end, ta };
+  const typing = now - ta.t < 700 && ta.buf;
+  if (key === 'Enter' || (key === ' ' && !typing)) return { at, ta, pick: true };
+  if (key.length !== 1) return null;
+  const buf = (typing ? ta.buf : '') + key.toLowerCase();
+  for (let k = buf.length === 1 ? 1 : 0; k <= labels.length; k++) {
+    const n = (at + k) % labels.length;
+    if (String(labels[n]).toLowerCase().startsWith(buf)) return { at: n, ta: { buf, t: now } };
+  }
+  return { at, ta: { buf, t: now } };
+}
+function apDraw(id) {
+  const input = document.getElementById(id), btn = input?.parentNode?.querySelector('[data-ap-btn]'), p = AP.get(id);
+  if (!btn || !p) return;
+  const cs = apChoices(id), c = cs.find((x) => x.value === input.value) || cs[0];
+  if (c && input.value !== c.value) input.value = c.value;
+  btn.innerHTML = apFace(c); btn.setAttribute('aria-label', apSays(c, p.label));
+}
+/** Sets the picker to value, as a person choosing it would: the input's change event fires when it changed. */
+function apChoose(id, value) {
+  const input = document.getElementById(id); if (!input) return;
+  const changed = input.value !== value;
+  input.value = value; apDraw(id);
+  if (changed) input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+function agentPickerSet(id, { agents, extra, value } = {}) {
+  const p = AP.get(id); if (!p) return;
+  if (agents) p.agents = agents;
+  if (extra) p.extra = extra;
+  const input = document.getElementById(id);
+  if (input && value !== undefined) input.value = String(value ?? '');
+  apDraw(id);
+}
+function apOpen(btn) {
+  const id = btn.dataset.apBtn, input = document.getElementById(id), p = AP.get(id);
+  if (!p || !input) return;
+  const cs = apChoices(id), labels = cs.map((c) => c.label);
+  let at = Math.max(0, cs.findIndex((c) => c.value === input.value)), ta = { buf: '', t: 0 };
+  const sh = openSheet({ html: `<div class="sheet-list ap-list" role="listbox" tabindex="0" aria-label="${esc(p.label)}">${apList(id, input.value)}</div>`,
+    anchor: btn, cls: 'ap-sheet', align: 'start', onClose: () => btn.setAttribute('aria-expanded', 'false') });
+  btn.setAttribute('aria-expanded', 'true');
+  const lb = $('.ap-list', sh), opts = $$('[role=option]', lb);
+  const mark = () => { opts.forEach((o, n) => o.classList.toggle('ap-on', n === at)); lb.setAttribute('aria-activedescendant', opts[at].id); opts[at].scrollIntoView({ block: 'nearest' }); };
+  const pick = (n) => { apChoose(id, cs[n].value); closeSheet(); };
+  mark();
+  lb.addEventListener('keydown', (e) => { const r = apKey(e.key, at, labels, ta, Date.now()); if (!r) return; e.preventDefault(); ta = r.ta; at = r.at; if (r.pick) pick(at); else mark(); });
+  lb.addEventListener('click', (e) => { const o = e.target.closest('[role=option]'); if (o) pick(Number(o.dataset.apI)); });
+}
+document.addEventListener('click', (e) => { const b = e.target.closest?.('[data-ap-btn]'); if (b) apOpen(b); });
+document.addEventListener('keydown', (e) => { const b = e.target.closest?.('[data-ap-btn]'); if (b && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); apOpen(b); } });
+
 /* The one-time view guard (docs/onboarding.md#key-prompts-a-new-rotated-or-reissued-session-key): a screen or sheet that shows
    a key prompt, a raw key or an onboarding prompt once asks "You haven't copied this prompt. Close anyway?" before it closes
    (Back, Escape, the scrim, the rail, a link) until Copy was pressed or the key or PC was used. onceArm(el) starts it for el;
@@ -456,16 +578,18 @@ function setDetailBar(d, trail) {
    itself (aria-current="page"; a button when it has attrs, as the topology pin). On phones the middle segments collapse to "…":
    a button that opens the whole path when opts.more gives its attributes, else a mark. opts: { cls, label (the nav's
    aria-label), more, tail (a separator after the last segment, for a title that follows) }. Labels and attribute values are
-   escaped here. */
+   escaped here. A segment with from is the page the operator came from (navTrail().came): accent text on the accent-soft
+   background, a back arrow before the label, "Back to <label>"; it never folds into "…". */
 function crumbsH(segs, opts = {}) {
   const sep = ic('chev', 'sep'), last = segs.length - 1, fold = segs.length > 2;
   const at = (a) => Object.entries(a || {}).map(([k, v]) => ` ${k}="${esc(v)}"`).join('');
-  const txt = (s) => `${s.icon ? ic(s.icon) : ''}<span>${esc(s.label)}</span>`;
+  const txt = (s) => `${s.from ? ic('ret') : s.icon ? ic(s.icon) : ''}<span>${esc(s.label)}</span>`;
+  const fromA = (s) => (s.from ? ` class="cr-from-link" aria-label="Back to ${esc(s.label)}"` : '');
   const one = (s) => (s.cur ? (s.attrs ? `<button type="button" aria-current="page"${at(s.attrs)}>${txt(s)}</button>` : `<span aria-current="page">${txt(s)}</span>`)
-    : s.href ? `<a href="${esc(s.href)}"${at(s.attrs)}>${txt(s)}</a>` : `<button type="button"${at(s.attrs)}>${txt(s)}</button>`);
+    : s.href ? `<a href="${esc(s.href)}"${fromA(s)}${at(s.attrs)}>${txt(s)}</a>` : `<button type="button"${fromA(s)}${at(s.attrs)}>${txt(s)}</button>`);
   const more = fold ? `<span class="cr cr-more">${sep}${opts.more ? `<button type="button" class="more"${at(opts.more)} aria-label="Show the whole path">…</button>` : '<span class="more" aria-hidden="true">…</span>'}</span>` : '';
   return `<nav class="crumbs${opts.cls ? ' ' + opts.cls : ''}" aria-label="${esc(opts.label || 'Breadcrumb')}">${segs.map((s, i) => (i
-    ? `<span class="cr${fold && i < last ? ' cr-mid' : ''}${s.cur ? ' cr-cur' : ''}">${sep}${one(s)}</span>` : one(s) + more)).join('')}${opts.tail && segs.length ? sep : ''}</nav>`;
+    ? `<span class="cr${fold && i < last ? ' cr-mid' : ''}${s.cur ? ' cr-cur' : ''}${s.from ? ' cr-from' : ''}">${sep}${one(s)}</span>` : one(s) + more)).join('')}${opts.tail && segs.length ? sep : ''}</nav>`;
 }
 /* Hub actions (Lockdown, two-factor, theme, sign out). On phones a detail screen hides the page app bar, so its overflow lists them too. */
 const ideaCreateAction = ({id, action}) => id === 'ideas' && action.label === 'New idea';
@@ -983,6 +1107,17 @@ async function refreshTopo() {
 /* Back on Home or Topology after another screen: its own data was not read there, so read it now when the copy is over 10 s old. */
 const drawnStale = (screen) => S.me && Date.now() - readAt[screen] > 10000;
 /* The views the background refresh redraws in place while they are open. */
+/* Lists opened with Show all, Show more or a "· Show" fold stay open when the screen redraws itself (the live refresh): each is
+   remembered by screen address and list until it is folded again, as for the challenge messages (challenges.js). */
+const OPENED_MORE = new Set();
+const moreKey = (id) => (globalThis.location?.hash || '#') + '|' + id;
+/* A "Show all" row that toggles .all on its box (data-more="<box id>"); closed(box) is its label while folded. */
+function bindMore(b, closed) {
+  const k = moreKey(b.dataset.more);
+  const set = (all) => { const bx = $('#' + b.dataset.more); if (!bx) return; bx.classList.toggle('all', all); b.setAttribute('aria-expanded', String(all)); b.querySelector('.lrow-title').textContent = all ? 'Show fewer' : closed(bx); if (all) OPENED_MORE.add(k); else OPENED_MORE.delete(k); };
+  b.onclick = () => set(!$('#' + b.dataset.more)?.classList.contains('all'));
+  if (OPENED_MORE.has(k)) set(true);
+}
 const REFRESH_VIEWS = new Set(['team', 'tpage', 'sessions', 'pcs', 'pc', 'tasks', 'backlog', 'prep', 'feedback', 'decisions', 'dec', 'directives', 'library', 'litem', 'tdirs', 'tchats', 'tses', 'blueprint', 'bp', 'ob']);
 /* Folder decisions answered so far. A refresh whose read was out while one was answered keeps the PC and Needs you lists it has: the read is older. */
 let fdDone = 0;
@@ -1822,12 +1957,12 @@ function relaySheet(r) {
 }
 
 /* Vault → Knowledge. Keep public hash routes stable when changing the displayed tab names. */
-const KG_TABS = [['health', 'Overview'], ['entities', 'Entities'], ['coverage', 'Coverage'], ['flags', 'Inconsistencies'], ['merges', 'Merges'], ['jobs', 'Processing'], ['settings', 'Settings']];
+const KG_TABS = [['health', 'Overview'], ['graph', 'Graph'], ['entities', 'Entities'], ['coverage', 'Coverage'], ['flags', 'Inconsistencies'], ['merges', 'Merges'], ['jobs', 'Processing'], ['settings', 'Settings']];
 const KG_F = { q: '', flag: 'open', kind: '', review: '', job: 'queued' };
 const KG_JOB = [['queued', 'Queued'], ['leased', 'Working'], ['parked', 'Parked'], ['done', 'Done']];
 const KG_JOBTYPE = { index_note: 'Index note', impact_check: 'Impact check', verify_sample: 'Verify sample', entity_merge: 'Merge entities', refresh_summary: 'Refresh summary', summarize_community: 'Summarize community' };
 const KG_KIND = { stale: ['Stale', 'warn'], contradiction: ['Contradiction', 'bad'] };
-const kgTab = (a) => (KG_TABS.some(([k]) => k === a) ? a : 'health');
+const kgTab = (a) => { a = String(a || '').split('?')[0]; return KG_TABS.some(([k]) => k === a) ? a : 'health'; };
 const kgPct = (used, cap) => (cap ? Math.min(100, Math.round((used / cap) * 100)) : 0);
 /* A usage meter for a trailing slot: bar + percent. Over 80 % (the share ordinary jobs may use) turns warn, the full cap bad. */
 const kgMeter = (pct, label, usage = true) => `<span class="kg-meter"><span class="pb" role="progressbar" aria-label="${esc(label)}" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i class="${!usage ? '' : pct >= 100 ? 'bad' : pct >= 80 ? 'warn' : ''}" style="width:${pct}%"></i></span><span class="kg-pct">${pct}%</span></span>`;
@@ -1839,12 +1974,14 @@ const kgReopen = (tab) => openD('knowledge', tab, true);
 
 async function knowledgeView(arg) {
   const [page, entity] = String(arg || '').split('/');
+  // An older #knowledge/health/<entity> link opens that entity in the graph explorer.
+  if (page === 'health' && entity) return knowledgeView('graph?e=' + encodeURIComponent(entity));
   const tab = kgTab(page);
   const h = await api('/graph/health');
   const q = h.queue || {};
   const counts = { flags: h.open_inconsistency_groups ?? (h.stale_flags_open || 0) + (h.contradictions_open || 0), merges: h.pending_merges || 0, jobs: (q.queued || 0) + (q.leased || 0) + (q.parked || 0) };
   const tabs = `<nav class="tabs kg-tabs" role="tablist" aria-label="Knowledge sections">${KG_TABS.map(([k, l]) => `<button type="button" role="tab" aria-selected="${k === tab}" class="${k === tab ? 'on' : ''}" data-kg-tab="${k}">${l}${counts[k] ? `<span class="cnt">${counts[k]}</span>` : ''}</button>`).join('')}</nav>`;
-  const body = tab === 'health' ? await kgOverview(h, entity) : await ({ entities: kgEntities, coverage: kgCoverage, flags: kgFlags, merges: kgMerges, jobs: kgJobs, settings: kgSettings })[tab](h);
+  const body = tab === 'health' ? await kgOverview(h) : tab === 'graph' ? await kgGraph(h, kgxState(arg)) : tab === 'flags' ? await kgFlags(h, entity) : await ({ entities: kgEntities, coverage: kgCoverage, flags: kgFlags, merges: kgMerges, jobs: kgJobs, settings: kgSettings })[tab](h);
   const canRecompute = tab === 'health' && (h.notes > 0 || h.claims > 0 || h.communities > 0);
   const canReload = tab === 'jobs' || tab === 'flags' || tab === 'merges';
   const doRefresh = () => run(async () => { const r = await post('/graph/refresh'); toast(`Refreshed: ${r.communities} ${r.communities === 1 ? 'community' : 'communities'}`); kgReopen(tab); });
@@ -1898,53 +2035,439 @@ function kgCoverage(h) {
     after() { $$('[data-kg-folder]').forEach((x) => (x.onclick = () => openD('vault', { ...vaultState(), path: x.dataset.kgFolder }))); } };
 }
 
-const kgFocusEntity = (id) => openD('knowledge', `health/${id}`);
+const kgFocusEntity = (id) => { KGX.trail = []; openD('knowledge', kgxArg({ e: String(id), h: 1 })); };
 const kgClaimLabel = (predicate) => String(predicate || '').replace(/[_-]+/g, ' ');
 function kgClaimEvidence(claim) {
   const link = claim.path ? `<a href="${esc(vlHref(claim.path, claim.anchor || ''))}">${esc(claim.path.split('/').pop())}</a>` : 'Source note unavailable';
   return `<article class="kg-evidence"><strong>${esc(claim.text)}</strong>${claim.quote ? `<blockquote>${esc(claim.quote)}</blockquote>` : ''}
     <p class="meta">${link}${claim.path && !claim.current_source ? ' · Source changed' : ''}</p></article>`;
 }
-async function kgOverview(h, entityId) {
+async function kgOverview(h) {
   const { stats, details } = kgHealth(h);
-  const { entity, claims } = h.claims > 0 || entityId ? await api('/graph/neighborhood' + (entityId ? `?entity=${encodeURIComponent(entityId)}` : '')) : { entity: null, claims: [] };
-  if (!entity) return { b: stats + (h.notes > 0 ? '' : `<div class="pcard">${none('graph', 'Add a note in Contents to get started with Knowledge.', false)}</div>`)
-    + (h.notes > 0 ? `<div class="pcard">${none('graph', 'No entity connections to show yet', false)}</div>` : '') + details };
-  const groups = new Map();
-  const other = [];
-  for (const claim of claims) {
-    const outgoing = claim.subject_id === entity.id;
-    const id = outgoing ? claim.object_id : claim.subject_id;
-    if (!id || id === entity.id) { other.push(claim); continue; }
-    const key = `${outgoing ? 'out' : 'in'}:${id}`;
-    if (!groups.has(key)) groups.set(key, { id, name: outgoing ? claim.object_name : claim.subject_name, outgoing, claims: [] });
-    groups.get(key).claims.push(claim);
+  if (!(h.claims > 0)) return { b: stats + `<div class="pcard">${none('graph', h.notes > 0 ? 'No entity connections to show yet' : 'Add a note in Contents to get started with Knowledge.', false)}</div>` + details };
+  // The entity graph is its own tab now (Knowledge → Graph, the explorer below); Overview points to it.
+  const graph = `<section class="pcard kg-graph-card">${kd('Graph', '<button type="button" class="btn sm" data-kg-tab="graph">Open the graph</button>')}
+    <p class="meta">The vault's knowledge as groups, then one entity with its neighbours in rings and the claims behind each link.</p></section>`;
+  return { b: stats + graph + details };
+}
+
+/* ---------- Knowledge graph explorer (designs/kg-explorer.md, with its revision 1) ----------
+   Knowledge → Graph. Overview: the curator communities as bubbles (area = entities, line = relations between them, red badge = open
+   conflicts), at most 40 plus "Other groups (N)", in a circle packing computed once per response. Focus: one entity in the centre, its
+   top-ranked neighbours (at most 25, ranked by the hub) on a 1-hop and a 2-hop ring, each entity type in a fixed slice so an entity lands
+   in the same place every time; the rest of a type is a fold chip ("+12 papers") that opens the next page of that type. One line per
+   pair: thickness = claims, style = the worst status. Drawn on one <canvas>; hit-testing uses the computed positions. The side panel
+   shows the selected line's claims (GET /api/graph/pair) and the entity's facts. State lives in the address:
+   #knowledge/graph?e=<entity>&h=2&c=1&p=<project>&t=<type>&o=<offset>&a=<id>&b=<id>, so Back works. Admin only, like the hub routes. */
+const KGX_TYPES = ['person', 'goal', 'experiment', 'dataset', 'request', 'folder', 'project', 'paper', 'concept', 'other']; // clockwise from the top; fixed
+const KGX_TYPE_SET = new Set(KGX_TYPES);
+const KGX_MAX = 25; // nodes on screen around an entity, the centre not counted (designs/kg-explorer.md, rule 2)
+const KGX_R1 = 150, KGX_R2 = 250;
+/** An entity's type as one of the fixed slices: lower case, singular ("Papers" → paper); anything else is "other". */
+const kgxType = (t) => { const s = String(t || '').trim().toLowerCase().replace(/[\s_-]+/g, ' ').replace(/ies$/, 'y').replace(/s$/, ''); return KGX_TYPE_SET.has(s) ? s : s === 'people' ? 'person' : 'other'; };
+const kgxTypes = (t) => ({ person: 'people', other: 'others' })[t] || t + 's';
+/** The address state of the explorer, from the route argument "graph?e=…". */
+function kgxState(arg) {
+  const q = new URLSearchParams(String(arg || '').split('?')[1] || '');
+  const id = (k) => { const v = q.get(k) || ''; return /^[A-Za-z0-9_.:-]{1,120}$/.test(v) ? v : ''; };
+  const t = /^[^\u0000-\u001f<>"&]{1,100}$/.test(q.get('t') || '') ? q.get('t') : ''; // the entity type as the hub stores it
+  return { e: id('e'), h: q.get('h') === '2' ? 2 : 1, c: q.get('c') === '1', p: id('p'), v: ['claims', 'graph'].includes(q.get('v')) ? q.get('v') : '',
+    t, o: t ? Math.max(0, Math.min(100000, parseInt(q.get('o') || '0', 10) || 0)) : 0, a: id('a'), b: id('b') };
+}
+function kgxArg(s) {
+  const q = new URLSearchParams();
+  if (s.e) q.set('e', s.e);
+  if (s.e && s.h === 2) q.set('h', '2');
+  if (s.c) q.set('c', '1');
+  if (s.p) q.set('p', s.p);
+  if (s.v) q.set('v', s.v);
+  if (s.e && s.t) { q.set('t', s.t); if (s.o) q.set('o', String(s.o)); }
+  if (s.e && s.a && s.b) { q.set('a', s.a); q.set('b', s.b); }
+  const str = q.toString();
+  return 'graph' + (str ? '?' + str : '');
+}
+/** The hub route behind a state: the overview, or the focus around s.e. */
+const kgxFocusUrl = (s) => '/graph/focus?' + new URLSearchParams({ entity: s.e, hops: String(s.h), ...(s.c ? { conflicts: '1' } : {}), ...(s.p ? { project: s.p } : {}),
+  ...(s.t ? { type: s.t, offset: String(s.o) } : {}) });
+const kgxOverviewUrl = () => '/graph/overview';
+
+/** Circle packing for the overview, computed once per response: the largest bubble in the middle, each next one at the free spot
+   nearest the middle, touching one already placed. Radius follows the square root of the entity count (area = count). */
+function kgxPack(items, gap = 14) {
+  const max = Math.max(1, ...items.map((c) => c.size || 1));
+  const rad = (c) => 26 + 54 * Math.sqrt((c.size || 1) / max);
+  const placed = [];
+  for (const c of [...items].sort((x, y) => (y.size || 0) - (x.size || 0) || String(x.id).localeCompare(String(y.id)))) {
+    const r = rad(c);
+    if (!placed.length) { placed.push({ ...c, x: 0, y: 0, r }); continue; }
+    let best = null;
+    for (const p of placed) for (let k = 0; k < 36; k++) {
+      const a = (k / 36) * Math.PI * 2, x = p.x + Math.cos(a) * (p.r + r + gap), y = p.y + Math.sin(a) * (p.r + r + gap);
+      if (placed.some((q) => Math.hypot(q.x - x, q.y - y) < q.r + r + gap - 0.01)) continue;
+      const d = Math.hypot(x, y * 1.4); // a little wider than tall, like the canvas
+      if (!best || d < best.d - 1e-9) best = { x, y, d };
+    }
+    placed.push({ ...c, x: best.x, y: best.y, r });
   }
-  const edges = [...groups.values()];
-  const lane = (outgoing) => {
-    const nodes = edges.map((edge, i) => edge.outgoing !== outgoing ? '' : `<div class="kg-graph-branch">
-      <button type="button" class="kg-node" data-kg-entity="${esc(edge.id)}">${esc(edge.name)}${ic('chev')}</button>
-      <button type="button" class="kg-edge" data-kg-edge="${i}" aria-label="${esc(`Read evidence for ${outgoing ? entity.name + ' to ' + edge.name : edge.name + ' to ' + entity.name}`)}" aria-controls="kgEvidence" aria-pressed="false"><span aria-hidden="true">${outgoing ? '↓' : '↑'}</span><span>${esc(edge.claims.length === 1 ? kgClaimLabel(edge.claims[0].predicate) : plural(edge.claims.length, 'claim'))}</span></button></div>`).join('');
-    return nodes ? `<section class="kg-graph-lane"><h4>${outgoing ? 'Links from this entity' : 'Links to this entity'}</h4><div class="kg-graph-nodes">${nodes}</div></section>` : '';
-  };
-  const graph = `<section class="pcard kg-graph-card">${kd('Entity graph', '<button type="button" class="btn sm" data-kg-tab="entities">Find an entity</button>')}
-    <div class="kg-graph"><div class="kg-focus"><strong>${esc(entity.name)}</strong>${entity.type ? `<span class="meta">${esc(kgClaimLabel(entity.type))}</span>` : ''}</div>
-    ${edges.length ? `<div class="kg-graph-lanes">${lane(false)}${lane(true)}</div>` : '<p class="meta kg-graph-help">No linked entities in the recorded claims.</p>'}</div>
-    <div id="kgEvidence" tabindex="-1" hidden aria-live="polite"></div>
-    ${other.length ? `<details class="kd-more"><summary>${plural(other.length, 'other claim')}</summary>${other.map(kgClaimEvidence).join('')}</details>` : ''}</section>`;
-  return { b: stats + graph + details, after() {
-    $$('[data-kg-entity]').forEach(button => { button.onclick = () => kgFocusEntity(button.dataset.kgEntity); });
-    $$('[data-kg-edge]').forEach(button => { button.onclick = () => {
-      const evidence = $('#kgEvidence'), edge = edges[Number(button.dataset.kgEdge)];
-      const open = button.getAttribute('aria-pressed') !== 'true';
-      $$('[data-kg-edge]').forEach(option => option.setAttribute('aria-pressed', String(open && option === button)));
-      evidence.hidden = !open;
-      if (open) {
-        const path = edge.outgoing ? [entity.name, edge.name] : [edge.name, entity.name];
-        evidence.innerHTML = `<h4>${esc(path.join(' → '))}</h4>${edge.claims.map(kgClaimEvidence).join('')}`;
-        evidence.scrollIntoView({ block: 'nearest' });
+  return placed;
+}
+/** The ring layout around one entity. Each type has a fixed slice (KGX_TYPES order, clockwise from the top); inside a slice the
+   entities are spread in id order, so the same entity lands in the same place every time. Only the types present get a slice (still in
+   the fixed order), and the rings grow with the node count. A slice too crowded for names shows them on hover or focus only. A page of one type (t)
+   uses the whole circle.
+   A ring 2 node also gets the line to the ring 1 node it came through (via). Returns positions for the centre, nodes, chips and labels. */
+function kgxRings(data, only = '') {
+  const present = new Set([...(data.nodes || []).slice(0, KGX_MAX), ...(data.folds || []).filter((f) => f.count > 0)].map((n) => kgxType(n.type)));
+  const slices = only ? [only] : KGX_TYPES.filter((t) => present.has(t)), width = (Math.PI * 2) / Math.max(1, slices.length);
+  const mid = (t) => -Math.PI / 2 + (slices.indexOf(t) + 0.5) * width;
+  const nodes = (data.nodes || []).slice(0, KGX_MAX);
+  const out = [], byId = new Map(), count = (ring) => nodes.filter((n) => (n.ring === 2 ? 2 : 1) === ring).length;
+  const R1 = Math.max(KGX_R1, Math.round(KGX_R1 * Math.sqrt(count(1) / 12))), R2 = R1 + Math.max(100, Math.round(KGX_R2 - KGX_R1));
+  for (const ring of [1, 2]) {
+    const R = ring === 1 ? R1 : R2;
+    for (const t of slices) {
+      const here = nodes.filter((n) => (n.ring === 2 ? 2 : 1) === ring && (only ? true : kgxType(n.type) === t)).sort((x, y) => String(x.id).localeCompare(String(y.id)));
+      const span = width * 0.8, room = (span * R) / 30, named = here.length < 2 || (span * R) / (here.length - 1) >= 64; // about 30 px between nodes; a name needs about 64
+      here.forEach((n, i) => {
+        const a = mid(t) + (here.length === 1 ? 0 : -span / 2 + (span * i) / (here.length - 1));
+        const r = here.length > room ? R + (i % 2 ? 22 : -22) * (ring === 1 ? 0.8 : 1) : R; // a crowded slice staggers in and out
+        const p = { ...n, ring, named: ring === 1 && named, t: kgxType(n.type), x: Math.cos(a) * r, y: Math.sin(a) * r, a, rad: ring === 1 ? 9 + Math.min(8, Math.sqrt(n.claims || 1) * 2) : 7 };
+        out.push(p); byId.set(String(n.id), p);
+      });
+    }
+  }
+  const outer = nodes.some((n) => n.ring === 2) ? R2 : R1;
+  const chips = (data.folds || []).filter((f) => f.count > 0).map((f) => {
+    const t = kgxType(f.type), a = mid(only || t), r = outer + 44;
+    return { type: t, raw: f.type ?? null, count: f.count, label: `+${f.count} ${f.count === 1 ? t : kgxTypes(t)}`, x: Math.cos(a) * r, y: Math.sin(a) * r };
+  });
+  // A type with a fold chip is named by the chip; the others get a label outside the rings.
+  const labels = [...new Set(out.map((n) => n.t))].filter((t) => !chips.some((c) => c.type === t)).map((t) => {
+    const a = mid(only || t), r = outer + 20;
+    return { type: t, text: kgxTypes(t).toUpperCase(), x: Math.cos(a) * r, y: Math.sin(a) * r };
+  });
+  return { center: { ...data.center, x: 0, y: 0, rad: 22, t: kgxType(data.center?.type) }, nodes: out, byId, chips: only ? chips.slice(0, 1) : chips, labels, outer, rings: nodes.some((n) => n.ring === 2) ? [R1, R2] : [R1] };
+}
+/** A pair's line: width grows with the claim count; the worst status sets the style. */
+function kgxLine(pair) {
+  const w = Math.min(6, 1 + Math.log2(1 + (pair.claims || 1)) * 1.1);
+  return ({
+    disputed: { color: 'bad', dash: [6, 4], width: w },
+    source_changed: { color: 'warn', dash: [6, 4], width: w },
+    proposed: { color: 'faint', dash: [2, 3], width: 1 },
+  })[pair.worst] || { color: 'line-2', dash: [], width: w };
+}
+/** What is under a point (world coordinates): a node, a fold chip, or a line within 6 px. */
+function kgxHit(scene, x, y, k = 1) {
+  if (scene.kind === 'overview') { for (const b of scene.bubbles) if (Math.hypot(b.x - x, b.y - y) <= b.r) return { kind: 'bubble', item: b }; return null; }
+  for (const c of scene.chips) if (Math.abs(c.x - x) <= c.w / 2 && Math.abs(c.y - y) <= 11) return { kind: 'chip', item: c };
+  for (const n of [scene.center, ...scene.nodes]) if (Math.hypot(n.x - x, n.y - y) <= Math.max(n.rad, 10 / k)) return { kind: 'node', item: n };
+  let best = null;
+  for (const l of scene.lines) {
+    const dx = l.b.x - l.a.x, dy = l.b.y - l.a.y, len = dx * dx + dy * dy || 1;
+    const u = Math.max(0, Math.min(1, ((x - l.a.x) * dx + (y - l.a.y) * dy) / len));
+    const d = Math.hypot(l.a.x + u * dx - x, l.a.y + u * dy - y);
+    if (d <= 6 / k && (!best || d < best.d)) best = { d, l };
+  }
+  return best ? { kind: 'line', item: best.l } : null;
+}
+/** The focus scene: ring positions plus one line per pair whose two ends are drawn. */
+function kgxScene(data, s) {
+  const lay = kgxRings(data, s.t ? kgxType(s.t) : '');
+  const at = (id) => (String(id) === String(data.center?.id) ? lay.center : lay.byId.get(String(id)));
+  const lines = (data.pairs || []).map((p) => ({ ...p, a: at(p.a), b: at(p.b), ids: [String(p.a), String(p.b)] })).filter((l) => l.a && l.b);
+  return { kind: 'focus', ...lay, lines };
+}
+/** Tab order on the map: the centre, then the nodes clockwise from the top (ring 1 before ring 2 at the same angle). */
+const kgxOrder = (scene) => [...scene.nodes].sort((x, y) => ((x.a + Math.PI / 2 + Math.PI * 4) % (Math.PI * 2)) - ((y.a + Math.PI / 2 + Math.PI * 4) % (Math.PI * 2)) || x.ring - y.ring);
+
+/* ---- drawing ---- */
+const kgxCss = () => { const st = getComputedStyle(document.documentElement); return (n) => st.getPropertyValue('--' + n).trim() || '#888'; };
+function kgxDraw(cv, scene, view, ui) {
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const c = cv.getContext('2d'), col = kgxCss(), font = getComputedStyle(cv).fontFamily || 'sans-serif';
+  c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
+  c.save(); c.translate(view.x, view.y); c.scale(view.k, view.k);
+  const text = (s, x, y, size, weight, color, align = 'center') => { c.font = `${weight} ${size}px ${font}`; c.fillStyle = color; c.textAlign = align; c.fillText(s, x, y); };
+  if (scene.kind === 'overview') {
+    for (const l of scene.links) { c.strokeStyle = col('line-2'); c.globalAlpha = 0.8; c.lineCap = 'round'; c.lineWidth = Math.min(12, 1.5 + Math.log2(1 + l.weight) * 1.6); c.beginPath(); c.moveTo(l.a.x, l.a.y); c.lineTo(l.b.x, l.b.y); c.stroke(); c.globalAlpha = 1; }
+    scene.bubbles.forEach((b, i) => {
+      const hue = b.other ? col('idle') : col('kgx-g' + (i % 8)), on = ui.hover === b;
+      c.beginPath(); c.arc(b.x, b.y, b.r, 0, Math.PI * 2); c.fillStyle = hue; c.globalAlpha = on ? 0.3 : 0.18; c.fill(); c.globalAlpha = 1;
+      c.lineWidth = on ? 3 : 2; c.strokeStyle = hue; if (b.other) c.setLineDash([5, 4]); c.stroke(); c.setLineDash([]);
+      text(kgxClip(b.label, b.r), b.x, b.y - 1, 13, 700, col('text'));
+      text(b.other ? `${fmt(b.groups)} groups` : `${fmt(b.size)} ${b.size === 1 ? 'entity' : 'entities'}`, b.x, b.y + 15, 10.5, 400, col('muted'));
+      if (b.conflicts > 0) {
+        const label = `${b.conflicts} ⚠`, bx = b.x + b.r * 0.62, by = b.y - b.r * 0.78; c.font = `700 10.5px ${font}`; const w = c.measureText(label).width + 12;
+        c.fillStyle = col('bad'); kgxRound(c, bx - w / 2, by - 9, w, 18, 3); c.fill(); text(label, bx, by + 4, 10.5, 700, '#fff');
       }
-    }; });
+    });
+    c.restore();
+    kgxMinimap(c, scene, view, W, H, col);
+    return;
+  }
+  // focus: rings, type labels, lines, nodes, chips
+  c.setLineDash([3, 5]); c.strokeStyle = col('line'); c.lineWidth = 1;
+  for (const R of scene.rings) { c.beginPath(); c.arc(0, 0, R, 0, Math.PI * 2); c.stroke(); }
+  c.setLineDash([]);
+  for (const l of scene.labels) text(l.text, l.x, l.y + 3, 10, 700, col('faint'));
+  const sel = ui.sel, lit = (id) => ui.focus?.id === id || ui.hover?.id === id;
+  for (const l of scene.lines) {
+    const st = kgxLine(l), on = sel && l.ids.includes(sel.a) && l.ids.includes(sel.b);
+    c.strokeStyle = on ? col('accent') : col(st.color); c.lineWidth = on ? Math.max(3, st.width) : st.width; c.setLineDash(st.dash);
+    c.globalAlpha = ui.hover && !on && !l.ids.includes(String(ui.hover.id)) ? 0.45 : 1;
+    c.beginPath(); c.moveTo(l.a.x, l.a.y); c.lineTo(l.b.x, l.b.y); c.stroke(); c.setLineDash([]); c.globalAlpha = 1;
+    if (on || ui.hoverLine === l) { const mx = (l.a.x + l.b.x) / 2, my = (l.a.y + l.b.y) / 2, label = plural(l.claims, 'claim'); c.font = `500 10px ${font}`; const w = c.measureText(label).width + 12;
+      c.fillStyle = col('panel-2'); kgxRound(c, mx - w / 2, my - 9, w, 17, 3); c.fill(); c.strokeStyle = col('accent'); c.lineWidth = 1; c.stroke(); text(label, mx, my + 3, 10, 500, col('accent-t')); }
+  }
+  const node = (n, center) => {
+    c.beginPath(); c.arc(n.x, n.y, n.rad, 0, Math.PI * 2); c.fillStyle = center ? col('accent') : col('kgx-' + n.t); c.globalAlpha = n.ring === 2 ? 0.85 : 1; c.fill(); c.globalAlpha = 1;
+    c.lineWidth = center ? 3 : 2; c.strokeStyle = center ? col('text') : col('panel'); c.stroke();
+    if (lit(n.id)) { c.beginPath(); c.arc(n.x, n.y, n.rad + 4, 0, Math.PI * 2); c.strokeStyle = col('accent'); c.lineWidth = 2; c.stroke(); }
+    if (n.conflicts > 0 && !center) { c.beginPath(); c.arc(n.x + n.rad * 0.75, n.y - n.rad * 0.75, 6.5, 0, Math.PI * 2); c.fillStyle = col('bad'); c.fill(); text('!', n.x + n.rad * 0.75, n.y - n.rad * 0.75 + 3, 9, 700, '#fff'); }
+    if (center || n.named || lit(n.id) || (sel && (sel.a === String(n.id) || sel.b === String(n.id)))) text(n.name, n.x, n.y + n.rad + (center ? 16 : 13), center ? 12.5 : 10.5, center ? 700 : 600, n.ring === 2 ? col('muted') : col('text'));
+  };
+  scene.nodes.forEach((n) => node(n, false));
+  node(scene.center, true);
+  for (const ch of scene.chips) {
+    c.font = `600 10.5px ${font}`; ch.w = c.measureText(ch.label).width + 22;
+    c.fillStyle = col('panel-2'); kgxRound(c, ch.x - ch.w / 2, ch.y - 11, ch.w, 22, 11); c.fill();
+    c.setLineDash([3, 2]); c.strokeStyle = ui.hover === ch ? col('accent') : col('kgx-' + ch.type); c.lineWidth = 1; c.stroke(); c.setLineDash([]);
+    text(ch.label, ch.x, ch.y + 4, 10.5, 600, col('text'));
+  }
+  c.restore();
+}
+const kgxClip = (s, r) => { const max = Math.max(6, Math.floor(r / 4)); s = String(s || ''); return s.length > max ? s.slice(0, max - 1) + '…' : s; };
+function kgxRound(c, x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
+/** Overview only: the whole packing in a corner, with the part in view framed. */
+function kgxMinimap(c, scene, view, W, H, col) {
+  const b = scene.bounds, mw = 132, mh = 92, pad = 8, s = Math.min((mw - pad * 2) / (b.w || 1), (mh - pad * 2) / (b.h || 1));
+  const ox = W - mw - 10, oy = H - mh - 10;
+  c.fillStyle = col('panel-2'); kgxRound(c, ox, oy, mw, mh, 6); c.fill(); c.strokeStyle = col('line'); c.lineWidth = 1; c.stroke();
+  const mx = (x) => ox + pad + (x - b.x) * s, my = (y) => oy + pad + (y - b.y) * s;
+  scene.bubbles.forEach((q, i) => { c.beginPath(); c.arc(mx(q.x), my(q.y), Math.max(1.5, q.r * s), 0, Math.PI * 2); c.fillStyle = q.other ? col('idle') : col('kgx-g' + (i % 8)); c.globalAlpha = 0.6; c.fill(); c.globalAlpha = 1; });
+  const vx = (-view.x) / view.k, vy = (-view.y) / view.k, vw = W / view.k, vh = H / view.k;
+  c.save(); kgxRound(c, ox, oy, mw, mh, 6); c.clip(); c.strokeStyle = col('accent'); c.lineWidth = 1.5; c.strokeRect(mx(vx), my(vy), vw * s, vh * s); c.restore();
+}
+/** The view that fits a scene into the canvas, with a margin. */
+function kgxFit(bounds, W, H, margin = 28) {
+  const k = Math.max(0.25, Math.min(2.2, (W - margin * 2) / (bounds.w || 1), (H - margin * 2) / (bounds.h || 1)));
+  return { k, x: W / 2 - (bounds.x + bounds.w / 2) * k, y: H / 2 - (bounds.y + bounds.h / 2) * k };
+}
+const kgxBounds = (pts) => { const xs = pts.flatMap((p) => [p.x - (p.r || p.rad || 40), p.x + (p.r || p.rad || 40)]), ys = pts.flatMap((p) => [p.y - (p.r || p.rad || 20), p.y + (p.r || p.rad || 20) + 14]);
+  const x = Math.min(...xs), y = Math.min(...ys); return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y }; };
+
+/* ---- data ---- */
+const KGX = { cache: new Map(), trail: [] };
+async function kgxGet(path) {
+  if (KGX.cache.has(path)) return KGX.cache.get(path);
+  const r = await api(path);
+  KGX.cache.set(path, r);
+  if (KGX.cache.size > 30) KGX.cache.delete(KGX.cache.keys().next().value);
+  return r;
+}
+const KGX_STATUS = { accepted: ['Accepted', 'ok'], proposed: ['Proposed', 'idle'], disputed: ['Disputed', 'bad'], source_changed: ['Source changed', 'warn'] };
+const kgxStatus = (s) => { const [l, tone] = KGX_STATUS[s] || [cap(String(s || '').replace(/_/g, ' ')), 'idle']; return pill(l, tone); };
+const kgxConf = (v) => { const n = Number(v); if (!Number.isFinite(n)) return ''; const p = Math.round(Math.max(0, Math.min(1, n)) * 100);
+  return `<span class="kgx-conf"><span class="kgx-cbar" role="img" aria-label="Confidence ${n.toFixed(2)}"><i style="width:${p}%"></i></span>${n.toFixed(2)}</span>`; };
+const kgxSrc = (src) => src?.path ? `<a class="kgx-src" href="${esc(vlHref(src.path, src.anchor || ''))}">${esc(String(src.path).replace(/^\/+/, '').replace(/\.md$/i, '').split('/').join(' / '))}${src.anchor ? ' § ' + esc(src.anchor) : ''} ↗</a>` : '';
+const kgxWho = (c) => [c.by ? (/^agent-/.test(c.by) ? agLabel(c.by) : c.by) : '', c.at ? ago(c.at) + ' ago' : ''].filter(Boolean).join(' · ');
+/** One claim in the side panel: status, confidence, text, quote, source note, who and when; a conflict links to its review. */
+const kgxClaim = (c) => `<article class="kgx-claim"><div class="kgx-claim-h">${kgxStatus(c.status)}${kgxConf(c.confidence)}</div>
+  <p>${esc(c.text || '')}</p>${c.quote ? `<blockquote>${esc(c.quote)}</blockquote>` : ''}<div class="kgx-claim-f">${kgxSrc(c.src)}${kgxWho(c) ? `<span class="meta">${esc(kgxWho(c))}</span>` : ''}</div>
+  ${c.flag && (c.status === 'disputed' || c.status === 'source_changed') ? `<div class="kgx-acts"><button type="button" class="btn sm" data-kgx-flag="${esc(c.flag)}">Open the conflict</button></div>` : ''}</article>`;
+/** "This entity": type, links, conflicts and communities, then the facts that have no object entity (object_text claims). */
+function kgxFacts(center) {
+  if (!center) return '';
+  const groups = (center.communities || []).map((g) => g.label || g).filter(Boolean);
+  const line = [cap(kgxType(center.type) === 'other' ? String(center.type || 'Entity') : kgxType(center.type)), center.links != null ? plural(center.links, 'link') : '',
+    center.conflicts ? `${center.conflicts} in conflict` : '', groups.length ? 'in ' + andList(groups) : ''].filter(Boolean).join(' · ');
+  const facts = (center.facts || []).map((f) => `<li><span class="kgx-pred">${esc(String(f.predicate || '').replace(/[_-]+/g, ' '))}</span> ${esc(f.text || f.object_text || '')} ${f.status && f.status !== 'accepted' ? kgxStatus(f.status) : ''}</li>`).join('');
+  return `<section class="kgx-sec">${overline('This entity')}<p class="meta">${esc(line)}</p>${facts ? `<ul class="kgx-facts">${facts}</ul>` : ''}</section>`;
+}
+const kgxLegend = (types) => `<section class="kgx-sec">${overline('Legend')}<ul class="kgx-legend">${types.map((t) => `<li><i class="kgx-dot" style="background:var(--kgx-${t})"></i>${esc(cap(kgxTypes(t)))}</li>`).join('')}
+  <li><i class="kgx-ln"></i>Accepted</li><li><i class="kgx-ln kgx-lp"></i>Proposed</li><li><i class="kgx-ln kgx-lw"></i>Source changed</li><li><i class="kgx-ln kgx-lb"></i>Disputed</li></ul></section>`;
+
+/* ---- Claims view (View 3 of designs/kg-explorer.md): the map's selection as a table, the accessible and phone version of the map ---- */
+const KGX_SORT = { k: 'status', up: false };
+const KGX_RANK = { disputed: 4, source_changed: 3, proposed: 2, accepted: 1 };
+const KGX_COLS = [['subject', 'Subject'], ['predicate', 'Relation'], ['object', 'Object'], ['status', 'Status'], ['confidence', 'Confidence'], ['source', 'Source note'], ['valid', 'Valid'], ['by', 'Who']];
+/** One claim as a table row, from /graph/pair (subject and object are names, object_text when there is no entity; src) or the older
+   /graph/neighborhood shape (subject_name, object_name, object_text, path, anchor). A claim with object_text shows that text as its object. */
+function kgxRow(c, name = (id) => id, pair = null) {
+  const src = c.src || (c.path ? { path: c.path, anchor: c.anchor || '' } : null);
+  return { id: c.id, subject: c.subject_name || c.subject || (pair ? name(pair[0]) : ''), predicate: String(c.predicate || '').replace(/[_-]+/g, ' '),
+    object: c.object_name || c.object_text || c.object || (pair ? name(pair[1]) : ''), status: c.status || 'accepted',
+    confidence: Number.isFinite(Number(c.confidence)) && c.confidence !== null && c.confidence !== undefined ? Number(c.confidence) : null,
+    src, source: src?.path ? String(src.path) + (src.anchor ? '#' + src.anchor : '') : '', valid_from: c.valid_from || '', valid_to: c.valid_to || '',
+    by: c.by || '', at: c.at || 0, flag: c.flag || null, text: c.text || '' };
+}
+/** The rows to show: invalidated claims left out, only conflicts if asked, sorted by the chosen column (ties by id, so stable). */
+function kgxRows(rows, s, sort = KGX_SORT) {
+  const list = rows.filter((r) => r.status !== 'invalidated' && (!s.c || r.status === 'disputed' || r.status === 'source_changed'));
+  const key = (r) => (sort.k === 'status' ? KGX_RANK[r.status] || 0 : sort.k === 'confidence' ? r.confidence ?? -1 : sort.k === 'valid' ? r.valid_from || '' : String(r[sort.k] || '').toLowerCase());
+  return list.sort((x, y) => { const a = key(x), b = key(y); return (a < b ? -1 : a > b ? 1 : 0) * (sort.up ? 1 : -1) || String(x.id).localeCompare(String(y.id)); });
+}
+const kgxDay = (v) => (v ? String(v).slice(0, 10) : '');
+const KGX_HAS = { subject: (r) => r.subject, predicate: (r) => r.predicate, object: (r) => r.object, status: (r) => r.status, confidence: (r) => r.confidence !== null,
+  source: (r) => r.src?.path, valid: (r) => r.valid_from || r.valid_to, by: (r) => r.by || r.at };
+function kgxTable(rows) {
+  const cols = KGX_COLS.filter(([k]) => rows.some(KGX_HAS[k]));
+  const cell = { subject: (r) => `<th scope="row">${esc(r.subject)}</th>`, predicate: (r) => `<td>${esc(r.predicate)}</td>`, object: (r) => `<td>${esc(r.object)}</td>`,
+    status: (r) => `<td>${kgxStatus(r.status)}${r.flag && (r.status === 'disputed' || r.status === 'source_changed') ? ` <button type="button" class="btn sm ghost" data-kgx-flag="${esc(r.flag)}">Open the conflict</button>` : ''}</td>`,
+    confidence: (r) => `<td>${r.confidence === null ? '' : kgxConf(r.confidence)}</td>`, source: (r) => `<td>${kgxSrc(r.src)}</td>`,
+    valid: (r) => `<td class="kgx-nw">${r.valid_from || r.valid_to ? esc(`${kgxDay(r.valid_from) || '…'} – ${kgxDay(r.valid_to) || 'now'}`) : ''}</td>`, by: (r) => `<td class="kgx-nw">${esc(kgxWho(r))}</td>` };
+  const th = cols.map(([k, l]) => { const on = KGX_SORT.k === k; return `<th scope="col"${on ? ` aria-sort="${KGX_SORT.up ? 'ascending' : 'descending'}"` : ''}><button type="button" class="kgx-sort${on ? ' on' : ''}" data-kgx-sort="${k}">${l}${on ? `<span aria-hidden="true">${KGX_SORT.up ? '↑' : '↓'}</span>` : ''}</button></th>`; }).join('');
+  const td = rows.map((r) => `<tr>${cols.map(([k]) => (k === 'subject' ? cell.subject(r) : cell[k](r))).join('')}</tr>`).join('');
+  return `<div class="kgx-tw"><table class="kgx-table"><caption class="sr">Claims, sorted by ${esc(KGX_COLS.find(([k]) => k === KGX_SORT.k)[1].toLowerCase())}</caption><thead><tr>${th}</tr></thead><tbody>${td}</tbody></table></div>`;
+}
+/** The overview as a list: the groups with their size and conflicts, each opening its most connected entity. */
+const kgxGroupsTable = (comms) => `<div class="kgx-tw"><table class="kgx-table"><caption class="sr">Knowledge groups</caption><thead><tr><th scope="col">Group</th><th scope="col">Entities</th><th scope="col">Open conflicts</th></tr></thead><tbody>
+  ${comms.map((c) => `<tr><th scope="row">${c.entity || c.top ? `<button type="button" class="kgx-link" data-kgx-go="${esc(c.entity || c.top)}">${esc(c.label || 'Group')}</button>` : esc(c.label || 'Group')}</th><td>${esc(fmt(c.size || 0))}</td><td>${c.conflicts ? pill(String(c.conflicts), 'bad') : ''}</td></tr>`).join('')}</tbody></table></div>`;
+async function kgxClaimsView(data, s) {
+  if (!s.e) {
+    const comms = data.communities || [];
+    return `<div class="pcard kgx-claims">${overline('Groups', comms.length)}<p class="meta kgx-wrap">Choose a group to list the claims around its most connected entity.</p>${comms.length ? kgxGroupsTable(comms) : none('graph', 'No groups yet: they appear after the curator\'s next refresh', false)}</div>`;
+  }
+  const name = (id) => (String(data.center?.id) === String(id) ? data.center.name : (data.nodes || []).find((n) => String(n.id) === String(id))?.name || id);
+  const pair = s.a && s.b ? [s.a, s.b] : null;
+  let r, err = '';
+  try { r = await kgxGet(pair ? '/graph/pair?' + new URLSearchParams({ a: s.a, b: s.b, ...(s.p ? { project: s.p } : {}) }) : '/graph/pair?' + new URLSearchParams({ a: s.e, ...(s.p ? { project: s.p } : {}) })); }
+  catch (e) { err = e?.message || 'The claims could not be loaded.'; }
+  const rows = kgxRows((r?.claims || []).map((c) => kgxRow(c, name, pair)), s);
+  const scope = pair ? `<div class="kgx-scope"><span>${esc(name(s.a))} → ${esc(name(s.b))}</span><button type="button" class="btn sm ghost" id="kgxAll">${ic('x')}All claims of ${esc(data.center?.name || 'this entity')}</button></div>` : '';
+  return `<div class="pcard kgx-claims">${overline(pair ? 'Claims on this link' : `Claims of ${data.center?.name || 'this entity'}`, rows.length)}${scope}
+    ${err ? `<p class="meta">${esc(err)}</p>` : rows.length ? kgxTable(rows) : `<p class="meta kgx-wrap">${s.c ? 'No claims in conflict here.' : 'No claims here yet.'}</p>`}${r?.more ? '<p class="meta kgx-wrap">Showing the newest claims only.</p>' : ''}</div>`;
+}
+
+/** Knowledge → Graph: the map (Graph) or the same selection as a table (Claims). A phone opens on Claims. */
+async function kgGraph(h, s) {
+  if (!s.v) s = { ...s, v: matchMedia('(max-width: 767.98px)').matches ? 'claims' : 'graph' };
+  const projects = await usProjects();
+  if (s.e) { const from = KGX.trail.findIndex((x) => x.id === s.e); if (from >= 0) KGX.trail = KGX.trail.slice(0, from); }
+  let data, err = '';
+  try { data = await kgxGet(s.e ? kgxFocusUrl(s) : kgxOverviewUrl(s)); } catch (e) { err = e?.message || 'The graph could not be loaded.'; }
+  // A merged entity opens the one it was merged into (revision 1, item 2).
+  if (data?.center && s.e && String(data.center.id) !== s.e) { s = { ...s, e: String(data.center.id) }; history.replaceState(null, '', '#knowledge/' + kgxArg(s)); }
+  const nav = (next, replace) => openD('knowledge', kgxArg(next), replace);
+  const seg = (id, label, items, cur) => `<div class="seg" id="${id}" role="group" aria-label="${esc(label)}">${items.map(([v, l]) => `<button type="button" data-v="${v}" class="${String(cur) === String(v) ? 'on' : ''}" aria-pressed="${String(cur) === String(v)}">${l}</button>`).join('')}</div>`;
+  const group = (data?.center?.communities || [])[0];
+  const crumbs = [`<button type="button" class="kgx-crumb${s.e ? '' : ' on'}" data-kgx-go="">Vault</button>`,
+    ...(s.e && group ? [`<span class="kgx-crumb plain">${esc(group.label || group)}</span>`] : []),
+    ...(s.e ? KGX.trail.map((x) => `<button type="button" class="kgx-crumb" data-kgx-go="${esc(x.id)}">${esc(x.name)}</button>`) : []),
+    ...(s.e && data?.center ? [`<span class="kgx-crumb on" aria-current="page">${esc(data.center.name)}</span>`] : []),
+    ...(s.e && s.t ? [`<button type="button" class="kgx-crumb type" data-kgx-type="" aria-label="Show every type">${esc(cap(kgxTypes(kgxType(s.t))))}${s.o ? ` ${s.o + 1}–${s.o + KGX_MAX}` : ''} ${ic('x')}</button>`] : [])];
+  const tools = `<div class="kgx-bar-r">${seg('kgxView', 'View', [['graph', 'Graph'], ['claims', 'Claims']], s.v)}${projects.length && s.e ? `<select class="sel kgx-proj" id="kgxProj" aria-label="Claims from project"><option value="">All projects</option>${projects.map((p) => `<option value="${esc(p.id)}"${p.id === s.p ? ' selected' : ''}>${esc(p.name || p.key)}</option>`).join('')}</select>` : ''}
+    ${s.e && s.v !== 'claims' ? seg('kgxHops', 'Hops', [[1, '1 hop'], [2, '2 hops']], s.h) : ''}
+    ${s.e ? `<button type="button" class="btn sm${s.c ? ' on' : ''}" id="kgxConf" aria-pressed="${s.c}">Only conflicts · ${esc(fmt(data?.center?.conflicts || 0))}</button>` : ''}</div>`;
+  const head = `<div class="kgx-bar"><nav class="kgx-crumbs" aria-label="Graph path">${crumbs.join('<span class="kgx-sep" aria-hidden="true">›</span>')}</nav>${tools}</div>`;
+  // The path, the filters and the view toggle work the same on both views.
+  const bindHead = () => {
+    $$('[data-kgx-go]').forEach((x) => (x.onclick = () => { const id = x.dataset.kgxGo; if (!id) KGX.trail = []; nav({ ...s, e: id, t: '', o: 0, a: '', b: '' }); }));
+    $$('[data-kgx-type]').forEach((x) => (x.onclick = () => nav({ ...s, t: '', o: 0, a: '', b: '' })));
+    $$('#kgxHops button').forEach((x) => (x.onclick = () => nav({ ...s, h: Number(x.dataset.v), a: '', b: '' }, true)));
+    $$('#kgxView button').forEach((x) => (x.onclick = () => nav({ ...s, v: x.dataset.v }, true)));
+    const conf = $('#kgxConf'); if (conf) conf.onclick = () => nav({ ...s, c: !s.c, a: '', b: '' }, true);
+    const proj = $('#kgxProj'); if (proj) proj.onchange = () => nav({ ...s, p: proj.value, a: '', b: '' }, true);
+  };
+  if (err || !data) return { b: head + `<div class="pcard">${none('graph', err || 'Nothing to show yet', false)}</div>`, after: bindHead };
+  if (s.v === 'claims') return { b: head + await kgxClaimsView(data, s), after() {
+    bindHead();
+    $$('[data-kgx-flag]').forEach((x) => (x.onclick = () => openD('knowledge', 'flags/' + x.dataset.kgxFlag)));
+    const all = $('#kgxAll'); if (all) all.onclick = () => nav({ ...s, a: '', b: '' }, true);
+    // A header sorts by its column; again reverses. Text columns start A to Z, status and confidence worst or highest first.
+    $$('[data-kgx-sort]').forEach((x) => (x.onclick = () => { const k = x.dataset.kgxSort; KGX_SORT.up = KGX_SORT.k === k ? !KGX_SORT.up : !['status', 'confidence', 'valid'].includes(k); KGX_SORT.k = k; KGX.sortFocus = k; nav(s, true); }));
+    if (KGX.sortFocus) { $(`[data-kgx-sort="${KGX.sortFocus}"]`)?.focus(); KGX.sortFocus = ''; }
+  } };
+  let scene;
+  if (s.e) scene = kgxScene(data, s);
+  else {
+    const comms = (data.communities || []).slice(0, 40).map((c) => ({ ...c, label: c.label || 'Group' }));
+    if (data.other?.count || data.other?.groups) comms.push({ id: '__other', other: true, label: `Other groups (${fmt(data.other.groups ?? data.other.count)})`, groups: data.other.groups ?? data.other.count, size: data.other.size || data.other.entities || 1, conflicts: data.other.conflicts || 0 });
+    const bubbles = kgxPack(comms), byId = new Map(bubbles.map((b) => [String(b.id), b]));
+    const links = (data.links || []).map((l) => ({ ...l, a: byId.get(String(l.a)), b: byId.get(String(l.b)) })).filter((l) => l.a && l.b);
+    scene = { kind: 'overview', bubbles, links, bounds: kgxBounds(bubbles) };
+  }
+  const empty = s.e ? !data.center : !scene.bubbles.length;
+  const order = s.e ? kgxOrder(scene) : scene.bubbles;
+  const keys = order.map((n, i) => `<button type="button" class="kgx-key" data-kgx-i="${i}" aria-label="${esc(s.e ? `${n.name}, ${cap(n.t)}, ${n.ring === 2 ? '2 hops' : '1 hop'}, ${plural(n.claims || 0, 'claim')}${n.conflicts ? `, ${n.conflicts} in conflict` : ''}` : `${n.label}, ${plural(n.size, 'entity', 'entities')}${n.conflicts ? `, ${n.conflicts} open conflicts` : ''}`)}">${esc(s.e ? n.name : n.label)}</button>`).join('');
+  const types = s.e ? [...new Set([scene.center.t, ...scene.nodes.map((n) => n.t)])].filter((t) => KGX_TYPE_SET.has(t)) : [];
+  const overviewSide = !s.e ? `<section class="kgx-sec">${overline('Groups', scene.bubbles.length)}<p class="meta">${esc(plural(scene.bubbles.reduce((n, b) => n + (b.other ? 0 : b.size || 0), 0), 'entity', 'entities'))} in ${esc(plural(scene.bubbles.filter((b) => !b.other).length, 'group'))}${(() => { const n = scene.bubbles.reduce((m, b) => m + (b.conflicts || 0), 0); return n ? ` · ${n} open ${n === 1 ? 'conflict' : 'conflicts'}` : ''; })()}.</p>
+    <p class="meta">Choose a group to open its entities around its most connected one. A bubble's size is its entity count; a line, the relations between two groups; the red badge, its open conflicts.</p></section>` : '';
+  const side = `<aside class="pcard kgx-side" id="kgxSide" aria-live="polite">${s.e ? `<div id="kgxLink">${s.a && s.b ? '<p class="meta">Loading the claims…</p>' : `<section class="kgx-sec">${overline('Links')}<p class="meta">Choose a line to read its claims. Thicker lines carry more claims; dashed lines are in conflict.</p></section>`}</div>${kgxFacts(data.center)}${kgxLegend(types)}` : overviewSide}</aside>`;
+  const map = `<div class="pcard kgx-map"><canvas id="kgxCv" class="kgx-cv" role="img" aria-label="${esc(s.e ? `Graph around ${data.center?.name || 'the entity'}: ${plural(scene.nodes?.length || 0, 'neighbour')}. Use Tab to go through them, Enter to centre one, L to list its links.` : `Knowledge groups: ${plural(scene.bubbles.length, 'group')}. Use Tab to go through them and Enter to open one.`)}"></canvas>
+    <div class="kgx-keys" role="group" aria-label="${s.e ? 'Entities on the map' : 'Groups on the map'}">${keys}</div>
+    <div class="kgx-tools"><button type="button" class="btn sm ghost only-m" id="kgxFull" aria-pressed="false"><span>Full screen</span></button><button type="button" class="btn sm ghost" id="kgxFit">${ic('grid')}Fit</button></div>
+    ${empty ? `<div class="kgx-empty">${none('graph', s.e ? 'This entity is not in the graph' : 'No groups yet: they appear after the curator\'s next refresh', false)}</div>` : ''}</div>`;
+  return { b: head + `<div class="kgx-grid">${map}${side}</div>`, after() {
+    const cv = $('#kgxCv'), btns = $$('.kgx-key');
+    const ui = { hover: null, hoverLine: null, focus: null, sel: s.a && s.b ? { a: s.a, b: s.b } : null };
+    let view = { k: 1, x: 0, y: 0 };
+    const bounds = s.e ? kgxBounds([scene.center, ...scene.nodes, ...scene.chips.map((c) => ({ ...c, rad: 50 })), ...scene.labels.map((l) => ({ ...l, rad: 40 }))]) : scene.bounds;
+    const draw = () => cv.isConnected && kgxDraw(cv, scene, view, ui);
+    const fit = () => { view = kgxFit(bounds, cv.clientWidth, cv.clientHeight); draw(); };
+    const world = (e) => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left - view.x) / view.k, y: (e.clientY - r.top - view.y) / view.k }; };
+    const keep = (next) => { s = next; history.replaceState(null, '', '#knowledge/' + kgxArg(s)); };
+    const showLink = async (a, b) => {
+      ui.sel = { a, b }; keep({ ...s, a, b }); draw();
+      const box = $('#kgxLink'); if (!box) return;
+      const name = (id) => (String(scene.center.id) === id ? scene.center.name : scene.byId.get(id)?.name || id);
+      box.innerHTML = '<p class="meta">Loading the claims…</p>';
+      try {
+        const r = await kgxGet('/graph/pair?' + new URLSearchParams({ a, b, ...(s.p ? { project: s.p } : {}) }));
+        if (!box.isConnected || ui.sel?.a !== a || ui.sel?.b !== b) return;
+        const list = (r.claims || []).filter((c) => c.status !== 'invalidated');
+        box.innerHTML = `<section class="kgx-sec">${overline('Selected link', list.length)}<h3 class="kgx-pair">${esc(name(a))} → ${esc(name(b))}</h3>${list.map(kgxClaim).join('') || '<p class="meta">No claims left on this link.</p>'}${r.more ? `<p class="meta">Showing the newest ${list.length}. Open the Claims table for the rest.</p>` : ''}</section>`;
+        $$('[data-kgx-flag]', box).forEach((x) => (x.onclick = () => openD('knowledge', 'flags/' + x.dataset.kgxFlag)));
+      } catch (e) { if (box.isConnected) box.innerHTML = `<p class="meta">${esc(e?.message || 'The claims could not be loaded.')}</p>`; }
+    };
+    const centre = (n) => { if (String(n.id) === s.e) return; if (s.e && data.center) KGX.trail = [...KGX.trail, { id: String(data.center.id), name: data.center.name }].slice(-6); else KGX.trail = []; nav({ ...s, e: String(n.id), t: '', o: 0, a: '', b: '' }); };
+    const act = (hit) => {
+      if (!hit) return;
+      if (hit.kind === 'bubble') { if (hit.item.other) return toast('These groups are small. Find an entity in Entities to open one of them.'); const at = hit.item.entity || hit.item.top; if (at) { KGX.trail = []; nav({ ...s, e: String(at), t: '', o: 0, a: '', b: '' }); } return; }
+      if (hit.kind === 'node') return centre(hit.item);
+      // A chip pages through one type: the hub filters on the type exactly as stored. A chip without a type has no page.
+      if (hit.kind === 'chip') { if (!hit.item.raw) return toast('These have no type. Find them in Entities.'); return nav({ ...s, t: hit.item.raw, o: s.t === hit.item.raw ? s.o + (scene.nodes.length || KGX_MAX) : 0, a: '', b: '' }); }
+      if (hit.kind === 'line') return showLink(hit.item.ids[0], hit.item.ids[1]);
+    };
+    // Wheel zooms around the pointer; a drag pans; a click without a drag acts on what is under it.
+    cv.addEventListener('wheel', (e) => { e.preventDefault(); const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top, k = Math.max(0.25, Math.min(4, view.k * Math.exp(-e.deltaY * 0.0015)));
+      view = { k, x: px - ((px - view.x) / view.k) * k, y: py - ((py - view.y) / view.k) * k }; draw(); }, { passive: false });
+    let drag = null;
+    cv.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; cv.setPointerCapture(e.pointerId); });
+    cv.addEventListener('pointermove', (e) => {
+      if (drag) { const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true; if (drag.moved) { view = { ...view, x: drag.vx + dx, y: drag.vy + dy }; draw(); return; } }
+      const p = world(e), hit = kgxHit(scene, p.x, p.y, view.k);
+      const hover = hit && hit.kind !== 'line' ? hit.item : null, hoverLine = hit?.kind === 'line' ? hit.item : null;
+      if (hover !== ui.hover || hoverLine !== ui.hoverLine) { ui.hover = hover; ui.hoverLine = hoverLine; cv.style.cursor = hit ? 'pointer' : 'grab'; draw(); }
+    });
+    cv.addEventListener('pointerup', (e) => { const d = drag; drag = null; if (d && !d.moved) { const p = world(e); act(kgxHit(scene, p.x, p.y, view.k)); } });
+    cv.addEventListener('pointerleave', () => { if (ui.hover || ui.hoverLine) { ui.hover = ui.hoverLine = null; draw(); } });
+    // Keyboard: Tab goes through the nodes in angular order, Enter centres one, L lists its links.
+    btns.forEach((b) => {
+      const n = order[Number(b.dataset.kgxI)];
+      b.onfocus = () => { ui.focus = n; draw(); };
+      b.onblur = () => { if (ui.focus === n) { ui.focus = null; draw(); } };
+      b.onclick = () => act({ kind: s.e ? 'node' : 'bubble', item: n });
+      b.onkeydown = (e) => { if (!s.e || (e.key !== 'l' && e.key !== 'L')) return; e.preventDefault();
+        const mine = scene.lines.filter((l) => l.ids.includes(String(n.id)));
+        const name = (id) => (String(scene.center.id) === id ? scene.center.name : scene.byId.get(id)?.name || id);
+        const sh = openSheet({ title: `Links of ${n.name}`, anchor: b, html: `<div class="sheet-list">${mine.map((l, i) => `<button type="button" class="sheet-item" data-kgx-l="${i}">${esc(name(l.ids[0]))} → ${esc(name(l.ids[1]))} · ${esc(plural(l.claims, 'claim'))}${l.worst && l.worst !== 'accepted' ? ' · ' + esc(KGX_STATUS[l.worst]?.[0] || l.worst) : ''}</button>`).join('') || '<p class="meta">No links on the map.</p>'}</div>` });
+        $$('[data-kgx-l]', sh).forEach((x) => (x.onclick = () => { const l = mine[Number(x.dataset.kgxL)]; closeSheet(); showLink(l.ids[0], l.ids[1]); }));
+      };
+    });
+    $('#kgxFit').onclick = fit;
+    bindHead();
+    // On a phone the map opens full screen on request; Escape or the button again closes it.
+    const full = $('#kgxFull'), card = cv.closest('.kgx-map');
+    const setFull = (on) => { card.classList.toggle('full', on); full.setAttribute('aria-pressed', String(on)); full.lastChild.textContent = on ? 'Close' : 'Full screen'; requestAnimationFrame(fit); };
+    full.onclick = () => setFull(!card.classList.contains('full'));
+    card.addEventListener('keydown', (e) => { if (e.key === 'Escape' && card.classList.contains('full')) { e.stopPropagation(); setFull(false); full.focus(); } });
+    const ro = new ResizeObserver(() => { if (!cv.isConnected) return ro.disconnect(); fit(); });
+    ro.observe(cv);
+    fit();
+    if (ui.sel) showLink(ui.sel.a, ui.sel.b);
   } };
 }
 
@@ -1977,7 +2500,7 @@ const kgReviewStage = (task) => task.team_status === 'paused' ? 'Team paused' : 
   assigned: 'Waiting to start', in_progress: 'In progress', in_review: 'In review',
 })[task.status] || tkStatus(task.status);
 
-async function kgFlags() {
+async function kgFlags(h, openId = '') {
   const flags = (await api('/graph/flags?' + new URLSearchParams({ status: KG_F.flag, limit: '500', ...(KG_F.kind ? { kind: KG_F.kind } : {}) }))).flags;
   const groups = new Map();
   for (const flag of flags) {
@@ -2011,6 +2534,10 @@ async function kgFlags() {
         if (workflow) $('#kgReview', sh).onchange = () => { KG_F.review = $('#kgReview', sh).value; kgReopen('flags'); };
       };
       $$('[data-kg-flag]').forEach((x) => (x.onclick = () => run(() => kgFlagSheet(L[Number(x.dataset.kgFlag)], x))));
+      // #knowledge/flags/<flag> (the graph explorer's Open the conflict): that flag's review opens over the list.
+      const at = openId ? L.findIndex((group) => group.some((flag) => flag.id === openId)) : -1;
+      if (at >= 0) run(() => kgFlagSheet(L[at], $(`[data-kg-flag="${at}"]`)));
+      else if (openId) toast('That inconsistency is no longer open.');
     },
   };
 }
@@ -2208,8 +2735,11 @@ function kgFolderSheet(anchor, have, onPick) {
 /* type, arg: the open screen. origin: the one "came from" record, the [type, arg] it was opened from in this visit (navFrom), or
    null. stack: the screens opened before it in this visit, as [type, arg, origin], for Back to pop; each keeps its own origin, so
    origins never outlive the visit. walk: route keys Back has left since the last screen the operator opened, so Back never follows
-   an origin to a screen it already passed (navBack). */
-const DR = { type: null, arg: null, origin: null, stack: [], walk: new Set() };
+   an origin to a screen it already passed (navBack). came: the screen the operator opened this one from inside the console, whether
+   or not it is above it (navCame); null after a link, a pin, a typed address, the browser's history or a reload. The breadcrumb
+   marks it when it is one of its steps, and Back goes there. cames: each screen's came in this visit, by route key, for Back and
+   a crumb returning to it. */
+const DR = { type: null, arg: null, origin: null, came: null, cames: new Map(), stack: [], walk: new Set() };
 let lastFocus = null;
 let viewRequest = 0;
 let viewLoading = false;
@@ -2286,7 +2816,7 @@ async function openD(type, arg, replace, reset = false, origin) {
   // What the screen says about itself (its crumb, and context its parent needs); one that says nothing is named by its app-bar title.
   navHere(type, arg, r.here || (r.dbar && r.dbar.title ? { label: r.dbar.title } : null));
   const focused = focusSel();
-  $('#dT').innerHTML = r.t; $('#dA').innerHTML = r.a || ''; body.innerHTML = r.b; viewEdited = false;
+  $('#dT').innerHTML = titleAfterCrumbs(r.t, navTrail(type, arg)); $('#dA').innerHTML = r.a || ''; body.innerHTML = r.b; viewEdited = false;
   if (openChanges?.size) {
     for (const detail of $$('details[data-bp-change]', body)) detail.open = openChanges.has(detail.dataset.bpChange);
   }
@@ -2303,9 +2833,10 @@ async function openD(type, arg, replace, reset = false, origin) {
   clearBarActions();
   $('#viewHeader').hidden = !!r.bar;
   if (own) $('#viewHeader').hidden = true;
-  // Team and project screens (TEAM_SCREENS) put the trail, title and actions on one row (docs/design-guidelines.md, Page header).
-  // A view that returns one: true gets the same row with its title at the right end (.dh.one.rt); add it to a view to move its title up.
-  $('#viewHeader').classList.toggle('one', TEAM_SCREENS.has(type) || type === 'roadmap' || !!moduleScreens.get(type)?.headerRow || !!r.one);
+  // Every screen with a trail puts it, the title and the actions on one row (docs/design-guidelines.md, Page header), as team and
+  // project screens (TEAM_SCREENS) always do. A view that returns one: true gets the same row with its title at the right end
+  // (.dh.one.rt); add it to a view to move its title up.
+  $('#viewHeader').classList.toggle('one', !!trail.back || TEAM_SCREENS.has(type) || type === 'roadmap' || !!moduleScreens.get(type)?.headerRow || !!r.one);
   $('#viewHeader').classList.toggle('rt', !!r.one && !TEAM_SCREENS.has(type));
   // A bar whose tab row ends in its own button (Settings' New) takes the view's buttons into that row, right before it.
   if (host && r.a) {
@@ -2527,9 +3058,9 @@ const consoleComponents = () => Object.freeze({
   // Text and dates
   esc, ic, cap, plural, andList, MON, day, dt, planDate, ago, left, taSize, taB64, msgPre, mdClip,
   // Markup
-  raw, txt, row, dz, kd, overline, pill, info, none, noneQ, vnote, vtools, codeBox, moreBtn, filterBtn, deliveryLine,
+  raw, txt, row, dz, kd, overline, pill, info, none, noneQ, vnote, vtools, codeBox, moreBtn, filterBtn, deliveryLine, pcTile,
   // Form fields and controls
-  selField, fbArea, fbVal, fieldErr, switchBtn, flipSwitch, arm, confirmOnce, onceArm, onSearch, chipSearch, csrchFit, csrchMark, tipIcons,
+  selField, agentPicker, agentPickerSet, fbArea, fbVal, fieldErr, switchBtn, flipSwitch, arm, confirmOnce, onceArm, onSearch, chipSearch, csrchFit, csrchMark, tipIcons,
   // Sheets and feedback
   openSheet, closeSheet, fbSheet, dbhSheet, toast, undo, taFrame,
   // Data and navigation
@@ -4473,7 +5004,7 @@ const ROUTE_OK = {
   asks: (a) => RQ_F.includes(a), treqs: (a) => { const [i, f = '', ...x] = a.split('|'); return RID.test(i) && RQ_F.includes(f) && !x.length; },
   // The status slot is a word, an older m:/h: research filter, or What we know's state (wnStr: q, st, g, s and m).
   blueprint: (a) => /^prj_[A-Za-z0-9_-]+(\|(ov|res|[1-6]|needs|prop|dropped|mtg|cov|q|des)?(\|([a-z]+[_-][A-Za-z0-9_-]+|project)?(\|([a-z_]{0,20}|[mh]:[A-Z][A-Za-z0-9.\/-]{0,59}|[A-Za-z0-9%=&._*+,-]{0,600})(\|[A-Za-z0-9%=&._*+,:-]{0,600})?)?)?)?$/.test(a), project: (a) => RID.test(a), objective: (a) => RID.test(a),
-  knowledge: (a) => !a || KG_TABS.some(([key]) => key === a) || /^health\/[A-Za-z0-9_-]{1,100}$/.test(a),
+  knowledge: (a) => !a || KG_TABS.some(([key]) => key === a) || /^(health|flags)\/[A-Za-z0-9_-]{1,100}$/.test(a) || /^graph\?[A-Za-z0-9_=&%.:~-]{0,600}$/.test(a),
   // #tpage/<team>|<tab>|<sub>: the Team page; sub is a tab's own filter (Directives' tab, Decisions' and History's status).
   tpage: (a) => { const [i, t = '', s = '', ...x] = a.split('|'); return RID.test(i) && !x.length && (!t || TP_TABS.some(([k]) => k === t)) && (TP_SUB[t] || ['']).includes(s); },
   bp: (a) => /^prj_[A-Za-z0-9_-]+\|[A-Z][A-Za-z0-9.\/-]{0,59}$/.test(a), decisions: (a) => { const [i, f = ''] = a.split('|'); return RID.test(i) && ['', 'open', 'answered', 'all'].includes(f); },
@@ -4586,12 +5117,16 @@ function navTrail(type, arg) {
   // The origin is the open screen's own, for this visit; one Back has already left on this walk is not followed again.
   const from = DR.type && navSame([DR.type, DR.arg], [type, arg]) && DR.origin && !DR.walk.has(navKey(DR.origin[0], DR.origin[1])) ? DR.origin : null;
   const above = (r) => crumbs.some((c) => navSame([c.type, c.arg], r));
+  // The step the operator came from, when it is one of the crumbs (-1 otherwise); Back on this walk has not left it already.
+  const cameFrom = DR.type && navSame([DR.type, DR.arg], [type, arg]) && DR.came && !DR.walk.has(navKey(DR.came[0], DR.came[1])) ? DR.came : null;
+  const came = cameFrom ? crumbs.findIndex((c) => navSame([c.type, c.arg], cameFrom)) : -1;
   let back = null;
   if (crumbs.length) {
     if (from && !navSame(from, [type, arg]) && (!above(from) || bpTeamOrigin(type, from))) back = { type: from[0], arg: from[1], label: navLabel(from[0], from[1]), origin: true };
+    else if (came >= 0) back = { type: crumbs[came].type, arg: crumbs[came].arg, label: crumbs[came].label };
     else { const c = [...crumbs].reverse().find((x) => !x.crumb); if (c) back = { type: c.type, arg: c.arg, label: c.label }; }
   }
-  return { crumbs, here, back };
+  return { crumbs, here, back, came };
 }
 /* The origin a screen opens with, from how it opens (how: 'open', 'replace', 'pop' or 'reset'). Only an origin that is not the
    screen itself and not above it is kept (navTrail would ignore the others). A redraw keeps the open screen's origin; back() hands
@@ -4610,21 +5145,43 @@ function navFrom(type, arg, origin, how) {
   if (how === 'reset' && !origin) return up(cur) ? had() : null;
   return up(origin) ? had() : fits(origin);
 }
-/* The bookkeeping of opening a screen (openD): its origin (navFrom), the stack, and the Back walk, which any screen the operator
-   opens (not a replace) ends. */
+/* The screen the operator came from (DR.came), from how this one opens. Opened from another screen, or from Home with none open:
+   that one. A fresh visit by go() names the screen it was asked from; a link, a pin, a typed address, the browser's history or a
+   reload (a reset with no origin) names none. A redraw keeps it; a tab switch keeps it while it is still above the new tab. Back
+   and a crumb return to a screen with the came it had earlier in this visit. A screen never came from itself. */
+/* What the click that is now opening a screen says about where it came from (navVia), for one second: a pin names nothing; a
+   plain link inside a page names that page, though the browser opens it like any address (a reset with no origin). */
+const NAV_VIA = { came: undefined, at: 0 };
+function navVia(came) { NAV_VIA.came = came; NAV_VIA.at = Date.now(); }
+function navCame(type, arg, how, origin) {
+  const here = [type, arg], cur = DR.type ? [DR.type, DR.arg] : null;
+  const not = (o) => (o && !navSame(o, here) ? o : null);
+  const had = () => not(DR.cames.get(navKey(type, arg)) || null);
+  const via = Date.now() - NAV_VIA.at < 1000 ? NAV_VIA.came : undefined;
+  if (via !== undefined && (how === 'open' || how === 'reset')) { NAV_VIA.at = 0; return not(via); }
+  if (how === 'open' || how === 'reset') return not(origin || null);
+  if (cur && navSame(cur, here)) return DR.came;
+  if (how === 'replace' && DR.came && navChain(type, arg).some((p) => navSame(p, DR.came))) return DR.came;
+  return had();
+}
+/* The bookkeeping of opening a screen (openD): its origin (navFrom), what it came from (navCame), the stack, and the Back walk,
+   which any screen the operator opens (not a replace) ends. */
 function navEnter(type, arg, replace, reset, origin) {
   const how = reset ? 'reset' : !replace ? 'open' : origin !== undefined ? 'pop' : 'replace';
   // With no view open, the screen was opened from the overview (Home).
   const o = navFrom(type, arg, how === 'open' && origin === undefined ? (DR.type ? [DR.type, DR.arg] : ['home']) : origin, how);
+  const c = navCame(type, arg, how, how === 'open' && origin === undefined ? (DR.type ? [DR.type, DR.arg] : ['home']) : origin);
   if (reset) DR.stack = [];
   else if (DR.type && !replace && (DR.type !== type || DR.arg !== arg)) DR.stack.push([DR.type, DR.arg, DR.origin]);
   if (!replace) DR.walk.clear();
-  DR.type = type; DR.arg = arg; DR.origin = o;
+  DR.type = type; DR.arg = arg; DR.origin = o; DR.came = c;
+  if (reset) DR.cames = new Map();
+  DR.cames.set(navKey(type, arg), c);
   const seg = String(arg ?? '').split('|'), tm = type === 'blueprint' ? (seg[2] !== 'project' ? seg[2] : '') : seg[0];
   const tp = tm && S.teams.find((t) => t.id === tm)?.project_id; if (tp) NAV_TEAM.set(tp, tm);
 }
 /* No screen open (closeD, Home): the visit ends, and its origins with it. */
-function navClear() { DR.type = null; DR.arg = null; DR.origin = null; DR.stack = []; DR.walk.clear(); }
+function navClear() { DR.type = null; DR.arg = null; DR.origin = null; DR.came = null; DR.cames = new Map(); DR.stack = []; DR.walk.clear(); }
 /* Back: navTrail().back, or Home when the screen has none. The screen left joins the walk, so no later origin on this walk that
    points at it is followed again: Back always ends. */
 function navBack() {
@@ -4651,6 +5208,19 @@ function navHere(type, arg, here) {
    rest shortens with an ellipsis; the actions never move. If the team status needs more room, header actions collapse to icons
    and the title drops its icon and short meta (.tight), then the
    crumbs leave ‹ alone (.tighter). Measured on each screen and on resize. */
+/* A screen's title after its crumbs drops what a crumb already says: "Usage · Agents" under a Usage crumb reads "Agents". Only a
+   leading "<crumb> · " goes, never the whole title; the icon and any opening tags before the text stay. One place for every
+   screen (openD), so no view repeats its parent in its title on the one-row header. */
+function titleAfterCrumbs(t, trail) {
+  const html = String(t ?? ''), labels = (trail?.back ? trail.crumbs : []).map((c) => esc(c.label) + ' · ');
+  const m = /^((?:\s*(?:<svg[\s\S]*?<\/svg>|<(?!\/)[a-z][^>]*>))*)([\s\S]*)$/i.exec(html);
+  let [, lead, text] = m;
+  for (let cut = true; cut;) {
+    cut = false;
+    for (const p of labels) if (text.startsWith(p) && text.length > p.length) { text = text.slice(p.length); cut = true; }
+  }
+  return lead + text;
+}
 function fitHeader() {
   const h = $('#viewHeader'); if (!h) return;
   h.classList.remove('fold', 'tight', 'tighter', 'tightest');
@@ -4672,7 +5242,7 @@ let NAV_CUR = null;
 const backAria = (bk) => (bk ? 'Back to ' + bk.label : 'Back');
 const backIn = (bk) => ic('back') + (bk && bk.origin ? `<span>${esc(bk.label)}</span>` : '');
 const backCls = (bk) => 'btn sm dback-up' + (bk && bk.origin ? '' : ' ic');
-const trailCrumbs = (trail, opts) => crumbsH(trail.crumbs.map((c, i) => ({ label: c.label, href: routeOf(c.type, c.arg), attrs: { 'data-crumb': i } })), opts);
+const trailCrumbs = (trail, opts) => crumbsH(trail.crumbs.map((c, i) => ({ label: c.label, href: routeOf(c.type, c.arg), attrs: { 'data-crumb': i }, from: i === trail.came })), opts);
 function ctxTrailH(trail) {
   const bk = trail.back; if (!bk) return '';
   return `<div class="trail ctx-trail"><button type="button" class="${backCls(bk)}" data-ctx-back aria-label="${esc(backAria(bk))}" title="${esc(backAria(bk))}">${backIn(bk)}</button>${trailCrumbs(trail, { tail: true })}</div>`;
@@ -4682,7 +5252,7 @@ function ctxTrailH(trail) {
    here.meta (a count, a state) after a middle dot. */
 function navMeta(trail) {
   if (!trail) return '';
-  const c = trail.crumbs, i = Math.max(1, c.findLastIndex((x) => !x.crumb));
+  const c = trail.crumbs, i = trail.came > 0 ? trail.came : Math.max(1, c.findLastIndex((x) => !x.crumb));
   const path = (c.length > 2 ? [c[0].label, '…', c[i].label] : c.map((x) => x.label)).join(' › ');
   return [path, trail.here && trail.here.meta].filter(Boolean).join(' · ');
 }
@@ -4742,6 +5312,15 @@ async function restoreRoute() {
   return true;
 }
 addEventListener('popstate', () => { if (S.me && !MU.on) restoreRoute(); });
+/* Where a click opens a screen from (navVia), read before the click's own handler: a pin in the top bar names nothing; a plain
+   click on a console link inside the page names the screen it sits on, or Home. */
+document.addEventListener('click', (e) => {
+  const t = e.target.closest?.('a[href^="#"], #pinBar [data-team], #pinBar [data-pin-project-open]'); if (!t) return;
+  if (t.closest('#pinBar')) { navVia(null); return; }
+  if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || t.target === '_blank' || t.getAttribute('href') === '#') return;
+  if (t.closest('.crumbs')) return; // a crumb walks back up (navGo), it does not come from here
+  navVia(DR.type ? [DR.type, DR.arg] : ['home']);
+}, true);
 /* An open page after a hub restart: every 4 s it asks /health (cheap, no sign-in). A different boot id, or a hub that was out of
    reach and is back, means the page's data and screen are old: it reads /me again (a new session token), refreshes the shell and
    redraws the screen from the address. A hash-only navigation while the page is stale does the same before it draws. */
@@ -4855,7 +5434,7 @@ const AREA_TITLE = { agents: 'Work', vault: 'Vault', security: 'Settings', log: 
 function navOn(t, arg, ctx = false) {
   const securityTab = settingsTabOf(t);
   // Home is Work's first tab: the overview (no screen open) and #home both light it, and so do the team screens, which hang under Home.
-  const agentTab = moduleScreens.get(t)?.tab === 'skills' ? 'directives' : moduleScreens.get(t)?.tab ?? { home: 'home', monitoring: 'home', topology: 'topology', usage: 'usage', team: 'home', tasks: 'home', completed: 'home', tpage: 'home', members: 'home', tsettings: 'home', rules: 'home', tbuild: 'home', feedback: 'feedback', fbr: 'feedback', dec: 'home', decisions: 'home', directives: 'directives', directive: 'directives', library: 'directives', litem: 'directives', ob: 'home', prep: 'prep', backlog: 'prep', work: 'home', needs: 'home', treqs: 'home' }[t || 'home'];
+  const agentTab = moduleScreens.get(t)?.tab === 'skills' ? 'library' : moduleScreens.get(t)?.tab ?? { home: 'home', monitoring: 'home', topology: 'topology', usage: 'usage', team: 'home', tasks: 'home', completed: 'home', tpage: 'home', members: 'home', tsettings: 'home', rules: 'home', tbuild: 'home', feedback: 'feedback', fbr: 'feedback', dec: 'home', decisions: 'home', directives: 'library', directive: 'library', library: 'library', litem: 'library', ob: 'home', prep: 'prep', backlog: 'prep', work: 'home', needs: 'home', treqs: 'home' }[t || 'home'];
   const area = t ? areaOf(t) : 'agents';
   const highlight = (button, active) => {
     button.classList.toggle('on', active);
@@ -4890,6 +5469,8 @@ function go(t, arg) {
   if (t === 'security') t = settingsHome();
   if (t === 'agents') t = 'home'; // the Work button opens its first tab, Home
   if (t === 'monitoring') t = 'home';
+  // The Library button opens the list this session last showed, else Resources; an address with a kind opens that kind.
+  if (t === 'library' && !arg) arg = LIB_V.last;
   if (t === 'home') { homeOpen(arg, true); window.scrollTo(0, 0); }
   else if (t === 'hometeams') homeTeamsFocus();
   else if (t === 'join') joinSheet(null);
@@ -5642,7 +6223,7 @@ const VIEWS = {
           return row({ lead: ic(p === rootP ? 'hub' : 'vault'), title: name, meta: `${accSrc(src)}${why}`, trail: pill(lv === 'write' ? 'Write' : lv === 'read' ? 'Read' : 'None', lv === 'write' ? 'ok' : lv === 'read' ? 'info' : 'idle'), one: false, cls: i >= 12 ? 'more-extra' : '' });
         };
         box.innerHTML = head + `<div class="more-box" id="rsBox">${list.map(one).join('')}${list.length > 12 ? row({ one: true, title: `Show all ${list.length} folders`, group: true, expanded: false, attrs: { 'data-more': 'rsBox' } }) : ''}</div><p class="hint">Read is list, read, search and history. Write adds create and update.</p>`;
-        $$('[data-more]', box).forEach((b) => (b.onclick = () => { const bx = $('#' + b.dataset.more), all = bx.classList.toggle('all'); b.setAttribute('aria-expanded', String(all)); b.querySelector('.lrow-title').textContent = all ? 'Show fewer' : `Show all ${bx.querySelectorAll('.lrow:not(.group)').length} folders`; }));
+        $$('[data-more]', box).forEach((b) => bindMore(b, (bx) => `Show all ${bx.querySelectorAll('.lrow:not(.group)').length} folders`));
       } catch (e) { box.innerHTML = head + `<p class="hint">Could not load it: ${esc(e.message || 'error')}</p>`; }
     };
     const openFold = (ri, anchor) => {
@@ -5771,7 +6352,7 @@ const VIEWS = {
           $('#tApply', sh).onclick = () => { const t = $('#tS', sh).value; if (t) { closeSheet(); act(() => post(`${kp}/apply-template`, { template_id: t }), 'Applied'); } };
         });
         $$('[data-rb]').forEach((b) => (b.onclick = () => act(() => post(`${kp}/rollback`, { version: +b.dataset.rb }), 'v' + b.dataset.rb)));
-        $$('[data-more]').forEach((b) => (b.onclick = () => { const box = $('#' + b.dataset.more), all = box.classList.toggle('all'); b.setAttribute('aria-expanded', String(all)); b.querySelector('.lrow-title').textContent = all ? 'Show fewer' : `Show all ${box.querySelectorAll('.lrow:not(.group)').length} versions`; }));
+        $$('[data-more]').forEach((b) => bindMore(b, (box) => `Show all ${box.querySelectorAll('.lrow:not(.group)').length} versions`));
         if ($('#eA')) $('#eA').onchange = () => run(async () => { const q = $('#eA').value, r = await api(`${kp}/effective${q ? '?app_key_id=' + encodeURIComponent(q) : ''}`); $('#eW').innerHTML = reach(r); $('#eO').innerHTML = ownH(r); tipIcons($('#eO')); simulate(); });
         let tm;
         const simulate = () => run(async () => {
@@ -7315,14 +7896,16 @@ function pcSortRows(pcs, key, dir) {
     return pcCompare(a.pc.name, b.pc.name) || a.pc.id.localeCompare(b.pc.id);
   }).map(({ pc }) => pc);
 }
+/* A PC's description, left out where it only repeats the name (the machine list and the PC page). */
+const pcDescKey = (name) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+const pcDesc = (p) => (p.description && pcDescKey(mdPlain(p.description)) !== pcDescKey(p.name) ? p.description : '');
 function pcRow(p) {
   const apps = pcApps(p), live = pcLive(p), ag = p.agents || [], tm = pcTeams(p), off = p.status !== 'active', nd = pcNeeds(p);
   const ob = obPcLabel(p), obFlag = ob && ob[1] && ob[1] !== 'idle' ? pill(ob[0].split(' · ')[0], ob[1]) : '';
   const flag = off ? pill('Suspended', 'bad') : obFlag || (nd ? pill(`${plural(nd, 'folder')} to approve`, 'warn') : p.connector?.update_needed === true ? pill('Update needed', 'warn') : p.connector?.legacy_leftovers === true ? pill('Old setup left', 'warn') : '');
   const sortMeta = { connection: off ? '' : pcConn(p)[0], apps: plural(apps.length, 'app key'), onboarding: ob?.[0] }[PCF.sort];
   const mMeta = [sortMeta, plural(ag.length, 'agent'), plural(tm.length, 'team'), live ? `${live} signed in` : ''].filter(Boolean).join(' · ');
-  const normalize = (name) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-  const description = p.description && normalize(mdPlain(p.description)) !== normalize(p.name) ? p.description : '';
+  const description = pcDesc(p);
   return `<div class="tm-row pc-row" role="row" tabindex="0" data-pc="${esc(p.id)}" title="Open PC ${esc(p.name)}" aria-label="Open PC ${esc(p.name)}">
     <span class="tm-c tm-lead" role="cell" aria-hidden="true"><span class="tm-ico">${ic('pc')}</span></span>
     <span class="tm-c tm-name" role="cell"><b class="mono">${esc(p.name)}</b>${description ? `<span class="meta only-d">${mdText(description)}</span>` : ''}<span class="meta only-m">${esc(mMeta)}</span></span>
@@ -7345,6 +7928,7 @@ function pcList() {
   return L.length ? `<div class="tm-tbl" role="table" aria-label="PCs">${pcHead()}${L.map(pcRow).join('')}</div>` : S.pcs.length && q ? noneQ('pc', 'No PCs match', 'pcQ') : none('pc', S.pcs.length ? 'No PCs match' : 'No PCs');
 }
 /* Connector versions (docs/connector.md, "Connector versions"): the operator approves each version once; the PCs page lists them. */
+const PC_VER_AUTO = 'New signed releases are approved for every PC without asking you.';
 function pcVerCard(V, auto) {
   if (!V.length && auto === undefined) return '';
   /* Only the supported (newest approved) version, the ones waiting for approval and the retired ones a PC still runs are listed; the rest sit under History. */
@@ -7364,9 +7948,8 @@ function pcVerCard(V, auto) {
   };
   const rest = V.filter((v) => !shown(v));
   return `<div class="pcard kd-card" id="pcVer">${kd(pend ? `Connector versions · ${pend} to approve` : 'Connector versions',
-    `${rest.length ? `<button type="button" class="btn sm" id="pcVerMore" aria-expanded="false" aria-controls="pcVerHist">History (${rest.length})</button>` : ''}${info('The newest approved version is supported. PCs running retired versions continue working and need an update.')}`)}
-    ${V.filter(shown).map(vrow).join('')}${rest.length ? `<div id="pcVerHist" hidden>${rest.map(vrow).join('')}</div>` : ''}
-    ${auto === undefined ? '' : `<div class="pc-release-policy"><label class="chk"><input type="checkbox" id="pcVerAuto"${auto ? ' checked' : ''}> Approve signed connector releases automatically</label></div>`}</div>`;
+    `${auto === undefined ? '' : `<label class="pc-ver-auto" title="${esc(PC_VER_AUTO)}">${switchBtn(`Auto-approve. ${PC_VER_AUTO}`, auto, 'id="pcVerAuto"')}<span>Auto-approve</span></label>`}${rest.length ? `<button type="button" class="btn sm" id="pcVerMore" aria-expanded="false" aria-controls="pcVerHist">History (${rest.length})</button>` : ''}${info('The newest approved version is supported. PCs running retired versions continue working and need an update. Auto-approve: ' + PC_VER_AUTO)}`)}
+    ${V.filter(shown).map(vrow).join('')}${rest.length ? `<div id="pcVerHist" hidden>${rest.map(vrow).join('')}</div>` : ''}</div>`;
 }
 VIEWS.pcs = async () => { const VR = S.me?.role === 'admin' ? await api('/connector/versions').catch(() => null) : null; const V = VR?.versions || [], VA = VR ? !!VR.auto_approve : undefined;
   const filters = PCF_SEG.map(([value, label, matches]) => ({ value, label, count: S.pcs.filter(matches).length })).filter(({ count }) => count > 0);
@@ -7420,7 +8003,7 @@ VIEWS.pcs = async () => { const VR = S.me?.role === 'admin' ? await api('/connec
     const verCard = () => { const c = $('#pcVer'); if (c) c.hidden = !!PCF.q; }; verCard();
     onSearch($('#pcQ'), (v) => { PCF.q = v; drawList(); verCard(); });
     $$('#obSet').forEach((b) => (b.onclick = (e) => run(() => obSettings(e.currentTarget))));
-    const va = $('#pcVerAuto'); if (va) va.onchange = () => run(async () => { await api('/connector/auto-approve', 'PUT', { on: va.checked }); toast(va.checked ? 'New signed releases are approved automatically' : 'New signed releases wait for your approval'); });
+    const va = $('#pcVerAuto'); if (va) va.onclick = () => run(async () => { const on = !va.classList.contains('on'); await api('/connector/auto-approve', 'PUT', { on }); flipSwitch(va); toast(on ? 'New signed releases are approved automatically' : 'New signed releases wait for your approval'); });
     const ver = (v, how) => run(async () => { await post(`/connector/versions/${encodeURIComponent(v)}/${how}`); toast(how === 'approve' ? `${v} approved` : `${v} refused`); openD('pcs', null, true); });
     $$('#pcVer [data-ver]').forEach((b) => { if (b.dataset.ver === 'refuse') arm(b, () => ver(b.dataset.v, 'refuse'), 'Yes, refuse'); else b.onclick = () => ver(b.dataset.v, 'approve'); });
   },
@@ -7701,14 +8284,42 @@ function wkCard(r, id = 'pcWork') {
     <p class="hint">From task reports, machine holds and GPU leases.</p></div>`;
 }
 
+/* The PC page's building blocks (the mockup approved on 14 Dec). A tile answers one question at a glance and opens its tab; an
+   action tile is an icon, one line and its button. Values only: nothing is drawn for what never happened. */
+const pcTile = (label, value, tone = '', sub = '', go = '') => `<${go ? `button type="button" data-pc-go="${esc(go)}"` : 'div'} class="pc-tile"><span class="pc-tile-k">${esc(label)}</span><span class="pc-tile-v"${tone ? ` data-tone="${esc(tone)}"` : ''}>${esc(value)}</span>${sub ? `<span class="pc-tile-s">${esc(sub)}</span>` : ''}</${go ? 'button' : 'div'}>`;
+const pcAct = (icon, tone, title, meta, btn) => `<div class="pc-act" data-tone="${esc(tone)}"><span class="pc-act-ico" aria-hidden="true">${ic(icon)}</span><b class="pc-act-t">${esc(title)}</b><span class="meta">${esc(meta)}</span>${btn}</div>`;
+/* The Connector tile: Not paired until the connector first checks in, then Online, Offline (with when it was last seen), Access
+   suspended or Disconnected. */
+function pcConnTile(p, cn, neverSeen) {
+  if (neverSeen) return ['Not paired', 'warn', 'Set up in Connector ›'];
+  const seen = p.last_seen_at || cn.last_check_in_at;
+  if (cn.status === 'disconnected') return ['Disconnected', 'bad', ''];
+  if (cn.status === 'suspended') return ['Access suspended', 'warn', ''];
+  if (cn.online) return ['Online', 'ok', cn.version ? `Connector ${cn.version}` : ''];
+  return ['Offline', 'bad', seen ? `Last seen ${ago(seen)} ago` : ''];
+}
+/* Set up the connector: three steps, while the PC was never seen. The PC was added; the connector is installed once the setup
+   prompt's code was used; the first check-in ends the setup, and the tab then shows the connector's status. */
+function pcSetupSteps(p, enrolment) {
+  const installed = !!enrolment && enrolment.status !== 'unused';
+  const steps = [
+    { title: 'PC added', meta: dt(p.created_at), done: true },
+    { title: 'Connector installed', meta: installed ? 'The setup prompt was used on the PC' : 'Run the setup prompt on the PC', done: installed },
+    { title: 'First check-in', meta: 'Then the connector shows here', done: false },
+  ];
+  return { steps, at: steps.findIndex((x) => !x.done) + 1 };
+}
+const pcStepper = ({ steps, at }) => `<ol class="pc-steps" role="list" aria-label="Connector setup">${steps.map((x, i) => `<li class="pc-step ${x.done ? 'done' : i + 1 === at ? 'now' : 'todo'}"${i + 1 === at ? ' aria-current="step"' : ''}>
+  <span class="pc-step-d" aria-hidden="true">${x.done ? ic('check') : i + 1}</span><b>${esc(x.title)}</b><span class="meta">${esc(x.meta)}</span><span class="sr">${x.done ? 'Done' : 'To do'}</span></li>`).join('')}</ol>`;
+
 VIEWS.pc = async (arg) => {
   const [id, requestedTab = 'overview'] = String(arg).split('|');
   const p = PC(id); if (!p) throw new Error('PC not found');
   const adm = S.me?.role === 'admin';
-  const [obR, tl, acR, use, alR, modCards, computeCards, overviewCards, work] = await Promise.all([api('/onboarding').catch(() => null), api(`/pcs/${encodeURIComponent(id)}/setup-timeline`).catch(() => null),
+  const [obR, tl, acR, use, alR, modCards, computeCards, overviewCards, work, tileCards] = await Promise.all([api('/onboarding').catch(() => null), api(`/pcs/${encodeURIComponent(id)}/setup-timeline`).catch(() => null),
     api(`/pcs/${encodeURIComponent(id)}/actions`).catch(() => null), adm ? api(`/pcs/${encodeURIComponent(id)}/usage`).catch(() => null) : null,
     api(`/alerts?credential=${encodeURIComponent(id)}`).catch(() => null), inlineConsoleCards('pc.detail', id, adm), inlineConsoleCards('pc.compute', id, adm), inlineConsoleCards('pc.overview', id, adm),
-    adm ? api(`/pcs/${encodeURIComponent(id)}/work`).catch(() => null) : null]);
+    adm ? api(`/pcs/${encodeURIComponent(id)}/work`).catch(() => null) : null, inlineConsoleCards('pc.tiles', id, adm)]);
   // Offline while its agents have work: it stays on this page until the PC is back or the alert is closed, acknowledged or not.
   const off = (alR?.alerts || []).find((a) => a.type === 'pc_offline_with_work' && a.status !== 'closed');
   const offI = off ? alertInfo(off) : null;
@@ -7728,19 +8339,23 @@ VIEWS.pc = async (arg) => {
   const doVer = (v, how) => run(async () => { await post(`/connector/versions/${encodeURIComponent(v)}/${how}`); toast(how === 'approve' ? `${v} approved` : `${v} refused`); re(); });
   const doRename = (anchor) => pcRenameSheet(p, anchor, re);
   const neverSeen = !p.last_seen_at && cn.status === 'never' && !pcHasBridge(p);
-  const seen = p.last_seen_at ? `last seen ${ago(p.last_seen_at)} ago` : 'never seen';
+  const seen = p.last_seen_at ? `last seen ${ago(p.last_seen_at)} ago` : '';
   const fi = { approved: ['check', 'approved', 'Approved'], rejected: ['x', 'rejected', 'Rejected'], proposed: ['clock', 'proposed', 'Proposed'] };
   const AGN = 6;
   const obCard = obAll.length ? `<div class="pcard kd-card">${kd(`Team requests · ${obAll.length}`)}
     ${obAll.map((q) => row({ lead: ic('team'), title: obName(q), meta: `${q.kind === 'vault_agent' ? 'Vault agent' : q.kind === 'new_team' ? 'New team' : 'More agents'} · ${plural(q.agents, 'agent')} · filed ${ago(q.filed_at)} ago`, trail: obPill(q.state), chev: true, attrs: { 'data-ob': q.id, 'aria-label': `Open request ${obName(q)}` } })).join('')}</div>` : '';
   const agTeams = (a) => S.teams.filter((t) => (t.agent_ids || []).includes(a.id)).map((t) => t.name);
-  const idCard = `<div class="pcard kvc kd-card">${kd('This PC')}
-    ${kv('Name', `<span class="mono" title="${esc(p.name)}">${esc(p.name)}</span>${tmgBtn('pcRename', 'Rename', 'Rename this PC', 'ghost')}`)}
-    ${kv('Status', `${pill(on ? 'Active' : dscGone ? 'Disconnected' : 'Access suspended', on ? 'ok' : 'bad')}<span class="kv-sub"> · ${seen}</span>`)}
-    ${obE || obAll.length ? kv('Onboarding', `${obPcH(p)}${obE?.status === 'unused' ? `<button type="button" class="btn ghost sm" id="pcCodeX" title="The prompt's code stops working; Re-enrol PC makes a new one">Revoke code</button>` : ''}`) : ''}
-    ${br.os || (br.version && cn.status === 'never') ? kv('System', esc([br.os, br.version && cn.status === 'never' ? 'bridge ' + br.version : null].filter(Boolean).join(' · '))) : ''}
-    ${kv('Added', dt(p.created_at))}
-    ${p.description ? `<section class="pc-description"><h4>Description</h4>${prose(p.description)}</section>` : ''}</div>`;
+  // The description is left out where it only repeats the name.
+  const desc = pcDesc(p);
+  const what = [br.os, br.version && cn.status === 'never' ? 'bridge ' + br.version : null, `added ${dt(p.created_at)}`].filter(Boolean).join(' · ');
+  const heroCard = `<div class="pcard kd-card pc-hero" id="pcHero"><span class="pc-hero-ico" aria-hidden="true">${ic('server')}</span>
+    <div class="pc-hero-main"><div class="pc-hero-name"><span class="mono" title="${esc(p.name)}">${esc(p.name)}</span>${tmgBtn('pcRename', 'Rename', 'Rename this PC', 'ghost')}</div>
+      <div class="pc-hero-meta">${pill(on ? 'Active' : dscGone ? 'Disconnected' : 'Access suspended', on ? 'ok' : 'bad')}<span>${esc(what)}</span>${obE || obAll.length ? `<span class="pc-hero-ob">${obPcH(p)}${obE?.status === 'unused' ? `<button type="button" class="btn ghost sm" id="pcCodeX" title="The prompt's code stops working; Re-enrol PC makes a new one">Revoke code</button>` : ''}</span>` : ''}</div></div>
+    ${canRm ? '<button type="button" class="btn sm only-d" id="pcRemoveTop">Remove PC…</button>' : ''}
+    ${desc ? `<section class="pc-description"><h4>Description</h4>${prose(desc)}</section>` : ''}</div>`;
+  const [cnV0, cnT0, cnS0] = pcConnTile(p, cn, neverSeen);
+  // Modules add their own tiles after the Connector tile (the pc.tiles slot), each drawn with pcTile.
+  const tilesRow = `<div class="pc-tiles" id="pcTiles">${pcTile('Connector', cnV0, cnT0, cnS0, 'connector')}${tileCards.html}</div>`;
   // Retired agents are not this PC's agents any more: they are left out here too, and only the Setup card's clean-up line names them.
   const tA = tl?.agents || [], inTl = new Set([...tA.map((a) => a.agent_id), ...(tl?.retired?.agents || []).map((a) => a.agent_id)].filter(Boolean));
   const agAll = [...tA, ...ag.filter((a) => !inTl.has(a.id)).map((a) => ({ agent_id: a.id, label: a.label, team_id: null, state: 'connected', connected_at: a.connected_at, last_active_at: a.last_active_at ?? a.last_at, pc_reported: null }))];
@@ -7748,7 +8363,8 @@ VIEWS.pc = async (arg) => {
   const agRow = (a, i) => row({ lead: ic('bot'), title: a.label, meta: `${teamOf(a)}${CN_PCREP[a.pc_reported] ? ` · ${CN_PCREP[a.pc_reported]}` : ''}${a.pc_reported && CN_ISO[cn.isolation] ? ` · ${CN_ISO[cn.isolation]}` : ''}${a.pc_reported === 'open' && pcProfileText(a.pc_profile) ? ` · ${esc(pcProfileText(a.pc_profile))}` : ''}${a.next ? ` · Next: ${esc(a.next.action)} (${esc(CN_WHO[a.next.who] || a.next.who)})` : ''}`,
     trail: `${pill(...(CN_AG[a.state] || [cap(a.state), 'idle']))}${(cn.run_problems || []).filter((x) => x.agent_id === a.agent_id && RUN_PROBLEM[x.problem]).map((x) => pill(RUN_PROBLEM[x.problem][0], RUN_PROBLEM[x.problem][1])).join('')}${a.state === 'connected' && a.last_active_at ? `<span>Last active ${ago(a.last_active_at)} ago</span>` : ''}`,
     chev: !!a.agent_id, cls: i >= AGN ? 'more-extra' : '', attrs: a.agent_id ? { 'data-ses': a.agent_id, 'aria-label': `Open agent ${a.label}` } : {} });
-  const agCard = !agAll.length && !on ? '' : `<div class="pcard kd-card">${kd(`Agents${agAll.length ? ` · ${agAll.length}` : ''}`, on ? `${info('Each agent of this PC: Waiting for approval, Waiting for its keys, Ready to open, or Connected after its first call from its own client.')}<button type="button" class="btn sm" id="pcKey" title="A session key bound to ${esc(p.name)}">${ic('plus')}New session key</button>` : '<span class="meta">Called from this PC, last 7 days</span>')}
+  const agEmpty = `<div class="pc-empty" id="pcAgEmpty"><span class="pc-empty-ico" aria-hidden="true">${ic('bot')}</span><div class="pc-empty-t"><b>Add the first agent to this PC</b><span class="meta">A session key lets an agent client on this PC sign in.</span></div><button type="button" class="btn sm pri" id="pcKey" title="A session key bound to ${esc(p.name)}">${ic('plus')}New session key</button></div>`;
+  const agCard = !agAll.length ? (on ? agEmpty : '') : `<div class="pcard kd-card">${kd(`Agents${agAll.length ? ` · ${agAll.length}` : ''}`, on ? `${info('Each agent of this PC: Waiting for approval, Waiting for its keys, Ready to open, or Connected after its first call from its own client.')}<button type="button" class="btn sm" id="pcKey" title="A session key bound to ${esc(p.name)}">${ic('plus')}New session key</button>` : '<span class="meta">Called from this PC, last 7 days</span>')}
     <div class="more-box" id="pcAg">${agAll.map(agRow).join('')}
     ${agAll.length > AGN ? row({ one: true, title: `Show all ${agAll.length} agents`, group: true, expanded: false, attrs: { 'data-more': 'pcAg' } }) : ''}</div></div>`;
   // What the connector reported; a value it has not reported is left out.
@@ -7758,11 +8374,12 @@ VIEWS.pc = async (arg) => {
   const consoleNote = launching ? 'Waiting for the PC to respond.' : launch?.state === 'done'
     ? 'Browser launch requested on this PC.' : launch?.result?.reason || '';
   const consoleHint = cn.can_open_console ? consoleNote
-    : !cn.online ? 'The connector must be online.' : 'Requires an updated desktop connector with access enabled.';
-  const consoleButton = adm ? `<button type="button" class="btn sm" id="pcOpenConsole"${cn.can_open_console && !launching ? '' : ' disabled'}${consoleHint ? ' aria-describedby="pcConsoleNote"' : ''}>${ic('pc')}Open connector console</button>` : '';
+    : !cn.online ? '' : 'Requires an updated desktop connector with access enabled.';
+  const consoleButton = adm && cn.online ? `<button type="button" class="btn sm" id="pcOpenConsole"${cn.can_open_console && !launching ? '' : ' disabled'}${consoleHint ? ' aria-describedby="pcConsoleNote"' : ''}>${ic('pc')}Open connector console</button>` : '';
   const cnCard = `<div class="pcard kvc kd-card" id="pcConn">${kd('Connector', consoleButton + info("The connector console opens in the browser on this PC. Each value shows once the connector reports it."))}
     ${adm && consoleHint ? `<p class="meta" id="pcConsoleNote" role="status">${esc(consoleHint)}</p>` : ''}
     ${kv('Status', cnStatusH(cn))}
+    ${kvIf('Last seen', cn.online && p.last_seen_at ? `${ago(p.last_seen_at)} ago` : '')}
     ${kvIf('Connector', cn.version ? `${cnV(cn.version)}${cn.version_status ? ' ' + pill(...CN_VER[cn.version_status]) : ''}${cn.update_available ? `<span class="kv-sub"> · ${esc(cn.update_available)} approved</span>` : ''}` : '')}
     ${kvIf('Node', cnV(cn.node))}${kvIf('git', cnV(cn.git))}
     ${kvIf('Clients', cn.clients?.length ? cn.clients.map((c) => `${esc(clientLabels(true)[c.client] || c.client)}${c.version ? ' ' + cnV(c.version) : ''}`).join(' · ') : '')}
@@ -7772,6 +8389,9 @@ VIEWS.pc = async (arg) => {
     ${kvIf('Old setup', cn.legacy_leftovers === true ? `<div class="cn-old-setup">${pill('Left on this PC', 'warn')}
       <div class="meta">${leftoverText(cn.legacy_leftover_kinds) ? `<p>${esc(leftoverText(cn.legacy_leftover_kinds))}</p>` : ''}<p>For cleanup steps, run <code>conclave check</code> on this PC.</p></div></div>` : cn.legacy_leftovers === false ? 'Cleared' : '')}
     ${kvIf('Isolation', cn.isolation ? `${esc(CN_ISO[cn.isolation] || cn.isolation)}<span class="kv-sub"> · ${esc(CN_KEYSTORE[cn.key_store] || 'key store unknown')}</span>` : '')}${verRow}</div>`;
+  const setup = pcSetupSteps(p, obE);
+  const setupCard = `<div class="pcard kd-card pc-setup" id="pcCnSetup"><div class="kd-h pc-setup-h"><h3>Set up the connector</h3>${pill(`Step ${setup.at} of 3`, 'warn')}<span class="grow"></span>${adm && on ? `<button type="button" class="btn sm pri" id="pcPrompt">${ic('copy')}Copy setup prompt</button>` : ''}</div>
+    ${pcStepper(setup)}</div>`;
   const retLine = cnRetired(tl?.retired, adm);
   const tlCard = tl?.steps.some((step) => step.state !== 'done') || retLine
     ? `<div class="pcard kd-card cn-setup">${kd('Setup')}${cnTimeline(tl.steps, tA, adm)}${retLine}</div>` : '';
@@ -7783,16 +8403,21 @@ VIEWS.pc = async (arg) => {
   const openUpd = A.find((a) => a.kind === 'update' && (a.state === 'queued' || a.state === 'fetched'));
   const recentActions = A.filter(a => a.kind !== 'disconnect' && a.id !== openUpd?.id).slice(0, 4);
   const stH = (a) => pill(...(CN_AST[a.state] || [cap(a.state), 'idle']));
-  const acCard = `<div class="pcard kd-card">${kd('Actions', info("The hub stores each action; the PC's connector fetches it on its next call and reports back."))}
-    ${row({ lead: ic('check'), title: 'Check this PC', meta: doneChk ? `Last result ${ago(doneChk.finished_at || doneChk.created_at)} ago` : lastChk ? `Asked ${ago(lastChk.created_at)} ago` : 'The connector checks its setup and reports back', trail: `${lastChk ? `<span class="hide-m">${stH(lastChk)}</span>` : ''}<button type="button" class="btn sm" id="pcCheck"${on && !openK.has('check') ? '' : ' disabled'}>Check this PC</button>` })}
+  // Check this PC needs a connector that has checked in at least once; until then its button says so.
+  const noConn = cn.status === 'never' && !pcHasBridge(p);
+  const actTiles = `<div class="pc-acts" id="pcActs">
+    ${pcAct('check', 'info', 'Check this PC', doneChk ? `Last result ${ago(doneChk.finished_at || doneChk.created_at)} ago` : lastChk ? `Asked ${ago(lastChk.created_at)} ago · ${CN_AST[lastChk.state]?.[0] || cap(lastChk.state)}` : 'The connector checks its setup and reports back.',
+      `<button type="button" class="btn sm" id="pcCheck"${on && !noConn && !openK.has('check') ? '' : ' disabled'}>${noConn ? 'Needs the connector' : 'Check this PC'}</button>`)}
+    ${on ? pcAct('pause', 'warn', 'Suspend access', 'Refuse every login from this PC until you resume.', '<button type="button" class="btn sm" id="pcSus">Suspend</button>')
+      : dscGone ? '' : pcAct('play', 'ok', 'Resume access', 'Logins from this PC work again.', '<button type="button" class="btn sm" id="pcSus">Resume access</button>')}
+    ${pcAct('rot', 'bad', 'Re-enrol PC', 'New pairing code and app key; old agent keys stop unless the PC is connected.', '<button type="button" class="btn sm" id="pcReEnrol">Re-enrol…</button>')}</div>`;
+  const acCard = !(chkRows || rc || (cn.update_available && on && !openUpd) || openUpd || recentActions.length) ? '' : `<div class="pcard kd-card">${kd('Actions', info("The hub stores each action; the PC's connector fetches it on its next call and reports back."))}
     ${chkRows}
     ${rc ? row({ lead: ic('rot'), title: 'Restore', meta: `The restore of ${esc(rcTeam)} targets this PC${dests.length === 1 ? ` · to ${esc(dests[0].label)}` : ''}`,
       trail: `${dests.length > 1 ? `<select id="pcDest" class="sel" aria-label="Destination on the PC">${dests.map((d) => `<option value="${esc(d.id)}">${esc(d.label)}</option>`).join('')}</select>` : ''}<button type="button" class="btn sm" id="pcRestore"${on && dests.length && !openK.has('restore') ? '' : ' disabled'}>Restore</button>` }) : ''}
     ${rc && !dests.length ? `<p class="hint" id="pcDestNone">${cn.destinations ? "The PC's user has not approved a restore destination on this PC yet. Restore goes only to one they approved." : 'Unknown: the connector has not reported the destinations its user approved. Restore goes only to one of them.'}</p>` : ''}
     ${cn.update_available && on && !openUpd ? row({ lead: ic('up'), title: `Update to ${cn.update_available}`, meta: cn.auto_update === false ? CN_UPDATE_OFF : 'An approved connector version', trail: cn.auto_update === false ? '' : '<button type="button" class="btn sm" id="pcUpdate">Update</button>' }) : ''}
     ${openUpd ? row({ lead: ic('up'), title: `Update to ${openUpd.payload?.version || ''}`, meta: cnUpdateText(openUpd), trail: '<button type="button" class="btn sm" id="pcUpdCancel">Cancel order</button>' }) : ''}
-    ${on ? row({ lead: ic('pause'), title: 'Suspend access', meta: 'Every login from this PC is refused until you resume it.', trail: '<button type="button" class="btn sm" id="pcSus">Suspend access</button>' })
-      : dscGone ? '' : row({ lead: ic('play'), title: 'Resume access', meta: 'Logins from this PC work again.', trail: '<button type="button" class="btn sm" id="pcSus">Resume access</button>' })}
     ${recentActions.length ? `${overline('Recent')}${recentActions.map((a) => row({ one: a.kind !== 'update', title: a.kind === 'update' ? `Update to ${a.payload?.version || ''}` : CN_ACT[a.kind] || a.kind, meta: a.kind === 'update' ? cnUpdateText(a) : cnReceiptText(a), trail: `${stH(a)}<span>${ago(a.created_at)} ago</span>` })).join('')}` : ''}</div>`;
   const dscCard = dsc ? `<div class="pcard kvc kd-card" id="pcDsc">${kd('Disconnect')}
     ${kv('State', pill(...(CN_DSC[dsc.state] || [cap(dsc.state), 'idle'])))}
@@ -7820,15 +8445,13 @@ VIEWS.pc = async (arg) => {
     ${[...folders].sort((a, b) => (b.status === 'proposed') - (a.status === 'proposed')).map((f) => { const m = fi[f.status] || fi.proposed;
       return f.status === 'proposed' ? fdAsk(p.id, f.path, f.proposed_at ? `Proposed ${ago(f.proposed_at)} ago` : 'Proposed')
         : row({ one: true, lead: `<span class="fi-${m[1]}" title="${m[2]}">${ic(m[0])}</span>`, title: raw(`<span class="mono" title="${esc(f.path)}">${esc(midTrunc(f.path, 40))}</span>`), trail: `<span>${m[2]}</span>` }); }).join('')}</div>` : '';
-  const connectorAccessCard = `<div class="pcard kd-card kvc">${kd('Connector access')}
-    ${dz('rot', 'Re-enrol PC', 'Replace the pairing code and app key. A connected PC receives replacement agent keys. Otherwise, its current agent keys are revoked immediately.', '<button type="button" class="btn sm" id="pcReEnrol">Re-enrol PC</button>')}</div>`;
   const dangerCard = dscOpen && !canRm ? '' : `<div class="pcard kd-card kd-danger only-d">${kd('Danger zone')}
     ${dscOpen ? '' : dz('out', 'Disconnect this hub from this PC', 'Revokes its access now; its connector then removes this hub from the PC. Repositories and chats stay.', '<button type="button" class="btn sm" id="pcDisc">Disconnect</button>')}
     ${canRm ? dz('trash', 'Remove PC', 'Takes this PC off the hub, after a backup. The audit trail, and every agent that wrote anything, stay.', '<button type="button" class="btn sm bad" id="pcRemove">Remove PC…</button>') : ''}</div>
     <p class="hint only-m kd-hint">${canRm ? 'Disconnect and Remove PC are' : 'Disconnect is'} in ⋯.</p>`;
   const tabs = [
-    ['overview', 'This PC', tlCard + idCard + overviewCards.html + agCard + tmCard + workCard + useCard],
-    ['connector', 'Connector', cnCard + dscCard + acCard + obCard + connectorAccessCard],
+    ['overview', 'This PC', heroCard + tilesRow + (neverSeen ? '' : tlCard) + overviewCards.html + agCard + tmCard + workCard + useCard],
+    ['connector', 'Connector', (neverSeen ? setupCard : cnCard) + actTiles + dscCard + acCard + obCard],
     ...(computeCards.html ? [['compute', 'Compute', (work?.work?.length ? wkCard(work, 'pcComputeWork') : '') + computeCards.html]] : []),
     ['access', 'Access', fdCard + appCard + (on && modOn('vault') ? `<div class="pcard kd-card">${kd('Vault readers',
       '<button type="button" class="btn sm" id="pcReader">Add vault reader</button>')}</div>` : '') + modCards.html + dangerCard],
@@ -7840,8 +8463,8 @@ VIEWS.pc = async (arg) => {
   const panels = tabs.map(([key, , body]) => `<section class="kd-col" id="pc-panel-${key}" role="tabpanel" aria-labelledby="pc-tab-${key}"${key === tab ? '' : ' hidden'}>${body}</section>`).join('');
   return {
     t: `${ic('pc')}<span class="mono">${esc(p.name)}</span>`,
-    bar: `<h2 id="ctxTitle"><span class="dot lg ${on ? (neverSeen ? 'idle' : 'ok') : 'bad'}" title="${on ? (neverSeen ? 'Never seen' : 'Active') : 'Suspended'}"></span><span class="ctx-name mono">${esc(p.name)}</span></h2><span class="meta ctx-meta">${mdText(p.description || '')}</span>`,
-    here: { label: p.name, meta: `${on ? 'Active' : 'Suspended'} · ${seen}` },
+    bar: `<h2 id="ctxTitle"><span class="dot lg ${on ? (neverSeen ? 'idle' : 'ok') : 'bad'}" title="${on ? (neverSeen ? 'Never seen' : 'Active') : 'Suspended'}"></span><span class="ctx-name mono">${esc(p.name)}</span></h2><span class="meta ctx-meta">${mdText(desc)}</span>`,
+    here: { label: p.name, meta: [on ? 'Active' : 'Suspended', seen].filter(Boolean).join(' · ') },
     pcRoute: pcRouteArg(id, tab),
     dbar: { title: p.name, dot: on ? (neverSeen ? 'idle' : 'ok') : 'bad',
       menu: [{ label: 'Rename PC', icon: 'edit', fn: () => doRename() }, { label: 'Add app key', icon: 'plus', fn: () => openD('app', p.id) }, on ? { label: 'New session key', icon: 'key', fn: () => openD('new', p.id) } : null, 
@@ -7867,6 +8490,7 @@ VIEWS.pc = async (arg) => {
         }
       };
       buttons.forEach((button) => { button.onclick = () => select(button); });
+      $$('[data-pc-go]').forEach((tile) => { const tab = $('#pc-tab-' + tile.dataset.pcGo); if (tab) tile.onclick = () => { select(tab); tab.focus(); }; else tile.removeAttribute('data-pc-go'); });
       $('#pcDetailTabs').onkeydown = (event) => {
         const index = buttons.indexOf(event.target);
         if (index < 0 || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -7904,13 +8528,18 @@ VIEWS.pc = async (arg) => {
       if ($('#pcUpdCancel')) $('#pcUpdCancel').onclick = () => run(async () => { await post(`/pcs/${p.id}/actions/${openUpd.id}/cancel`, {}); toast('Update order cancelled'); re(); });
       if ($('#pcDisc')) $('#pcDisc').onclick = () => pcDisconnectSheet(p, cn, re);
       if ($('#pcRemove')) $('#pcRemove').onclick = (e) => { const a = e.currentTarget; run(() => pcRemoveSheet(p, a)); };
+      if ($('#pcRemoveTop')) $('#pcRemoveTop').onclick = (e) => { const a = e.currentTarget; run(() => pcRemoveSheet(p, a)); };
+      // A new prompt makes a new code: an unused one stops working, so that is asked once more.
+      const newPrompt = () => run(async () => { const r = await post(`/pcs/${encodeURIComponent(p.id)}/prompt`, {}); obPromptSheet(r, `Setup prompt for ${p.name}`); re(); });
+      if ($('#pcPrompt')) { if (obE?.status === 'unused') arm($('#pcPrompt'), newPrompt, 'New code: the old one stops working'); else $('#pcPrompt').onclick = newPrompt; }
       $$('[data-ver]').forEach((b) => { if (b.dataset.ver === 'refuse') arm(b, () => doVer(b.dataset.v, 'refuse'), 'Yes, refuse'); else b.onclick = () => doVer(b.dataset.v, 'approve'); });
       arm($('#pcReEnrol'), () => run(() => obReEnrol(p)), 'Yes, revoke its keys now');
       if ($('#pcCodeX')) arm($('#pcCodeX'), () => run(async () => { await api(`/pcs/${p.id}/enrolment`, 'DELETE'); toast(`Code revoked for ${p.name}`); re(); }), 'Revoke? The code stops working');
-      $$('[data-more]').forEach((b) => (b.onclick = () => { const box = $('#' + b.dataset.more), all = box.classList.toggle('all'); b.setAttribute('aria-expanded', String(all)); b.querySelector('.lrow-title').textContent = all ? 'Show fewer' : `Show all ${agAll.length} agents`; }));
+      $$('[data-more]').forEach((b) => bindMore(b, () => `Show all ${agAll.length} agents`));
       computeCards.mount($('#pc-panel-compute'), re);
       modCards.mount($('#pc-panel-access'), re);
       overviewCards.mount($('#pc-panel-overview'), re);
+      tileCards.mount($('#pcTiles'), re);
     },
   };
 };
@@ -9996,23 +10625,36 @@ const tmPaperState = (p) => {
   if (p.supported * 2 < p.total) return { text: 'Early', tone: 'idle' };
   return { text: 'In progress', tone: 'info' };
 };
+/* A finished paper: accepted or published. It shows its status instead of its readiness, and no countdown. */
+const tmPaperDone = (p) => p.status === 'accepted' || p.status === 'published';
+/* The tiles stay in the hub's order: open papers first, then accepted, then published, newest first. Over six papers, the
+   finished ones fold behind "Show N finished". */
+const TM_PAPERS_SHOWN = 6;
 function teamPaperTiles(summary) {
   const papers = summary?.papers;
   if (!papers?.length) return '';
   const pid = summary.project.id;
-  const tiles = papers.map((paper) => {
-    // An accepted paper is finished (a published one is not on the card): its status instead of its readiness, and no countdown.
-    const fin = paper.status === 'accepted', n = tmPaperName(paper), st = fin ? { text: 'Accepted', tone: 'ok' } : tmPaperState(paper), all_ = paper.total && paper.supported >= paper.total;
+  const tile = (paper) => {
+    const pub = paper.status === 'published', fin = tmPaperDone(paper), n = tmPaperName(paper), all_ = paper.total && paper.supported >= paper.total;
+    const st = pub ? { text: 'Published', tone: 'ok' } : fin ? { text: 'Accepted', tone: 'ok' } : tmPaperState(paper);
+    const foot = pub ? `<span class="tm-tile-none">${esc(paper.published_at ? `Published ${tmDue(paper.published_at)}` : 'Published')}</span>`
+      : fin ? '<span class="tm-tile-none">Accepted, not published yet</span>'
+      : paper.target_at ? `<span>${esc(`Due ${tmDue(paper.target_at)}`)}</span>${tmDaysTag(paper.target_at)}` : '<span class="tm-tile-none">No deadline set</span>';
     return tmTile({
       href: routeOf('bp', bpItemArg(pid, paper.key)), title: `${paper.key} · ${paper.title}`,
       label: esc(n.short), labelCls: 'strong', tag: pill(st.text, st.tone),
       body: `<span class="tm-tile-t">${esc(bpOneLine(n.title))}</span>`,
       meta: esc(`${paper.supported || 0} of ${paper.total || 0} claims supported`),
       bar: bpTrack(paper.supported || 0, paper.total || 0, `${n.short} claims supported`, all_ ? 'ok' : ''),
-      foot: fin ? '<span class="tm-tile-none">Accepted, not published yet</span>' : paper.target_at ? `<span>${esc(`Due ${tmDue(paper.target_at)}`)}</span>${tmDaysTag(paper.target_at)}` : '<span class="tm-tile-none">No deadline set</span>',
+      foot,
     });
-  });
-  return `<section class="tm-tiles" aria-label="Papers">${tiles.join('')}</section>`;
+  };
+  const open = papers.filter((p) => !tmPaperDone(p)), done = papers.filter(tmPaperDone);
+  if (papers.length <= TM_PAPERS_SHOWN || !open.length || !done.length) return `<section class="tm-tiles" aria-label="Papers">${papers.map(tile).join('')}</section>`;
+  // Many papers: the open ones, then the finished ones behind a toggle (a details element, so it needs no script).
+  return `<section class="tm-papers" aria-label="Papers"><div class="tm-tiles">${open.map(tile).join('')}</div>`
+    + `<details class="tm-fin"><summary class="btn sm ghost"><span class="tm-fin-show">Show ${done.length} finished</span><span class="tm-fin-hide">Show fewer</span></summary>`
+    + `<div class="tm-tiles">${done.map(tile).join('')}</div></details></section>`;
 }
 /* An implementation project's team page has a Delivery card (requirements, acceptance, next milestone); the Project popup then leaves those rows out. */
 const teamHasDelivery = (summary) => summary?.project.kind === 'implementation';
@@ -10197,7 +10839,8 @@ const prjSetOpen = (b) => { const o = PRJ_SET_OF.get(b.dataset.prjSet); if (o) p
 function prjPopActs(s, team) {
   if (S.me?.role !== 'admin' || !s) return [];
   const pid = s.project.id;
-  return [{ label: 'Budget', icon: 'note', fn: () => openD('budget', team ? `${pid}|${team}` : pid) },
+  // accent: drawn in the main buttons' orange (teamPop's tm-pop-accent), for the project tools the operator reaches for most.
+  return [{ label: 'Budget', icon: 'note', accent: true, fn: () => openD('budget', team ? `${pid}|${team}` : pid) },
     { label: 'Project repository', icon: 'proj', fn: anchor => repositorySheet(s.project, anchor) },
     ...(projectPeople() ? [{ label: 'Invite someone', icon: 'plus', fn: () => run(() => projectPeople()?.sheet(pid)) }] : []),
     { label: 'Export', icon: 'dl', fn: () => prjExport(pid) }];
@@ -10301,7 +10944,21 @@ function roadmapRecords(item, history, settled) {
   return [{ item, at: planned ? item.target_at : history.at(-1)?.at ?? item.created_at,
     kind: planned ? 'planned' : deliverable ? 'delivery' : 'evidence', note: planned ? 'Target' : '' }];
 }
-function roadmapChart(chart, sourceLink = () => '') {
+/* A bar chart with long labels, or more than six of them, draws its bars across: each label reads in full on the left. */
+const roadmapBarsAcross = (chart, format) => {
+  const { labels, series, unit } = chart;
+  const largest = Math.max(...series.flatMap(({ values }) => values.filter((value) => value !== null).map((value) => Math.abs(value))), 1);
+  const rows = labels.map((label, j) => `<li class="rm-bar-row"><span class="rm-bar-label">${esc(label)}</span><span class="rm-bar-group">${series.map(({ label: name, values }, i) => {
+    const value = values[j];
+    if (value === null) return `<span class="rm-bar-line rm-chart-series-${i}"><abbr title="No measurement">—</abbr></span>`;
+    const share = Math.max(Math.abs(value) / largest * 100, .5);
+    return `<span class="rm-bar-line rm-chart-series-${i}"><span class="rm-bar-track"><span class="rm-bar${value < 0 ? ' neg' : ''}" style="width:${share.toFixed(1)}%" title="${esc(name + ' · ' + label + ' · ' + format(value) + ' ' + unit)}"></span></span><span class="rm-bar-value">${esc(format(value))}</span></span>`;
+  }).join('')}</span></li>`).join('');
+  return `<ol class="rm-bars" aria-label="${esc(chart.title + ', bars in ' + unit)}">${rows}</ol>`;
+};
+
+/* A column, line or scatter chart drawn at a given pixel width, so its text is the console's text size, never scaled. Labels are never cut. */
+const roadmapSvg = (chart, format, width = 510) => {
   const { type, labels, x_values, series, unit } = chart;
   const values = series.flatMap(({ values }) => values.filter((value) => value !== null));
   const start = Math.min(...values, ...(type === 'bar' ? [0] : []));
@@ -10313,17 +10970,16 @@ function roadmapChart(chart, sourceLink = () => '') {
   const low = type === 'bar' ? Math.floor((start - pad) / step) * step : start - pad;
   const high = type === 'bar' ? Math.ceil((end + pad) / step) * step : end + pad;
   const y = (value) => 158 - 144 * (value - low) / (high - low);
-  const width = 412;
-  const spacing = width / labels.length;
+  const plotLeft = 68, plotRight = width - 24, plotW = plotRight - plotLeft, mid = (plotLeft + plotRight) / 2;
+  const spacing = plotW / labels.length;
   const barWidth = Math.min(42, spacing * .78 / series.length);
   const xStart = x_values ? Math.min(...x_values) : 0;
   const xEnd = x_values ? Math.max(...x_values) : 0;
   const x = (index) => {
-    if (x_values) return xStart === xEnd ? 274 : 68 + width * (x_values[index] - xStart) / (xEnd - xStart);
-    if (type === 'bar') return 68 + spacing * (index + .5);
-    return labels.length === 1 ? 274 : 68 + width * index / (labels.length - 1);
+    if (x_values) return xStart === xEnd ? mid : plotLeft + plotW * (x_values[index] - xStart) / (xEnd - xStart);
+    if (type === 'bar') return plotLeft + spacing * (index + .5);
+    return labels.length === 1 ? mid : plotLeft + plotW * index / (labels.length - 1);
   };
-  const format = (value) => Intl.NumberFormat(undefined, { maximumSignificantDigits: 8 }).format(value);
   const axis = (value) => Intl.NumberFormat(undefined, { notation: 'compact', maximumSignificantDigits: 3 }).format(value);
   const marks = series.map(({ label, values }, i) => {
     const points = values.map((value, j) => value === null ? '' : type === 'bar'
@@ -10335,33 +10991,76 @@ function roadmapChart(chart, sourceLink = () => '') {
   }).join('');
   const intervals = type === 'bar' ? Math.round((high - low) / step) : 4;
   const yTicks = Array.from({ length: intervals + 1 }, (_, i) => high - (high - low) * i / intervals).map((value) =>
-    `<line x1="62" y1="${y(value)}" x2="486" y2="${y(value)}"/><text x="54" y="${y(value) + 4}" text-anchor="end">${esc(axis(value))}</text>`).join('');
+    `<line x1="62" y1="${y(value)}" x2="${plotRight}" y2="${y(value)}"/><text x="54" y="${y(value) + 4}" text-anchor="end">${esc(axis(value))}</text>`).join('');
+  // Column labels are shown whole; when there are more than five, every nth one, so that they do not overlap.
   const xTicks = type === 'scatter' ? [...new Set([xStart, (xStart + xEnd) / 2, xEnd])].map((value) =>
-    `<text x="${xStart === xEnd ? 274 : 68 + width * (value - xStart) / (xEnd - xStart)}" y="180" text-anchor="middle">${esc(axis(value))}</text>`).join('')
-    : labels.map((label, i) => {
-      const shortBarLabels = type === 'bar' && labels.length <= 10 && labels.every((value) => value.length <= 3);
-      const step = shortBarLabels ? 1 : Math.max(1, Math.ceil((labels.length - 1) / 4));
-      if (i !== labels.length - 1 && (i % step || labels.length - 1 - i < step / 2)) return '';
-      return `<text x="${x(i)}" y="180" text-anchor="middle">${esc(label.length > 10 ? label.slice(0, 9) + '…' : label)}</text>`;
-    }).join('');
+    `<text x="${xStart === xEnd ? mid : plotLeft + plotW * (value - xStart) / (xEnd - xStart)}" y="180" text-anchor="middle">${esc(axis(value))}</text>`).join('')
+    : (() => {
+      // Every nth label, then the last one; a label that would touch the one kept before it is dropped (the last one wins).
+      const step = Math.max(1, Math.ceil((labels.length - 1) / 4)), last = labels.length - 1;
+      const wide = (text) => String(text).length * 6.8, shown = [];
+      for (let i = 0; i < labels.length; i++) {
+        if (i !== last && i % step) continue;
+        const prev = shown.at(-1);
+        if (prev !== undefined && x(i) - x(prev) < (wide(labels[prev]) + wide(labels[i])) / 2 + 6) {
+          if (i !== last) continue;
+          shown.pop();
+        }
+        shown.push(i);
+      }
+      return shown.map((i) => {
+        const anchor = i === 0 ? 'start' : i === last ? 'end' : 'middle';
+        return `<text x="${x(i)}" y="180" text-anchor="${anchor}"><title>${esc(labels[i])}</title>${esc(labels[i])}</text>`;
+      }).join('');
+    })();
+  return `<svg viewBox="0 0 ${width} 190" role="img" aria-label="${esc(chart.title + ', ' + type + ' chart in ' + unit)}"><g class="rm-chart-axis">${yTicks}${xTicks}</g>${marks}</svg>`;
+};
+
+/* Every drawn chart keeps its data here, so it can be drawn again at the width its card has now. */
+const rmSvgs = [];
+const rmFitCharts = () => {
+  for (const host of document.querySelectorAll('.rm-svg-host')) {
+    const w = Math.round(host.clientWidth), entry = rmSvgs[Number(host.dataset.rmSvg)];
+    if (!w || !entry || host.dataset.w === String(w)) continue;
+    host.dataset.w = String(w);
+    host.innerHTML = roadmapSvg(entry.chart, entry.format, w);
+  }
+};
+let rmFitQueued = false;
+const rmFitSoon = () => { if (!rmFitQueued) { rmFitQueued = true; requestAnimationFrame(() => { rmFitQueued = false; rmFitCharts(); }); } };
+if (typeof document !== 'undefined') {
+  new MutationObserver(rmFitSoon).observe(document.body, { childList: true, subtree: true });
+  window.addEventListener('resize', rmFitSoon);
+}
+
+function roadmapChart(chart, sourceLink = () => '') {
+  const { type, labels, x_values, series, unit } = chart;
+  const format = (value) => Intl.NumberFormat(undefined, { maximumSignificantDigits: 8 }).format(value);
+  // Bars across when a label is long or there are many: the card then takes the full row, as it does for many series.
+  const across = type === 'bar' && (labels.some((label) => label.length > 10) || labels.length > 6);
+  const wide = across || labels.length > 6 || series.length > 2;
   const sources = [...new Set(chart.sources)].map(sourceLink).filter(Boolean);
-  return `<article class="rm-chart">
+  const figure = across ? roadmapBarsAcross(chart, format) : (rmSvgs.push({ chart, format }), `<div class="rm-svg-host" data-rm-svg="${rmSvgs.length - 1}">${roadmapSvg(chart, format, 510)}</div>`);
+  return `<article class="rm-chart${wide ? ' rm-chart-wide' : ''}">
     <header><h4>${esc(chart.title)}</h4><span class="meta">${esc(unit)}</span></header>
+    ${chart.takeaway ? `<p class="rm-chart-takeaway">${esc(chart.takeaway)}</p>` : ''}
     <ul class="rm-chart-legend" aria-label="${type === 'line' ? 'Series, with values for the last observation when available' : 'Series'}">${series.map(({ label, values }, i) =>
       `<li class="rm-chart-series-${i}"><i aria-hidden="true"></i>${esc(label)}${type === 'line' && values.at(-1) !== null ? ` <b>${esc(format(values.at(-1)))}</b>` : ''}</li>`).join('')}</ul>
-    <svg viewBox="0 0 510 190" role="img" aria-label="${esc(chart.title + ', ' + type + ' chart in ' + unit)}"><g class="rm-chart-axis">${yTicks}${xTicks}</g>${marks}</svg>
+    ${figure}
     ${chart.x_label ? `<p class="meta rm-chart-x">${esc(chart.x_label)}</p>` : ''}
     <details class="rm-more"><summary>Data and sources</summary>
-      <table class="rm-chart-table"><thead><tr><th scope="col">${esc(type === 'scatter' ? 'Observation' : chart.x_label || 'Observation')}</th>
+      <div class="rm-chart-scroll"><table class="rm-chart-table"><thead><tr><th scope="col">${esc(type === 'scatter' ? 'Observation' : chart.x_label || 'Observation')}</th>
         ${type === 'scatter' ? `<th scope="col">${esc(chart.x_label || 'X value')}</th>` : ''}
-        ${series.map(({ label }) => `<th scope="col">${esc(label)}</th>`).join('')}</tr></thead>
-      <tbody>${labels.map((label, i) => `<tr><th scope="row">${esc(label)}</th>${x_values ? `<td>${esc(format(x_values[i]))}</td>` : ''}
-        ${series.map(({ values }) => `<td>${values[i] === null ? '<abbr title="No measurement">—</abbr>' : esc(format(values[i]))}</td>`).join('')}</tr>`).join('')}</tbody></table>
+        ${series.map(({ label }) => `<th scope="col" class="num">${esc(label)}</th>`).join('')}</tr></thead>
+      <tbody>${labels.map((label, i) => `<tr><th scope="row">${esc(label)}</th>${x_values ? `<td class="num">${esc(format(x_values[i]))}</td>` : ''}
+        ${series.map(({ values }) => `<td class="num">${values[i] === null ? '<abbr title="No measurement">—</abbr>' : esc(format(values[i]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
       ${sources.length ? `<ul class="rm-chart-sources">${sources.map((link) => `<li>${link}</li>`).join('')}</ul>` : ''}
     </details>
   </article>`;
 }
 
+/* The Roadmap tab that opens: the one the address names when it has content; a link to a workstream opens Workstreams; else the first tab. */
+const roadmapOpenTab = (ids, tab, linkedToLane) => ids.includes(tab) ? tab : linkedToLane && ids.includes('workstreams') ? 'workstreams' : ids[0];
 VIEWS.roadmap = async (arg) => {
   const pid = navArg0(arg);
   const { project, items, changes, links, vision, directions, chartSources = {}, teams = [] } = await api(bpP(pid) + '/roadmap');
@@ -10455,7 +11154,14 @@ VIEWS.roadmap = async (arg) => {
   const projectLane = { key: '', title: 'Project-wide work' };
   const projectWide = events.has('') ? [projectLane] : [];
   const sections = [...active, ...projectWide, ...archive];
-  const initial = active[0] || archive[0] || projectWide[0];
+  // The address is roadmap/<project>|<team>|<workstream>|<tab>: the team is the one the team page links to (Ask for an update asks it),
+  // the workstream and tab are the choices the page keeps. Older links still open: roadmap/<project>|<team> (the team page) and
+  // roadmap/<project>|<workstream> (a workstream), told apart by the team id's prefix.
+  const parts = String(arg ?? '').split('|'), [, first = '', second = '', third = ''] = parts, isTeam = (v) => /^team_/.test(v);
+  const linkedTeam = parts.length >= 4 ? first : isTeam(first) ? first : '';
+  const linkedLane = parts.length >= 4 ? second : isTeam(first) ? '' : first;
+  const linkedTab = parts.length >= 4 ? third : second;
+  const initial = sections.find(lane => lane.key && lane.key === linkedLane) || active[0] || archive[0] || projectWide[0];
   const groupedEvents = new Map(), laneDates = new Map();
   const roadmapNow = Date.now(), dayMs = 86400_000, weekMs = 7 * dayMs;
   const dots = new Map();
@@ -10667,13 +11373,7 @@ VIEWS.roadmap = async (arg) => {
   const requestStatus = pending.map(({ id, name, request }) => request.proposal_id
     ? `<a class="btn sm" href="${esc(routeOf('blueprint', bpArg(pid, 'prop', id, 'review', request.proposal_id)))}">${pending.length > 1 ? esc(name) + ' · ' : ''}Review Roadmap update</a>`
     : pill(pending.length > 1 ? name + ' · Update requested' : 'Update requested', 'info')).join('');
-  return {
-    cardLayout: 'header',
-    t: `${ic('graph')}Roadmap <span class="tmeta">${esc(project.name)}</span>`,
-    here: { label: 'Roadmap', meta: project.name },
-    dbar: { title: 'Roadmap', act: canAsk ? `<button type="button" class="ibtn" data-rm-ask aria-label="Ask for an update" aria-haspopup="dialog">${ic('chat')}</button>` : '' },
-    a: (canAsk ? '<button type="button" class="btn sm pri" id="rmAskUpdate">Ask for an update</button>' : '') + requestStatus,
-    b: (requestStatus ? `<div class="row rm-requests only-m">${requestStatus}</div>` : '') + roadmapViews + overview + (initial ? `<div class="rm-workspace">
+  const workspace = initial ? `<div class="rm-workspace">
       <nav class="rm-nav card sec" aria-label="${research ? 'Research lines' : 'Workstreams'}">
         <label for="rmLaneSelect">${research ? 'Research lines' : 'Workstreams'}</label>
         <select id="rmLaneSelect" class="sel">${sections.map(lane => `<option value="${esc(lane.key)}"${lane === initial ? ' selected' : ''}>${esc(nameOf(lane))}</option>`).join('')}</select>
@@ -10682,7 +11382,27 @@ VIEWS.roadmap = async (arg) => {
         </div>
       </nav>
       <div id="rmStory" class="rm-story-pane">${renderLane(initial)}</div>
-    </div>` : none('graph', 'Add a research line, decision or milestone to build a roadmap.')),
+    </div>` : '';
+  // Three tabs (task_cfsasceftukhx3iv). A tab with no content is left out, and with one tab left no tab bar is drawn. The
+  // tab bar and the panels are all in the page, so switching a tab does not reload it.
+  const panels = [
+    ['overview', 'Overview', overview, ''],
+    ['workstreams', 'Workstreams', workspace, sections.filter(lane => lane.key).length || ''],
+    ['timeline', 'Timeline & charts', roadmapViews, viewTitles.length],
+  ].filter(([, , html]) => html);
+  const openTab = roadmapOpenTab(panels.map(([id]) => id), linkedTab, Boolean(initial?.key) && initial.key === linkedLane);
+  const tabBar = panels.length > 1 ? `<div class="tabs rm-tabs" role="tablist" aria-label="Roadmap sections">${panels.map(([id, label, , count]) =>
+    `<button type="button" role="tab" id="rmTab-${id}" aria-controls="rmPanel-${id}" aria-selected="${id === openTab}" tabindex="${id === openTab ? 0 : -1}" data-rm-tab="${id}">${esc(label)}${count ? `<span class="cnt">${count}</span>` : ''}</button>`).join('')}</div>` : '';
+  const roadmapBody = panels.length
+    ? tabBar + panels.map(([id, , html]) => `<div class="rm-tabpanel" id="rmPanel-${id}" role="tabpanel" aria-labelledby="rmTab-${id}"${id === openTab ? '' : ' hidden'}>${html}</div>`).join('')
+    : none('graph', 'Add a research line, decision or milestone to build a roadmap.');
+  return {
+    cardLayout: 'header',
+    t: `${ic('graph')}Roadmap <span class="tmeta">${esc(project.name)}</span>`,
+    here: { label: 'Roadmap', meta: project.name },
+    dbar: { title: 'Roadmap', act: canAsk ? `<button type="button" class="ibtn" data-rm-ask aria-label="Ask for an update" aria-haspopup="dialog">${ic('chat')}</button>` : '' },
+    a: (canAsk ? '<button type="button" class="btn sm pri" id="rmAskUpdate">Ask for an update</button>' : '') + requestStatus,
+    b: (requestStatus ? `<div class="row rm-requests only-m">${requestStatus}</div>` : '') + roadmapBody,
     after() {
       const select = $('#rmLaneSelect'), content = $('#rmStory');
       const roadmap = $('.rm-views'), picker = $('.rm-view-picker'), viewSelect = $('#rmViewSelect');
@@ -10699,7 +11419,7 @@ VIEWS.roadmap = async (arg) => {
       };
       if (viewSelect) viewSelect.onchange = () => switchView(Number(viewSelect.value));
       const askUpdate = (event) => {
-        const preferred = String(arg).split('|')[1];
+        const preferred = linkedTeam;
         const recipient = teams.find(team => team.id === preferred) || teams[0];
         const selected = sections.find(item => item.key === select?.value && item.key);
         const scopeOptions = [['all', 'Project vision and all workstreams'], ...(byKey.has('SUM') ? [['results', 'Results views and charts']] : []), ...(selected ? [[selected.key, nameOf(selected)]] : [])];
@@ -10727,6 +11447,36 @@ VIEWS.roadmap = async (arg) => {
           } });
       };
       $$('#rmAskUpdate,[data-rm-ask]').forEach((button) => { button.onclick = askUpdate; });
+      // The tabs switch the panels in place and keep the choice in the address (the workstream stays in it too).
+      const tabBar = $('.rm-tabs');
+      // The address keeps the team, the workstream and the tab, so a reload or a link opens the same view.
+      const writeRoute = () => {
+        const current = tabBar ? $('[data-rm-tab][aria-selected="true"]', tabBar)?.dataset.rmTab || openTab : openTab;
+        setRoute('roadmap', [pid, linkedTeam, $('#rmLaneSelect')?.value || '', current].join('|'), false);
+      };
+      const showTab = (id, focus) => {
+        $$('[data-rm-tab]', tabBar).forEach((tab) => {
+          const on = tab.dataset.rmTab === id;
+          tab.setAttribute('aria-selected', String(on));
+          tab.tabIndex = on ? 0 : -1;
+          if (on && focus) tab.focus();
+        });
+        $$('.rm-tabpanel').forEach((panel) => { panel.hidden = panel.id !== 'rmPanel-' + id; });
+        writeRoute();
+      };
+      if (tabBar) {
+        tabBar.onclick = (event) => {
+          const tab = event.target.closest('[data-rm-tab]');
+          if (tab) showTab(tab.dataset.rmTab, false);
+        };
+        tabBar.onkeydown = (event) => {
+          const tabs = $$('[data-rm-tab]', tabBar), at = tabs.indexOf(event.target.closest('[data-rm-tab]'));
+          const step = { ArrowRight: 1, ArrowLeft: -1, Home: -at, End: tabs.length - 1 - at }[event.key];
+          if (at < 0 || step === undefined) return;
+          event.preventDefault();
+          showTab(tabs[(at + step + tabs.length) % tabs.length].dataset.rmTab, true);
+        };
+      }
       if (!select || !content) return;
       const nav = select.closest('.rm-nav');
       const time = $('.rm-times'), detail = $('#rmTimelinePoint');
@@ -10757,10 +11507,10 @@ VIEWS.roadmap = async (arg) => {
         const title = $('#rmStoryTitle', content);
         if (scroll && title.getBoundingClientRect().top < nav.getBoundingClientRect().top) title.scrollIntoView({ block: 'start' });
       };
-      select.onchange = () => show(select.value);
+      select.onchange = () => { show(select.value); writeRoute(); };
       nav.onclick = (event) => {
         const button = event.target.closest('[data-rm-lane]');
-        if (button && button.getAttribute('aria-pressed') !== 'true') show(button.dataset.rmLane);
+        if (button && button.getAttribute('aria-pressed') !== 'true') { show(button.dataset.rmLane); writeRoute(); }
       };
       const range = $('#rmRange');
       range.onchange = () => {
@@ -11611,7 +12361,7 @@ function teamPop(anchor, title, body, groups = [], onRow = () => {}, footer = ''
     const buttons = items.filter(Boolean).map((m) => {
       const i = L.push(m) - 1;
       return row({ one: !m.detail, lead: ic(m.icon || 'more'), title: m.label, meta: m.detail, chev: !m.bad,
-        trail: m.val ? `<span>${esc(m.val)}</span>` : '', attrs: { 'data-pa': i }, cls: 'tm-pop-action' + (m.bad ? ' bad-t' : '') });
+        trail: m.val ? `<span>${esc(m.val)}</span>` : '', attrs: { 'data-pa': i }, cls: 'tm-pop-action' + (m.bad ? ' bad-t' : m.accent ? ' tm-pop-accent' : '') });
     });
     return buttons.length ? `<section class="tm-prj-group"${projectMenu ? ` data-project-menu-group="${esc(heading)}"` : ''}>${overline(heading)}<div class="bp-list">${buttons.join('')}</div></section>` : '';
   }).join('');
@@ -11850,7 +12600,7 @@ function bpSummary(pid, L, kind, dl, rl, team, go) {
   const area = (id, name, item, items, bar, settled, word, extra = '') => {
     const hot = items.filter((i) => whyOf.has(i.key)), open = id in folds ? !!folds[id] : hot.length > 0, shown = [...hot, ...items.filter((i) => !hot.includes(i))];
     const hd = `<div class="bp-ah-w"><button type="button" class="bp-ah" data-bp-fold="${esc(id)}" data-pid="${esc(pid)}" aria-expanded="${open}">${ic('chev', 'chev')}<span class="bp-an">${mdText(name)}</span>${item?.project_level ? '<span class="meta">Project</span>' : ''}${hot.length ? `<span class="meta warn-t bp-aw">${hot.length} need${hot.length === 1 ? 's' : ''} attention</span>` : ''}${bar}</button>${item ? `<button type="button" class="btn ghost sm bp-ao" data-bp="${esc(bpItemArg(pid, item.key))}">Open</button>` : ''}</div>`;
-    const body = `<div class="bp-ab"${open ? '' : ' hidden'}>${extra}${shown.map(arow).join('') || '<p class="meta bp-none">Nothing open here</p>'}${settled.length ? `<button type="button" class="bp-sh" data-bp-more data-n="${settled.length}" data-w="${esc(word)}" aria-expanded="false">${settled.length} ${esc(word)} · Show</button><div hidden>${settled.map(arow).join('')}</div>` : ''}</div>`;
+    const body = `<div class="bp-ab"${open ? '' : ' hidden'}>${extra}${shown.map(arow).join('') || '<p class="meta bp-none">Nothing open here</p>'}${settled.length ? ((sh) => `<button type="button" class="bp-sh" data-bp-more="${esc(pid + '|' + id)}" data-n="${settled.length}" data-w="${esc(word)}" aria-expanded="${sh}">${settled.length} ${esc(word)} · ${sh ? 'Hide' : 'Show'}</button><div${sh ? '' : ' hidden'}>${settled.map(arow).join('')}</div>`)(OPENED_MORE.has(moreKey('bp|' + pid + '|' + id))) : ''}</div>`;
     return `<div class="bp-c bp-area">${hd}${body}</div>`;
   };
   const meter = (done, total, word) => (total ? `<span class="bp-ar">${bpTrack(done, total, word, 'ok')}<span class="meta">${done} of ${total} ${word}</span></span>` : '');
@@ -12400,6 +13150,7 @@ const bpCovAll = (shown, count) => (shown >= count ? `Show all ${count}` : `Show
 document.addEventListener('click', (e) => {
   const b = e.target.closest?.('[data-cov-all]'), box = b && document.getElementById(b.getAttribute('aria-controls')); if (!box) return;
   box.hidden = !box.hidden; b.setAttribute('aria-expanded', String(!box.hidden)); b.textContent = box.hidden ? b.dataset.covAll : 'Show fewer';
+  if (box.hidden) OPENED_MORE.delete(moreKey(box.id)); else OPENED_MORE.add(moreKey(box.id));
 });
 const bpGapN = (c) => (c ? BP_GAPS.reduce((n, [k]) => n + (typeof c[k] === 'number' ? c[k] : c[k]?.count || 0), 0) : 0);
 function bpCoverage(pid, c) {
@@ -12411,11 +13162,11 @@ function bpCoverage(pid, c) {
   const meta = (k, why, i) => [BP_KIND[i.kind] === 'Non-functional requirement' ? 'Requirement' : (BP_KIND[i.kind] || i.kind).replace('Acceptance criterion', 'Criterion'), bpLabel(i.status), k === 'old_questions' && i.since ? `asked ${planDate(i.since)} · ${plural(age(i.since), 'day')}` : why].filter(Boolean).join(' · ');
   // A card shows its first BP_COV_CAP rows; Show all reveals the rest in place, so one long list never sets a whole row's height.
   const card = ([k, name, why]) => {
-    const rows = c[k].items.map((i) => bpRow(pid, i, meta(k, why, i))), id = `bpCov-${k}`, cut = c[k].count - rows.length;
+    const rows = c[k].items.map((i) => bpRow(pid, i, meta(k, why, i))), id = `bpCov-${k}`, cut = c[k].count - rows.length, all = OPENED_MORE.has(moreKey(id));
     const more = cut > 0 ? `<p class="meta bp-none">and ${cut} more</p>` : '';
     if (rows.length <= BP_COV_CAP) return `<div class="bp-c">${overline(name, c[k].count)}${rows.join('')}${more}</div>`;
-    return `<div class="bp-c">${overline(name, c[k].count)}${rows.slice(0, BP_COV_CAP).join('')}<div class="bp-cov-rest" id="${id}" hidden>${rows.slice(BP_COV_CAP).join('')}${more}</div>`
-      + `<button type="button" class="btn ghost sm bp-cov-all" data-cov-all="${esc(bpCovAll(rows.length, c[k].count))}" aria-expanded="false" aria-controls="${id}">${esc(bpCovAll(rows.length, c[k].count))}</button></div>`;
+    return `<div class="bp-c">${overline(name, c[k].count)}${rows.slice(0, BP_COV_CAP).join('')}<div class="bp-cov-rest" id="${id}"${all ? '' : ' hidden'}>${rows.slice(BP_COV_CAP).join('')}${more}</div>`
+      + `<button type="button" class="btn ghost sm bp-cov-all" data-cov-all="${esc(bpCovAll(rows.length, c[k].count))}" aria-expanded="${all}" aria-controls="${id}">${all ? 'Show fewer' : esc(bpCovAll(rows.length, c[k].count))}</button></div>`;
   };
   return `<p class="meta bp-cov-m">${esc(`${plural(n, 'gap')} in ${plural(L.length, 'list')} · ${seen}`)}</p><div class="bp-cov${L.length === 1 ? ' one' : ''}">${L.map(card).join('')}</div>`;
 }
@@ -12449,7 +13200,7 @@ const bpAgo = (t) => { const n = bpDays(t); return n < 1 ? 'today' : n === 1 ? '
 const bpQRow = (pid, r, meta, trail = '', x = '', hint = true) => {
   const p = r.purpose ? `<span class="bp-qp">${mdText(r.purpose)}</span>` : hint && r.kind === 'question' ? `<span class="bp-qp hint">${esc(BP_Q_HINT)}</span>` : '';
   return `<button type="button" class="lrow bp-qrow" data-bp="${esc(bpItemArg(pid, r.key))}" title="${esc([mdPlain(r.title), r.key].join(' · '))}"><span class="lrow-main"><span class="lrow-title">${mdText(r.title)}</span>`
-    + `<span class="lrow-meta">${bpK(r.key)}${r.project_level ? ' · Project' : ''}${meta ? ' · ' + esc(meta) : ''}</span>${p}${x ? `<span class="bp-qx">${esc(x)}</span>` : ''}</span>${trail}${ic('chev', 'chev')}</button>`;
+    + `<span class="lrow-meta">${bpK(r.key)}${r.project_level ? ' · Project' : ''}${meta ? ' · ' + esc(meta) : ''}</span>${r.waiting_on ? `<span class="chip warn bp-waiting-chip">Waiting on ${esc(r.waiting_on)}</span>` : ''}${p}${x ? `<span class="bp-qx">${esc(x)}</span>` : ''}</span>${trail}${ic('chev', 'chev')}</button>`;
 };
 const bpQCard = (title, n, sub, rows) => `<section class="bp-c bp-qc" aria-label="${esc(title)}"><header class="bp-qh">
     <h3>${esc(title)}${n ? ` <span class="bp-q-count">${esc(n)}</span>` : ''}</h3>
@@ -13355,6 +14106,67 @@ function bpDefine(pid, token, anchor) {
    operator's screen with its actions; 'member' is the member's read-only page: no actions,
    overflow, Undo, Clarify or History, and what the hub sends a member already names agents by label and people as operator.
    Returns the parts each console frames in its own way: the body (b), the actions and overflow (admin only), and after(). */
+// The action bar of an open issue or question (the item page): Answer, Ask the team, Waiting on, Close. Shown when the hub says
+// this viewer may act on it (d.issue_actions); each action sends one write, and the hub wakes the owning coordinators.
+const iaBar = (pid, it, teamName) => {
+  const arg = esc(bpItemArg(pid, it.key)), team = esc(teamName || 'the team');
+  return `<div class="bp-ia" role="group" aria-label="Actions on ${esc(it.key)}" data-ia-item="${arg}">
+    <button type="button" class="btn pri" data-ia="answer">Answer</button>
+    <button type="button" class="btn" data-ia="ask">Ask ${team}</button>
+    <button type="button" class="btn" data-ia="waiting">Waiting on…</button>
+    <span class="sp"></span>
+    <button type="button" class="btn ia-close-btn" data-ia="close">Close ▾</button>
+    <button type="button" class="btn ia-more" data-ia="close" aria-label="More actions: close the item" title="More actions">⋯</button>
+  </div>`;
+};
+const iaSend = async (pid, it, body) => {
+  try { await post(`${bpP(pid)}/items/${encodeURIComponent(it.key)}/issue-act`, { ...body, rev: it.rev }); return null; }
+  catch (e) { return e.status === 409 ? [`${it.key} changed while this was open. Open it again to see the latest version.`, null] : [e.message || 'Could not save this.', body.text !== undefined ? 'iaText' : null]; }
+};
+const iaDone = async (pid, it, msg) => { toast(msg); await refresh(); if (DR.type) openD(DR.type, DR.arg, true); };
+async function iaSheet(pid, key, action, anchor) {
+  const d = await api(`${bpP(pid)}/items/${encodeURIComponent(key)}`), it = d.item, f = it.fields || {};
+  const team = S.teams.find((t) => t.id === it.team_id)?.name || 'the team';
+  if (it.status !== 'open') { toast(`${it.key} is already ${bpLabel(it.status)}.`); return; }
+  if (action === 'ask') {
+    fbSheet({ title: `Ask ${team} about ${it.key}`, anchor, label: 'Send question', dismiss: 'Cancel',
+      fields: `<label class="fld"><span class="vlabel">Your question or nudge</span><textarea id="iaText" data-req maxlength="2000" rows="4"></textarea></label><p class="hint">Sent to the coordinators of ${esc(team)}, linked to ${esc(it.key)}. The item does not change.</p>`,
+      onGo: async (sh) => { const text = $('#iaText', sh).value.trim(); const err = await iaSend(pid, it, { action: 'ask', text: text || '' }); if (err) return err; await iaDone(pid, it, `Sent to ${team}`); } });
+    return;
+  }
+  if (action === 'answer') {
+    fbSheet({ title: `Answer ${it.key}`, anchor, label: 'Send answer', dismiss: 'Cancel',
+      fields: `<label class="fld"><span class="vlabel">Your answer</span><textarea id="iaText" data-req maxlength="2000" rows="4"></textarea></label>
+        <fieldset class="fld ia-close"><legend class="vlabel">After the answer</legend>
+        <label class="chk-row"><input type="radio" name="iaClose" value="0" checked><span>Keep open until the team confirms</span></label>
+        <label class="chk-row"><input type="radio" name="iaClose" value="1"><span>Close as resolved</span></label></fieldset>
+        <p class="hint">Saved in History with your name. ${esc(team)} is woken with it.</p>`,
+      onGo: async (sh) => { const text = $('#iaText', sh).value.trim(); if (!text) return ['Write your answer first.', 'iaText'];
+        const close = $('input[name=iaClose]:checked', sh)?.value === '1';
+        const err = await iaSend(pid, it, { action: 'answer', text, close }); if (err) return err; await iaDone(pid, it, close ? `${it.key} answered and closed` : `Answer sent to ${team}`); } });
+    return;
+  }
+  if (action === 'waiting') {
+    fbSheet({ title: `Waiting on… for ${it.key}`, anchor, label: 'Save', dismiss: 'Cancel',
+      fields: `<label class="fld"><span class="vlabel">Who outside the team must act</span><input id="iaText" data-req maxlength="120" value="${esc(f.waiting_on || '')}" placeholder="for example Gestamp, or a customer"></label><p class="hint">Shows as a chip on the item. Clear the field to remove it.</p>`,
+      onGo: async (sh) => { const text = $('#iaText', sh).value.trim(); const err = await iaSend(pid, it, { action: 'waiting', text: text || null }); if (err) return err; await iaDone(pid, it, text ? `Waiting on ${text}` : 'Waiting cleared'); } });
+    return;
+  }
+  // close: resolved, won't fix or duplicate; each needs a short reason, kept in History.
+  fbSheet({ title: `Close ${it.key}`, anchor, label: 'Close', dismiss: 'Cancel', tone: 'bad',
+    fields: `<fieldset class="fld ia-close"><legend class="vlabel">How it closes</legend>
+      <label class="chk-row"><input type="radio" name="iaHow" value="resolved" checked><span>Resolved</span></label>
+      <label class="chk-row"><input type="radio" name="iaHow" value="wont_fix"><span>Won't fix</span></label>
+      <label class="chk-row"><input type="radio" name="iaHow" value="duplicate"><span>Duplicate of…</span></label></fieldset>
+      <label class="fld"><span class="vlabel">Item it duplicates (duplicates only)</span><input id="iaDup" maxlength="40" placeholder="for example I4"></label>
+      <label class="fld"><span class="vlabel">Reason</span><textarea id="iaText" data-req maxlength="500" rows="3"></textarea></label>`,
+    onGo: async (sh) => { const how = $('input[name=iaHow]:checked', sh)?.value || 'resolved', text = $('#iaText', sh).value.trim(), dup = $('#iaDup', sh).value.trim();
+      if (!text) return ['Say why it closes, in a line.', 'iaText'];
+      if (how === 'duplicate' && !dup) return ['Name the item it duplicates.', 'iaDup'];
+      const err = await iaSend(pid, it, { action: 'close', how, reason: text, ...(how === 'duplicate' ? { duplicate_of: dup } : {}) }); if (err) return err;
+      await iaDone(pid, it, `${it.key} closed`); } });
+}
+
 async function bpItemScreen(pid, key, viewer = 'admin', o = {}) {
   const ADM = viewer === 'admin', P = bpP(pid), arg = bpItemArg(pid, key);
   const d = await api(`${P}/items/${encodeURIComponent(key)}`), it = d.item, f = it.fields || {};
@@ -13414,12 +14226,13 @@ async function bpItemScreen(pid, key, viewer = 'admin', o = {}) {
   // The meta line is one small grey line of text, no pills: the key, the parent (a link), the status and the priority.
   const parentLink = it.parent ? `<button type="button" class="bp-inl bp-par" data-bp="${esc(bpItemArg(pid, it.parent))}" title="Open ${esc(it.parent)}">${esc(par?.title ? `${it.parent} · ${par.title}` : it.parent)}</button>` : '';
   const metaText = [esc(it.key), parentLink, esc(bpLabel(d.support || it.status)), f.priority ? esc(PRI[f.priority] || f.priority) : ''].filter(Boolean).join(' · ');
-  const head = `<div class="bp-ih"><p class="meta bp-ih-m">${metaText}</p><h3 class="bp-ih-t">${mdText(it.title)}</h3>${ADM ? bpCheck(d.plain) : ''}${it.deleted_at ? pill('Removed', 'bad') : ''}${it.archived ? pill('Archived', 'idle') : ''}${unclearBox}</div>`;
+  const head = `<div class="bp-ih"><p class="meta bp-ih-m">${metaText}</p><h3 class="bp-ih-t">${mdText(it.title)}</h3>${ADM ? bpCheck(d.plain) : ''}${it.deleted_at ? pill('Removed', 'bad') : ''}${it.archived ? pill('Archived', 'idle') : ''}${f.waiting_on ? `<p class="bp-waiting"><span class="chip warn">Waiting on ${esc(f.waiting_on)}</span></p>` : ''}${unclearBox}</div>`;
   const srcs = bpSources(d.sources), xr = bpXrefs(d.external);
   // From (§2.7): the vault note its source names, by title and date, opening the note in the vault viewer.
   const fromL = d.from ? `<p class="meta bp-from">From: <a class="bp-vf" href="${esc(vlHref(d.from.path))}" data-vf="${esc(d.from.path)}" title="${esc(d.from.path)}">${esc(d.from.title)}</a>${d.from.date ? ` · ${esc(bpNoteDate(d.from.date))}` : ''}</p>` : '';
   const kvs = (pairs) => pairs.filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)).map(([k, v]) => kv(k, typeof v === 'object' && 'html' in v ? v.html : esc(Array.isArray(v) ? v.join(', ') : v))).join('');
-  const papers = sum?.papers || [];
+  // A claim joins a paper still being written: the summary also lists published papers (the team page shows them), not here.
+  const papers = (sum?.papers || []).filter((p) => p.status !== 'published');
   // The hub says what this viewer may do with the item (docs/blueprint.md §6.1) and checks it again on the write.
   const A = ADM ? d.actions || [] : [], has = (id) => A.some((a) => a.id === id), undo = A.find((a) => a.id === 'undo');
   if (has('add_as_claim')) { acts += `<button type="button" class="btn sm" id="bpAsClaim">${ic('plus')}Add as claim</button>`; after.push(() => { $('#bpAsClaim').onclick = (e) => bpAddClaim(pid, it, papers, e.currentTarget); }); }
@@ -13681,6 +14494,7 @@ async function bpItemScreen(pid, key, viewer = 'admin', o = {}) {
   // Archive (a dropped item) and Unarchive sit in the overflow: rare, and the sheet says what goes with the item first.
   for (const to of ['archive', 'unarchive']) if (ADM && has(to)) menu.push({ label: to === 'archive' ? 'Archive' : 'Unarchive', icon: to === 'archive' ? 'off' : 'rot', fn: () => run(() => bpArchive(pid, it.key, to, $('[data-dbar-more]'), () => openD('bp', DR.arg, true))) });
   if (menu.length) acts += moreBtn();
+  if (d.issue_actions && (it.kind === 'issue' || it.kind === 'question')) main += iaBar(pid, it, teamV?.name);
   return {
     d, it, acts: ADM ? acts : '', dact: ADM ? dact : '', menu: ADM ? menu : [],
     b: `<div class="bp-grid${it.kind === 'hypothesis' ? ' bp-hyp-layout' : ''}"><div class="bp-col bp-main-stack"><div class="bp-col">${main}</div>${tail ? `<div class="bp-col bp-tail">${tail}</div>` : ''}</div><div class="bp-col">${side}</div></div>`,
@@ -14647,6 +15461,7 @@ document.addEventListener('click', (e) => {
   const anchor = e.target.closest?.('[data-add]');
   if (anchor && S.me?.role === 'admin') joinSheet(anchor);
 });
+const PREP_TAB_KEY = 'prep-drafts-tab'; // the Drafts and requests tab picked last, kept for the browser session
 async function preparationBoard(arg) {
   const filters = new URLSearchParams(arg || '');
   const u = new URLSearchParams({limit:'50'});
@@ -14730,27 +15545,34 @@ async function preparationBoard(arg) {
   };
   // Only stages with tasks are listed (a later page of an emptied stage keeps its section for First page).
   const listed = (kind) => !!(pages[kind]?.total || pages[kind]?.tasks?.length || filters.get(kind+'Page'));
-  /* Waiting for a design is grouped by project. The group with the most recent item opens; the others start folded. An open group shows
-     five rows, then "Show N more". */
+  /* Drafts and requests: one tab per project (Bruno's approved mockup, 14 Dec). The busiest project comes first and opens (a tie goes
+     to the one with the most recent item). The tab picked last is kept for the browser session, and a project named in the address
+     wins over both. Each tab lists five rows, then "Show N more". With one project there is no tab bar, only its rows. */
   const groupsH = (list) => {
     const by = new Map();
     for (const card of list) { const name = projectOf(card) || 'No project'; if (!by.has(name)) by.set(name, []); by.get(name).push(card); }
     const moved = (card) => Math.max(card.preparation?.since || 0, card.created_at || 0);
-    const groups = [...by].map(([name, L]) => ({ name, L: [...L].sort((a, b) => moved(b) - moved(a)), last: Math.max(...L.map(moved)) })).sort((a, b) => b.last - a.last);
-    const rows = (g, open) => '<div class="prep-grp-b"'+(open?'':' hidden')+'>'+g.L.map((card, j)=>'<div'+(j>=5?' class="prep-more" hidden':'')+'>'+prepRow(card,{})+'</div>').join('')+
-      (g.L.length > 5 ? '<button type="button" class="prep-showmore" data-prep-showmore>Show '+(g.L.length-5)+' more</button>' : '')+'</div>';
-    // One project: its rows alone, as the header would only repeat the section's count.
-    if (groups.length === 1) return rows(groups[0], true);
-    return groups.map((g, i) => {
-      const open = i === 0;
-      return '<div class="prep-grp'+(open?' open':'')+'"><button type="button" class="prep-grp-h" aria-expanded="'+open+'" data-prep-grp-toggle>'+
-        '<span class="prep-tw" aria-hidden="true">'+(open?'▾':'▸')+'</span><span class="prep-grp-n">'+esc(g.name)+'</span><span class="prep-n">'+g.L.length+'</span></button>'+
-        rows(g, open)+'</div>';
-    }).join('');
+    const groups = [...by].map(([name, L]) => ({ name, L: [...L].sort((a, b) => moved(b) - moved(a)), last: Math.max(...L.map(moved)) }))
+      .sort((a, b) => b.L.length - a.L.length || b.last - a.last);
+    // A project's "Show N more" stays open across a refresh (OPENED_MORE).
+    const rows = (g) => { const all = OPENED_MORE.has(moreKey('prep|' + g.name)); return '<div class="prep-rows">'+g.L.map((card, j)=>'<div'+(j>=5?' class="prep-more"'+(all?'':' hidden'):'')+'>'+prepRow(card,{})+'</div>').join('')+
+      (g.L.length > 5 && !all ? '<button type="button" class="prep-showmore" data-prep-showmore="'+esc(g.name)+'">Show '+(g.L.length-5)+' more</button>' : '')+'</div>'; };
+    if (groups.length === 1) return rows(groups[0]);
+    const named = selectedProject ? projects.find((p) => p.id === selectedProject)?.name : '';
+    let kept = ''; try { kept = sessionStorage.getItem(PREP_TAB_KEY) || ''; } catch {}
+    const open = [named, kept].find((name) => name && groups.some((g) => g.name === name)) || groups[0].name;
+    return '<div class="tabs prep-tabs" role="tablist" aria-label="Projects">'+groups.map((g, i) => { const on = g.name === open;
+      return '<button type="button" role="tab" id="prepTab-'+i+'" aria-controls="prepPanel-'+i+'" aria-selected="'+on+'" tabindex="'+(on?0:-1)+'"'+(on?' class="on"':'')+
+        ' data-prep-tab="'+esc(g.name)+'">'+esc(g.name)+'<span class="prep-n">'+g.L.length+'</span></button>'; }).join('')+'</div>'+
+      groups.map((g, i) => '<div class="prep-tabpanel" id="prepPanel-'+i+'" role="tabpanel" aria-labelledby="prepTab-'+i+'"'+(g.name === open ? '' : ' hidden')+'>'+rows(g)+'</div>').join('');
   };
   // A section (docs/design-guidelines.md, Preparation): a card with a coloured dot, its title and a count; `extra` sits at the end of the head.
-  const sectionH = (id, tone, title, count, body, extra = '') => '<section class="card prep-sec" id="prep-'+id+'"><div class="prep-sec-head">'+
-    '<span class="prep-dot '+tone+'" aria-hidden="true"></span><h2 class="prep-sec-t">'+esc(title)+'</h2><span class="prep-n">'+count+'</span>'+(extra ? '<span class="prep-sec-x">'+extra+'</span>' : '')+'</div>'+body+'</section>';
+  const sectionHead = (tone, title, count, extra = '') => '<div class="prep-sec-head"><span class="prep-dot '+tone+'" aria-hidden="true"></span><h2 class="prep-sec-t">'+esc(title)+'</h2>'+
+    (count === null ? '' : '<span class="prep-n">'+count+'</span>')+(extra ? '<span class="prep-sec-x">'+extra+'</span>' : '')+'</div>';
+  const sectionH = (id, tone, title, count, body, extra = '') => '<section class="card prep-sec" id="prep-'+id+'">'+sectionHead(tone, title, count, extra)+body+'</section>';
+  // Ready to start, and Drafts and requests (Bruno, 14 Dec): the same heading with its dot, above its card and with no count; `extra`
+  // (Start top tasks…) stays at the end of the heading row.
+  const sectionOut = (id, tone, title, body, extra = '') => '<section class="prep-sec prep-sec-out" id="prep-'+id+'">'+sectionHead(tone, title, null, extra)+'<div class="card prep-sec-card">'+body+'</div></section>';
   let migratedHidden = false; try { migratedHidden = localStorage.getItem('prep-migrated-hidden') === '1'; } catch {}
   const q = filters.get('q') || '';
   const modes = '<div class="seg ws-tabs" role="group" aria-label="Task stage"><button type="button" data-prep-view="preparation" class="'+(!delivery?'on':'')+'" aria-pressed="'+!delivery+'">Planning</button><button type="button" data-prep-view="delivery" class="'+(delivery?'on':'')+'" aria-pressed="'+delivery+'">In implementation</button></div>';
@@ -14796,7 +15618,7 @@ async function preparationBoard(arg) {
         const grouped = teams.size > 1;
         const body = grouped ? [...teams].map(([id,list])=>'<div class="prep-team"><div class="prep-stage-head">'+overline(list[0].team_name)+(list.length > 1 ? batchBtn(id) : '')+'</div>'+list.map((card)=>prepRow(card,{project:true})).join('')+'</div>').join('')
           : pages.ready.tasks.map((card)=>prepRow(card,{project:true})).join('');
-        records += sectionH('ready', 'prep-dot-acc', 'Ready to start', pages.ready.total,
+        records += sectionOut('ready', 'prep-dot-acc', 'Ready to start',
           body + pagination('ready', pages.ready), !grouped && teams.size === 1 && pages.ready.total > 1 ? batchBtn(teams.keys().next().value) : '');
       }
       if (hasRelayed) records += sectionH('requests', 'prep-dot-info', 'Your requests in progress', data.relayed.length,
@@ -14807,7 +15629,7 @@ async function preparationBoard(arg) {
         records += sectionH(kind, 'prep-dot-warn', title, pages[kind].total,
           pages[kind].tasks.map((card)=>prepRow(card,{project:true})).join('') + pagination(kind, pages[kind]));
       }
-      if (stages.includes('request')) records += sectionH('waiting', 'prep-dot-idle', 'Drafts and requests', pages.request.total,
+      if (stages.includes('request')) records += sectionOut('waiting', 'prep-dot-idle', 'Drafts and requests',
         groupsH(pages.request.tasks) + pagination('request', pages.request));
     }
   }
@@ -14847,8 +15669,23 @@ async function preparationBoard(arg) {
         !parked && {label:'Park',icon:'pause',fn:()=>backlogAct(anchor,'postpone|'+ref)},
         {label:'Discard',icon:'trash',bad:true,fn:()=>backlogAct(anchor,'discard|'+ref)}],anchor);
     });
-    $$('[data-prep-grp-toggle]').forEach((b)=>b.onclick=()=>{const g=b.closest('.prep-grp'), open=!g.classList.contains('open'); g.classList.toggle('open',open); b.setAttribute('aria-expanded',String(open)); g.querySelector('.prep-grp-b').hidden=!open; g.querySelector('.prep-tw').textContent=open?'▾':'▸';});
-    $$('[data-prep-showmore]').forEach((b)=>b.onclick=()=>{b.closest('.prep-grp-b').querySelectorAll('.prep-more').forEach((x)=>x.hidden=false); b.remove();});
+    // Drafts and requests tabs: a click or the arrow keys pick a project; the pick is kept for this browser session.
+    const prepTabs = $('.prep-tabs');
+    if (prepTabs) {
+      const pick = (tab) => {
+        $$('[data-prep-tab]', prepTabs).forEach((t) => { const on = t === tab; t.classList.toggle('on', on); t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1;
+          const panel = document.getElementById(t.getAttribute('aria-controls')); if (panel) panel.hidden = !on; });
+        try { sessionStorage.setItem(PREP_TAB_KEY, tab.dataset.prepTab); } catch {}
+      };
+      prepTabs.onclick = (e) => { const tab = e.target.closest('[data-prep-tab]'); if (tab) pick(tab); };
+      prepTabs.onkeydown = (e) => {
+        const tabs = $$('[data-prep-tab]', prepTabs), at = tabs.indexOf(e.target.closest('[data-prep-tab]'));
+        const step = { ArrowRight: 1, ArrowLeft: -1, Home: -at, End: tabs.length - 1 - at }[e.key];
+        if (at < 0 || step === undefined) return;
+        e.preventDefault(); const next = tabs[(at + step + tabs.length) % tabs.length]; pick(next); next.focus();
+      };
+    }
+    $$('[data-prep-showmore]').forEach((b)=>b.onclick=()=>{OPENED_MORE.add(moreKey('prep|' + b.dataset.prepShowmore)); b.closest('.prep-rows').querySelectorAll('.prep-more').forEach((x)=>x.hidden=false); b.remove();});
     const hide=$('[data-prep-migrated-hide]'); if(hide) hide.onclick=()=>{ try { localStorage.setItem('prep-migrated-hidden','1'); } catch {} hide.closest('.prep-note')?.remove(); };
     $$('[data-prep-card][draggable]').forEach((b)=>{
       b.ondragstart=(e)=>e.dataTransfer.setData('text/plain',b.dataset.prepCard);
@@ -15944,7 +16781,8 @@ function libSourcesBind(id, sources, onDone) {
    One list of items filtered by kind. The Directives filter is the Directives screen (#directives), unchanged; Roles, Guides and
    Subagents are #library/k=<kind>[&sc=project:<id>|team:<id>][&q=<search>][&s=retired] and one item is #litem/<id>. The tree
    filters on where an item is given (its assignments), as the directives tree does; an item given to nobody shows under the whole hub. */
-const LIB_KINDS = [['directive', 'Rules', 'sl'], ['role', 'Roles', 'user'], ['guide', 'Guides', 'book'], ['subagent', 'Subagents', 'bot'], ['resource', 'Resources', 'link']];
+/* The Library's tabs in order: Resources first, then Skills when its module is on (libKindsHtml), then the rest. */
+const LIB_KINDS = [['resource', 'Resources', 'link'], ['directive', 'Rules', 'sl'], ['role', 'Roles', 'user'], ['guide', 'Guides', 'book'], ['subagent', 'Subagents', 'bot']];
 const LIB_ONE = { role: 'role', guide: 'guide', subagent: 'subagent', resource: 'resource' };
 const LIB_ICON = { role: 'user', guide: 'book', subagent: 'bot', resource: 'link' };
 const LIB_RESOURCE_TYPES = { mcp: 'MCP server', git: 'Git repository', other: 'Other resource', app: 'App', prototype: 'Prototype', demo: 'Demo' };
@@ -15953,12 +16791,12 @@ const LIB_RESOURCE_ACCESS = { public: 'No sign-in required', configured: 'Use ex
 const LIB_SCOPE = { hub: ['Hub', 'hub'], project: ['Project', 'prj'], team: ['Team', 'team'], team_role: ['Team role', 'role'], agent: ['Agent', 'agt'] };
 /* The list between redraws, the counts the kind filter shows, the projects folded or opened by hand, and the last list route
    (the item page's Back). */
-const LIB_V = { items: null, counts: null, open: new Map(), last: 'k=role' };
+const LIB_V = { items: null, counts: null, open: new Map(), last: 'k=resource' };
 /* Route arg → { k, sc, q, st }, or null for an arg this screen never writes (ROUTE_OK refuses it). */
 function libArgs(a = '') {
   const p = new URLSearchParams(String(a ?? ''));
   if ([...p.keys()].some((k) => !['k', 'sc', 'q', 's'].includes(k))) return null;
-  const k = p.get('k') || 'role', sc = p.get('sc') || '', m = /^(project|team):(.+)$/.exec(sc);
+  const k = p.get('k') || 'resource', sc = p.get('sc') || '', m = /^(project|team):(.+)$/.exec(sc);
   if (!LIB_ONE[k] || (sc && !(k === 'resource' && sc === 'hub') && (!m || !RID.test(m[2])))) return null;
   if (p.get('s') && p.get('s') !== 'retired') return null;
   return { k, sc: sc || libDefaultScope(k), q: (p.get('q') || '').slice(0, 100), st: p.get('s') === 'retired' ? 'retired' : 'active' };
@@ -15992,7 +16830,7 @@ async function libCounts(includeSkills = true) {
 /* The kind filter and each tab's total across all scopes. */
 function libKindsHtml(cur, n) {
   if (!n && cur !== 'skills') return '';
-  const kinds = modOn('skills') && VIEWS.skills ? [...LIB_KINDS, ['skills', 'Skills', 'book']] : LIB_KINDS;
+  const kinds = modOn('skills') && VIEWS.skills ? [LIB_KINDS[0], ['skills', 'Skills', 'book'], ...LIB_KINDS.slice(1)] : LIB_KINDS;
   const tabs = kinds.map(([k, label, icon]) => `<button type="button" data-lib-k="${k}" class="${k === cur ? 'on' : ''}" aria-pressed="${k === cur}">${ic(icon)}${label}${n?.[k] == null ? '' : `<span class="tabn">${n[k]}</span>`}</button>`).join('');
   const options = kinds.map(([k, label]) => `<option value="${k}"${k === cur ? ' selected' : ''}>${label}${n?.[k] == null ? '' : ` · ${n[k]}`}</option>`).join('');
   return `<nav class="seg ws-tabs lib-kinds only-d" aria-label="Library kind">${tabs}</nav>
@@ -16039,16 +16877,29 @@ function libRow(i, kind, id) {
     + `<span class="dir-rx"><span class="lib-bw">${bl ? `<span class="dir-b ${bc}">${bl}</span>${more}` : ''}</span><span class="dir-reach">${live && i.reach ? esc(plural(i.reach, 'agent')) : ''}</span></span>`
     + switchBtn(live ? `In force: retire ${i.title}` : `Retired: restore ${i.title}`, live, `data-lsw="${esc(i.id)}"`) + '</div>';
 }
+/* A resource's card: its type as an icon tile and a chip, whether access must be asked for, the description cut at two lines
+   (the full text is in Details), the address with Copy (and Open for a live https app, prototype or demo), and below a line
+   the teams it reaches (the count alone on a phone), Details and the In force switch. */
+const LIB_RESOURCE_TILE = { mcp: ['plug', 'acc'], git: ['branch', 'info'], app: ['app', 'ok'], prototype: ['bulb', 'warn'], demo: ['play', 'ok'], other: ['link', 'idle'] };
+const LIB_RESOURCE_CHIP = { request: ['Ask for access', 'warn', 'lock'], public: ['Open to all', 'ok', ''], configured: ['Uses existing access', 'info', ''] };
 function libResourceCard(i) {
   const live = i.status === 'active', resource = i.resource;
   const href = live && ['app', 'prototype', 'demo'].includes(resource?.type) && /^https:\/\//.test(resource.location) ? resource.location : '';
+  const [tile, tone] = LIB_RESOURCE_TILE[resource?.type] || LIB_RESOURCE_TILE.other;
+  const access = resource && LIB_RESOURCE_CHIP[resource.access];
+  const about = String(i.body || '').split(/\n\s*\n/).map((p) => p.split('\n').map(mdPlain).filter(Boolean).join(' ')).find(Boolean) || '';
+  const teams = i.teams || [];
+  const users = teams.length
+    ? `<span class="lib-rc-avs" aria-hidden="true">${teams.slice(0, 3).map((t) => `<span class="av" title="${esc(t.name)}">${esc(initials(t.name))}</span>`).join('')}</span><span class="meta" title="${esc(teams.map((t) => t.name).join(', '))}">${esc(plural(teams.length, 'team'))}</span>`
+    : '<span class="meta">Not used yet</span>';
   return `<article class="card lib-resource-card">
-    <div><p class="meta">${esc(LIB_RESOURCE_TYPES[resource?.type] || 'Resource')}${resource ? ' · ' + esc(LIB_RESOURCE_ACCESS[resource.access]) : ''}</p><h3>${esc(i.title)}</h3></div>
-    <p class="meta">${esc(dirFirstLine(i.body))}</p>
-    ${resource && !href ? `<p class="meta">${esc(resource.location)}</p>` : ''}
-    <div class="lib-resource-actions">${href ? `<a class="btn sm" href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(i.title)}">${ic('out')}Open</a>` : ''}
+    <div class="lib-rc-hd"><span class="lib-rc-ico ${tone}" aria-hidden="true">${ic(tile)}</span>
+      <div class="lib-rc-tt"><h3>${esc(i.title)}</h3><div class="lib-rc-chips"><span class="pill lib-rc-type">${esc(LIB_RESOURCE_TYPES[resource?.type] || 'Resource')}</span>${access ? `<span class="pill ${access[1]}" title="${esc(LIB_RESOURCE_ACCESS[resource.access])}">${access[2] ? ic(access[2]) : ''}${access[0]}</span>` : ''}</div></div></div>
+    ${about ? `<p class="lib-rc-desc">${esc(about)}</p>` : ''}
+    ${resource ? `<div class="lib-rc-addr" data-v="${esc(resource.location)}">${ic('link')}<span class="id" title="${esc(resource.location)}">${esc(resource.location)}</span>${href ? `<a class="lib-rc-act" href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(i.title)}">Open</a>` : ''}<button type="button" class="lib-rc-act" data-copy data-copy-flash aria-label="Copy the address of ${esc(i.title)}">Copy</button></div>` : ''}
+    <div class="lib-rc-foot"><span class="lib-rc-users">${users}</span>
       <button class="btn sm" type="button" data-lopen="${esc(i.id)}" aria-label="Details for ${esc(i.title)}">Details</button>
-      ${switchBtn(live ? `In force: retire ${i.title}` : `Retired: restore ${i.title}`, live, `data-lsw="${esc(i.id)}"`)}
+      <span class="lib-rc-state">${live ? 'In force' : 'Retired'}${switchBtn(live ? `In force: retire ${i.title}` : `Retired: restore ${i.title}`, live, `data-lsw="${esc(i.id)}"`)}</span>
     </div></article>`;
 }
 /* Retire after a confirm (the agents it reaches lose it from their brief); restore at once. */
@@ -17198,14 +18049,19 @@ VIEWS.team = async (id) => {
   // The Teams popup, a switcher: the team's card opens the Team page (#tpage, everything about the team, Stop team in its ⋯);
   // another team's card switches to that team's board. It opens at once with the kinds known from
   // last time; each team's kind is read after and written into its row's meta line.
+  // The only team of its project (or a team with none): Teams opens its Team page at once, with no popup of one card;
+  // New team is then in Project Management.
+  const soleTeam = !t.project_id || !S.teams.some((x) => x.project_id === t.project_id && x.id !== id);
+  const newTeam = () => go('tbuild', bps && prjTakesTeam(bps.project) ? bps.project.id : undefined);
   const openTeam = (anchor) => {
-    const others = t.project_id ? S.teams.filter((x) => x.project_id === t.project_id && x.id !== id) : [];
+    if (soleTeam) { openD('tpage', id); return; }
+    const others = S.teams.filter((x) => x.project_id === t.project_id && x.id !== id);
     const kinds = Object.fromEntries(others.map((x) => [x.id, TM_SW_KIND.get(x.id) || null]));
     const adm = S.me?.role === 'admin';
     teamPop(anchor, 'Teams', tmSwitchH(t, { others, kinds, project: bps?.project.name || t.project_name || '', use: tmSwUse(WC?.teams[id], tUse), canNew: adm }), [], (r) => {
       if (r.matches('[data-tpage]')) openD('tpage', r.dataset.tpage);
       else if (r.matches('[data-tm-switch]')) openD('team', r.dataset.tmSwitch);
-      else if (r.matches('[data-tm-new]')) go('tbuild', bps && prjTakesTeam(bps.project) ? bps.project.id : undefined);
+      else if (r.matches('[data-tm-new]')) newTeam();
       else popRow(r);
     });
     for (const x of others) api('/teams/' + encodeURIComponent(x.id) + '/dynamic').then((r) => {
@@ -17217,13 +18073,13 @@ VIEWS.team = async (id) => {
   // An icon is what the button keeps where the one-row header has no room for its words (fitHeader, .tightest).
   /* The Project Management button carries the same blocking count as the dashboard. */
   const blkN = bps?.questions?.blocking || 0, blkL = blkN ? `${plural(blkN, 'item')} blocking work` : '';
-  const popBtn = (k, l, icon, n = 0) => `<button type="button" class="btn sm" data-tm-pop="${k}" aria-haspopup="dialog" title="${n ? blkL : l}" aria-label="${n ? `${l}, ${blkL}` : l}">${ic(icon, 'tm-ic')}${l}${n ? `<span class="n warn-n" aria-hidden="true">${n}</span>` : ''}</button>`;
+  const popBtn = (k, l, icon, n = 0, popup = true) => `<button type="button" class="btn sm" data-tm-pop="${k}"${popup ? ' aria-haspopup="dialog"' : ''} title="${n ? blkL : l}" aria-label="${n ? `${l}, ${blkL}` : l}">${ic(icon, 'tm-ic')}${l}${n ? `<span class="n warn-n" aria-hidden="true">${n}</span>` : ''}</button>`;
   const projectLinks = [];
   if (bps && (bpSecN(bps.by_kind, 1) || bpSecN(bps.shared_by_kind, 1))) projectLinks.push({ label: 'Project Overview', icon: 'overview', view: 'blueprint', shortcut: 'Overview', arg: bpArg(bps.project.id, '1', id) });
   if (bps && S.me?.role === 'admin') projectLinks.push({ label: 'Roadmap', icon: 'route', view: 'roadmap', shortcut: 'Roadmap', arg: bps.project.id + '|' + id });
   const projectNav = projectLinks.map(({ label, icon, view, arg }) =>
     `<a class="btn sm" data-tm-project-nav href="${esc(routeOf(view, arg))}" title="${esc(label)}" aria-label="${esc(label)}">${ic(icon)}${esc(label)}</a>`).join('');
-  const teamTaskActions = askBtn + popBtn('team', 'Teams', 'team');
+  const teamTaskActions = askBtn + popBtn('team', 'Teams', 'team', 0, !soleTeam);
   const pid = bps?.project.id, openRps = rps?.open || [], wide = !matchMedia('(max-width: 767.98px)').matches;
   const [projectMenu, projectLines] = pid ? await Promise.all([
     placed('projectMenu', { project: bps.project, summary: bps }), placed('projectOverview', { project: bps.project, summary: bps }),
@@ -17245,10 +18101,11 @@ VIEWS.team = async (id) => {
       r.proposal?.status === 'open' ? { label: `Review replan${of_}`, icon: 'check', fn: toProps }
         : { label: `Submit replan${of_}`, icon: 'check', bad: true, confirm: 'Tap again to file the review', fn: () => rpSubmit(r.id, toProps) }];
   })];
+  if (S.me?.role === 'admin' && soleTeam) projectActions.push({ label: 'New team', icon: 'plus', fn: newTeam });
   if (S.me?.role === 'admin') projectActions.push(
-    { label: 'Bring a challenge', icon: 'plus', fn: anchor => run(() => challenges.editor(id, anchor)) },
+    { label: 'Bring a challenge', icon: 'plus', accent: true, fn: anchor => run(() => challenges.editor(id, anchor)) },
     { label: 'Challenges', icon: 'chat', fn: () => openD('challenges', id) });
-  projectActions.push({ label: 'Task drafts & backlog', icon: 'note', fn: () => openD('prep', blArg({ team: id })) });
+  projectActions.push({ label: 'Task drafts & backlog', icon: 'note', accent: true, fn: () => openD('prep', blArg({ team: id })) });
   if (S.me?.role === 'admin') projectActions.push({ label: 'Log work…', icon: 'check',
     fn: (anchor) => recordDoneSheet(tp, anchor, async (k) => { await refresh(); openD('task', `${id}|${k.id}`); }) });
   if (dc) projectActions.push({ label: 'Discarded', icon: 'x', val: String(dc), fn: () => openD('tasks', `${id}|discarded`) });
@@ -17341,6 +18198,31 @@ VIEWS.tasks = async (arg) => {
   };
 };
 /* A team's finished tasks, including items hidden from the board. Plan links and request lineage use the same records as task detail. */
+/* Time from start to done, as the list badge reads it: "40 min", "5 h", "1 d 3 h". */
+const cwDuration = (ms) => {
+  const m = Math.max(1, Math.round(ms / 60000));
+  if (m < 60) return m + ' min';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + ' h';
+  const d = Math.floor(h / 24), rest = h % 24;
+  return rest ? d + ' d ' + rest + ' h' : d + ' d';
+};
+/* The row's badges (trusted markup). A badge with nothing to say is left out; an amber review count means it went back for changes. */
+const cwBadges = (task) => {
+  const badge = (icon, text, tone = '') => `<span${tone ? ` class="${tone}"` : ''}>${ic(icon)}${esc(text)}</span>`;
+  const items = [
+    task.reviews ? badge('check', plural(task.reviews, 'review'), task.returned ? 'warn' : '') : '',
+    task.files ? badge('clip', plural(task.files, 'file')) : '',
+    task.questions ? badge('chat', plural(task.questions, 'question')) : '',
+    task.started_at != null && task.done_at > task.started_at ? badge('clock', cwDuration(task.done_at - task.started_at)) : '',
+  ].filter(Boolean).join('');
+  return items ? `<span class="cw-badges">${items}</span>` : '';
+};
+/* The Results section: the submitted summary's main points, without the "## Records" part (hashes, paths, raw numbers). */
+const cwResults = (text) => {
+  const cut = String(text ?? '').search(/^#{1,6}\s*Records\b/im);
+  return (cut >= 0 ? String(text).slice(0, cut) : String(text ?? '')).trim();
+};
 VIEWS.completed = async (teamId) => {
   const tp = '/teams/' + encodeURIComponent(teamId);
   const { tasks, items, team, project_id: project } = await api(tp + '/completed');
@@ -17379,6 +18261,7 @@ VIEWS.completed = async (teamId) => {
         $('#cwCount').innerHTML = overline('Completed tasks', found.length);
         list.innerHTML = found.slice(0, shown).map((task) => row({ title: raw(mdText(task.title)),
           meta: [dt(task.done_at), task.assignee, task.refs.join(', ')].filter(Boolean).join(' · '),
+          sub: cwBadges(task),
           attrs: { 'data-cw-select': task.id, 'aria-pressed': task.id === selected }, chev: true,
           trail: task.hidden ? pill('Hidden', 'idle') : pill('On board', 'ok'),
         })).join('') || '<p class="meta cw-empty">No completed tasks match these filters.</p>';
@@ -17395,11 +18278,16 @@ VIEWS.completed = async (teamId) => {
           ? row({ title: raw(mdText(plans.get(key).title)), meta: [key, BP_KIND[plans.get(key).kind]].filter(Boolean).join(' · '),
             attrs: { 'data-bp': bpItemArg(project, key) }, chev: true })
           : row({ title: key, one: true })).join('');
-        const path = taskLineageCard(task, teamId);
-        detail.innerHTML = `<section class="sec cw-selection"><h4 id="cwTitle" tabindex="-1">${mdText(entry.title)}</h4><p class="meta">${esc(dt(entry.done_at))} · ${entry.hidden ? 'Hidden from board' : 'On board'}</p>
+        const path = taskLineageCard(task, teamId, 'Timeline');
+        const summary = task.short_summary ?? task.short_summary_hub;
+        const results = cwResults(task.summary);
+        const meta = ['Done ' + dt(entry.done_at), entry.assignee, entry.reviewer ? 'reviewed by ' + entry.reviewer : '', entry.hidden ? 'Hidden from board' : 'On board'].filter(Boolean).join(' · ');
+        detail.innerHTML = `<section class="sec cw-selection"><p class="meta">${esc(meta)}</p>
           <div class="cw-actions"><button type="button" class="btn sm" data-task="${esc(teamId + '|' + entry.id)}">Open task</button>
           ${S.me?.role === 'admin' ? `<button type="button" class="btn sm${entry.hidden ? ' pri' : ''}" id="cwVisibility">${entry.hidden ? 'Show on board' : 'Hide from board'}</button>` : ''}</div></section>
-          ${refs ? sec('Linked plan items', refs) : ''}${path || (!refs ? sec('Task connections', '<p class="meta">No request or plan links recorded.</p>') : '')}`;
+          ${summary ? sec('Summary', `<p class="sum">${mdText(summary)}</p>`) : ''}
+          ${refs ? sec('Linked plan items', refs) : ''}${path || (!refs ? sec('Task connections', '<p class="meta">No request or plan links recorded.</p>') : '')}
+          ${results ? sec('Results', `<div class="cw-results">${mdDoc(results)}<button type="button" class="lnk" data-task="${esc(teamId + '|' + entry.id)}">Read the full report in the task ›</button></div>`) : ''}`;
         const visibility = $('#cwVisibility', detail);
         if (visibility) visibility.onclick = () => run(async () => {
           visibility.disabled = true;
@@ -17437,7 +18325,7 @@ VIEWS.completed = async (teamId) => {
           if (!detail.isConnected || revision !== selection) return;
           if (!task) throw Error('Task unavailable');
           show(entry, task);
-          if (matchMedia('(max-width: 899px)').matches) $('#cwTitle', detail).focus();
+          if (matchMedia('(max-width: 899px)').matches) { detail.tabIndex = -1; detail.focus(); }
         } catch {
           if (detail.isConnected && revision === selection) detail.innerHTML = sec('Task connections', '<p class="meta">Could not load this task. Select it to retry.</p>');
         }
@@ -17969,8 +18857,9 @@ function taskKnowledgeAccessH(access) {
   }).join('');
   return rows ? `<div class="tk-knowledge-access" role="group" aria-label="Agent access">${rows}</div>` : '';
 }
+/** Relevant knowledge on a task: drawn only when a source is linked. An editor links the first one from the task's actions. */
 function taskKnowledgeH(items, { canEdit = false, showAccess = false, citationsPath = '' } = {}) {
-  if (!items?.length && !canEdit) return '';
+  if (!items?.length) return '';
   const rows = (items || []).map((r) => {
     const note = r.kind === 'note', title = mdText(r.title || (note ? r.source.split('/').at(-1) : 'Decision'));
     const unavailable = note && ['missing', 'ambiguous'].includes(r.status);
@@ -17990,7 +18879,7 @@ function taskKnowledgeH(items, { canEdit = false, showAccess = false, citationsP
     return `<li><div class="tk-knowledge-line"><div>${link}<div class="meta">${esc(detail)}${revision}${changed}</div></div>${remove}</div>${prose(r.reason)}${showAccess ? taskKnowledgeAccessH(r.access) : ''}${tools}</li>`;
   }).join('');
   const add = canEdit ? `<button type="button" class="btn sm ghost" data-knowledge-add>${ic('plus')}Link source</button>` : '';
-  return `<section class="sec tk-knowledge" aria-label="Relevant knowledge"><div class="tk-knowledge-head"><h4>Relevant knowledge</h4>${add}</div>${rows ? `<ul>${rows}</ul>` : '<p class="meta">No sources linked.</p>'}</section>`;
+  return `<section class="sec tk-knowledge" aria-label="Relevant knowledge"><div class="tk-knowledge-head"><h4>Relevant knowledge</h4>${add}</div><ul>${rows}</ul></section>`;
 }
 function taskCitationResults(data) {
   const label = (state) => ({ current: 'Matches cited revision', needs_review: 'Changed', unverified: 'Unknown' })[state] || 'Unknown';
@@ -18169,7 +19058,7 @@ function taskQLive(arg, path, update) {
   }, 5000);
   return refresh;
 }
-function taskLineageCard(k, teamId) {
+function taskLineageCard(k, teamId, heading = 'Request timeline') {
   const lineage = k.lineage, relay = k.operator_request;
   if (!lineage && !relay) return '';
   const requests = lineage?.requests || [];
@@ -18200,7 +19089,7 @@ function taskLineageCard(k, teamId) {
   }
   steps.sort((a, b) => a.at - b.at || Number(!!b.root) - Number(!!a.root));
   const done = tasks.filter((t) => t.status === 'done').length;
-  return `<section class="sec tk-path" aria-label="Request timeline"><h4>Request timeline${tasks.length > 1 ? ` <span class="meta">${done} of ${tasks.length} done</span>` : ''}</h4>
+  return `<section class="sec tk-path" aria-label="${esc(heading)}"><h4>${esc(heading)}${tasks.length > 1 ? ` <span class="meta">${done} of ${tasks.length} done</span>` : ''}</h4>
     <ol>${steps.map((s) => `<li${s.current ? ' class="tk-path-current" aria-current="step"' : ''}>${s.html}</li>`).join('')}</ol>
     ${lineage?.truncated ? '<p class="meta">Showing part of this timeline because it has many linked items.</p>' : ''}</section>`;
 }
@@ -18444,17 +19333,22 @@ VIEWS.task = async (arg) => {
   // Attachments: the operator sees the files and attaches to the brief while the task is open; anyone else sees the count.
   const canAttach = !!k.attachments && S.me?.role === 'admin' && !['done', 'cancelled', 'discarded'].includes(k.status);
   const operator = S.me?.role === 'admin';
-  const knowledge = taskKnowledgeH(relevant_knowledge, { canEdit: operator && Array.isArray(relevant_knowledge), showAccess: operator, citationsPath: operator ? knowledgePath : '' });
+  const canLink = operator && Array.isArray(relevant_knowledge);
+  const knowledge = taskKnowledgeH(relevant_knowledge, { canEdit: canLink, showAccess: operator, citationsPath: operator ? knowledgePath : '' });
+  // With nothing linked the card is hidden, so "Link source" moves to the task's actions (header and the bar's menu).
+  const linkFirst = canLink && !relevant_knowledge.length;
+  const linkBtn = () => { const b = document.createElement('button'); b.dataset.knowledgeAdd = ''; return b; };
   const taBrief = k.attachments ? taBriefH(k, canAttach) : k.attachments_count ? `<section class="sec ta"><p class="ta-count">${taClip(k.attachments_count, true)}<span class="meta">Attachments are visible to the team and the operator only.</span></p></section>` : '';
   const inShort = gist || brief || notes ? `<section class="sec tk-sum">${gist ? `<h4>In short${k.short_summary ? '' : info('Taken from the task description. The coordinator can write a summary with task_update.')}</h4><p class="tk-gist">${mdText(gist)}</p>` : ''}${brief}${notes}</section>` : '';
   return {
     cardLayout: 'header',
     t: `${ic('note')}<span class="tk-ht"><span class="tk-h">${esc(k.title)}</span><span class="tmeta">${k.status === 'done' ? esc([t.name, refs].filter(Boolean).join(' · ')) + ' ' + pill('Done', 'ok') : esc(metaLine)}</span></span>`,
-    a: `${canDemote ? `<button type="button" class="btn sm" data-bl="demote|${esc(teamId)}|${esc(k.id)}" title="Nobody holds it yet: send it back for you to accept later">${ic('down')}Back to backlog</button>` : ''}${k.status === 'blocked' ? `<button type="button" class="btn sm" data-unb="${esc(teamId)}|${esc(k.id)}">${ic('play')}Unblock</button>` : ''}${closed ? `<button class="btn sm" id="tkHide">${ic(k.dismissed_at ? 'eye' : 'x')}${k.dismissed_at ? 'Show on board' : 'Hide from board'}</button>` : ''}${canClose ? '<button type="button" class="btn sm" id="tkClose">' + ic('check') + 'Close task</button>' : ''}`,
+    a: `${canDemote ? `<button type="button" class="btn sm" data-bl="demote|${esc(teamId)}|${esc(k.id)}" title="Nobody holds it yet: send it back for you to accept later">${ic('down')}Back to backlog</button>` : ''}${k.status === 'blocked' ? `<button type="button" class="btn sm" data-unb="${esc(teamId)}|${esc(k.id)}">${ic('play')}Unblock</button>` : ''}${closed ? `<button class="btn sm" id="tkHide">${ic(k.dismissed_at ? 'eye' : 'x')}${k.dismissed_at ? 'Show on board' : 'Hide from board'}</button>` : ''}${canClose ? '<button type="button" class="btn sm" id="tkClose">' + ic('check') + 'Close task</button>' : ''}${linkFirst ? `<button type="button" class="btn sm" id="tkKnowledgeAdd" data-knowledge-add>${ic('plus')}Link source</button>` : ''}`,
     here: { label: k.title, meta: [refs, status].filter(Boolean).join(' · ') },
     dbar: { title: k.title, menu: [canClose ? { label: 'Close task', icon: 'check', fn: () => closeTask(null) } : null, k.status === 'blocked' ? { label: 'Unblock', icon: 'play', shortcut: true, fn: () => unblockSheet(unbBtn()) } : null,
       closed ? { label: k.dismissed_at ? 'Show on board' : 'Hide from board', icon: k.dismissed_at ? 'eye' : 'x', fn: hideTask } : null,
-      canDemote ? { label: 'Back to the backlog', icon: 'down', fn: () => backlogAct(blBtn('demote')) } : null] },
+      canDemote ? { label: 'Back to the backlog', icon: 'down', fn: () => backlogAct(blBtn('demote')) } : null,
+      linkFirst ? { label: 'Link source', icon: 'plus', fn: () => taskKnowledgeAdd($('#tkKnowledgeAdd') || linkBtn(), knowledgePath, () => openD('task', arg, true)) } : null] },
     after() {
       const submission = $('#tkSeeSubmission'); if (submission) submission.onclick = () => $('#tkRoundsTitle')?.focus();
       const h = $('#tkHide'); if (h) h.onclick = hideTask;
@@ -18559,7 +19453,7 @@ VIEWS.task = async (arg) => {
       if (box) box.addEventListener('click', taClick);
       const ab = $('#taAttach'), af = $('#taFile');
       if (ab && af) { ab.onclick = () => af.click(); af.onchange = () => { const F = [...af.files]; af.value = ''; run(async () => { if (await taUpload(tp, k, F)) openD('task', arg, true); }); }; }
-      const knowledgeAdd = $('[data-knowledge-add]', box);
+      const knowledgeAdd = $('[data-knowledge-add]', box) || $('#tkKnowledgeAdd');
       const redrawTask = () => openD('task', arg, true);
       if (knowledgeAdd) knowledgeAdd.onclick = () => taskKnowledgeAdd(knowledgeAdd, knowledgePath, redrawTask);
       $$('[data-knowledge-identity]', box).forEach((anchor) => { anchor.onclick = () => run(() => taskNoteIdentity(anchor, redrawTask)); });
@@ -23313,7 +24207,7 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (!t.closest('#meMenu')) closeMe();
-  const c = t.closest('[data-copy]'); if (c) { const v = c.closest('[data-v]'); const once = ONCE && ONCE.el.contains(c) ? ONCE : null; copy(v ? v.dataset.v : c.dataset.copy, () => { if (once && ONCE === once) once.copied = true; }); return; }
+  const c = t.closest('[data-copy]'); if (c) { const v = c.closest('[data-v]'); const once = ONCE && ONCE.el.contains(c) ? ONCE : null; copy(v ? v.dataset.v : c.dataset.copy, () => { if (once && ONCE === once) once.copied = true; if (c.hasAttribute('data-copy-flash')) copiedFlash(c); }); return; }
   // A Needs you row's one-click actions and dismissals (Home, the Needs you screen, a team or Blueprint page).
   const taskReview = t.closest('[data-task-review]'); if (taskReview) { run(() => reviewTaskFromQueue(taskReview)); return; }
   const citationCheck = t.closest('[data-knowledge-check]'); if (citationCheck) { run(() => taskKnowledgeCheck(citationCheck)); return; }
@@ -23401,12 +24295,13 @@ document.addEventListener('click', (e) => {
   const arch = t.closest('[data-bp-arch]'); if (arch) { const [pid, key] = [arch.dataset.bpArch.slice(0, arch.dataset.bpArch.indexOf('|')), arch.dataset.bpArch.slice(arch.dataset.bpArch.indexOf('|') + 1)]; run(() => bpArchive(pid, key, 'archive', arch, () => openD(DR.type, DR.arg, true))); return; }
   // A fold of the section 2 summary (an area, or its settled rows) opens and closes in place; the area's state is remembered per project.
   const fold = t.closest('[data-bp-fold]'); if (fold) { const open = fold.getAttribute('aria-expanded') !== 'true'; fold.setAttribute('aria-expanded', String(open)); const b = fold.closest('.bp-area')?.querySelector('.bp-ab'); if (b) b.hidden = !open; try { const k = 'bp-sum-fold:' + fold.dataset.pid, m = JSON.parse(localStorage.getItem(k) || '{}') || {}; m[fold.dataset.bpFold] = open ? 1 : 0; localStorage.setItem(k, JSON.stringify(m)); } catch { /* remembering is a convenience */ } return; }
-  const more = t.closest('[data-bp-more]'); if (more) { const open = more.getAttribute('aria-expanded') !== 'true'; more.setAttribute('aria-expanded', String(open)); if (more.nextElementSibling) more.nextElementSibling.hidden = !open; more.textContent = `${more.dataset.n} ${more.dataset.w} · ${open ? 'Hide' : 'Show'}`; return; }
+  const more = t.closest('[data-bp-more]'); if (more) { const open = more.getAttribute('aria-expanded') !== 'true'; more.setAttribute('aria-expanded', String(open)); if (more.nextElementSibling) more.nextElementSibling.hidden = !open; more.textContent = `${more.dataset.n} ${more.dataset.w} · ${open ? 'Hide' : 'Show'}`; const mk = moreKey('bp|' + more.dataset.bpMore); if (open) OPENED_MORE.add(mk); else OPENED_MORE.delete(mk); return; }
   const stale = t.closest('[data-stale-team]');
   if (stale) {
     askTeamAbout(stale.dataset.staleTeam, `Does the unclear flag on ${stale.dataset.staleKey} still need attention? If this is settled, please clear the flag and tell me what resolved it. If it is still unclear, tell me the specific question.`);
     return;
   }
+  const ia = t.closest('[data-ia]'); if (ia) { const bar = ia.closest('[data-ia-item]'), a = bar.dataset.iaItem, c = a.indexOf('|'); run(() => iaSheet(a.slice(0, c), a.slice(c + 1), ia.dataset.ia, ia)); return; }
   const clr = t.closest('[data-clarify]'); if (clr) { const a = clr.dataset.clarify, c = a.indexOf('|'); run(() => clarifySheet(a.slice(0, c), a.slice(c + 1), clr)); return; }
   const bpi = t.closest('[data-bp]'); if (bpi) { e.preventDefault(); openD('bp', bpi.dataset.bp); return; }
   // The count table's Other cell opens that row's folded columns in a small popover; each one filters as its own cell would.

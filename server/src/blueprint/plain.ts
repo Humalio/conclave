@@ -279,7 +279,8 @@ export function citedSources(item: { body: string | null; fields: Record<string,
 }
 
 // ───── warnings (proposal §4 and addendum E2, E4.6): never refusals ─────
-export type WarningKind = 'undefined_code' | 'empty_ac' | 'code_first' | 'final_unsupported' | 'unlinked_evidence' | 'source_missing' | 'key_missing';
+export type WarningKind = 'undefined_code' | 'empty_ac' | 'code_first' | 'final_unsupported' | 'unlinked_evidence' | 'source_missing' | 'key_missing'
+  | 'chart_label' | 'chart_series_name' | 'chart_bars_series' | 'chart_takeaway' | 'chart_unit' | 'chart_flat';
 export interface Warning {
   key: string; kind: WarningKind; tokens?: string[]; title: string; message: string;
   /** unlinked_evidence: the item that mentions the shared code; final_unsupported: the verdict; source_missing and key_missing: the cited text. */
@@ -305,6 +306,37 @@ export const warn = {
     message: `${key} cites ${text}, which is no item in this Blueprint. Fix the key, or link the item it means.` }),
 };
 
+/**
+ * Roadmap charts (the Roadmap page): plain-language warnings when a team writes a chart it will be hard to read. The write still
+ * goes through; these only say what to change. Limits: a label over 32 characters, a series name over 24, more than 3 series in a
+ * bar chart, no takeaway, a series name with two units in one view, and a series that is one value throughout.
+ */
+export function chartChecks(key: string, title: string, roadmap: unknown): Warning[] {
+  const views = (roadmap as { views?: { title?: string; charts?: { title?: string; type?: string; unit?: string; labels?: string[]; takeaway?: string; series?: { label?: string; values?: (number | null)[] }[] }[] }[] } | null)?.views;
+  if (!Array.isArray(views)) return [];
+  const out: Warning[] = [];
+  const units = new Map<string, string>();
+  for (const view of views) for (const chart of view.charts ?? []) {
+    const name = chart.title || view.title || 'a chart';
+    const labels = chart.labels ?? [];
+    const longest = labels.find((l) => l.length > 32);
+    if (longest) out.push({ key, kind: 'chart_label', title, message: `${key}: the label "${longest.slice(0, 40)}…" in ${name} is over 32 characters. Shorten it to what the bar or point is, and put the detail in the takeaway or the data.` });
+    for (const s of chart.series ?? []) {
+      if (s.label && s.label.length > 24) out.push({ key, kind: 'chart_series_name', title, message: `${key}: the series "${s.label.slice(0, 30)}…" in ${name} is over 24 characters. A short name reads better in the legend.` });
+      if (s.label && chart.unit) {
+        const seen = units.get(`${view.title}|${s.label}`);
+        if (seen && seen !== chart.unit) out.push({ key, kind: 'chart_unit', title, message: `${key}: the series "${s.label}" is in ${seen} in one chart of ${view.title || 'this view'} and in ${chart.unit} in ${name}. Use one unit for a series across the view.` });
+        units.set(`${view.title}|${s.label}`, chart.unit);
+      }
+      const values = (s.values ?? []).filter((v): v is number => v !== null);
+      if (values.length > 1 && values.every((v) => v === values[0])) out.push({ key, kind: 'chart_flat', title, message: `${key}: every value of "${s.label}" in ${name} is ${values[0]}, so the chart shows nothing. Check the measurements, or drop the series.` });
+    }
+    if ((chart.series ?? []).length > 3 && chart.type === 'bar') out.push({ key, kind: 'chart_bars_series', title, message: `${key}: ${name} is a bar chart with ${chart.series!.length} series. Use at most three, or split it into two charts.` });
+    if (!chart.takeaway) out.push({ key, kind: 'chart_takeaway', title, message: `${key}: ${name} has no takeaway. Add one sentence, up to 160 characters, that says what the chart shows.` });
+  }
+  return out;
+}
+
 /** The short form bp_read {plain: "issues"} and the console list show (§2.2 plain_issues). */
 export function issueText(w: Warning): string {
   switch (w.kind) {
@@ -315,6 +347,12 @@ export function issueText(w: Warning): string {
     case 'unlinked_evidence': return `no evidence, but ${w.other} mentions ${w.tokens?.[0]}`;
     case 'source_missing': return `cites ${w.source}, which is not in the vault`;
     case 'key_missing': return `cites ${w.source}, which is no item in this Blueprint`;
+    case 'chart_label': return 'a chart label is over 32 characters';
+    case 'chart_series_name': return 'a chart series name is over 24 characters';
+    case 'chart_bars_series': return 'a bar chart has more than three series';
+    case 'chart_takeaway': return 'a chart has no takeaway';
+    case 'chart_unit': return 'a series uses two units in one view';
+    case 'chart_flat': return 'a chart series is one value throughout';
   }
 }
 

@@ -106,3 +106,57 @@ it('lets only the assigned coordinator propose phase scope and imports a single 
 
   } finally { await app.close(); }
 });
+
+it('keeps a newer staffing import when a forecast requested before it is approved, and checks staffing and snapshot imports', async () => {
+  const config = testConfig(mkdtempSync(join(tmpdir(), 'budget-staffing-')));
+  mkdirSync(config.vaultDir, { recursive: true });
+  const app = await buildApp(config);
+  try {
+    const system = { kind: 'system' as const, id: null };
+    const project = app.blueprint.createProject({ key: 'STAF', name: 'Staffing' }, { kind: 'operator', id: null });
+    const agent = app.keys.createAgent('Coordinator', null, system);
+    const { credential } = app.keys.createSessionKey({ agentId: agent.id, label: 'Coordinator key' }, system);
+    const team = app.teams.create({ name: 'Staffing team', goal: 'Test staffing', members: [{ agent_id: agent.id, role: 'coordinator', credential_id: credential.id }] }, system);
+    app.teams.start(team.id, system);
+    app.db.prepare('UPDATE teams SET project_id=? WHERE id=?').run(project.id, team.id);
+    const port = budgetHandoffs(app.db, app.keys);
+    const phase = { id: '19441', number: 11, title: 'Mapping', starts_on: '2026-09-01', ends_on: '2028-04-30', allocated: 2500000, spent: 316975, suggested: true };
+    const snapshot = { system: 'ekhinox', external_id: '3443', currency: 'EUR', collected_at: 100, report_date: null, phases: [phase] };
+    const staff = (name: string, hours: number) => ({ '19441': [{ name, category: 'Researcher', rate: 4000, assigned_hours: hours, active_hours: hours }] });
+    const stored = (id: string) => JSON.parse((app.db.prepare('SELECT snapshot FROM project_budget_handoffs WHERE id=?').get(id) as { snapshot: string }).snapshot);
+
+    const first = port.queue(project.id, team.id, agent.id, snapshot, 'Map the project.');
+    port.propose(first, agent.id, { phase_ids: ['19441'], rationale: 'Mapping only.' });
+    port.decide(project.id, first, 'applied');
+
+    // Staffing refresh: it covers exactly the approved phases, and an older import never replaces a newer one.
+    expect(() => port.refreshStaffing(project.id, first, { '19441': [], '19430': [] }, 300)).toThrow('approved phases only');
+    expect(port.refreshStaffing(project.id, first, staff('Ana', 1000), 300)).toEqual({ phases: 1 });
+    expect(() => port.refreshStaffing(project.id, first, staff('Old', 10), 200)).toThrow('newer staffing import');
+    expect(stored(first)).toMatchObject({ staffing_collected_at: 300, phases: [{ staffing: [{ name: 'Ana' }] }] });
+
+    // A forecast request copies the staffing of the time; a newer import then updates only the applied handoff.
+    const forecast = port.requestForecast(project.id, first, 'Plan staff time.');
+    expect(stored(forecast)).toMatchObject({ staffing_collected_at: 300, phases: [{ staffing: [{ name: 'Ana' }] }] });
+    port.refreshStaffing(project.id, first, staff('Bea', 2000), 400);
+    port.propose(forecast, agent.id, { phase_ids: ['19441'], rationale: 'Same scope.' });
+    port.decide(project.id, forecast, 'applied');
+    expect(stored(forecast)).toMatchObject({ staffing_collected_at: 400, phases: [{ staffing: [{ name: 'Bea', assigned_hours: 2000 }] }] });
+    expect(port.list(project.id).map(({ id, status }) => ({ id, status }))).toEqual([{ id: forecast, status: 'applied' }]);
+
+    // Group snapshot imports: only into a project with no applied budget, and never over a newer staffing import.
+    const group = { ...snapshot, collected_at: 500, group_scope: { members: ['Bea'] } };
+    expect(() => port.importGroupSnapshot(project.id, team.id, agent.id, group)).toThrow('Refresh the existing Ekhinox budget');
+    const other = app.blueprint.createProject({ key: 'GRP', name: 'Group' }, { kind: 'operator', id: null });
+    app.db.prepare('UPDATE teams SET project_id=? WHERE id=?').run(other.id, team.id);
+    expect(() => port.importGroupSnapshot(other.id, team.id, agent.id, snapshot)).toThrow('group scope');
+    expect(port.importGroupSnapshot(other.id, team.id, agent.id, { ...group, staffing_collected_at: 600 })).toEqual({ phases: 1 });
+    const imported = port.list(other.id)[0]!;
+    expect(imported).toMatchObject({ status: 'applied', snapshot: { group_scope: { members: ['Bea'] } } });
+    expect(port.groupScope(other.id, '3443')).toEqual({ members: ['Bea'] });
+    expect(() => port.replaceGroupSnapshot(other.id, imported.id, { ...group, staffing_collected_at: 550 })).toThrow('newer staffing import');
+    expect(() => port.replaceGroupSnapshot(other.id, imported.id, { ...group, external_id: '9999' })).toThrow('this Ekhinox project');
+    expect(port.replaceGroupSnapshot(other.id, imported.id, { ...group, collected_at: 700, staffing_collected_at: 700, group_scope: { members: ['Bea', 'Cai'] } })).toEqual({ phases: 1 });
+    expect(stored(imported.id)).toMatchObject({ collected_at: 700, group_scope: { members: ['Bea', 'Cai'] } });
+  } finally { await app.close(); }
+});

@@ -38,6 +38,8 @@ export const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,99}$/;
 export const MAX_LINE = 16 * 1024 * 1024;
 
 export const sessionsPath = (home) => join(home, 'sessions.json');
+/** A skill name the hub stores (the same rule as the hub): a plain name, never a path or text. */
+const SKILL_NAME = /^[a-z0-9][a-z0-9._-]{0,99}$/i;
 export const eventsPath = (home) => join(home, 'usage-events.jsonl');
 const prefsPath = (home) => join(home, 'preferences.json');
 
@@ -191,13 +193,23 @@ function add(byKey, day, model, u) {
  * Reads one registered Claude Code session from its files. `seen` holds the message ids already counted (shared across
  * sessions, so a resume's copied rows count once). Returns `{usage: [{day, model, input, …, turns}] | null, …counts}`.
  */
-export async function readClaudeSession(session, files, seen = new Set(), io = {}) {
+export async function readClaudeSession(session, files, seen = new Set(), io = {}, seenCalls = new Set()) {
   const out = { files: 0, skipped_rows: 0, other_rows: 0, sidechain_messages: 0, unknown_rows: 0, versions: [] };
-  const byKey = new Map(), versions = new Set();
+  const byKey = new Map(), versions = new Set(), skillCalls = new Map();
   for (const p of files) {
     const fallback = mtimeDay(p);
     const r = await eachRow(p, (row) => {
       if (row.sessionId !== session.session_id || !sameFolder(row.cwd, session.folder)) { out.other_rows++; return; }
+      // A Skill tool call: counted once per tool-use id, by its UTC day; the name is the skill the agent asked for.
+      if (row.type === 'assistant' && row.isApiErrorMessage !== true && Array.isArray(row.message?.content)) {
+        for (const b of row.message.content) {
+          if (b?.type !== 'tool_use' || b.name !== 'Skill' || typeof b.id !== 'string' || typeof b.input?.skill !== 'string' || !SKILL_NAME.test(b.input.skill)) continue;
+          if (seenCalls.has(b.id)) continue;
+          seenCalls.add(b.id);
+          const day = dayOf(row.timestamp) ?? fallback, k = `${day}\n${b.input.skill}`;
+          skillCalls.set(k, { day, skill: b.input.skill, calls: (skillCalls.get(k)?.calls ?? 0) + 1 });
+        }
+      }
       if (row.type !== 'assistant' || row.isApiErrorMessage === true) return;
       const m = row.message, u = m && m.usage;
       if (!m || typeof m.id !== 'string' || !u || typeof u !== 'object') return;
@@ -214,6 +226,8 @@ export async function readClaudeSession(session, files, seen = new Set(), io = {
   }
   out.versions = [...versions];
   out.usage = out.unknown_rows ? null : [...byKey.values()];
+  // Codex and Hermes do not report skill calls in these files: their skills stay unknown (null), never guessed.
+  out.skills = [...skillCalls.values()];
   return out;
 }
 
@@ -284,22 +298,31 @@ async function eventUsage(home, io) {
 export async function collectUsage(home, { env = process.env, days = null, io = {} } = {}) {
   if (!usageOptIn(home)) return { opted_in: false, sessions: [], hubs: [] };
   const projects = claudeProjectsDir(env), codexHome = codexHomeDir(env);
-  const events = await eventUsage(home, io), seen = new Set();
+  const events = await eventUsage(home, io), seen = new Set(), seenCalls = new Set();
   const since = days ? new Date(Date.now() - days * 86400_000).toISOString().slice(0, 10) : null;
   const sessions = [], perHub = new Map();
   for (const s of registeredSessions(home)) {
     let r, source;
     const ev = events.get(`${s.client}:${s.session_id}`);
     if (ev) { r = { usage: [...ev.values()] }; source = 'client_events'; }
-    else if (s.client === 'claude_code') { r = await readClaudeSession(s, claudeFiles(projects, s.session_id), seen, io); source = 'session_file'; }
+    else if (s.client === 'claude_code') { r = await readClaudeSession(s, claudeFiles(projects, s.session_id), seen, io, seenCalls); source = 'session_file'; }
     else { r = await readCodexSession(s, codexFiles(codexHome, s.session_id), io); source = 'session_file'; }
     const usage = r.usage === null ? null : r.usage.filter((u) => !since || u.day >= since);
-    sessions.push({ client: s.client, session_id: s.session_id, agent_id: s.agent_id, source, ...r, usage, unknown: usage === null });
-    if (!usage || !usage.length) continue;
+    const skills = (r.skills ?? []).filter((k) => !since || k.day >= since);
+    const { skills: _names, ...summary } = r; // skill names stay out of the local summary: numbers only
+    sessions.push({ client: s.client, session_id: s.session_id, agent_id: s.agent_id, source, ...summary, skill_calls: skills.reduce((n, k) => n + k.calls, 0), usage, unknown: usage === null });
+    if ((!usage || !usage.length) && !skills.length) continue;
     const hk = `${s.hub_id}\n${s.ca_sha256}`;
-    if (!perHub.has(hk)) perHub.set(hk, { hub_id: s.hub_id, ca_sha256: s.ca_sha256, days: new Map() });
+    if (!perHub.has(hk)) perHub.set(hk, { hub_id: s.hub_id, ca_sha256: s.ca_sha256, days: new Map(), skillDays: new Map() });
     const hub = perHub.get(hk);
-    for (const u of usage) {
+    for (const k of skills) {
+      if (!hub.skillDays.has(k.day)) hub.skillDays.set(k.day, new Map());
+      const sk = hub.skillDays.get(k.day), key = `${s.agent_id}\n${k.skill}`;
+      const row = sk.get(key) ?? { agent_id: s.agent_id, skill: k.skill, calls: 0 };
+      row.calls += k.calls;
+      sk.set(key, row);
+    }
+    for (const u of usage ?? []) {
       if (!hub.days.has(u.day)) hub.days.set(u.day, new Map());
       const rows = hub.days.get(u.day), k = `${s.agent_id}\n${s.client}\n${u.model}`;
       const row = rows.get(k) ?? { agent_id: s.agent_id, client: s.client, model: u.model, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, sessions: 0, turns: 0, _s: new Set() };
@@ -310,7 +333,11 @@ export async function collectUsage(home, { env = process.env, days = null, io = 
   }
   const hubs = [...perHub.values()].map((h) => ({
     hub_id: h.hub_id, ca_sha256: h.ca_sha256,
-    days: [...h.days.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([day, rows]) => ({ day, rows: [...rows.values()].map(({ _s, ...row }) => row) })),
+    days: [...new Set([...h.days.keys(), ...h.skillDays.keys()])].sort().map((day) => ({
+      day,
+      rows: [...(h.days.get(day)?.values() ?? [])].map(({ _s, ...row }) => row),
+      ...(h.skillDays.get(day)?.size ? { skills: [...h.skillDays.get(day).values()] } : {}),
+    })),
   }));
   return { opted_in: true, sessions, hubs };
 }
@@ -329,7 +356,17 @@ export async function sendUsage(home, hub, post) {
     // Never split a day across calls, and let the other days through even if one cannot be sent.
     try {
       if (d.rows.length > 500) throw new Error('more than 500 usage rows');
-      await post('/connector/v1/usage', { day: d.day, rows: d.rows });
+      // Skill counts go only with a day that has some. A hub that predates them refuses the day with a client error
+      // (4xx) and stores nothing, so the tokens are sent again without the skill part and are never lost.
+      // Any other failure is not retried: the hub may already have stored the day, and a complete report without the
+      // skill part would wipe its skill counts.
+      const body = { day: d.day, rows: d.rows };
+      try {
+        await post('/connector/v1/usage', d.skills?.length ? { ...body, skills: d.skills } : body);
+      } catch (error) {
+        if (!d.skills?.length || !/HTTP 4\d\d\b/.test(error.message)) throw error;
+        await post('/connector/v1/usage', body);
+      }
       sent.push(d.day);
     } catch (error) {
       failures.push({ day: d.day, error });

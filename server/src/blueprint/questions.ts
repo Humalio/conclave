@@ -23,6 +23,8 @@ export interface QuestionRow {
   /** Findings linked to it as evidence. */
   findings: number;
   criteria: string | null; line: string | null; mode: string | null;
+  /** Who outside the team the item waits on (the operator's note on an open issue or question), or null. */
+  waiting_on: string | null;
   /** The latest of its own update and its newest evidence link. */
   activity: number;
   hint?: 'blocks nothing';
@@ -63,7 +65,7 @@ export function questions(items: Item[], all: Item[], links: LinkRow[], research
     const open = i.status === 'open';
     return {
       key: i.key, kind: i.kind === 'issue' ? 'issue' : 'question', title: i.title, status: i.status, team_id: i.team_id, parent: i.parent_key,
-      purpose: str(i.fields['purpose']), asked_to: asked, asked_at: at, since,
+      purpose: str(i.fields['purpose']), asked_to: asked, asked_at: at, since, waiting_on: str(i.fields['waiting_on']),
       overdue: !research && open && !!asked && now - since > 14 * DAY,
       stage: open ? (asked ? 'asked' : 'not_asked') : String(i.status),
       blocks, findings: ev.length,

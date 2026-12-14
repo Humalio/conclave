@@ -4,6 +4,7 @@ import {
   createChallenge,
   editChallenge,
   challengeMessage,
+  recommendationShort,
   type ChallengeAgent,
 } from '../teams/challenges.js';
 
@@ -43,7 +44,7 @@ function turnInstruction(challenge: Turn, reader: string) {
       ? 'Frame the question and request the evidence you need.'
       : challenge.stage === 'evidence'
         ? 'Report the evidence you can contribute, including limitations.'
-        : 'Review the contributions and send the operator your recommendation, supporting evidence and next decision.';
+        : 'Review the contributions and send the operator your recommendation, supporting evidence and next decision. With it, give in_short (one line: what you recommend) and up to 4 points, each a label and one or two sentences: Direction, Evidence so far, Experiment, Decision rule. The operator reads these first.';
   return task + ' Call challenge_reply with the turn_revision from this read, then stop.';
 }
 
@@ -129,17 +130,22 @@ export function registerChallengeTools(reg: Reg, service: Challenges, charge: (c
   );
   reg(
     'challenge_reply',
-    'Contribute to an open challenge. When a lead is assigned, only the current turn owner can reply. Pass the turn_revision from challenge_read. Read again after a conflict. After publishing, stop; the hub wakes the next owner.',
+    'Contribute to an open challenge. When a lead is assigned, only the current turn owner can reply. Pass the turn_revision from challenge_read. Read again after a conflict. On the lead\'s recommendation turn, also pass in_short and points: the operator sees them first. After publishing, stop; the hub wakes the next owner.',
     {
       challenge_id: challengeId,
       ...challengeMessage.shape,
+      in_short: recommendationShort.shape.in_short.describe('Recommendation turn only: what you recommend, in one line'),
+      points: recommendationShort.shape.points.describe('Recommendation turn only: up to 4 points, each {label, text}: Direction, Evidence so far, Experiment, Decision rule'),
       turn_revision: z.number().int().positive().optional(),
     },
     true,
     async (ctx, a) => {
       const who = actor(ctx);
       charge(who.credentialId);
-      const { challenge } = service.postMessage(a.challenge_id, a.text, who, a.turn_revision);
+      const { challenge } = service.postMessage(a.challenge_id, a.text, who, a.turn_revision, {
+        ...(a.in_short !== undefined ? { in_short: a.in_short } : {}),
+        ...(a.points !== undefined ? { points: a.points } : {}),
+      });
       return result('Contribution recorded.', {
         id: challenge.id,
         revision: challenge.revision,

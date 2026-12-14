@@ -12,11 +12,14 @@ const teamScreens = new Set(/const TEAM_SCREENS = new Set\(\[([^\]]*)\]\)/.exec(
 const rule = (sel: string) => { const m = new RegExp(`(?:^|\\n)${sel.replace(/[.*+?^${}()|[\]\\>]/g, '\\$&')}\\{([^}]*)\\}`).exec(css); expect(m, sel).not.toBeNull(); return m![1]!; };
 
 describe('one-row page header', () => {
-  it('applies to the team and project screens and registered one-row screens', () => {
+  it('applies to every screen with a trail, the team and project screens and registered one-row screens', () => {
     for (const t of ['team', 'tasks', 'members', 'tsettings', 'tdirs', 'tchats', 'tses', 'decisions', 'task', 'blueprint', 'bp']) expect(teamScreens.has(t), t).toBe(true);
     for (const t of ['vault', 'knowledge', 'security', 'keys', 'pcs', 'pc', 'log', 'feedback', 'fbr', 'ideas', 'idea', 'sessions', 'ses', 'topology', 'chats', 'room', 'directives', 'directive', 'needs', 'backlog']) expect(teamScreens.has(t), t).toBe(false);
     const open = fnSrc('async function openD(');
-    expect(open).toContain("$('#viewHeader').classList.toggle('one', TEAM_SCREENS.has(type) || type === 'roadmap' || !!moduleScreens.get(type)?.headerRow || !!r.one);");
+    expect(open).toContain("$('#viewHeader').classList.toggle('one', !!trail.back || TEAM_SCREENS.has(type) || type === 'roadmap' || !!moduleScreens.get(type)?.headerRow || !!r.one);");
+    expect(open).toContain("$('#dT').innerHTML = titleAfterCrumbs(r.t, navTrail(type, arg));");
+    // A Library item's two-row grid is only for a header that is not one row.
+    expect(css).toContain('#workspaceView[data-view=litem]>.dh:not(.one)>h2{grid-area:2/1/3/-1}');
     expect(open).toContain("classList.toggle('rt', !!r.one && !TEAM_SCREENS.has(type))");
     expect(open).toMatch(/const ready = r\.after\?\.\(\);\n\s+fitHeader\(\);/);
   });
@@ -100,5 +103,29 @@ describe('one-row page header', () => {
     expect(fnSrc('function openOverflow(')).toContain('DBAR_MENU.filter((m) => m && !m.phone)');
     expect(team).not.toContain("label: 'Chat',");
     expect(team).not.toContain('data-room=');
+  });
+});
+
+describe('the title after the crumbs drops what a crumb already says', () => {
+  const src = fnSrc('function titleAfterCrumbs(');
+  const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+  const titleAfterCrumbs = new Function('esc', src + '\n}\nreturn titleAfterCrumbs;')(esc);
+  const trail = (...labels: string[]) => ({ back: { label: labels.at(-1) }, crumbs: labels.map((label) => ({ label })) });
+  const icon = '<svg class="i "><use href="#i-pulse"/></svg>';
+  it('reads "Agents" for "Usage · Agents" under a Usage crumb, keeping the icon', () => {
+    expect(titleAfterCrumbs(icon + 'Usage · Agents', trail('Home', 'Usage'))).toBe(icon + 'Agents');
+  });
+  it('drops a team named in a crumb further up, after the icon and an opening tag', () => {
+    expect(titleAfterCrumbs(icon + '<span class="ellip">Relay Engineering · M2</span>', trail('Home', 'Relay Engineering', 'Blueprint')))
+      .toBe(icon + '<span class="ellip">M2</span>');
+  });
+  it('keeps a title no crumb says, one that is only the crumb, and every title on a screen with no trail', () => {
+    expect(titleAfterCrumbs(icon + 'Usage · Agents', trail('Home'))).toBe(icon + 'Usage · Agents');
+    expect(titleAfterCrumbs(icon + 'Usage · ', trail('Home', 'Usage'))).toBe(icon + 'Usage · ');
+    expect(titleAfterCrumbs('Usage · Agents', { back: null, crumbs: [{ label: 'Usage' }] })).toBe('Usage · Agents');
+    expect(titleAfterCrumbs(icon + 'Usages · Agents', trail('Home', 'Usage'))).toBe(icon + 'Usages · Agents');
+  });
+  it('compares the crumb as the title writes it, escaped', () => {
+    expect(titleAfterCrumbs('R&amp;D · Plan', trail('Home', 'R&D'))).toBe('Plan');
   });
 });

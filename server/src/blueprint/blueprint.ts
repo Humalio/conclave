@@ -27,6 +27,7 @@ import { opRight, batchVerdict, type BpRole, type Verdict } from './rights.js';
 import { collabRight, type CollabCtx } from './collabRights.js';
 import { STATUS_FORMAT, openRequest, openRequests, answerRequests, openRefine, requestById, refineKeys, refineChecks, refineType, type RequestScope, type RequestRow, type RefineChecks } from './requests.js';
 import { ROADMAP_KINDS, roadmapChartSource, roadmapCopySchema } from './roadmap.js';
+import { chartChecks } from './plain.js';
 import { scanRefs, RefError } from '../util/refs.js';
 import type { Keys } from '../keys/keys.js';
 import type { Audit, Actor } from '../audit/audit.js';
@@ -50,6 +51,12 @@ const err = (code: string, msg: string, extra?: Record<string, unknown>) => new 
 /** `member`: the own write of a person other than the operator (see the account module's documentation); their text is L2 for every agent, always. */
 export type BpActorKind = 'operator' | 'agent' | 'import' | 'system' | 'member';
 export interface BpActor { kind: BpActorKind; id: string | null }
+/** An operator action on an open issue or question (issueAct). */
+export type IssueAct =
+  | { action: 'answer'; text: string; close?: boolean }
+  | { action: 'ask'; text: string }
+  | { action: 'waiting'; text: string | null }
+  | { action: 'close'; how: 'resolved' | 'wont_fix' | 'duplicate'; reason: string; duplicate_of?: string };
 
 export interface ProjectRow {
   id: string; key: string; name: string; kind: 'implementation' | 'research'; status: string; version: number;
@@ -2062,10 +2069,11 @@ export class Blueprint {
     const r = atomic(this.db, () => this.openReplan(p, { ...a, note }, actor, 'operator'));
     const rp = this.replan(r.id)!;
     for (const t of this.replanTeams(p.id, rp.team_id)) {
+      // Needs a turn (docs/blueprint.md §4.1, Notices): the coordinators rewrite their part and submit it.
       this.notify(this.coordinators(t.id), 'replan_requested',
         `The administrator started over ${rp.team_id ? `your team's part of project ${p.key}` : `project ${p.key}`} (re-plan ${rp.id}): ${r.reset.length} item${r.reset.length === 1 ? '' : 's'} of ${rp.kinds.join(', ')} are back to their first status and marked re-plan. `
         + `Read them with bp_read (marked items show {re-plan}); in your part, rewrite, re-link or delete them with bp_write without a proposal per change, and new items of those kinds join the re-plan. Requirements stay draft: approving the re-plan agrees them. `
-        + `When done, submit once with bp_proposals {action: "submit_replan", team_id: "${t.id}"}; the operator reviews the before/after as a whole.${note ? ` Note: ${note}` : ''}`);
+        + `When done, submit once with bp_proposals {action: "submit_replan", team_id: "${t.id}"}; the operator reviews the before/after as a whole.${note ? ` Note: ${note}` : ''}`, t.id);
     }
     this.deps.audit?.event(auditActor(actor), 'blueprint.replan_start', { kind: 'project', id: p.id }, { key: p.key, replan: rp.id, team: rp.team_id, kinds: rp.kinds, items: r.reset.length });
     this.deps.audit?.alert('info', 'bp_replan', rp.id, { project: p.key, team: rp.team_id, items: r.reset.length });
@@ -2166,7 +2174,7 @@ export class Blueprint {
     const v = this.replanEvent(p, r.team_id, actor, held, `re-plan ${r.id} applied: ${held.length} item${held.length === 1 ? '' : 's'}${agree.length ? `, ${agree.length} requirement${agree.length === 1 ? '' : 's'} agreed` : ''}`, pr.id, result?.moves ?? [], result && result.version > p.version ? result.version : undefined);
     if (result) result.version = v;
     this.decide(pr, 'applied', actor, note?.trim() || null);
-    for (const t of this.replanTeams(p.id, r.team_id)) this.notify(this.coordinators(t.id).filter((c) => c !== pr.agent_id), 'replan_requested', `The administrator applied re-plan ${r.id} of ${r.team_id ? `team "${t.name}"'s part of` : 'project'} ${p.key}: the blueprint is agreed again. Read it with bp_read.`);
+    for (const t of this.replanTeams(p.id, r.team_id)) this.notify(this.coordinators(t.id).filter((c) => c !== pr.agent_id), 'replan_update', `The administrator applied re-plan ${r.id} of ${r.team_id ? `team "${t.name}"'s part of` : 'project'} ${p.key}: the blueprint is agreed again. Read it with bp_read.`);
     this.deps.audit?.event(auditActor(actor), 'blueprint.replan_apply', { kind: 'project', id: p.id }, { key: p.key, replan: r.id, proposal: pr.id, items: held.length });
     return { proposal: this.proposal(pr.id)!, result, stale: null };
   }
@@ -2209,7 +2217,7 @@ export class Blueprint {
       this.replanEvent(p, r.team_id, actor, [...all], `re-plan ${r.id} cancelled: ${restored.length} restored, ${removed.length} removed${note?.trim() ? ` (${note.trim()})` : ''}`);
       return { r, p, restored, removed };
     });
-    for (const t of this.replanTeams(out.p.id, out.r.team_id)) this.notify(this.coordinators(t.id), 'replan_requested', `The administrator cancelled re-plan ${out.r.id} of ${out.r.team_id ? `team "${t.name}"'s part of` : 'project'} ${out.p.key}: the blueprint is back to its snapshot. Read it again with bp_read.${note?.trim() ? ` Note: ${note.trim()}` : ''}`);
+    for (const t of this.replanTeams(out.p.id, out.r.team_id)) this.notify(this.coordinators(t.id), 'replan_update', `The administrator cancelled re-plan ${out.r.id} of ${out.r.team_id ? `team "${t.name}"'s part of` : 'project'} ${out.p.key}: the blueprint is back to its snapshot. Read it again with bp_read.${note?.trim() ? ` Note: ${note.trim()}` : ''}`);
     this.deps.audit?.event(auditActor(actor), 'blueprint.replan_cancel', { kind: 'project', id: out.p.id }, { key: out.p.key, replan: out.r.id, restored: out.restored.length, removed: out.removed.length });
     return { replan: this.replan(id)!, restored: out.restored, removed: out.removed };
   }
@@ -3197,7 +3205,7 @@ export class Blueprint {
     // Hub-written text only: the agent's reason is L2 and is read with the proposal, never carried in a notice.
     const reviewers = this.proposalDecisionReviewers(pr);
     if (reviewers.length) {
-      this.notify(reviewers, 'bp_proposal',
+      this.notify(reviewers, 'bp_proposal_action',
         `A team member proposed a new Blueprint decision in ${p.key} (${id}). Inspect it with bp_proposals {action: "review_decisions", team_id: "${team.id}"}. If you agree, accept it with bp_proposals {action: "accept_decision", proposal_id: "${id}", team_id: "${team.id}"}.`, team.id);
     } else {
       this.notify(this.coordinators(team.id).filter((c) => c !== agentId), 'bp_proposal',
@@ -3301,8 +3309,9 @@ export class Blueprint {
     // The notice is hub words and keys only (no agent text in notices): the op is built from the question, which bp_read gives.
     const answered = (result?.offers ?? []).map((x) => String(x.op.fields?.['source'] ?? '').slice(3)).filter(Boolean);
     if (answered.length && pr.agent_id) {
+      // Needs a turn: the proposer records the decision the answer makes (the hub creates nothing by itself).
       const p = this.project(pr.project_id)!;
-      this.notify([pr.agent_id], 'bp_proposal', `Your proposal ${pr.id} in ${p.key} answered ${answered.join(', ')}. If an answer decides something, record it as a proposed decision with bp_write: an upsert of kind decision, key ADR-*, status proposed, fields.source bp:<question key>, and the question and its answer as fields.context (bp_read {keys: [${answered.join(', ')}]} has them). Nothing was created by itself.`);
+      this.notify([pr.agent_id], 'bp_proposal_action', `Your proposal ${pr.id} in ${p.key} answered ${answered.join(', ')}. If an answer decides something, record it as a proposed decision with bp_write: an upsert of kind decision, key ADR-*, status proposed, fields.source bp:<question key>, and the question and its answer as fields.context (bp_read {keys: [${answered.join(', ')}]} has them). Nothing was created by itself.`, pr.team_id ?? undefined);
     }
     // The coordinator's own plan change, applied by the operator, answers the team's open plan review requests too (§6).
     if (result && pr.team_id && pr.agent_id && this.coordinators(pr.team_id).includes(pr.agent_id) && (result.added.length || result.changed.length || result.removed.length)) answerRequests(this.db, pr.team_id, 'plan', 'bp_write');
@@ -3324,7 +3333,7 @@ export class Blueprint {
     const to = [...new Set([...(pr.agent_id ? [pr.agent_id] : []), ...(pr.team_id ? this.coordinators(pr.team_id) : [])])];
     if (!to.length) throw err('invalid_state', 'This proposal has no agent or team to ask.');
     const p = this.project(pr.project_id)!, keys = Object.keys(pr.revs).map((k) => l2(k, 80));
-    this.notify(to, 'bp_proposal', `Blueprint proposal ${pr.id} in ${p.key} was out of date, so nothing changed${keys.length ? ` (${keys.slice(0, 20).join(', ')})` : ''}. The person deciding it asks for a fresh one: read the blueprint again and propose anew with bp_write.`);
+    this.notify(to, 'bp_proposal_action', `Blueprint proposal ${pr.id} in ${p.key} was out of date, so nothing changed${keys.length ? ` (${keys.slice(0, 20).join(', ')})` : ''}. The person deciding it asks for a fresh one: read the blueprint again and propose anew with bp_write.`, pr.team_id ?? undefined);
     return pr;
   }
   /** The proposing agent takes an open proposal back. A withdrawal is a write: lockdown refuses it, a pause does not (§4). */
@@ -3360,7 +3369,9 @@ export class Blueprint {
       : status === 'applied' ? `${approver} applied your blueprint proposal ${pr.id} in ${p.key} (now version ${p.version}).`
       : status === 'rejected' ? `The operator rejected your blueprint proposal ${pr.id} in ${p.key}${note ? `: ${note}` : '.'}`
       : `Your blueprint proposal ${pr.id} in ${p.key} could not be applied: ${note}. Read the blueprint again and propose anew.`;
-    if (pr.agent_id) this.notify([pr.agent_id], 'bp_proposal', mine);
+    // A re-plan sent back or out of date, and a proposal gone stale, ask the proposer to act; applied and rejected only inform.
+    const mineKind = pr.type === 'replan' && (status === 'rejected' || status === 'stale') ? 'replan_requested' : status === 'stale' ? 'bp_proposal_action' : 'bp_proposal';
+    if (pr.agent_id) this.notify([pr.agent_id], mineKind, mine, pr.team_id ?? undefined);
     if (pr.team_id) this.notify(this.coordinators(pr.team_id).filter((c) => c !== pr.agent_id), 'bp_proposal',
       `${status === 'stale' ? `${who}'s blueprint proposal ${pr.id} in ${p.key} turned stale (the blueprint moved under it)` : `${approver} ${status} ${who}'s blueprint proposal ${pr.id} in ${p.key}`}.`);
     this.deps.audit?.event({ kind: actor.kind === 'operator' ? 'admin' : actor.kind === 'agent' ? 'agent' : 'system', id: actor.id }, `blueprint.proposal_${status}`, { kind: 'bp_proposal', id: pr.id }, { project: p.key });
@@ -3501,6 +3512,64 @@ export class Blueprint {
     if (!who.length) throw err('invalid_state', `No team in ${p.key} has a coordinator to ask.`);
     this.notify(who, 'unclear_ask', `The operator asks what is unclear in ${key} (${l2(r.title, 120)}). Ask them with one team_ask that names ${key} in refs, then write unclear: true with unclear_ask set to that question's id.`);
     return { notified: who.length };
+  }
+
+  /** Whether an agent is the coordinator of a team (the owner of its items may be acted on by it through bp_issue_act). */
+  isTeamCoordinator(agentId: string, teamId: string): boolean { return this.coordinators(teamId).includes(agentId); }
+
+  /**
+   * The operator acts on an open issue or question (the item page's action bar): answer it (kept open
+   * or closed as resolved), ask its team, name who outside it the item waits on, or close it with a reason. Every action writes one
+   * history note with the actor. Answers and asks wake the owning coordinators with the item's key and text.
+   */
+  issueAct(projectId: string, key: string, rev: number, act: IssueAct, actor: BpActor): { notified: number; status: string | null } {
+    return tx(this.db, () => {
+      const item = this.item(projectId, key);
+      if (!item || item.archived || (item.kind !== 'issue' && item.kind !== 'question')) throw err('not_found', `No open issue or question ${key} in this project.`);
+      if (item.rev !== rev) throw err('conflict', `${key} changed. Open it again to see the latest version.`);
+      const owners = item.team_id ? this.coordinators(item.team_id) : this.projectCoordinators(projectId);
+      const label = (t: string) => t.replace(/\s+/g, ' ').trim();
+      // An agent (the team's coordinator, bp_issue_act) is named as such and is not woken for its own act.
+      const byAgent = actor.kind === 'agent', who = byAgent ? 'The team\'s coordinator' : 'The operator';
+      const others = owners.filter((c) => !(byAgent && c === actor.id));
+      if (act.action === 'ask') {
+        this.notify(owners, 'item_asked', `The operator asks about ${key} (${l2(item.title, 120)}): ${label(act.text)}`, item.team_id ?? undefined);
+        return { notified: owners.length, status: item.status };
+      }
+      if (item.status !== 'open') throw err('invalid_state', `${key} is already ${item.status}.`);
+      const isIssue = item.kind === 'issue';
+      if (act.action === 'waiting') {
+        const text = act.text ? label(act.text).slice(0, 120) : null;
+        this.apply(projectId, [{ op: 'upsert', kind: item.kind, key, fields: { waiting_on: text } }], actor,
+          { note: text ? `Waiting on ${text}` : 'No longer waiting on anyone outside the team', notes: { [key]: text ? `Waiting on ${text}` : 'Waiting cleared' }, teamId: item.team_id });
+        return { notified: 0, status: item.status };
+      }
+      if (act.action === 'answer') {
+        const text = label(act.text).slice(0, 2000);
+        const close = act.close === true;
+        const status = close ? (isIssue ? 'resolved' : 'answered') : 'open';
+        const fields: Record<string, unknown> = { answer: text };
+        const note = `${byAgent ? 'Coordinator' : 'Operator'} answer: ${text}${close ? ' (closed as resolved)' : ' (open until the team confirms)'}`;
+        this.apply(projectId, [{ op: 'upsert', kind: item.kind, key, status, fields }], actor, { note, notes: { [key]: note }, teamId: item.team_id });
+        this.notify(others, 'item_answered', `${who} answered ${key} (${l2(item.title, 120)}): ${text}\n\n${close ? 'It is closed as resolved.' : 'Keep it open until the team confirms, then close it or ask back.'}`, item.team_id ?? undefined);
+        return { notified: others.length, status };
+      }
+      // close: resolved, won't fix or duplicate, each with a reason kept in History.
+      const reason = label(act.reason).slice(0, 500);
+      const status = act.how === 'resolved' ? (isIssue ? 'resolved' : 'answered') : (isIssue ? 'resolved' : 'dropped');
+      const fields: Record<string, unknown> = { closed_as: act.how };
+      let dup = '';
+      if (act.how === 'duplicate') {
+        const target = this.item(projectId, act.duplicate_of ?? '');
+        if (!target || target.key === key || target.archived) throw err('invalid_argument', `Choose another item to duplicate: ${act.duplicate_of} is not an item of this project.`);
+        fields['duplicate_of'] = target.key;
+        dup = ` of ${target.key}`;
+      }
+      const word = act.how === 'resolved' ? 'resolved' : act.how === 'wont_fix' ? "won't fix" : `a duplicate${dup}`;
+      this.apply(projectId, [{ op: 'upsert', kind: item.kind, key, status, fields }], actor,
+        { note: `Closed as ${word}: ${reason}`, notes: { [key]: `Closed as ${word}: ${reason}` }, teamId: item.team_id });
+      return { notified: 0, status };
+    });
   }
 
   private opKeys(ops: Op[]): string {
@@ -3655,6 +3724,8 @@ export class Blueprint {
           }
           for (const o of ops) if (o?.op === 'link' && (o.rel === 'evidence' || o.rel === 'contradicts')) claims.add(res.keys[o.to] ?? o.to);
           warnings.push(...this.claimChecks(p.id, claims, evidence, known, label));
+          // A roadmap chart the team writes: say what would make it hard to read (the write still goes through).
+          for (const o of ups) if (o.fields && 'roadmap' in o.fields) { const k = res.keys[o.key] ?? o.key; warnings.push(...chartChecks(label(k), o.title ?? this.liveRow(p.id, k)?.title ?? '', o.fields.roadmap)); }
           out = { warnings, pending: terms.map((t) => ({ key: t.key, tokens: [...(hits.get(t.key) ?? [])] })), cited };
           throw done;
         });

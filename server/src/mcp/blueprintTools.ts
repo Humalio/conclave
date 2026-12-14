@@ -10,7 +10,7 @@ import { warningText, warn, citedSources, classifySource, type Warning, type Pla
 import type { OwnerScope } from '../policy/ownerScope.js';
 import type { Sources, Viewer } from '../blueprint/sources.js';
 import { KeyError } from '../keys/keys.js';
-import type { Blueprint, Op, ReadItem, ChainLink, ProjectRow, Proposal, CheckResult, OpVerdict, RestoreResult, RestorePlan } from '../blueprint/blueprint.js';
+import type { Blueprint, IssueAct, Op, ReadItem, ChainLink, ProjectRow, Proposal, CheckResult, OpVerdict, RestoreResult, RestorePlan } from '../blueprint/blueprint.js';
 import { MAX_PROPOSE_RESTORE_TEXT } from '../blueprint/restore.js';
 import type { Teams, Who } from '../teams/teams.js';
 import type { Lockdown } from '../safety/lockdown.js';
@@ -269,6 +269,35 @@ ${extra}` : '') + contrib;
   };
 
   const propLine = (x: Proposal) => `${x.id} [${x.status}] ${x.type === 'replan' ? `re-plan ${x.replan_id}` : `${x.ops.length} op${x.ops.length === 1 ? '' : 's'}`} on v${x.base_version}, filed ${new Date(x.created_at).toISOString().slice(0, 16)}${x.note ? ` — ${x.note}` : ''}`;
+  // The owning team's coordinator acts on an open issue or question of its team (the operator's bar on the item page does the same).
+  // Asking the team is not here: a coordinator writes to its own team directly. The action is the one the console uses.
+  reg('bp_issue_act', 'Act on an open issue or question of your team: answer it (keep it open until the team confirms, or close it as resolved), say who it waits on, or close it with a reason. Only the coordinator of the team that owns the item may do this. The operator sees it in History; the other coordinators of the team get a notice.', {
+    ...scope, key: z.string().min(1).max(40).describe('The item key, such as I1'), rev: z.number().int().positive().describe('The revision you read (bp_read)'),
+    action: z.enum(['answer', 'waiting', 'close']),
+    text: z.string().trim().max(2000).optional().describe('answer: your answer (required). waiting: who it waits on, outside the team; empty clears it'),
+    close: z.boolean().optional().describe('answer: true closes it as resolved; default keeps it open'),
+    how: z.enum(['resolved', 'wont_fix', 'duplicate']).optional().describe('close: how it closes (required)'),
+    reason: z.string().trim().max(500).optional().describe('close: the reason, kept in History (required)'),
+    duplicate_of: z.string().trim().max(40).optional().describe('close as a duplicate: the item it duplicates'),
+  }, true, async (ctx, a) => {
+    const w = who(ctx);
+    const { p } = await gated(ctx, a, false, true);
+    const item = bp.item(p.id, a.key);
+    if (!item?.team_id || !bp.isTeamCoordinator(w.agentId, item.team_id)) throw new ToolError('denied', `Only the coordinator of the team that owns ${a.key} can act on it.`);
+    let act: IssueAct;
+    if (a.action === 'answer') {
+      if (!a.text) throw new ToolError('invalid_argument', 'Send the answer in text.');
+      act = { action: 'answer', text: a.text, close: a.close === true };
+    } else if (a.action === 'waiting') {
+      act = { action: 'waiting', text: a.text ? a.text : null };
+    } else {
+      if (!a.how || !a.reason) throw new ToolError('invalid_argument', 'Send how (resolved, wont_fix or duplicate) and a reason.');
+      if (a.how === 'duplicate' && !a.duplicate_of) throw new ToolError('invalid_argument', 'Name the item this one duplicates.');
+      act = { action: 'close', how: a.how, reason: a.reason, ...(a.duplicate_of ? { duplicate_of: a.duplicate_of } : {}) };
+    }
+    const r = await run(() => bp.issueAct(p.id, a.key, a.rev, act, { kind: 'agent', id: w.agentId }));
+    return { text: `Done on ${a.key} in ${p.key}: ${a.action === 'answer' ? (a.close ? 'answered and closed as resolved' : 'answered; it stays open until the team confirms') : a.action === 'waiting' ? (a.text ? `waiting on ${a.text}` : 'no longer waiting on anyone outside the team') : `closed as ${a.how === 'wont_fix' ? "won't fix" : a.how}`}. ${r.notified ? `${r.notified} coordinator${r.notified === 1 ? '' : 's'} of the team ${r.notified === 1 ? 'has' : 'have'} a notice.` : ''}`.trim(), data: { key: a.key, status: r.status, notified: r.notified } };
+  });
   reg('bp_proposals', 'Your blueprint proposals and their state (open, applied, rejected with the operator\'s note, withdrawn, stale: re-read and propose anew). withdraw takes back one of your open proposals. Coordinator: review_decisions lists new decisions from your own team that you can accept. Read the proposal, then accept_decision with its proposal_id if you agree. During a re-plan of your part: action submit_replan submits it once; the operator reviews the before/after as a whole (submitting again replaces the pending submission; sent back, the re-plan stays open: revise and submit again).', {
     ...scope, status: z.enum(['open', 'applied', 'rejected', 'withdrawn', 'stale']).optional(), withdraw: z.string().max(100).optional(),
     action: z.enum(['submit_replan', 'review_decisions', 'accept_decision']).optional(), proposal_id: z.string().max(100).optional(),

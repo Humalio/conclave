@@ -146,18 +146,38 @@ export function createChallengesView({ $, $$, api, post, esc, ic, row, sec, pill
       b: sec('Team challenges', challenges.length ? challenges.map(c => row({ title: c.question.split(/\r?\n/, 1)[0], meta: `${c.source_name} → ${c.host_name} · ${terms(c.dynamic)[0]}`, trail: pill(c.status === 'closed' ? 'Closed' : stages[c.stage] || 'Open', c.stage === 'decision' && c.status !== 'closed' ? 'warn' : c.status === 'closed' ? 'idle' : 'ok'), href: link(routeArg(team,c.id)), chev: true })).join('') : '<p class="meta">No challenges yet.</p>'),
       after() { $$('#chStart,[data-ch-start]').forEach(b => b.onclick = start); } };
   }
+  // The first paragraph of a text, for a short view with the rest one click away.
+  const firstPara = text => String(text || '').trim().split(/\n\s*\n/, 1)[0];
+  const firstLine = text => String(text || '').trim().split(/\r?\n/, 1)[0].replace(/^[#>*\-\s]+/, '').trim();
+  const initial = label => esc((String(label || '?').trim()[0] || '?').toUpperCase());
+  const LONG = 600;
+  // Long messages the operator opened, by challenge and message id, for as long as the page is open: every redraw (a reply,
+  // the live refresh, a decision) draws them open again. shown is the challenge drawn last, so a redraw of it keeps the scroll.
+  const opened = new Set(), shown = { id: null };
+  const openKey = (id, msg) => id + '|' + msg;
   async function detail(team, id) {
     const { challenge: c, messages, before, linked_question: linked } = await api(challengePath(id));
+    const keepY = shown.id === id ? globalThis.scrollY : null; // read once the data is in, as the screen is about to be replaced
+    shown.id = id;
     let cursor = before;
-    const renderMessage = m => `<li><div class="ch-by"><b>${esc(m.author_label)}${stages[m.stage] ? ' · '+esc(stages[m.stage]) : ''}</b><time>${esc(dt(m.created_at))}</time></div>${prose(m.text)}</li>`;
+    const closed = c.status === 'closed';
+    const awaiting = !closed && c.stage === 'decision';
+    const seat = agent => c.participants.find(p => p.agent_id === agent);
+    const name = agent => seat(agent)?.label || agent || 'Unassigned';
+    const teamOf = p => p?.side === 'host' ? c.host_name : p?.side === 'source' ? c.source_name : '';
+    // What a message's author is in this challenge: the lead, a seat of a team in its role, or you.
+    const roleOf = m => m.author_kind === 'admin' ? 'You' : m.author_id && m.author_id === c.lead_id ? 'Lead'
+      : [teamOf(seat(m.author_id)), seat(m.author_id)?.role].filter(Boolean).join(' ');
+    const renderMessage = m => {
+      const long = String(m.text || '').length > LONG, open = long && m.id != null && opened.has(openKey(id, m.id));
+      const role = roleOf(m);
+      return `<li class="ch-msg"${m.id != null ? ` data-ch-msg="${esc(m.id)}"` : ''}><span class="av" aria-hidden="true">${initial(m.author_label)}</span><div class="ch-msg-body"><div class="ch-by"><b>${esc(m.author_label)}</b>${role ? pill(role, 'idle') : ''}<time>${esc(dt(m.created_at))}</time></div>`
+        + `<div class="ch-text${long && !open ? ' ch-fold' : ''}">${prose(m.text)}</div>${long ? `<button type="button" class="ch-more" data-ch-more aria-expanded="${open}">${open ? 'Show less' : 'Show more'}</button>` : ''}</div></li>`;
+    };
     const candidate = messages.at(-1);
     const recommendationAuthor = candidate?.author_kind === 'agent' && c.participant_ids?.includes(candidate.author_id) && (before || messages.some(m => m.author_kind === 'agent' && m.author_id !== candidate.author_id && c.participant_ids?.includes(m.author_id))) ? candidate.author_id : null;
-    const closed = c.status === 'closed';
     const refresh = () => openD('challenges', routeArg(team,id), true);
     const canEdit = !closed && c.stage !== 'decision';
-    const controls = canEdit ? `<button type="button" class="btn sm" data-ch-edit>${ic('sl')}Edit setup</button>` : '';
-    const awaiting = !closed && c.stage === 'decision';
-    const name = id => c.participants.find(p => p.agent_id === id)?.label || id || 'Unassigned';
     const chooseQuestion = async anchor => {
       const {questions} = await api(challengePath(id)+'/questions');
       if (!linked && !questions.length) { toast('There are no open coordinator questions for this team.'); return; }
@@ -194,33 +214,90 @@ export function createChallengesView({ $, $$, api, post, esc, ic, row, sec, pill
         try { await api(challengePath(id), 'PATCH', { status:'closed', revision:c.revision, ...(decision ? { decision } : {}) }); await refresh(); }
         catch (err) { return err.message; }
       } });
-    const turn = c.lead_id && !closed ? '<div class="ch-facts"><div><b>'+esc(stages[c.stage] || 'Current turn')+'</b><p class="meta">'+esc(awaiting ? 'Waiting for your decision' : name(c.turn_agent_id))+'</p></div><div><b>Discussion lead</b><p class="meta">'+esc(name(c.lead_id))+'</p></div></div>' : '';
-    const action = awaiting ? (linked ? '<p>'+esc(linked.question)+'</p><button type="button" class="btn pri" data-ch-answer>Answer coordinator</button>' : '<button type="button" class="btn pri" data-ch-close>Record decision</button>') +
-      ' <button type="button" class="btn sm" data-ch-question>'+(linked?'Change linked question':'Link coordinator question')+'</button>' : '';
+
+    // ── Header: what is asked of you, the lead's recommendation in one line, where the challenge stands, and the action. ──
     const [mode, fallback] = terms(c.dynamic);
     const deliverable = c.playbook?.deliverable || fallback;
-    return { cardLayout: 'header', t: `${ic('chat')}Challenge${closed ? ' '+pill('Closed','idle') : ''}`, here: { label: 'Challenge' }, a: controls,
+    const status = closed ? pill('Closed', 'idle') : awaiting ? pill('Waiting for your decision', 'warn') : pill('In discussion', 'info');
+    const lead = c.lead_id ? name(c.lead_id) : null;
+    const others = c.participants.filter(p => p.agent_id !== c.lead_id).map(seatLabel);
+    const short = c.recommendation_in_short || (c.recommendation ? firstLine(firstPara(c.recommendation)) : '');
+    const summary = closed
+      ? (c.decision ? `<div class="ch-decided"><span class="ch-cap">Your decision</span>${prose(c.decision)}</div>` : '<p class="meta">Closed without a recorded decision.</p>')
+      : short ? `<p class="ch-short">${esc(lead || name(recommendationAuthor) || 'The lead')} recommends: <b>${esc(short)}</b></p>`
+      : `<p class="ch-short meta">${esc(lead ? (c.turn_agent_id ? `${name(c.turn_agent_id)} has the floor: ${stages[c.stage] || 'current turn'}.` : `${lead} leads this discussion.`) : `Open discussion with ${c.participants.length} ${c.participants.length === 1 ? 'seat' : 'seats'}.`)}</p>`;
+    const order = ['opening', 'evidence', 'recommendation', 'decision'];
+    const now = closed ? order.length : order.indexOf(c.stage);
+    const stepLabel = { opening: `${lead} opens`, evidence: others.length ? `${others.slice(0, 2).join(', ')}${others.length > 2 ? ' and others' : ''} ${others.length === 1 ? 'answers' : 'answer'} with evidence` : 'Evidence', recommendation: `${lead} recommends`, decision: 'Your decision' };
+    const strip = lead ? `<ol class="ch-steps" aria-label="Where this challenge stands">${order.map((s, i) => `<li class="${i < now ? 'done' : i === now ? 'now' : ''}"${i === now ? ' aria-current="step"' : ''}>${i < now ? ic('check') : ''}${esc(stepLabel[s])}</li>`).join('')}</ol>` : '';
+    // What sending a message does now, in one line under the box.
+    const decideWith = linked ? 'Answer coordinator' : 'Record decision';
+    const sendHint = !lead ? 'Sends this to everyone in the discussion.'
+      : awaiting ? `Sends this to the lead, ${lead}, who takes it up in a new round before you decide. To decide now, use ${decideWith} above.`
+      : !c.turn_agent_id || c.turn_agent_id === c.lead_id ? `Sends this to the lead, ${lead}, who answers next.`
+      : `Sends this to the lead, ${lead}. ${name(c.turn_agent_id)} keeps the floor, and the lead takes your message into the discussion.`;
+    const primary = awaiting ? (linked ? '<button type="button" class="btn pri" data-ch-answer>Answer coordinator</button>' : '<button type="button" class="btn pri" data-ch-close>Record decision</button>') : '';
+    const actions = closed ? '' : `<button type="button" class="btn" data-ch-follow>Ask a follow-up</button>${primary}`
+      + (!awaiting ? '<button type="button" class="btn" data-ch-close>Close challenge</button>' : '');
+    const linkedLine = awaiting ? `<p class="ch-linked meta">${linked ? `Answers ${esc(c.source_name)}’s question: ${esc(linked.question)}` : ''} <button type="button" class="ch-more" data-ch-question>${linked ? 'Change linked question' : 'Link coordinator question'}</button></p>` : '';
+    const adopt = !c.lead_id && !closed && recommendationAuthor ? `<p class="ch-linked"><button type="button" class="btn sm" data-ch-adopt>Use ${esc(name(recommendationAuthor))}’s reply as the recommendation</button></p>` : '';
+    const hero = `<section class="card ch-hero${awaiting ? ' ask' : ''}" aria-label="Challenge"><div class="ch-hero-top"><div class="ch-hero-meta">${status}<span class="meta">${esc(mode)} · ${esc(c.source_name)} → ${esc(c.host_name)}</span></div>${actions ? `<div class="ch-acts">${actions}</div>` : ''}</div>`
+      + `<h2 class="ch-title">${esc(firstLine(c.question) || 'Challenge')}</h2>${summary}${strip}${linkedLine}${adopt}</section>`;
+
+    // ── Main column: the recommendation in short, then the discussion. ──
+    const points = Array.isArray(c.recommendation_points) ? c.recommendation_points.slice(0, 4) : [];
+    const fullRec = c.recommendation && (points.length || firstPara(c.recommendation) !== String(c.recommendation).trim());
+    const recommendation = c.recommendation ? `<section class="card ch-card"><h3 class="ch-cap">Recommendation${lead || recommendationAuthor ? ' · ' + esc(lead || name(recommendationAuthor)) : ''}</h3>`
+      + (points.length ? `<ol class="ch-points">${points.map(p => `<li><b>${esc(p.label)}:</b> ${esc(p.text)}</li>`).join('')}</ol>` : prose(firstPara(c.recommendation)))
+      + (fullRec ? `<details class="ch-full"><summary>Read the full recommendation</summary>${prose(c.recommendation)}</details>` : '') + '</section>' : '';
+    const discussion = `<section class="card ch-card" id="chDiscussion"><div class="ch-head"><h3 class="ch-cap">Discussion</h3><span class="meta">Newest last</span></div>`
+      + `${before ? '<button class="btn sm" type="button" id="chEarlier">Earlier messages</button>' : ''}${messages.length ? `<ol class="ch-thread">${messages.map(renderMessage).join('')}</ol>` : '<p class="meta">No replies yet.</p>'}`
+      + (closed ? '' : `<form id="chReply" class="ch-compose"><label class="fld"><span class="vlabel">Your message</span><textarea class="inp" rows="2" maxlength="8000" required placeholder="Write a message…"></textarea></label><p class="meta ch-hint" data-ch-hint>${esc(sendHint)}</p><p class="err" role="alert"></p><button class="btn sm pri" type="submit">Send message</button></form>`)
+      + '</section>';
+
+    // ── Side column: the question asked, who is involved, the setup. ──
+    const brief = String(c.question || '').trim(), briefShort = firstPara(brief);
+    const question = `<section class="card ch-card"><h3 class="ch-cap">The question asked</h3>`
+      + (briefShort.length > 320 || briefShort !== brief ? `<p class="ch-brief">${esc(briefShort.length > 320 ? briefShort.slice(0, 300).replace(/\s+\S*$/, '') + '…' : briefShort)}</p><details class="ch-full"><summary>Full brief</summary>${prose(brief)}</details>` : prose(brief))
+      + '</section>';
+    const person = (label, role, tone = '') => `<li><span class="av" aria-hidden="true">${initial(label)}</span><span class="ch-who">${esc(label)}</span>${tone ? pill(role, tone) : `<span class="meta">${esc(role)}</span>`}</li>`;
+    const people = `<section class="card ch-card"><h3 class="ch-cap">People</h3><ul class="ch-people">`
+      + (c.lead_id ? person(lead, c.turn_agent_id === c.lead_id && !closed ? 'Lead · has the floor' : 'Lead') : '')
+      + c.participants.filter(p => p.agent_id !== c.lead_id).map(p => person(seatLabel(p), (c.lead_id ? 'Evidence' : 'Participant') + (p.agent_id === c.turn_agent_id && !closed ? ' · has the floor' : ''))).join('')
+      + person('You', closed ? 'Decided' : 'Decides', closed ? '' : 'warn') + '</ul></section>';
+    const setup = `<section class="card ch-card"><h3 class="ch-cap">Setup</h3><dl class="ch-kv"><dt>Mode</dt><dd>${esc(mode)}</dd><dt>Delivers</dt><dd>${esc(deliverable)}</dd><dt>Providers</dt><dd>${esc(c.allowed_providers.map(providerName).join(', '))}</dd></dl>`
+      + `<details class="ch-roster"><summary>Participants (${c.participants.length}) · ${c.selection === 'chief' ? 'Host coordinator chooses' : 'Selected seats'}</summary>${renderSeats(c.participants)}</details>`
+      + (canEdit ? `<button type="button" class="ch-more" data-ch-edit>${ic('sl')}Edit setup</button>` : '') + '</section>';
+
+    return { cardLayout: 'flat', t: `${ic('chat')}Challenge${closed ? ' '+pill('Closed','idle') : ''}`, here: { label: 'Challenge' }, a: '',
       dbar: { title: 'Challenge', menu: !canEdit ? [] : [{ label: 'Edit setup', icon: 'sl', phone: true, fn: () => editor(c.source_team, $('#dbar'), c, team) }] },
-      b: sec('Question', `${prose(c.question)}<p class="ch-origin meta">${esc(c.source_name)} → ${esc(c.host_name)}</p>`)
-        + (c.decision ? sec('Decision', prose(c.decision)) : '')
-        + (turn ? sec('Turn ownership', turn) : '')
-        + (c.recommendation || awaiting ? sec('Recommendation', (c.recommendation ? prose(c.recommendation) : '') + action) : '')
-        + (!c.lead_id && !closed && recommendationAuthor ? sec('Latest contribution', '<button type="button" class="btn sm" data-ch-adopt>Use '+esc(name(recommendationAuthor))+'’s reply as the recommendation</button>') : '')
-        + sec('Challenge setup', `<div class="ch-facts"><div><b>${esc(mode)}</b><p class="meta">${esc(deliverable)}</p></div><div><b>Allowed providers</b><p class="meta">${esc(c.allowed_providers.map(providerName).join(', '))}</p></div></div><details class="ch-roster"><summary>Participants (${c.participants.length}) · ${c.selection === 'chief' ? 'Host coordinator chooses' : 'Selected seats'}</summary>${renderSeats(c.participants)}</details>`)
-        + sec('Discussion', `${before ? '<button class="btn sm" type="button" id="chEarlier">Earlier messages</button>' : ''}${messages.length ? `<ol class="ch-thread">${messages.map(renderMessage).join('')}</ol>` : '<p class="meta">No replies yet.</p>'}
-          ${closed ? '' : `<form id="chReply" class="ch-compose"><label class="fld"><span class="vlabel">Your message</span><textarea class="inp" rows="3" maxlength="8000" required></textarea></label><p class="err" role="alert"></p><button class="btn sm pri" type="submit">Send message</button></form>`}`)
-        + (!closed && !awaiting ? '<div class="actionbar"><button type="button" class="btn sm" data-ch-close>Close challenge</button></div>' : ''),
+      b: `<div class="ch-page">${hero}<div class="ch-grid"><div class="ch-main">${recommendation}${discussion}</div><aside class="ch-side">${question}${people}${setup}</aside></div></div>`,
       after() {
         $$('[data-ch-edit]').forEach(b => b.onclick = () => run(() => editor(c.source_team, b, c, team)));
-        const adopt = $('[data-ch-adopt]');
-        if (adopt) adopt.onclick = () => fbSheet({ anchor:adopt, title:'Use this recommendation?', fields:prose(candidate.text),
+        const adoptButton = $('[data-ch-adopt]');
+        if (adoptButton) adoptButton.onclick = () => fbSheet({ anchor:adoptButton, title:'Use this recommendation?', fields:prose(candidate.text),
           label:'Request operator decision', onGo:async () => {
             try { await api(challengePath(id),'PATCH',{revision:c.revision,lead_id:recommendationAuthor,adopt_decision:true}); await refresh(); }
             catch(err) { return err.message; }
           } });
         const linkButton = $('[data-ch-question]'); if (linkButton) linkButton.onclick = () => run(()=>chooseQuestion(linkButton));
         const answerButton = $('[data-ch-answer]'); if (answerButton) answerButton.onclick = () => run(()=>answerQuestion(answerButton));
-        const button = $('[data-ch-close]'); if (button) button.onclick = () => close(button);
+        $$('[data-ch-close]').forEach(b => b.onclick = () => close(b));
+        // A long message opens in place; the thread keeps its order.
+        const thread = $('#chDiscussion');
+        if (thread) thread.onclick = e => {
+          const more = e.target.closest?.('[data-ch-more]'); if (!more) return;
+          const open = more.getAttribute('aria-expanded') !== 'true';
+          more.previousElementSibling.classList.toggle('ch-fold', !open);
+          more.setAttribute('aria-expanded', String(open)); more.textContent = open ? 'Show less' : 'Show more';
+          const msg = more.closest?.('[data-ch-msg]')?.dataset.chMsg;
+          if (msg != null) { if (open) opened.add(openKey(id, msg)); else opened.delete(openKey(id, msg)); }
+        };
+        // A redraw of the same challenge stays where the operator was reading.
+        if (keepY != null && globalThis.scrollY !== keepY) globalThis.scrollTo?.(0, keepY);
+        const form = $('#chReply');
+        const follow = $('[data-ch-follow]');
+        if (follow && form) follow.onclick = () => { form.scrollIntoView({ block: 'center' }); $('textarea', form).focus({ preventScroll: true }); };
         const earlier = $('#chEarlier');
         if (earlier) earlier.onclick = () => run(async () => {
           earlier.disabled = true;
@@ -232,7 +309,6 @@ export function createChallengesView({ $, $$, api, post, esc, ic, row, sec, pill
             if (!cursor) earlier.remove();
           } finally { earlier.disabled = false; }
         });
-        const form = $('#chReply');
         if (form) {
           $('textarea', form).oninput = markEdited;
           form.onsubmit = async e => {

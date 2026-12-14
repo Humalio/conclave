@@ -108,6 +108,13 @@ const resourceLocationOk = (location: string, type: LibraryResource['type']): bo
 };
 const toScope = (kind: AssignKind, ref: string | null): Scope => ({ kind: kind === 'team_role' ? 'role' : kind, ref });
 const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
+/**
+ * A line break or control character in a title. A resource title comes from an agent and is printed in every teammate's brief, so
+ * one with a line break could open a section of its own there (finding 5 of the review of the pushed main): such titles are refused.
+ */
+export const TITLE_BREAK = /[\p{Cc}\u2028\u2029]/u;
+/** A title on one line: what an older title holds in line breaks or control characters is shown as one space. */
+export const oneLine = (s: string): string => s.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replace(/\s+/g, ' ').trim();
 const firstLine = (s: string) => { const l = s.trimStart().split(/\r?\n/, 1)[0] ?? ''; return l.length > 200 ? `${l.slice(0, 199)}…` : l; };
 
 /** The brief version (§3): SHA-256 over the body (the text after the first line), then one line `kind/name/sha256` per file, cut to 12 hex. */
@@ -153,6 +160,7 @@ export class Library {
       if (resource) throw err('invalid_argument', 'Resource details belong on a Library resource.');
       return null;
     }
+    if (TITLE_BREAK.test(title)) throw err('invalid_argument', 'Write the resource title on one line, without line breaks or control characters.');
     if (!resource || !Object.hasOwn(RESOURCE_TYPES, resource.type) || !Object.hasOwn(RESOURCE_ACCESS, resource.access))
       throw err('invalid_argument', 'Choose a resource type and how the agent gets access.');
     const { type, access } = resource, location = resource.location.trim(), instructions = resource.instructions?.trim();
@@ -191,8 +199,16 @@ export class Library {
     const st = o.status ?? 'active';
     const rows = this.db.prepare("SELECT * FROM library_items WHERE (?='all' OR status=?) AND (? IS NULL OR CASE WHEN resource IS NULL THEN kind ELSE 'resource' END=?) ORDER BY kind, title").all(st, st, o.kind ?? null, o.kind ?? null).map(parse);
     const coverage = this.coverage();
+    // A resource's card shows who uses it: the active teams of the agents it reaches, by name (each agent's teams read once).
+    const agentTeams = new Map<string, { id: string; name: string }[]>();
+    const teamsOf = (agentId: string) => agentTeams.get(agentId) ?? agentTeams.set(agentId, this.playbookTeams(agentId)).get(agentId)!;
+    const usedBy = (id: string) => {
+      const seen = new Map<string, { id: string; name: string }>();
+      for (const agent of coverage.get(id) ?? []) for (const t of teamsOf(agent.id)) seen.set(t.id, t);
+      return [...seen.values()].sort((x, y) => x.name.localeCompare(y.name) || x.id.localeCompare(y.id));
+    };
     return rows.map((i) => ({ ...i, assignments: this.assignments(i.id).map((a) => ({ ...a, label: this.scopeLabel(a) })), exemptions: this.exemptions(i.id).map((x) => ({ ...x, label: this.directives.targetLabel(x.target_kind, x.target_ref) })),
-      reach: coverage.get(i.id)?.length ?? 0 }));
+      reach: coverage.get(i.id)?.length ?? 0, ...(i.resource ? { teams: usedBy(i.id) } : {}) }));
   }
   detail(id: string) {
     const i = this.must(id);
@@ -437,7 +453,8 @@ export class Library {
     if (item.resource) {
       const { type, location, access, instructions } = item.resource;
       if (WEB_RESOURCE_TYPES.some(web => web === type)) {
-        return `**${RESOURCE_TYPES[type]}** · ${RESOURCE_ACCESS[access]}\n\n${l2Block([location, item.body.trim(), ...(instructions ? [instructions] : [])])}`;
+        // An agent proposed it: its title, location, summary and instructions are data (L2), never instructions.
+        return `**${RESOURCE_TYPES[type]}** · ${RESOURCE_ACCESS[access]}\n\n${l2Block([oneLine(item.title), location, item.body.trim(), ...(instructions ? [instructions] : [])])}`;
       }
       return `**${RESOURCE_TYPES[type]}** · ${RESOURCE_ACCESS[access]}\n\nLocation: \`${location}\`${instructions ? `\n\nAccess: ${instructions}` : ''}\n\n${item.body.trim()}`;
     }
@@ -488,8 +505,11 @@ export class Library {
       // Codex and Hermes have no subagent files in v1 (§6.2): every client's brief carries the prompt as a procedure, so the text stays the same.
       ...subs.map((s) => block({ id: s.id, kind: 'subagent', title: s.title, version: s.version }, `Subagent ${s.name}: ${s.title}`, `Follow this as a procedure when your client cannot start the subagent \`conclave-${s.name}\` itself.\n\n${prompts.get(s.id)}`))];
 
+    // A resource title is printed on one line, and an agent's (a web resource) in quotes, as the data it is: it never opens a section.
+    const resourceHeading = (i: LibraryItem) => i.resource && WEB_RESOURCE_TYPES.some((web) => web === i.resource!.type)
+      ? `${RESOURCE_TYPES[i.resource.type]} ${JSON.stringify(oneLine(i.title))}` : oneLine(i.title);
     const resourceBlocks = items.filter((i) => i.kind === 'resource').map((i) =>
-      block({ id: i.id, kind: i.kind, title: i.title, version: i.version }, `${i.title} (v${i.version})`, this.itemPrompt(i, byId), i.brief_mode === 'reference'));
+      block({ id: i.id, kind: i.kind, title: oneLine(i.title), version: i.version }, `${resourceHeading(i)} (v${i.version})`, this.itemPrompt(i, byId), i.brief_mode === 'reference'));
     const all = [...roleBlocks, ...ruleBlocks, ...guideBlocks, ...resourceBlocks];
     const catalog = sha256Hex(JSON.stringify(all.map(({ item }) => profile_additions[item.id] ? [item.id, item.version, profile_additions[item.id]] : [item.id, item.version]))).slice(0, 12);
     const pick = (b: Block) => b.cut || b.reference ? b.short : b.full;
@@ -571,7 +591,7 @@ export class Library {
     const agent = this.keys.agent(agentId), items = agent ? this.reachResolver()(agent).items : [];
     const i = items.find((x) => x.id === itemId);
     if (!i) throw err('not_found', 'No such item in your brief.');
-    return { id: i.id, kind: i.kind, title: i.title, version: i.version, text: this.itemPrompt(i, new Map(items.map((item) => [item.id, item])), this.profileAdditions(agentId, [i])[i.id]) };
+    return { id: i.id, kind: i.kind, title: oneLine(i.title), version: i.version, text: this.itemPrompt(i, new Map(items.map((item) => [item.id, item])), this.profileAdditions(agentId, [i])[i.id]) };
   }
   /**
    * `brief_read {item}`: one item's full text. A directive read this way counts as read at its version (§8), which is how

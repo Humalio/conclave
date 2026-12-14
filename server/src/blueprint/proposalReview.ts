@@ -16,7 +16,15 @@ export interface ReviewDiff extends ProposalDiff {
   stale: boolean;
   base_version: number;
   current_version: number;
+  /** A person read a decided proposal: the earlier values of items they did not create are not shown (they have no History of them). */
+  earlier_hidden?: boolean;
 }
+
+/**
+ * Who reads the diff. The admin and agents read it all. A person (a member) reads it as the item routes show the Blueprint to them:
+ * the tasks that name an item only with the `tasks` component, and earlier values (History) only of the items they created.
+ */
+export interface Reader { member: { tasks: boolean; owns: (key: string) => boolean } | null }
 
 const toCur = (i: Item | undefined): CurItem | undefined => i && {
   kind: i.kind, key: i.key, title: i.title, body: i.body, status: i.status, team_id: i.team_id, parent_key: i.parent_key, fields: i.fields, rev: i.rev,
@@ -39,7 +47,7 @@ const viewsOf = (roadmap: unknown): RoadmapView[] | null => {
     && typeof (v as RoadmapView).id === 'string' && typeof (v as RoadmapView).title === 'string' && Array.isArray((v as RoadmapView).charts));
 };
 
-export function reviewDiff(db: Db, bp: Blueprint, pr: Proposal): ReviewDiff {
+export function reviewDiff(db: Db, bp: Blueprint, pr: Proposal, reader: Reader = { member: null }): ReviewDiff {
   const pid = pr.project_id;
   const current_version = bp.project(pid)?.version ?? pr.base_version;
   const decided = pr.status !== 'open';
@@ -47,9 +55,12 @@ export function reviewDiff(db: Db, bp: Blueprint, pr: Proposal): ReviewDiff {
 
   // The item as it stood when the proposal was made. A key the proposal recorded: its revision (null = it was new then). A key it did
   // not record (a removal, a move, a link): the latest revision made before the proposal was created.
+  // A person sees no History of an item they did not create (the item route's rule): such an item is read as it is now.
+  let hidden = false;
   const recorded = (key: string): CurItem | undefined => {
     const live = bp.item(pid, key, true);
     if (!live) return undefined;
+    if (reader.member && !reader.member.owns(key)) { hidden = true; return toCur(live); }
     if (key in pr.revs) {
       const rev = pr.revs[key];
       if (rev === null || rev === undefined) return undefined;
@@ -80,8 +91,9 @@ export function reviewDiff(db: Db, bp: Blueprint, pr: Proposal): ReviewDiff {
       .all(pid, key, `%"parent_key":"${key}"%`) as { key: string }[];
     return candidates.map((c) => recorded(c.key)).filter((c): c is CurItem => !!c && c.parent_key === key);
   };
-  // Open tasks that name the key in their Blueprint refs (the same counted tasks the coverage rules read).
-  const tasks = (key: string): { title: string }[] => db.prepare(`SELECT k.title FROM tasks k JOIN teams t ON t.id=k.team_id,
+  // Open tasks that name the key in their Blueprint refs (the same counted tasks the coverage rules read); none for a person without
+  // the `tasks` component, as on the item page.
+  const tasks = (key: string): { title: string }[] => reader.member && !reader.member.tasks ? [] : db.prepare(`SELECT k.title FROM tasks k JOIN teams t ON t.id=k.team_id,
       json_each(CASE WHEN json_valid(k.plan_refs) THEN k.plan_refs ELSE '[]' END) j
     WHERE t.project_id=? AND k.recorded_at IS NULL AND k.status NOT IN (SELECT value FROM json_each(?)) AND j.value=? ORDER BY k.created_at LIMIT 20`)
     .all(pid, JSON.stringify(NOT_COUNTED), key) as { title: string }[];
@@ -98,5 +110,5 @@ export function reviewDiff(db: Db, bp: Blueprint, pr: Proposal): ReviewDiff {
     ops: pr.ops, item, links, children, tasks, titleOf, teamName, roadmapToday,
     roadmapProposed: (op) => viewsOf(op.fields?.roadmap),
   });
-  return { ...diff, against: decided ? 'base' : 'current', stale, base_version: pr.base_version, current_version };
+  return { ...diff, against: decided ? 'base' : 'current', stale, base_version: pr.base_version, current_version, ...(hidden ? { earlier_hidden: true } : {}) };
 }

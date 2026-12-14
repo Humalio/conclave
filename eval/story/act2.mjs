@@ -358,6 +358,11 @@ export default [
     const open = await op.get(`/api/projects/${P}/proposals?status=open`);
     c.expect(open.proposals.length >= 2, 'the Proposals tab lists them');
     c.eq((await op.post(`/api/proposals/${a.proposal_id}/apply`, { note: 'Yes, track it.' })).proposal.status, 'applied', 'the first is applied');
+    // The issue the operator just tracked belongs to the team: its coordinator answers it through bp_issue_act; a member is refused.
+    const trackedKey = (await op.get(`/api/projects/${P}/blueprint`)).items.find((i) => i.kind === 'issue' && i.title === 'Echo model v2 needs the raw extract' && i.status === 'open').key;
+    const tracked = await op.get(`/api/projects/${P}/items/${trackedKey}`);
+    await W.no('bp_issue_act', { team_id: team, key: trackedKey, rev: tracked.item.rev, action: 'answer', text: 'Not mine to answer.' }, 'denied');
+    c.eq((await S.ok('bp_issue_act', { team_id: team, key: trackedKey, rev: tracked.item.rev, action: 'answer', text: 'The raw extract is on the share.' })).status, 'open', 'the coordinator answers it and it stays open until the team confirms');
     c.eq((await op.post(`/api/proposals/${b.proposal_id}/reject`, { note: 'Same as the first.' })).proposal.status, 'rejected', 'the second is rejected');
     // The operator opens a paper on Case Command's line of work and frames one claim on FR-CC-02.
     const v1 = (await S.ok('bp_read', { team_id: team, kinds: ['fr'] })).project.version;

@@ -23,6 +23,8 @@ const stubs = {
   bpTM: (k: string, t: string, meta: string, attrs: Record<string, string>) => ({ title: t, meta: `${k} · ${meta}`, attrs }),
   row: (r: { title: string; meta: string; trail?: string; attrs?: Record<string, string> }) => `<a class="lrow" data-bp="${r.attrs?.['data-bp']}"><b>${r.title}</b><i>${r.meta}</i>${r.trail || ''}</a>`,
   localStorage: { getItem: () => null },
+  // The memory of opened lists (app.js OPENED_MORE): shared with the tests below.
+  OPENED_MORE: new Set<string>(), moreKey: (id: string) => '#bp/P|' + id,
 };
 const src = block('const BP_RETIRED = ', '/* Section bodies.');
 const bpSummary = new Function(...Object.keys(stubs), `${src}\nreturn bpSummary;`)(...Object.values(stubs)) as (pid: string, L: unknown[], kind: string, dl: unknown, rl: unknown, team: string, go: (...a: string[]) => string) => string;
@@ -58,8 +60,16 @@ describe('console: the Requirements summary view', () => {
     expect(html).toContain('3 need attention');
     expect(html).toContain('1 of 3 verified');
     expect(html).toContain('1 settled · Show');
+    expect(html).toContain('data-bp-more="P|REC"');
     expect(html).toContain('Q-1 · Question · <span class="warn-t">16 days</span>');
     expect(html).not.toContain('FR-GONE');
+  });
+  it('draws an area\'s settled rows open again after a refresh once they were opened, until they are hidden again', () => {
+    stubs.OPENED_MORE.add('#bp/P|bp|P|REC');
+    const again = bpSummary('P', L, 'delivery', dl, rl, '', go);
+    expect(again).toContain('aria-expanded="true">1 settled · Hide</button><div>');
+    stubs.OPENED_MORE.delete('#bp/P|bp|P|REC');
+    expect(bpSummary('P', L, 'delivery', dl, rl, '', go)).toContain('aria-expanded="false">1 settled · Show</button><div hidden>');
   });
   it('leaves out a list with nothing in it, and a research project reads by line with Confirmed', () => {
     const none = bpSummary('P', L, 'delivery', list([]), list([]), '', go);

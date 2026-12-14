@@ -4,7 +4,7 @@
  * agent as a notice (L0, it is the operator's word), the task returns to its assignee, and the answered question
  * stays in the team's decision log. Optionally the answer is also appended to a vault note.
  */
-import { linkedChallenge, settleChallengeQuestion, type ExpectedChallenge } from './linkedChallengeQuestion.js';
+import { linkedChallenge, settleChallengeQuestion, unlinkChallengeQuestion, type ExpectedChallenge } from './linkedChallengeQuestion.js';
 import { l2 } from '../notices/l2.js';
 import { NOT_ALLOWED } from '../policy/engine.js';
 import type { Db } from '../db/db.js';
@@ -210,7 +210,8 @@ export class Decisions {
         question: 'Publish this ' + RESOURCE_TYPES[resource.type].toLowerCase() + ' in Library Resources?',
         options: [{ key: 'approve', label: 'Publish to Library' }, { key: 'reject', label: 'Decline publication' }],
       });
-      const details = [title, summary, resource.location, resource.instructions, reason].filter(Boolean).join('\n\n');
+      // The title as sent, quoted: a line break or any other hidden character shows on the card (the Library refuses them).
+      const details = ['Title: ' + JSON.stringify(title), summary, resource.location, resource.instructions, reason].filter(Boolean).join('\n\n');
       const boundary = '~'.repeat(Math.max(2, ...(details.match(/~+/g) ?? []).map(run => run.length)) + 1);
       const context = ['**Team resource** · ' + RESOURCE_ACCESS[resource.access], boundary + '\n' + details + '\n' + boundary].join('\n\n');
       const id = 'dec_' + randomToken(10);
@@ -595,7 +596,8 @@ export class Decisions {
     const now = requestSettlementTime(this.db, d.request_id);
     tx(this.db, () => {
       if (!OPEN.includes(this.must(id).status)) throw err('conflict','The question was already settled.');
-      settleChallengeQuestion(this.db,d.id,['Declined',note?.trim()].filter(Boolean).join(' — '),actor,now);
+      // Declining is no decision: like a withdrawn question, it is unlinked and the challenge's recommendation waits for one.
+      unlinkChallengeQuestion(this.db, d.id, now);
       this.db.prepare("UPDATE decisions SET status='declined', answer_text=?, answered_by=?, answered_at=?, blocks_task=0, updated_at=? WHERE id=?").run(note?.trim() || null, actor.id, now, now, d.id);
       const task = d.task_id && d.blocks_task ? this.teams.task(d.task_id) : null;
       const stillBlocked = task && task.status === 'blocked' && task.blocked_by_decision === d.id;

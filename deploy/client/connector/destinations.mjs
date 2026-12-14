@@ -40,10 +40,21 @@ const jobGrant = (destination, hubKey) => hubKey && Object.hasOwn(destination?.j
 export const repositoryAccess = (destination, hubKey) => hubKey && Object.hasOwn(destination?.repository_grants ?? {}, hubKey)
   ? destination.repository_grants[hubKey] : null;
 
+/** A hub project id as the PC user types it for a repository approval. */
+export const REPOSITORY_PROJECT_RE = /^[A-Za-z0-9_-]{1,100}$/;
+
+/**
+ * The project a repository approval names. An approval made before approvals named one names none: the hub offers it to no project and
+ * the PC syncs it to none, until the user approves it again for a project.
+ */
+export const repositoryProject = (grant) => typeof grant?.project === 'string' && REPOSITORY_PROJECT_RE.test(grant.project) ? grant.project : null;
+
+/** The folder an attachment names, only for the exact approval and only for the project the PC user approved it for. */
 export function resolveRepositoryDestination(home, hubKey, target) {
   const d = resolveDestination(home, target.destination_id);
   const grant = repositoryAccess(d, hubKey);
-  return grant && grant.approval === target.approval && sameDirectory(d.path, d.identity) ? { ...d, selected: grant.selected ?? [] } : null;
+  return grant && grant.approval === target.approval && repositoryProject(grant) && repositoryProject(grant) === target.project_id &&
+    sameDirectory(d.path, d.identity) ? { ...d, selected: grant.selected ?? [] } : null;
 }
 
 export function selectRepositoryFile(home, hubKey, id, path, include) {
@@ -80,7 +91,7 @@ export function resolveJobDecisionGrant(home, hubKey, id) {
 
 export const reportDestinations = (home, withApprovals = false, hubKey, repositories = true) => listDestinations(home).filter(d => !destinationChanged(d)).map(d => {
   const grant = sourceAccess(d, hubKey);
-  return { id: d.id, label: d.label, ...(repositories && repositoryAccess(d, hubKey) ? { repository_approval: repositoryAccess(d, hubKey).approval } : {}), ...(withApprovals && d.identity && /^[a-f0-9]{32}$/.test(d.approval ?? '')
+  return { id: d.id, label: d.label, ...(repositories && repositoryProject(repositoryAccess(d, hubKey)) ? { repository_approval: repositoryAccess(d, hubKey).approval, repository_project: repositoryProject(repositoryAccess(d, hubKey)) } : {}), ...(withApprovals && d.identity && /^[a-f0-9]{32}$/.test(d.approval ?? '')
     ? { approval: d.approval, ...(grant ? { source_read: true, source_approval: grant.approval, ...(grant.write ? { source_write: true } : {}) } : {}) } : {}) };
 });
 
@@ -109,12 +120,16 @@ export function resolveSourceDestination(home, hubKey, target) {
 const saveDestinations = (home, destinations) => atomicWrite(destinationsPath(home),
   JSON.stringify({ version: 1, destinations }, null, 2) + '\n');
 
-/** Placement stays PC-wide. Read and patch permissions apply only to the selected paired hub. */
-export function addDestination(home, folderArg, label, { hubKey, sourceRead, sourceWrite, agentDecisions, repositorySync } = {}) {
+/**
+ * Placement stays PC-wide. Read and patch permissions apply only to the selected paired hub. Repository sync is approved for one project
+ * on that hub (repositoryProject, its id): the hub lets only that project attach the folder, and the PC syncs it to no other.
+ */
+export function addDestination(home, folderArg, label, { hubKey, sourceRead, sourceWrite, agentDecisions, repositorySync, repositoryProject: project } = {}) {
   const changeSource = (agentDecisions === undefined && repositorySync === undefined) || sourceRead !== undefined || sourceWrite !== undefined;
   sourceRead = Boolean(sourceRead || sourceWrite);
   sourceWrite = sourceWrite === true;
   if ((sourceRead || agentDecisions !== undefined || repositorySync) && !hubKey) return { ok: false, reason: 'Choose a paired hub for access' };
+  if (repositorySync && !REPOSITORY_PROJECT_RE.test(String(project ?? ''))) return { ok: false, reason: 'Name the hub project this folder syncs with (its id, shown in the project repository sheet)' };
   const folder = canonicalFolder(folderArg);
   if (!folder) return { ok: false, reason: 'the folder does not exist' };
   if (repositorySync) {
@@ -129,7 +144,8 @@ export function addDestination(home, folderArg, label, { hubKey, sourceRead, sou
     const previous = unchanged ? sourceAccess(have, hubKey) : null;
     const grantChanged = hubKey && changeSource && (Boolean(previous) !== sourceRead || (previous && previous.write !== sourceWrite));
     const decisionsChanged = hubKey && agentDecisions !== undefined && Boolean(jobGrant(unchanged ? have : null, hubKey)) !== agentDecisions;
-    const repoChanged = hubKey && repositorySync !== undefined && Boolean(repositoryAccess(unchanged ? have : null, hubKey)) !== repositorySync;
+    const repoBefore = repositoryAccess(unchanged ? have : null, hubKey);
+    const repoChanged = hubKey && repositorySync !== undefined && (Boolean(repoBefore) !== repositorySync || (repositorySync && repositoryProject(repoBefore) !== project));
     if (unchanged && !grantChanged && !decisionsChanged && !repoChanged) return { ok: true, destination: have, existed: true };
     const grants = { ...(unchanged ? have.source_grants : null) };
     if (hubKey && changeSource && (!unchanged || grantChanged)) {
@@ -144,7 +160,7 @@ export function addDestination(home, folderArg, label, { hubKey, sourceRead, sou
     const repoGrants = { ...(unchanged ? have.repository_grants : null) };
     if (repoChanged) {
       delete repoGrants[hubKey];
-      if (repositorySync) Object.defineProperty(repoGrants, hubKey, { value: { approval: randomBytes(16).toString('hex'), selected: [] }, enumerable: true });
+      if (repositorySync) Object.defineProperty(repoGrants, hubKey, { value: { approval: randomBytes(16).toString('hex'), project, selected: [] }, enumerable: true });
     }
     const destination = {
       ...(Object.keys(repoGrants).length ? { repository_grants: repoGrants } : {}),

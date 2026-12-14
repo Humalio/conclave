@@ -352,3 +352,83 @@ describe('what leaves the PC', () => {
     assert.equal(run('maybe').status, 2);
   });
 });
+
+describe('an older hub that refuses the skill part', () => {
+  test('the day is sent again without skill counts when the hub refuses it with a client error', async () => {
+    const hub = { hub_id: 'h', days: [{ day: '2026-01-05', rows: [{ agent_id: 'a', client: 'claude_code', model: 'm', input_tokens: 1, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, sessions: 1, turns: 1 }], skills: [{ agent_id: 'a', skill: 'x', calls: 2 }] }] };
+    const home = mkdtempSync(join(tmpdir(), 'usage-older-hub-'));
+    setUsageOptIn(home, true);
+    const calls = [];
+    const post = async (path, body) => {
+      calls.push(body);
+      if (body.skills) throw new Error('usage was not acknowledged (HTTP 400)');
+    };
+    const sent = await sendUsage(home, hub, post);
+    assert.deepEqual(sent, ['2026-01-05']);
+    assert.equal(calls.length, 2);
+    assert.ok('skills' in calls[0]);
+    assert.ok(!('skills' in calls[1]));
+    assert.deepEqual(calls[1].rows, hub.days[0].rows);
+  });
+  test('a failure that is not a client refusal is not retried, so the hub keeps its skill counts', async () => {
+    const hub = { hub_id: 'h', days: [{ day: '2026-01-05', rows: [], skills: [{ agent_id: 'a', skill: 'x', calls: 2 }] }] };
+    const home = mkdtempSync(join(tmpdir(), 'usage-older-hub-'));
+    setUsageOptIn(home, true);
+    const calls = [];
+    const post = async (_path, body) => { calls.push(body); throw new Error('usage was not acknowledged (HTTP 503)'); };
+    await assert.rejects(sendUsage(home, hub, post));
+    assert.equal(calls.length, 1);
+  });
+});
+
+describe('Skill calls (counted with the token usage)', () => {
+  const skillLine = (sessionId, cwd, id, skill, at = '2026-01-05T09:00:00Z') => JSON.stringify({ type: 'assistant', sessionId, cwd, timestamp: at, message: { id: `m-${id}`, model: 'synthetic-model', content: [{ type: 'tool_use', id, name: 'Skill', input: { skill } }], usage: { input_tokens: 1, output_tokens: 1 } } }) + '\n';
+  const skillsOf = (r) => r.hubs.flatMap((h) => h.days.flatMap((d) => (d.skills ?? []).map((k) => ({ day: d.day, ...k }))));
+
+  test('a Skill call is counted once per tool-use id, so a resumed session that copies the call does not count it twice', async () => {
+    const t = setup();
+    const p = join(t.claude, 'projects', 'C--agent-one', 'sess-S.jsonl'), copy = join(t.claude, 'projects', 'C--agent-one', 'sess-S2.jsonl');
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, skillLine('sess-S', t.folder, 'tu-1', 'meeting-transcribe') + skillLine('sess-S', t.folder, 'tu-2', 'meeting-transcribe'));
+    // The resumed session (its own file) repeats tu-1 and tu-2 and adds tu-3: three distinct calls.
+    writeFileSync(copy, skillLine('sess-S2', t.folder, 'tu-1', 'meeting-transcribe') + skillLine('sess-S2', t.folder, 'tu-2', 'meeting-transcribe') + skillLine('sess-S2', t.folder, 'tu-3', 'meeting-transcribe'));
+    t.reg('claude_code', 'sess-S');
+    t.reg('claude_code', 'sess-S2');
+    assert.deepEqual(skillsOf(await collectUsage(t.home, { env: t.env })), [{ day: '2026-01-05', agent_id: 'agent-w1', skill: 'meeting-transcribe', calls: 3 }]);
+  });
+
+  test('a session in a folder that is not registered counts no Skill calls', async () => {
+    const t = setup();
+    const p = join(t.claude, 'projects', 'C--agent-one', 'sess-X.jsonl');
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, skillLine('sess-X', t.other, 'tu-9', 'meeting-transcribe'));
+    t.reg('claude_code', 'sess-X');
+    assert.deepEqual(skillsOf(await collectUsage(t.home, { env: t.env })), []);
+  });
+
+  test('a name that is not a plain skill name is not counted, and calls are counted by their own UTC day', async () => {
+    const t = setup();
+    const p = join(t.claude, 'projects', 'C--agent-one', 'sess-N.jsonl');
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, skillLine('sess-N', t.folder, 'tu-a', '../secret plan') + skillLine('sess-N', t.folder, 'tu-b', 'pdf', '2026-01-06T23:30:00Z') + skillLine('sess-N', t.folder, 'tu-c', 'pdf', '2026-01-07T00:10:00Z'));
+    t.reg('claude_code', 'sess-N');
+    assert.deepEqual(skillsOf(await collectUsage(t.home, { env: t.env })).map(({ day, skill, calls }) => ({ day, skill, calls })),
+      [{ day: '2026-01-06', skill: 'pdf', calls: 1 }, { day: '2026-01-07', skill: 'pdf', calls: 1 }]);
+  });
+
+  test('a day with Skill calls and no tokens is still sent, and the local summary keeps no skill names', async () => {
+    const t = setup();
+    const p = join(t.claude, 'projects', 'C--agent-one', 'sess-K.jsonl');
+    mkdirSync(dirname(p), { recursive: true });
+    // A skill call with no token usage: the day has skills only.
+    writeFileSync(p, JSON.stringify({ type: 'assistant', sessionId: 'sess-K', cwd: t.folder, timestamp: '2026-01-05T09:00:00Z', message: { id: 'm-k', content: [{ type: 'tool_use', id: 'tu-k', name: 'Skill', input: { skill: 'meeting-transcribe' } }] } }) + '\n');
+    t.reg('claude_code', 'sess-K');
+    const r = await collectUsage(t.home, { env: t.env });
+    assert.ok(JSON.stringify(r.sessions).indexOf('meeting-transcribe') < 0, 'the local summary must not name skills');
+    const sent = [];
+    await sendUsage(t.home, r.hubs[0], async (_path, payload) => { sent.push(payload); });
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].rows, []);
+    assert.deepEqual(sent[0].skills, [{ agent_id: 'agent-w1', skill: 'meeting-transcribe', calls: 1 }]);
+  });
+});

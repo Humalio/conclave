@@ -4,6 +4,10 @@ import { repositoryStatus } from '../public/repository.js';
 const reported = { status: 'synced', head: 'a', observed_at: 1700000000000, checkpoint: null };
 
 describe('project repository PC status', () => {
+  it('explains a history over the sync limit', () => {
+    expect(repositoryStatus({ ...reported, status: 'too_large' }, { head: 'a' }, true)).toEqual(['Too large to sync', 'bad']);
+  });
+
   it('only confirms a reported commit that matches the current shared branch', () => {
     expect(repositoryStatus(reported, { head: 'a' }, true)).toEqual(['Commit synced', 'ok']);
     for (const [report, head] of [[reported, 'b'], [reported, null], [{ ...reported, observed_at: null }, 'a']]) {

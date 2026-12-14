@@ -11,7 +11,7 @@ import type { Db } from '../db/db.js';
 import type { Directives, DirectiveChange, DirectivePlan } from '../directives/directives.js';
 import { DIRECTIVE_BODY } from '../admin/directivesApi.js';
 import { LIBRARY_BODY } from '../admin/libraryApi.js';
-import type { Library } from '../library/library.js';
+import type { BriefMode, Library } from '../library/library.js';
 import { KeyError } from '../keys/keys.js';
 import { Keywords } from '../teams/keywords.js';
 import { peopleOf } from '../modules/people.js';
@@ -293,7 +293,7 @@ const addPc: UndoRoute = {
 // ───── the agent library (docs/agent-library.md): undone through its own service, from the stored state ─────
 const libraryOf = (kit: UndoKit): Library => { if (!kit.library) throw new KeyError('unavailable', 'The agent library is not running on this hub.'); return kit.library; };
 const itemState = (db: Db, id: string) => {
-  const item = row(db, 'SELECT status, version, kind, title, body, name, description, model, category, tags, required_guides, resource FROM library_items WHERE id=?', id);
+  const item = row(db, 'SELECT status, version, kind, title, body, name, description, model, category, tags, required_guides, resource, brief_mode FROM library_items WHERE id=?', id);
   if (!item) return null;
   const { resource, ...fields } = item;
   return resource ? { ...fields, kind: 'resource', resource } : fields;
@@ -320,9 +320,9 @@ const updateLibraryItem = libraryRoute({
   plan(kit, c) { libraryOf(kit); parse(LIBRARY_BODY.update, c.body); const id = c.params['id']!; return { target: `library_item:${id}`, before: mustItem(kit, id), after: c.body }; },
   done: (kit, _c, p) => ({ target: p.target, after: itemState(kit.db, idOf(p.target)), undo: { id: idOf(p.target) } }),
   undo: (kit, _t, before, u) => {
-    const b = before as { kind: string; title: string; body: string; name: string | null; description: string | null; model: string | null; category: string | null; tags: string; required_guides?: string; resource?: string };
+    const b = before as { kind: string; title: string; body: string; name: string | null; description: string | null; model: string | null; category: string | null; tags: string; required_guides?: string; resource?: string; brief_mode?: BriefMode };
     const sub = b.kind === 'subagent' ? { name: b.name!, description: b.description, model: b.model } : {};
-    return [{ run: (actor) => void libraryOf(kit).update(String(u['id']), { title: b.title, body: b.body, ...sub, ...(b.resource ? { resource: JSON.parse(b.resource) } : {}), category: b.category, tags: JSON.parse(b.tags || '[]'), required_guides: JSON.parse(b.required_guides || '[]'), note: 'Undone' }, actor) }];
+    return [{ run: (actor) => void libraryOf(kit).update(String(u['id']), { title: b.title, body: b.body, ...sub, ...(b.resource ? { resource: JSON.parse(b.resource) } : {}), category: b.category, tags: JSON.parse(b.tags || '[]'), required_guides: JSON.parse(b.required_guides || '[]'), ...(b.brief_mode ? { brief_mode: b.brief_mode } : {}), note: 'Undone' }, actor) }];
   },
 });
 const retireLibraryItem = libraryRoute({

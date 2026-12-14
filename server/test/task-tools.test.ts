@@ -502,6 +502,10 @@ describe('delegated Work folders', () => {
       if (!order) await delay(25);
     }
     expect(order?.payload).toMatchObject({ operation: 'work_grant', ...args });
+    // An order held as uncertain after a connector restart keeps no folder path; its answer still counts once it comes.
+    app.connector.holdUncertain(pc, order!.id);
+    expect((app.db.prepare('SELECT state, payload FROM pc_actions WHERE id=?').get(order!.id) as { state: string; payload: string })).toMatchObject({ state: 'needs_attention' });
+    expect((app.db.prepare('SELECT payload FROM pc_actions WHERE id=?').get(order!.id) as { payload: string }).payload).not.toContain(args.folder);
     app.connector.reportOrder(pc, order!.id, 'done', { code: 'delegation_disabled' });
     expect(await operator).toEqual({ status: 200, body: { code: 'delegation_disabled' } });
   });

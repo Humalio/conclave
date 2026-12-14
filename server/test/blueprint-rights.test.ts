@@ -23,7 +23,9 @@ const code = (fn: () => unknown): string => { try { fn(); return 'ok'; } catch (
 const v = () => app.blueprint.project(P)!.version;
 const put = (ops: Op[]) => app.blueprint.write(P, { version: v(), ops }, opr());
 const sub = (agent: string, ops: Op[], reason?: string): SubmitResult => app.blueprint.submit(P, { version: v(), ops, reason }, agent);
-const notices = (agent: string): string[] => (app.db.prepare("SELECT body FROM agent_notices WHERE agent_id=? AND kind='bp_proposal' ORDER BY seq").all(agent) as { body: string }[]).map((r) => r.body);
+const notices = (agent: string): string[] => (app.db.prepare("SELECT body FROM agent_notices WHERE agent_id=? AND kind IN ('bp_proposal','bp_proposal_action') ORDER BY seq").all(agent) as { body: string }[]).map((r) => r.body);
+/** The kind of the agent's newest Blueprint proposal notice: `bp_proposal_action` asks for a turn, `bp_proposal` only informs. */
+const lastKind = (agent: string) => (app.db.prepare("SELECT kind FROM agent_notices WHERE agent_id=? AND kind IN ('bp_proposal','bp_proposal_action') ORDER BY seq DESC LIMIT 1").get(agent) as { kind: string } | undefined)?.kind;
 const item = (key: string) => app.blueprint.item(P, key);
 /** The verdict only: a proposal is rejected at once, so matrix checks never reach the open-proposal limit. */
 const vrd = (agent: string, ops: Op[]): SubmitResult => {
@@ -271,6 +273,7 @@ describe('proposals (§2.6)', () => {
     expect(Object.values(a.result!.keys)).toHaveLength(1);
     expect(notices(workerA).at(-1)).toMatch(/The operator applied your blueprint proposal bpp_\w+ in \w+ \(now version \d+\)/);
     expect(notices(coordA).at(-1)).toMatch(/The operator applied worker-a's blueprint proposal/);
+    expect([lastKind(workerA), lastKind(coordA)]).toEqual(['bp_proposal', 'bp_proposal']); // applied only informs
   });
 
   it('closes its alert in Log → Alerts once it is applied, rejected or withdrawn', () => {
@@ -301,6 +304,7 @@ describe('proposals (§2.6)', () => {
     expect(a.stale).toMatch(new RegExp(`${key} changed since it was proposed`));
     expect(item(key)!.title).toBe('Field error under 2 %');
     expect(notices(workerA).at(-1)).toMatch(/could not be applied: .*Read the blueprint again and propose anew/);
+    expect(lastKind(workerA)).toBe('bp_proposal_action'); // re-proposing is the agent's to do
     expect(code(() => app.blueprint.applyProposal(r.proposal.id, opr()))).toMatch(/^invalid_state/);
     // An op that no longer fits (its parent is gone) also turns it stale, and nothing is written.
     const r2 = sub(workerA, [{ op: 'upsert', kind: 'finding', key: 'F-L1-*', parent_key: 'L1', title: 'Second finding' }, { op: 'link', from: 'F-L1-01', to: 'PAP-1/C1', rel: 'evidence' }]);
@@ -320,6 +324,7 @@ describe('proposals (§2.6)', () => {
     if (r.status !== 'proposed') throw new Error('expected a proposal');
     app.blueprint.rejectProposal(r.proposal.id, opr(), 'Already covered by RK-01.');
     expect(notices(workerA).at(-1)).toMatch(/rejected your blueprint proposal .*: Already covered by RK-01\./);
+    expect(lastKind(workerA)).toBe('bp_proposal'); // so does rejected
     const ids: string[] = [];
     for (let i = 0; i < 5; i++) { const x = sub(workerA, [{ op: 'upsert', kind: 'issue', key: 'I*', title: `Issue ${i}`, team_id: teamA }]); if (x.status === 'proposed') ids.push(x.proposal.id); }
     expect(ids).toHaveLength(5);

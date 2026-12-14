@@ -59,7 +59,7 @@ export const KINDS: Record<string, KindSpec> = {
   // A module key never starts with L and a digit (2-6 capitals), so Q-<module>-nn, Q-<line>-nn and Q-nn cannot clash.
   question: {
     key: /^Q-(?:L\d+(?:\.\d+)?-|[A-Z]{2,6}-)?\d{2,}$/, format: 'Q-<line>-nn under a line, Q-<module>-nn under a module, or Q-nn at project level', example: 'Q-L1-01', pad: 2,
-    parents: ['line', 'module'], statuses: ['open', 'answered', 'dropped'], fields: { criteria: 'str', asked_to: 'str', asked_at: 'num', purpose: 'str', answer: 'str', source: 'str' },
+    parents: ['line', 'module'], statuses: ['open', 'answered', 'dropped'], fields: { criteria: 'str', asked_to: 'str', asked_at: 'num', purpose: 'str', answer: 'str', source: 'str', waiting_on: 'str', closed_as: 'str', duplicate_of: 'str' },
     note: 'criteria only under a line that validates. purpose: what the team does today and what each answer would change (context stays in the body); ask for it on questions to outsiders. asked_to: whom it was asked of, preferably a stakeholder key (SH-2); a name is personal data and goes into the export. asked_at: the date asked. answer: needed to move a question outside a line to answered; a line question is answered by findings linked as evidence and needs none. Answering one offers a ready-made proposed decision op in the write result.',
   },
   finding: { key: /^F-L\d+(\.\d+)?-\d{2,}$/, format: 'F-<line>-nn', example: 'F-L1-03', pad: 2, parents: ['line'], parentRequired: true, fields: { evidence: 'str', confidence: LMH } },
@@ -86,7 +86,7 @@ export const KINDS: Record<string, KindSpec> = {
     key: /^RK-\d{2,}$/, format: 'RK-nn', example: 'RK-03', pad: 2, statuses: ['open', 'mitigated', 'accepted', 'closed'],
     fields: { likelihood: LMH, impact: LMH, control: 'str', mitigation: 'str', owner: 'str', source: 'str' },
   },
-  issue: { key: /^I\d+$/, format: 'In', example: 'I4', pad: 0, statuses: ['open', 'resolved'], fields: { impact: LMH, owner: 'str', due_at: 'num', source: 'str' } },
+  issue: { key: /^I\d+$/, format: 'In', example: 'I4', pad: 0, statuses: ['open', 'resolved'], fields: { impact: LMH, owner: 'str', due_at: 'num', source: 'str', answer: 'str', waiting_on: 'str', closed_as: 'str', duplicate_of: 'str' } },
   term: { key: /^G-[a-z0-9-]+$/, format: 'G-<slug> (lower case, digits, hyphens)', example: 'G-lead-time', fields: { aliases: 'strs' } }, // title: the code as written; body: one plain sentence; aliases: other spellings (docs/blueprint.md §2.7)
   reference: { key: /^REF-\d+$/, format: 'REF-n', example: 'REF-2', pad: 0, fields: { url: 'str', kind: ['design', 'repo', 'api', 'doc'] } },
 };

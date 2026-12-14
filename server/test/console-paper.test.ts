@@ -344,11 +344,11 @@ describe('Drop the paper', () => {
     expect(decl('const bpStepNote = ')).toContain('/^https:\\/\\/\\S+$/.test(n)');
   });
 
-  it('What we know groups published papers like the others; team tiles use the active papers from the summary', () => {
+  it('What we know groups published papers like the others; team tiles use the summary\'s papers, published ones marked Published', () => {
     expect(decl('function wnGroups(')).toContain('...r.papers.map((p) => grp(p.key');
     const t = decl('function teamPaperTiles(');
     expect(t).toContain("const papers = summary?.papers;");
-    expect(t).toContain("st = fin ? { text: 'Accepted', tone: 'ok' } : tmPaperState(paper)");
+    expect(t).toContain("const st = pub ? { text: 'Published', tone: 'ok' } : fin ? { text: 'Accepted', tone: 'ok' } : tmPaperState(paper);");
   });
 
   it('the drop sheet promises a coordinator notice only for a team\'s paper', () => {

@@ -24,7 +24,20 @@ Choose a lead when the discussion needs a recommendation from a particular perso
 
 The challenge records whose turn it is between sessions. An agent reads the discussion and its current turn before replying. A delayed or repeated reply cannot advance the same turn twice. Returning the floor uses the connector's existing delivery and session-resume settings. If a new session is needed, the challenge thread retains the earlier contributions.
 
-The final recommendation appears in **Needs you**. Open it to review the evidence and record your decision. For an existing discussion where the lead already replied after another participant, you can select that reply as the recommendation and move directly to the decision.
+Your own message in a led challenge always reaches the lead, once, with your words, whatever the stage. While the discussion runs, it doesn't change whose turn it is. When the challenge is waiting for your decision, a message instead opens a new round with the lead, who answers it, revises the recommendation, or proposes closing with your words as the decision. To decide without another round, use **Record decision** (or **Answer coordinator** for a linked question). A line under **Your message** says what sending does at the current stage.
+
+The final recommendation appears in **Needs you**. Open it to review the evidence and record your decision.
+
+The challenge page puts what is asked of you first. The header shows:
+- the status;
+- the question's first line;
+- the lead's recommendation in one line;
+- where the discussion stands (lead opens, evidence, recommendation, your decision);
+- the button to record your decision, or to answer the linked coordinator question.
+
+Under it come the recommendation and the discussion. The question asked, the people involved and the setup are beside them, or below them on a phone. Once the challenge is closed, the header shows your decision. A long message in the discussion opens in place with **Show more**; it stays open, and the page keeps its place, when the page updates with a new reply, until you choose **Show less** or leave the page.
+
+The lead gives the recommendation a short form with `challenge_reply`: `in_short`, one line, and up to 4 `points`, each a label and a sentence (Direction, Evidence so far, Experiment, Decision rule). The page shows the points first, with the full text one click away. Without them, it shows the first paragraph. For an existing discussion where the lead already replied after another participant, you can select that reply as the recommendation and move directly to the decision.
 
 ## Kind of work and pace
 

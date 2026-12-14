@@ -36,6 +36,33 @@ function fixture(t) {
   return { a, b, c, data, sync, api };
 }
 
+test('a history over the limit is refused without repacking until its head changes', async t => {
+  const { a, data, sync, api } = fixture(t);
+  const scratch = join(a, '..');
+  writeFileSync(join(a, 'big.bin'), randomBytes(33 * 1024 * 1024));
+  git(a, 'add', '.');
+  git(a, 'commit', '-qm', 'big');
+  let puts = 0;
+  const put = api.put;
+  api.put = async (kind, body) => { puts++; return put(kind, body); };
+  await assert.rejects(sync(a), /bundle_too_large/);
+  const head = git(a, 'rev-parse', 'HEAD');
+  assert.deepEqual(Object.values(JSON.parse(readFileSync(join(scratch, 'too-large.json'), 'utf8'))), [head]);
+  // With the big object gone, packing would fail with a Git error: the same head is refused from memory, before any packing.
+  const blob = git(a, 'rev-parse', 'HEAD:big.bin'), object = join(a, '.git', 'objects', blob.slice(0, 2), blob.slice(2));
+  const saved = readFileSync(object);
+  rmSync(object, { force: true });
+  await assert.rejects(sync(a), /bundle_too_large/);
+  writeFileSync(object, saved);
+  // A new head is measured again.
+  writeFileSync(join(a, 'notes'), 'after\n');
+  git(a, 'commit', '-qam', 'after');
+  await assert.rejects(sync(a), /bundle_too_large/);
+  assert.deepEqual(Object.values(JSON.parse(readFileSync(join(scratch, 'too-large.json'), 'utf8'))), [git(a, 'rev-parse', 'HEAD')]);
+  assert.equal(puts, 0);
+  assert.equal(data.shared, null);
+});
+
 test('two working copies publish commits, fast-forward, preserve conflicting offline commits and refuse branch switches', async t => {
   const { a, b, data, sync } = fixture(t);
   assert.equal((await sync(a)).status, 'synced');
@@ -142,10 +169,11 @@ test('worker transfers a large Git history over pinned HTTPS only to an approved
   await sync(a);
   assert.ok(data.shared.bundle.length > 4 * 1024 * 1024);
   const home = c, key = 'fixture';
-  const { destination } = addDestination(home, b, 'Target', { hubKey: key, repositorySync: true });
+  const { destination } = addDestination(home, b, 'Target', { hubKey: key, repositorySync: true, repositoryProject: 'prj_target' });
   const [approved] = reportDestinations(home, true, key);
+  assert.equal(approved.repository_project, 'prj_target');
   assert.equal(reportDestinations(home, true, 'other')[0].repository_approval, undefined);
-  const attachment = { id: 'target', destination_id: destination.id, approval: approved.repository_approval,
+  const attachment = { id: 'target', project_id: 'prj_target', destination_id: destination.id, approval: approved.repository_approval,
     branch: 'main', head: data.shared.head, checkpoint: null };
   const statuses = [];
   const pki = testCa();
@@ -175,11 +203,38 @@ test('worker transfers a large Git history over pinned HTTPS only to an approved
   assert.equal(statuses.length, count);
 });
 
+test('a repository approval names one hub project, and the PC syncs the folder to no other', t => {
+  const { a, c: home } = fixture(t);
+  const hubKey = 'chosen-hub';
+  assert.equal(addDestination(home, a, 'Local', { hubKey, repositorySync: true }).ok, false);
+  assert.equal(addDestination(home, a, 'Local', { hubKey, repositorySync: true, repositoryProject: 'bad id' }).ok, false);
+  const { destination } = addDestination(home, a, 'Local', { hubKey, repositorySync: true, repositoryProject: 'prj_mine' });
+  const [reported] = reportDestinations(home, false, hubKey);
+  assert.equal(reported.repository_project, 'prj_mine');
+  const target = { destination_id: destination.id, approval: reported.repository_approval };
+  assert.equal(resolveRepositoryDestination(home, hubKey, { ...target, project_id: 'prj_mine' })?.id, destination.id);
+  // Another admin's project: the hub should never offer it, and the PC refuses it even if it did.
+  assert.equal(resolveRepositoryDestination(home, hubKey, { ...target, project_id: 'prj_theirs' }), null);
+  assert.equal(resolveRepositoryDestination(home, hubKey, target), null);
+  // Approving the folder for another project is a new approval: an attachment made under the old one stops.
+  addDestination(home, a, 'Local', { hubKey, repositorySync: true, repositoryProject: 'prj_theirs' });
+  const [again] = reportDestinations(home, false, hubKey);
+  assert.notEqual(again.repository_approval, reported.repository_approval);
+  assert.equal(resolveRepositoryDestination(home, hubKey, { ...target, project_id: 'prj_theirs' }), null);
+  assert.equal(addDestination(home, a, 'Local', { hubKey, repositorySync: true, repositoryProject: 'prj_theirs' }).existed, true);
+  // An approval saved before approvals named a project is not reported and syncs nowhere until the user names one.
+  const file = join(home, 'destinations.json'), saved = JSON.parse(readFileSync(file, 'utf8'));
+  delete saved.destinations[0].repository_grants[hubKey].project;
+  writeFileSync(file, JSON.stringify(saved));
+  assert.equal(reportDestinations(home, false, hubKey)[0].repository_approval, undefined);
+  assert.equal(resolveRepositoryDestination(home, hubKey, { destination_id: destination.id, approval: again.repository_approval, project_id: 'prj_theirs' }), null);
+});
+
 test('local selection is exact and bound to the approved hub and folder', t => {
   const { a, c: home } = fixture(t);
   const hubKey = 'chosen-hub';
-  const { destination } = addDestination(home, a, 'Local', { hubKey, repositorySync: true });
-  const target = { destination_id: destination.id, approval: reportDestinations(home, false, hubKey)[0].repository_approval };
+  const { destination } = addDestination(home, a, 'Local', { hubKey, repositorySync: true, repositoryProject: 'prj_local' });
+  const target = { destination_id: destination.id, project_id: 'prj_local', approval: reportDestinations(home, false, hubKey)[0].repository_approval };
   writeFileSync(join(a, '.gitignore'), 'ignored\n');
   for (const file of ['draft.txt', 'ignored', '.env']) writeFileSync(join(a, file), 'example');
   const select = file => selectRepositoryFile(home, hubKey, target.destination_id, file, true);

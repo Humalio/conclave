@@ -11,6 +11,8 @@ import vm from 'node:vm';
 const pub = (f: string) => readFileSync(join(process.cwd(), 'public', f), 'utf8').replace(/\r\n/g, '\n');
 const js = pub('app.js'), css = pub('style.css');
 const block = js.slice(js.indexOf('const BP_GAPS = '), js.indexOf('/* A status pill with'));
+// The memory of opened lists (OPENED_MORE, moreKey), as in app.js.
+const memory = js.slice(js.indexOf('const OPENED_MORE = '), js.indexOf('/* A "Show all" row that toggles'));
 type Click = (e: { target: { closest: (s: string) => unknown } }) => void;
 const ctx: { bpCoverage?: (pid: string, c: object) => string; click?: Click; els: Record<string, { hidden: boolean }> } = { els: {} };
 vm.runInNewContext(`
@@ -18,6 +20,7 @@ vm.runInNewContext(`
   const none = (i, t) => '<p class="none">' + t + '</p>', overline = (t, n) => '<h3>' + t + ' · ' + n + '</h3>';
   const BP_KIND = { fr: 'Requirement' }, bpLabel = (s) => s, bpRow = (pid, i) => '<a class="lrow">' + i.key + '</a>';
   const document = { addEventListener: (k, f) => { this.click = f; }, getElementById: (id) => this.els[id] };
+  ${memory}
   ${block}
   this.bpCoverage = bpCoverage;`, ctx);
 const items = (n: number) => Array.from({ length: n }, (_, i) => ({ key: `FR-${i + 1}`, kind: 'fr', title: 't', status: 'agreed' }));
@@ -60,7 +63,7 @@ describe('Coverage cards fold long lists', () => {
   });
 
   it('Show all opens the rest in place and Show fewer folds it again', () => {
-    const box = { hidden: true }; ctx.els['bpCov-x'] = box;
+    const box = { hidden: true, id: 'bpCov-x' }; ctx.els['bpCov-x'] = box;
     const attrs: Record<string, string> = { 'aria-controls': 'bpCov-x', 'aria-expanded': 'false' };
     const b = { dataset: { covAll: 'Show all 12' }, textContent: 'Show all 12', getAttribute: (k: string) => attrs[k], setAttribute: (k: string, v: string) => { attrs[k] = v; } };
     const e = { target: { closest: (s: string) => (s === '[data-cov-all]' ? b : null) } };
@@ -68,6 +71,31 @@ describe('Coverage cards fold long lists', () => {
     expect([box.hidden, attrs['aria-expanded'], b.textContent]).toEqual([false, 'true', 'Show fewer']);
     ctx.click!(e);
     expect([box.hidden, attrs['aria-expanded'], b.textContent]).toEqual([true, 'false', 'Show all 12']);
+  });
+});
+
+describe('Coverage lists stay open across a refresh', () => {
+  it('a list opened with Show all is drawn open again, and folded again after Show fewer', () => {
+    const c = cov({ no_milestone: [12] });
+    const box = { hidden: true, id: 'bpCov-no_milestone' }; ctx.els['bpCov-no_milestone'] = box;
+    const attrs: Record<string, string> = { 'aria-controls': 'bpCov-no_milestone', 'aria-expanded': 'false' };
+    const b = { dataset: { covAll: 'Show all 12' }, textContent: 'Show all 12', getAttribute: (k: string) => attrs[k], setAttribute: (k: string, v: string) => { attrs[k] = v; } };
+    const e = { target: { closest: (s: string) => (s === '[data-cov-all]' ? b : null) } };
+    ctx.click!(e);
+    const open = ctx.bpCoverage!('p', c);
+    expect(open).toContain('id="bpCov-no_milestone">');
+    expect(open).toContain('aria-expanded="true" aria-controls="bpCov-no_milestone">Show fewer</button>');
+    ctx.click!(e);
+    expect(ctx.bpCoverage!('p', c)).toContain('id="bpCov-no_milestone" hidden');
+  });
+  it('remembers the other opened lists the same way: Show all rows, an area\'s settled rows', () => {
+    expect(js).toContain("function bindMore(b, closed) {");
+    expect(js).toContain("if (OPENED_MORE.has(k)) set(true);");
+    expect(js.match(/\$\$\('\[data-more\]'(, box)?\)\.forEach\(\(b\) => bindMore\(b, /g)).toHaveLength(3);
+    expect(js).not.toMatch(/data-more[^\n]*classList\.toggle\('all'\);/);
+    expect(js).toContain("data-bp-more=\"${esc(pid + '|' + id)}\"");
+    expect(js).toContain("(OPENED_MORE.has(moreKey('bp|' + pid + '|' + id)))");
+    expect(js).toContain("const mk = moreKey('bp|' + more.dataset.bpMore); if (open) OPENED_MORE.add(mk); else OPENED_MORE.delete(mk);");
   });
 });
 

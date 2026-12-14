@@ -71,6 +71,7 @@ Every admin route carries one Assistant tag, in core (`server/src/admin/assistan
 | Change | Undo |
 |---|---|
 | Create, edit, retire a directive; add or remove an exemption | Cancels it while held; later restores the stored version. |
+| Create, edit or retire a Library item; assign it or exempt someone ([agent-library.md](agent-library.md)) | Retires a new item, restores an edited one's earlier text, fields and brief mode (inline or reference), restores a retired one, and removes an assignment or exemption. |
 | Create a project | Closes it. Nothing is deleted. |
 | Edit a project: name, kind, status, parent, single team, outside systems, status meanings, keywords | Restores the earlier values. |
 | Create a team | Stops it. |

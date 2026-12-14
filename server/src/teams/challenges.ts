@@ -5,6 +5,7 @@ import { Keys, KeyError } from '../keys/keys.js';
 import { Audit } from '../audit/audit.js';
 import { randomToken } from '../util/crypto.js';
 import { CHALLENGE_PROVIDERS, challengeIdentity, matchChallengeSession } from './challengeIdentity.js';
+import { l2 } from '../notices/l2.js';
 
 const id = z.string().min(1).max(100);
 const providers = z.array(id).max(32);
@@ -40,6 +41,18 @@ export const hostDefaults = z
   .object({ revision: z.number().int().nonnegative(), enabled: z.boolean(), allowed_providers: providers, dynamic })
   .strict();
 export const challengeMessage = z.object({ text: z.string().trim().min(1).max(8000) }).strict();
+/** The lead's recommendation in short: one line and up to 4 labelled points (direction, evidence, experiment, decision rule). */
+export const recommendationShort = z
+  .object({
+    in_short: z.string().trim().min(1).max(240).optional(),
+    points: z
+      .array(z.object({ label: z.string().trim().min(1).max(40), text: z.string().trim().min(1).max(400) }).strict())
+      .min(1)
+      .max(4)
+      .optional(),
+  })
+  .strict();
+export type RecommendationShort = z.infer<typeof recommendationShort>;
 type Setup = z.infer<typeof createChallenge>;
 type Edit = z.infer<typeof editChallenge>;
 type Defaults = z.infer<typeof hostDefaults>;
@@ -59,6 +72,8 @@ type Stored = Omit<Setup, 'allowed_providers' | 'participant_ids' | 'lead_id'> &
   stage: Stage | null;
   recommendation_message_id: number | null;
   recommendation: string | null;
+  recommendation_in_short: string | null;
+  recommendation_points: string | null;
   decision: string | null;
   source_name: string;
   host_name: string;
@@ -94,11 +109,13 @@ export const challengePlaybooks = {
   },
 } as const;
 const query =
-  'SELECT c.id,c.lead_id,c.turn_agent_id,c.turn_revision,c.round_start_revision,c.stage,c.decision,c.recommendation_message_id,(SELECT text FROM challenge_messages WHERE id=c.recommendation_message_id) recommendation,c.question,c.source_team,c.host_team,c.allowed_providers,c.selection,c.participant_ids,c.dynamic,c.status,c.revision,c.created_at,c.updated_at,s.name source_name,h.name host_name FROM challenges c JOIN teams s ON s.id=c.source_team JOIN teams h ON h.id=c.host_team';
+  'SELECT c.id,c.lead_id,c.turn_agent_id,c.turn_revision,c.round_start_revision,c.stage,c.decision,c.recommendation_message_id,(SELECT text FROM challenge_messages WHERE id=c.recommendation_message_id) recommendation,(SELECT in_short FROM challenge_messages WHERE id=c.recommendation_message_id) recommendation_in_short,(SELECT points FROM challenge_messages WHERE id=c.recommendation_message_id) recommendation_points,c.question,c.source_team,c.host_team,c.allowed_providers,c.selection,c.participant_ids,c.dynamic,c.status,c.revision,c.created_at,c.updated_at,s.name source_name,h.name host_name FROM challenges c JOIN teams s ON s.id=c.source_team JOIN teams h ON h.id=c.host_team';
 const err = (code: string, message: string): never => {
   throw new KeyError(code, message);
 };
 const hidden = (): never => err('not_found', 'Challenge not found for this session.');
+/** What every challenge between the same two teams shares (see `pair`). */
+type Pair = { members: Seat[]; host: Defaults; running: boolean };
 const uniq = (values: string[]) => [...new Set(values)];
 const parseIds = (data: string): string[] => JSON.parse(data);
 
@@ -231,16 +248,34 @@ export class Challenges {
     return this.setup(source, host);
   }
 
+  /**
+   * What every challenge between two teams shares: their seats, the host's defaults and whether both run. A list works it out
+   * once per team pair (a memo), not once per challenge: the seats read every member's identity.
+   */
+  private pair(source: string, host: string, memo?: Map<string, Pair>): Pair {
+    const key = source + '|' + host, hit = memo?.get(key);
+    if (hit) return hit;
+    const p: Pair = {
+      members: this.members(source, host),
+      host: this.defaults(host),
+      running: this.team(source).status === 'running' && this.team(host).status === 'running',
+    };
+    memo?.set(key, p);
+    return p;
+  }
+
   private record(id: string) {
     return (this.db.prepare(query + ' WHERE c.id=?').get(id) as Stored | undefined) ?? hidden();
   }
-  private describe(r: Stored) {
+  private describe(r: Stored, memo?: Map<string, Pair>) {
     const participant_ids = parseIds(r.participant_ids),
       allowed_providers = parseIds(r.allowed_providers);
-    const participants = this.members(r.source_team, r.host_team).filter((s) => participant_ids.includes(s.agent_id));
-    const host = this.defaults(r.host_team);
+    const pair = this.pair(r.source_team, r.host_team, memo);
+    const participants = pair.members.filter((s) => participant_ids.includes(s.agent_id));
+    const host = pair.host;
     return {
       ...r,
+      recommendation_points: r.recommendation_points ? (JSON.parse(r.recommendation_points) as { label: string; text: string }[]) : null,
       playbook: challengePlaybooks[r.dynamic],
       participant_ids,
       allowed_providers,
@@ -248,8 +283,7 @@ export class Challenges {
       turn_available:
         !!r.turn_agent_id &&
         host.enabled &&
-        this.team(r.source_team).status === 'running' &&
-        this.team(r.host_team).status === 'running' &&
+        pair.running &&
         participants.some(
           (s) =>
             s.agent_id === r.turn_agent_id &&
@@ -261,11 +295,12 @@ export class Challenges {
   }
   list(team: string) {
     this.team(team);
+    const memo = new Map<string, Pair>();
     return (
       this.db
         .prepare(query + ' WHERE c.source_team=? OR c.host_team=? ORDER BY c.updated_at DESC,c.id')
         .all(team, team) as unknown as Stored[]
-    ).map((r) => this.describe(r));
+    ).map((r) => this.describe(r, memo));
   }
   private page(id: string, before?: number) {
     const limit = 100;
@@ -282,16 +317,10 @@ export class Challenges {
     return { challenge: this.describe(this.record(id)), ...this.page(id, before) };
   }
 
-  private allowed(r: Stored, actor: ChallengeAgent) {
-    const defaults = this.defaults(r.host_team);
-    if (
-      !defaults.enabled ||
-      this.team(r.host_team).status !== 'running' ||
-      this.team(r.source_team).status !== 'running' ||
-      !parseIds(r.participant_ids).includes(actor.id)
-    )
-      return false;
-    const { provider } = challengeIdentity(this.db, actor.id, actor.credentialId);
+  private allowed(r: Stored, actor: ChallengeAgent, memo?: Map<string, Pair>, actorProvider?: string | null) {
+    const pair = this.pair(r.source_team, r.host_team, memo), defaults = pair.host;
+    if (!defaults.enabled || !pair.running || !parseIds(r.participant_ids).includes(actor.id)) return false;
+    const provider = actorProvider !== undefined ? actorProvider : challengeIdentity(this.db, actor.id, actor.credentialId).provider;
     if (
       !provider ||
       !parseIds(r.allowed_providers).includes(provider) ||
@@ -318,7 +347,9 @@ export class Challenges {
           ' WHERE EXISTS(SELECT 1 FROM json_each(c.participant_ids) WHERE value=?) ORDER BY c.updated_at DESC,c.id',
       )
       .all(actor.id) as unknown as Stored[];
-    return rows.filter((r) => this.allowed(r, actor)).map((r) => this.describe(r));
+    // Once per list: the caller's provider, and each team pair's seats and defaults.
+    const memo = new Map<string, Pair>(), provider = challengeIdentity(this.db, actor.id, actor.credentialId).provider;
+    return rows.filter((r) => this.allowed(r, actor, memo, provider)).map((r) => this.describe(r, memo));
   }
   choices(actor: ChallengeAgent, id: string) {
     const { challenge } = this.forAgent(actor, id);
@@ -360,6 +391,7 @@ export class Challenges {
     recipients = parseIds(r.participant_ids),
     sourceOnly = false,
     includeActor = false,
+    body = 'Challenge ' + r.id + ' has an update. Read it with challenge_read.',
   ) {
     const defaults = this.defaults(r.host_team),
       ids = new Set(recipients),
@@ -379,7 +411,7 @@ export class Challenges {
       this.keys.notify(
         seat.agent_id,
         'challenge_update',
-        'Challenge ' + r.id + ' has an update. Read it with challenge_read.',
+        body,
         undefined,
         seat.side === 'source' ? r.source_team : r.host_team,
       );
@@ -438,6 +470,11 @@ export class Challenges {
   create(input: Setup, actor: ChallengeActor) {
     const spec = createChallenge.parse(input);
     return tx(this.db, () => {
+      // Who asks comes first, so an agent learns nothing about a team it does not coordinate (not even whether it exists).
+      if (actor.kind === 'agent') {
+        this.session(actor);
+        if (!this.coordinator(spec.source_team, actor)) hidden();
+      }
       const host = this.defaults(spec.host_team);
       if (
         !host.enabled ||
@@ -445,10 +482,6 @@ export class Challenges {
         this.team(spec.source_team).status !== 'running'
       )
         err('invalid_state', 'Select a running source and an enabled, running host team.');
-      if (actor.kind === 'agent') {
-        this.session(actor);
-        if (!this.coordinator(spec.source_team, actor)) hidden();
-      }
       const allowed = this.providerList(spec.allowed_providers, host.allowed_providers);
       const participants = this.seats(spec, spec.participant_ids, true);
       if (actor.kind === 'agent' && !participants.includes(actor.id))
@@ -544,7 +577,12 @@ export class Challenges {
         if (actor.kind === 'agent' && allowed.some((p) => !previous.allowed_providers.includes(p)))
           err('operator_only', 'Only the operator can widen provider access.');
         const spec = { ...previous, ...patch, allowed_providers: allowed };
-        const requested = patch.participant_ids ?? previous.participant_ids;
+        // The requesting (source) coordinator stays on their own challenge, as the host coordinator does under chief selection:
+        // nobody else's edit removes them, or they could no longer read, update or close it.
+        const keep = previous.participants
+          .filter((s) => s.side === 'source' && s.role === 'coordinator' && s.provider && allowed.includes(s.provider))
+          .map((s) => s.agent_id);
+        const requested = uniq([...(patch.participant_ids ?? previous.participant_ids), ...keep]);
         const chosen = this.seats(spec, requested, patch.selection === 'chief' && !patch.participant_ids?.length);
         if (
           actor.kind === 'agent' &&
@@ -603,18 +641,20 @@ export class Challenges {
       return { challenge: this.describe(updated) };
     });
   }
-  private writeMessage(r: Stored, text: string, actor: ChallengeActor, stage: Stage | null, revision: number | null) {
+  private writeMessage(r: Stored, text: string, actor: ChallengeActor, stage: Stage | null, revision: number | null, short: RecommendationShort = {}) {
     const label = actor.kind === 'agent' ? (this.keys.agent(actor.id)?.label ?? actor.id) : 'Operator';
     return this.db
       .prepare(
-        `INSERT INTO challenge_messages(challenge_id,author_kind,author_id,author_label,text,created_at,stage,turn_revision)
-      VALUES(?,?,?,?,?,?,?,?)`,
+        `INSERT INTO challenge_messages(challenge_id,author_kind,author_id,author_label,text,created_at,stage,turn_revision,in_short,points)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`,
       )
-      .run(r.id, actor.kind, actor.id, label, text, Date.now(), stage, revision).lastInsertRowid;
+      .run(r.id, actor.kind, actor.id, label, text, Date.now(), stage, revision, short.in_short ?? null, short.points ? JSON.stringify(short.points) : null).lastInsertRowid;
   }
 
-  postMessage(id: string, text: string, actor: ChallengeActor, turnRevision?: number) {
+  postMessage(id: string, text: string, actor: ChallengeActor, turnRevision?: number, shortForm: RecommendationShort = {}) {
     const value = challengeMessage.parse({ text }).text;
+    const short = recommendationShort.parse(shortForm);
+    const hasShort = short.in_short !== undefined || short.points !== undefined;
     return tx(this.db, () => {
       const r = this.record(id);
       if (actor.kind === 'agent') {
@@ -632,7 +672,9 @@ export class Challenges {
           r.stage === 'decision'
         )
           err('conflict', 'Read the current turn. Only its owner can contribute with the matching turn revision.');
-        const message = this.writeMessage(r, value, actor, r.stage, r.turn_revision);
+        if (hasShort && r.stage !== 'recommendation')
+          err('invalid_argument', 'in_short and points belong to the lead\'s recommendation turn only.');
+        const message = this.writeMessage(r, value, actor, r.stage, r.turn_revision, short);
         if (r.stage === 'recommendation') {
           this.db.prepare('UPDATE challenges SET recommendation_message_id=? WHERE id=?').run(message, r.id);
           this.setTurn(r, 'decision', null, r.lead_id);
@@ -641,12 +683,26 @@ export class Challenges {
           this.setTurn(r, next ? 'evidence' : 'recommendation', next ?? r.lead_id, r.lead_id);
         }
       } else {
+        if (hasShort) err('invalid_argument', 'in_short and points belong to the lead\'s recommendation turn only.');
         this.writeMessage(r, value, actor, null, null);
       }
-      this.db.prepare('UPDATE challenges SET updated_at=? WHERE id=?').run(Date.now(), id);
+      // A reply changes the revision too, so an operator screen opened before it cannot close or edit the challenge unseen.
+      this.db.prepare('UPDATE challenges SET revision=revision+1,updated_at=? WHERE id=?').run(Date.now(), id);
       if (r.lead_id) {
+        // The operator's message always reaches the lead, once, whatever the stage. While the discussion runs, the turn order
+        // stays as it is. At the decision stage nobody holds the floor, so the message opens a new round with the lead, who
+        // answers it: a reply, a revised recommendation, or a proposal to close with the operator's words as the decision.
+        if (actor.kind === 'admin') {
+          const deciding = r.stage === 'decision';
+          if (deciding) this.setTurn(r, 'recommendation', r.lead_id, r.lead_id, true);
+          const updated = this.record(id);
+          this.notify(updated, actor, [r.lead_id], false, true, deciding
+            ? `The operator replied in challenge ${r.id} instead of deciding: ${l2(value, 500)}. You have the floor again: read it with challenge_read, then answer, revise your recommendation, or propose closing with the operator's words as the decision.`
+            : `The operator wrote in challenge ${r.id}: ${l2(value, 500)}. Read it with challenge_read and take it into the discussion; the turn order stays as it is.`);
+          return { challenge: this.describe(updated) };
+        }
         const updated = this.record(id);
-        if (actor.kind === 'agent') this.notifyTurn(updated, actor);
+        this.notifyTurn(updated, actor);
         return { challenge: this.describe(updated) };
       }
       if (actor.kind === 'admin') {
@@ -658,7 +714,7 @@ export class Challenges {
           .run(id);
         if (firstReply.changes) this.notify(r, actor, parseIds(r.participant_ids), true);
       }
-      return { challenge: this.describe(r) };
+      return { challenge: this.describe(this.record(id)) };
     });
   }
 }

@@ -6,7 +6,7 @@ import { tx, type Db } from '../db/db.js';
 import { KeyError, StatusError, type Keys } from '../keys/keys.js';
 import type { Connector } from '../connector/connector.js';
 import type { People } from '../modules/people.js';
-import type { Audit } from '../audit/audit.js';
+import type { Actor, Audit } from '../audit/audit.js';
 import { boundOperatorSeat } from '../admin/operatorSeat.js';
 import { BUNDLE_MAX, validateBundle } from './bundle.js';
 
@@ -75,6 +75,10 @@ export class ProjectRepositories {
       return null;
     return u;
   }
+  /** The audit actor for a folder's owner, with their role at the time of the action: a member is recorded as a member. */
+  private actor(owner: string): Actor {
+    return { kind: 'admin', id: owner, role: this.d.users.row(owner)?.role === 'member' ? 'member' : 'admin' };
+  }
   private projectGrant(owner: string, project: string) {
     const u = this.account(owner);
     if (!u || u.role !== 'member') return false;
@@ -87,7 +91,12 @@ export class ProjectRepositories {
       !!u && (u.role === 'admin' || (this.settings(project).members.includes(owner) && this.projectGrant(owner, project)))
     );
   }
-  private destinations(pc: string, owner: string) {
+  /**
+   * The folders on a PC this account may attach to this project: the PC user approved each for repository sync with this hub and named
+   * this project in the approval. A PC with a linked owner offers them to that owner only; one without, to an admin. An approval that
+   * names no project (made by a connector before approvals named one) is offered to no project.
+   */
+  private destinations(pc: string, owner: string, project: string) {
     const { connector, keys } = this.d;
     const linked = this.d.pcOwner(pc);
     if (
@@ -98,7 +107,7 @@ export class ProjectRepositories {
       connector.disconnected(pc)
     )
       return [];
-    return (connector.status(pc).destinations ?? []).filter((d) => d.repository_approval);
+    return (connector.status(pc).destinations ?? []).filter((d) => d.repository_approval && d.repository_project === project);
   }
   private head(project: string, branch: string, owner: string) {
     const row = this.d.db
@@ -110,7 +119,7 @@ export class ProjectRepositories {
     return (
       this.settings(b.project_id).enabled &&
       this.can(b.owner, b.project_id) &&
-      this.destinations(b.machine_id, b.owner).some((d) => d.id === b.destination_id && d.repository_approval === b.approval)
+      this.destinations(b.machine_id, b.owner, b.project_id).some((d) => d.id === b.destination_id && d.repository_approval === b.approval)
     );
   }
   private view(b: Binding) {
@@ -159,7 +168,7 @@ export class ProjectRepositories {
         .map((pc) => ({
           id: pc.id,
           label: pc.name,
-          destinations: this.destinations(pc.id, owner).map((d) => ({ id: d.id, label: d.label }))
+          destinations: this.destinations(pc.id, owner, project).map((d) => ({ id: d.id, label: d.label }))
         }))
         .filter((pc) => pc.destinations.length);
       return {
@@ -211,7 +220,7 @@ export class ProjectRepositories {
             db.prepare('DELETE FROM repository_attachments WHERE project_id=? AND owner=?').run(project, row.owner!);
         }
         audit.event(
-          { kind: 'admin', id: owner },
+          this.actor(owner),
           'repository.configure',
           { kind: 'project', id: project },
           { enabled: input.enabled, members: members.length }
@@ -231,7 +240,7 @@ export class ProjectRepositories {
         .strict()
         .parse(req.body);
       if (!this.settings(project).enabled) throw conflict('Enable the project repository first.');
-      const dest = this.destinations(b.machine_id, owner).find((d) => d.id === b.destination_id);
+      const dest = this.destinations(b.machine_id, owner, project).find((d) => d.id === b.destination_id);
       if (!dest?.repository_approval) throw absent();
       const checkpoint = b.resume ? this.head(project, b.branch, owner) : null;
       if (b.resume && !checkpoint) throw conflict('There is no checkpoint for this branch.');
@@ -265,7 +274,7 @@ export class ProjectRepositories {
         checkpoint
       );
       audit.event(
-        { kind: 'admin', id: owner },
+        this.actor(owner),
         'repository.attach',
         { kind: 'project', id: project },
         { machine_id: b.machine_id, branch: b.branch }
@@ -282,7 +291,16 @@ export class ProjectRepositories {
     };
     api.delete(adminPath + '/attachments/:attachment', async (req) => {
       const b = mine(req);
-      db.prepare('DELETE FROM repository_attachments WHERE id=?').run(b.id);
+      tx(db, () => {
+        // Removing the owner's last attachment on this branch removes its private checkpoint too (migration 0296).
+        db.prepare('DELETE FROM repository_attachments WHERE id=?').run(b.id);
+        audit.event(
+          this.actor(b.owner),
+          'repository.detach',
+          { kind: 'project', id: b.project_id },
+          { attachment_id: b.id, machine_id: b.machine_id, branch: b.branch }
+        );
+      });
       return { ok: true };
     });
     api.post(adminPath + '/attachments/:attachment/resume', async (req) => {
@@ -290,12 +308,18 @@ export class ProjectRepositories {
         head = this.head(b.project_id, b.branch, b.owner);
       if (!head || !this.allowed(b)) throw conflict('There is no checkpoint or the folder is unavailable.');
       db.prepare('UPDATE repository_attachments SET resume_head=? WHERE id=?').run(head, b.id);
+      audit.event(
+        this.actor(b.owner),
+        'repository.resume',
+        { kind: 'project', id: b.project_id },
+        { attachment_id: b.id, machine_id: b.machine_id, branch: b.branch, head }
+      );
       return { ok: true };
     });
   }
 
   registerPc(f: FastifyInstance) {
-    const { db, keys } = this.d;
+    const { db, keys, audit } = this.d;
     const machine = (req: FastifyRequest) => {
       const m = /^Bearer (\S+)$/i.exec(String(req.headers.authorization ?? ''));
       try {
@@ -422,6 +446,14 @@ export class ProjectRepositories {
             db.prepare(
               'INSERT INTO repository_bundles(project_id,branch,owner,head,bundle) VALUES(?,?,?,?,?) ON CONFLICT(project_id,branch,owner) DO UPDATE SET head=excluded.head,bundle=excluded.bundle'
             ).run(b.project_id, b.branch, owner, input.head, bytes);
+            // Shared history is what other members fetch: each upload is recorded, by ids only. Private checkpoints are not.
+            if (!owner)
+              audit.event(
+                this.actor(b.owner),
+                'repository.upload',
+                { kind: 'project', id: b.project_id },
+                { attachment_id: b.id, machine_id: b.machine_id, branch: b.branch, base: input.base, head: input.head }
+              );
           });
           return { ok: true, head: input.head };
         }
@@ -430,7 +462,7 @@ export class ProjectRepositories {
         const b = binding(req),
           s = z
             .object({
-              status: z.enum(['waiting', 'synced', 'dirty', 'diverged', 'error']),
+              status: z.enum(['waiting', 'synced', 'dirty', 'diverged', 'error', 'too_large']),
               head: hash.nullable(),
               resumed: hash.optional(),
               checkpoint: hash.nullable().optional(),

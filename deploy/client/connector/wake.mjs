@@ -56,6 +56,19 @@ export const RETRY_MAX_MS = 30 * 60_000;        // an item refused as chat_in_us
 const PERMISSION_RETRY_MAX_MS = 24 * 3600_000;
 export const MAX_RETRIES = 1;                 // a turn that left the work unacted is continued once
 export const RELAY_EXIT_MS = 10_000;          // how long the next turn waits for the relay of an ended gateway to exit
+export const START_GUESS_MS = 60_000;         // a start time guessed from the launch clock (the real one could not be read) matches within this
+
+/**
+ * Whether a recorded run is still the process it started, after a restart: the same id, and the same start time where both are
+ * known. A start time read from the system must match exactly: the same process reports the same one, and any other is a process
+ * that reused the id. One that was only guessed at launch (the launch clock, marked `started_guess`) matches within a minute, and one
+ * the system cannot read now counts as the same process, so a live turn is never taken for ended and a second one started beside it.
+ */
+export function sameStartedProcess(run, alive, startedNow) {
+  if (!alive) return false;
+  if (startedNow == null || !Number.isFinite(startedNow) || !Number.isFinite(run?.started)) return true;
+  return run.started_guess ? Math.abs(startedNow - run.started) <= START_GUESS_MS : startedNow === run.started;
+}
 /** Failures another turn would only repeat: a person fixes the provider, the credentials or the model first. */
 const PERSON_ONLY = ['provider', 'credentials', 'model_unavailable'];
 
@@ -227,7 +240,13 @@ Object.assign(WORDS, {
   task_undelivered: 'a task pickup needs checking',
   task_overdue: 'a task check-in is overdue',
   blueprint_clarified: 'a Blueprint item was clarified',
+  item_asked: 'the operator asked about a Blueprint item',
+  item_answered: 'the operator answered a Blueprint item',
   budget_handoff: 'a budget handoff is waiting',
+  access_decision: 'your access request was answered (approved or denied)',
+  recruit_decision: 'your recruit request was answered (approved or denied)',
+  replan_requested: 'a re-plan of your blueprint part needs your work',
+  bp_proposal_action: 'a blueprint proposal needs your action',
 });
 const readsFor = (items, task) => {
   const readItems = items.map(i => i.notice === 'retry' && !i.task && task ? { ...i, task } : i);
@@ -249,7 +268,7 @@ const readsFor = (items, task) => {
   if (kinds.has('decision') || kinds.has('decision_asked') || kinds.has('decision_needs_info')) reads.push('team_decisions');
   // An update request is answered with a report: its notice says what the operator asked.
   if (kinds.has('status_request')) reads.push('session_whoami (the notice says what the operator asked; answer with bp_report)');
-  if ([...kinds].some(k => ['plan_request', 'task_access_refused', 'task_undelivered', 'task_overdue', 'blueprint_clarified', 'budget_handoff'].includes(k))) {
+  if ([...kinds].some(k => ['plan_request', 'task_access_refused', 'task_undelivered', 'task_overdue', 'blueprint_clarified', 'budget_handoff', 'item_asked', 'item_answered', 'access_decision', 'recruit_decision', 'replan_requested', 'bp_proposal_action'].includes(k))) {
     reads.push('session_whoami (the notice states what needs attention)');
   }
   if (kinds.has('knowledge_jobs')) reads.push('work_next (until it says idle)');
@@ -903,7 +922,7 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       ...(work.permissionRetry ? { permissionRetry: work.permissionRetry } : {}),
       ...(provider === 'claude' && work.task && work.turn && verifiedTeam && bind.team === verifiedTeam && bind.identity
         ? { permissionScope: { team: verifiedTeam, identity: bind.identity, ...access } } : {}),
-      started: startTime(child.pid) ?? now(), began: now(), out, task: work.task ?? null, session, ...(session ? {} : { title }), provider, tries: work.tries ?? 0, items: work.items.length, work: work.items.slice(0, 20), ...(work.reason ? { reason: work.reason } : {}), ...(work.again ? { again: true } : {}), inbox: work.task || work.reason || solo ? null : (resume ? 'resumed' : 'fresh'), ...(resume ? { resumed: true } : {}), ...(chosen ? { model: chosen.model } : {}), ...(newModel ? { new_session: 'model_changed' } : newSettings ? { new_session: 'settings_changed' } : {}), ...(stamp ? { stamp } : {}), ...(briefNow ? { brief: briefNow } : {}), profile: profileOf(home, folder), folder };
+      ...startedOf(child.pid), began: now(), out, task: work.task ?? null, session, ...(session ? {} : { title }), provider, tries: work.tries ?? 0, items: work.items.length, work: work.items.slice(0, 20), ...(work.reason ? { reason: work.reason } : {}), ...(work.again ? { again: true } : {}), inbox: work.task || work.reason || solo ? null : (resume ? 'resumed' : 'fresh'), ...(resume ? { resumed: true } : {}), ...(chosen ? { model: chosen.model } : {}), ...(newModel ? { new_session: 'model_changed' } : newSettings ? { new_session: 'settings_changed' } : {}), ...(stamp ? { stamp } : {}), ...(briefNow ? { brief: briefNow } : {}), profile: profileOf(home, folder), folder };
     delete a.blocked;
     stageDelivery(d, work.order, 'done', { code: 'new_session' });
     save(home, ctx.hubKey, d);
@@ -960,7 +979,13 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
   function sameProcess(run) {
     const tracked = children.get(run.id);
     if (tracked) return !tracked.ended && tracked.child.exitCode == null && tracked.child.signalCode == null && isAlive(run.pid);
-    return isAlive(run.pid) && Number.isFinite(run.started) && startTime(run.pid) === run.started;
+    const alive = isAlive(run.pid);
+    return sameStartedProcess(run, alive, alive ? startTime(run.pid) : null);
+  }
+  // The start time a run records: the process's own, or the launch clock marked as a guess when the system could not tell.
+  function startedOf(pid) {
+    const at = startTime(pid);
+    return Number.isFinite(at) ? { started: at } : { started: now(), started_guess: true };
   }
 
   /** The run of this agent has ended: read what it left, close or keep its session, and start what waits. */

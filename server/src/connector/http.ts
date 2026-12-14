@@ -44,7 +44,7 @@ const CheckInBody = z.object({
   hermes_models: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,79}$/)).max(200).optional(),
   agents: z.array(z.object({ agent_id: z.string().max(100), state: z.enum(PC_REPORTED), profile: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/).optional(), profile_hidden: z.literal(true).optional() }).strict()).max(200).optional(),
   // Restore destinations the PC's user approved: an id and a plain label, never a path.
-  destinations: z.array(z.object({ id: z.string().regex(DESTINATION_RE), label: z.string().min(1).max(80), approval: approvalId.optional(), source_read: z.literal(true).optional(), source_approval: approvalId.optional(), source_write: z.literal(true).optional(), repository_approval: approvalId.optional() }).strict()).max(20)
+  destinations: z.array(z.object({ id: z.string().regex(DESTINATION_RE), label: z.string().min(1).max(80), approval: approvalId.optional(), source_read: z.literal(true).optional(), source_approval: approvalId.optional(), source_write: z.literal(true).optional(), repository_approval: approvalId.optional(), repository_project: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/).optional() }).strict()).max(20)
     .refine((d) => new Set(d.map((x) => x.id)).size === d.length, 'destination ids must be unique').optional(),
   // How full each agent's context is (design 3c): numbers and a model id only, never text.
   context: z.array(ContextRow).max(100).optional(),
@@ -454,9 +454,13 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
   f.post('/connector/v1/usage', withPc((pc, req) => {
     const row = z.object({ agent_id: z.string().max(100), client: z.enum(CLIENTS), model: z.string().max(100), input_tokens: count, output_tokens: count,
       cache_read_tokens: count, cache_write_tokens: count, sessions: count, turns: count.nullish() }).strict();
-    const b = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), rows: z.array(z.unknown()).max(500) }).strict().parse(req.body ?? {});
+    const skill = z.object({ agent_id: z.string().max(100), skill: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,99}$/i), calls: count }).strict();
+    const b = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), rows: z.array(z.unknown()).max(500), skills: z.array(z.unknown()).max(2000).optional() }).strict().parse(req.body ?? {});
     return connector.reportUsage(pc, b.day, b.rows.map((value) => {
       const parsed = row.safeParse(value);
+      return parsed.success ? parsed.data : null;
+    }), (b.skills ?? []).map((value) => {
+      const parsed = skill.safeParse(value);
       return parsed.success ? parsed.data : null;
     }));
   }));

@@ -124,18 +124,37 @@ export class PortableNotes {
       .run(candidate.path,s.physical,s.revision,b.reference_id);
   }
 
-  /** Separate file history stays with each file. A portable ID alone never moves a task reference. */
+  /** Separate file history stays with each file. A portable ID alone never moves a task reference. Two cases rebind:
+   *  - a rename in the same folder: the same physical file under a new name, and nothing left at the old path;
+   *  - a replacing save (an editor that writes a new file and renames it over the note): a new file at the very path the
+   *    reference last saw, with the same marker, while the file it was linked to is gone. Editing in place could change the
+   *    note just as much, so this trusts nothing the path did not already have. */
   reconcile(): void {
-    const missing = this.db.prepare('SELECT * FROM task_note_identities WHERE verified_revision IS NULL AND physical_id IS NOT NULL').all() as unknown as Binding[];
+    const missing = this.db.prepare(`SELECT i.*, k.file_id AS file_id, f.deleted_at AS gone FROM task_note_identities i
+      JOIN task_knowledge k ON k.id=i.reference_id LEFT JOIN files f ON f.id=k.file_id WHERE i.verified_revision IS NULL`)
+      .all() as unknown as (Binding & { file_id: string | null; gone: number | null })[];
     for (const b of missing) {
       const cs = this.candidates(b.portable_id), c = cs[0];
-      if (cs.length !== 1 || !c || c.physical_id !== b.physical_id || dirname(c.path) !== dirname(b.last_path) || c.path === b.last_path) continue;
-      try { lstatSync(join(this.vault.root,...b.last_path.split('/'))); continue; }
-      catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') continue; }
+      if (cs.length !== 1 || !c) continue;
+      const resaved = c.path === b.last_path && c.file_id !== b.file_id && b.gone !== null;
+      if (!resaved) {
+        if (b.physical_id === null || c.physical_id !== b.physical_id || dirname(c.path) !== dirname(b.last_path) || c.path === b.last_path) continue;
+        try { lstatSync(join(this.vault.root,...b.last_path.split('/'))); continue; }
+        catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') continue; }
+      }
       const s = this.snapshot(c.path);
-      if (!s || s.physical !== b.physical_id || s.revision !== c.revision || portableHeader(s.bytes)?.id !== b.portable_id) continue;
+      if (!s || (!resaved && s.physical !== b.physical_id) || s.revision !== c.revision || portableHeader(s.bytes)?.id !== b.portable_id) continue;
       try { tx(this.db, () => this.rebind(b,c,s)); }
       catch (e) { if (!(e instanceof KeyError && e.code === 'conflict')) throw e; }
     }
+  }
+
+  /** After a task reference is removed: the file it was linked to stops keeping its own history row (so a later file at its
+   *  path may reuse the row) once no task reference names that file. A former file of a reference that moved keeps its row:
+   *  the revision the task cited lives there, and nothing links the reference back to it. */
+  prune(file: string | null): number {
+    if (!file) return 0;
+    return Number(this.db.prepare('DELETE FROM portable_note_histories WHERE file_id=? AND NOT EXISTS (SELECT 1 FROM task_knowledge WHERE file_id=?)')
+      .run(file, file).changes);
   }
 }

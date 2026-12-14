@@ -163,6 +163,60 @@ describe('the Papers card', () => {
     expect(built.teamPaperTiles(summary([]))).toBe('');
     expect(built.teamPaperTiles(null)).toBe('');
   });
+
+  it('shows open papers first, then accepted, then published with a green Published tag, its claims bar and no countdown', () => {
+    const at = new Date(2026, 11, 3, 12).getTime();
+    const html = built.teamPaperTiles(summary([
+      ...papers.slice(1),
+      { key: 'PAP-4', title: 'Accepted one (Acc)', status: 'accepted', supported: 3, total: 4, target_at: Date.now() - 3 * DAY },
+      { key: 'PAP-5', title: 'Twin calibration (TwinCal)', status: 'published', supported: 5, total: 5, target_at: Date.now() - 9 * DAY, published_at: at },
+      { key: 'PAP-6', title: 'No date known (Older)', status: 'published', supported: 1, total: 2, target_at: null, published_at: null },
+    ]));
+    const t = tiles(html);
+    expect(t.map((x) => /tm-tile-l strong">([^<]+)/.exec(x)?.[1])).toEqual(['CAD Tex', 'CAD Motion', 'Acc', 'TwinCal', 'Older']);
+    expect(html).toMatch(/^<section class="tm-tiles" aria-label="Papers">/);
+    expect(t[2]).toContain('<span class="pill ok">Accepted</span>');
+    expect(t[2]).toContain('Accepted, not published yet');
+    expect(t[3]).toContain('>TwinCal</span><span class="pill ok">Published</span>');
+    expect(t[3]).toContain('5 of 5 claims supported');
+    expect(t[3]).toContain('bp-track ok');
+    expect(t[3]).toContain('<span class="tm-tile-none">Published 3 Dec 2026</span>');
+    expect(t[3]).not.toMatch(/days? (left|overdue)|Due /);
+    expect(t[4]).toContain('<span class="tm-tile-none">Published</span>');
+    expect(t[4]).toContain('1 of 2 claims supported');
+    expect(t[4]).not.toContain('No deadline set');
+  });
+
+  it('tiles a team whose papers are all published, with no fold', () => {
+    const html = built.teamPaperTiles(summary([
+      { key: 'PAP-7', title: 'First (One)', status: 'published', supported: 2, total: 2, published_at: Date.now() - DAY },
+      { key: 'PAP-8', title: 'Second (Two)', status: 'published', supported: 3, total: 3, published_at: Date.now() - 5 * DAY },
+    ]));
+    expect(tiles(html)).toHaveLength(2);
+    expect(html.match(/pill ok">Published</g)).toHaveLength(2);
+    expect(html).not.toContain('tm-fin');
+  });
+
+  it('over six papers, shows the open ones and folds the finished ones behind "Show N finished"', () => {
+    const open = Array.from({ length: 5 }, (_, i) => ({ key: `PAP-${i + 1}`, title: `Open ${i + 1}`, status: 'drafting', supported: 1, total: 3, target_at: null }));
+    const done = [{ key: 'PAP-6', title: 'Acc', status: 'accepted', supported: 3, total: 3 },
+      { key: 'PAP-7', title: 'Pub', status: 'published', supported: 2, total: 2, published_at: Date.now() - DAY }];
+    const html = built.teamPaperTiles(summary([...open, ...done]));
+    expect(html).toMatch(/^<section class="tm-papers" aria-label="Papers"><div class="tm-tiles">/);
+    const [shown, folded] = html.split('<details class="tm-fin">');
+    expect(tiles(shown)).toHaveLength(5);
+    expect(tiles(folded)).toHaveLength(2);
+    expect(folded).toContain('<span class="tm-fin-show">Show 2 finished</span><span class="tm-fin-hide">Show fewer</span>');
+    expect(folded).toContain('pill ok">Published<');
+    // Six papers or fewer: every tile shows, with no fold.
+    expect(built.teamPaperTiles(summary([...open.slice(0, 4), ...done]))).not.toContain('tm-fin');
+    // The fold needs no script: a details element whose summary swaps its label with CSS.
+    expect(css).toContain('.tm-fin .tm-fin-hide,.tm-fin[open] .tm-fin-show{display:none}');
+  });
+
+  it('keeps published papers out of "Add as claim", which needs a paper still being written', () => {
+    expect(js).toContain("const papers = (sum?.papers || []).filter((p) => p.status !== 'published');");
+  });
 });
 
 describe('the card style', () => {

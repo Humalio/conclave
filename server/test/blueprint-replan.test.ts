@@ -156,7 +156,7 @@ describe('starting over', () => {
     const rej = await api('POST', `/proposals/${s.proposal_id}/reject`, { note: 'Keep the drift requirement' });
     expect(rej.body.proposal.status).toBe('rejected');
     expect(app.blueprint.replan(R)!.status).toBe('open');
-    expect(notices(coordA, 'bp_proposal').at(-1)).toMatch(/sent back your re-plan.*Keep the drift requirement.*stays open/);
+    expect(notices(coordA, 'replan_requested').at(-1)).toMatch(/sent back your re-plan.*Keep the drift requirement.*stays open/);
     const s2 = ok(await CA('bp_proposals', { action: 'submit_replan' }));
     const s3 = ok(await CA('bp_proposals', { action: 'submit_replan' }));
     expect(app.blueprint.proposal(s2.proposal_id)!.status).toBe('withdrawn');

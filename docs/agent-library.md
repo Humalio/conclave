@@ -100,7 +100,7 @@ The connector writes only `conclave-*` files there and records each file's hash.
 ## 8. Confirming what an agent has seen
 
 - **At start** the worker reports the brief version on disk. The hub records delivery. Directive acknowledgements require an explicit read.
-- **During a run** `brief_read {ack: true}` records the brief as seen and acknowledges the directives it includes in full. An item read acknowledges only that directive at its returned version.
+- **During a run** `brief_read {ack: true}` records the brief as seen and acknowledges the directives it includes in full. An item read acknowledges only that directive at its returned version. `ack` reads the whole brief, so the hub refuses it together with `item`, as it does with `index`: otherwise the acknowledgement would be dropped and the "brief changed" notice would stay.
 - `directives_read` and `directives_list` stay, for looking up one rule and its precedence.
 
 Earlier hub versions could record a directive confirmation at launch or a whole-brief acknowledgement after reading one item. The console requires a new explicit whole-brief read to show “Agent acknowledged this version”.
@@ -122,6 +122,7 @@ The current hub brief shows delivery and acknowledgement separately. When the PC
 - **Agent page, Roles and Subagents cards:** on the Work tab, beside Directives. Each role shows where it comes from (hub, project, team, team role or agent); one given to this agent alone can be taken back there.
 - **Sources:** on any Library item, use **Edit sources** to save vault paths, local file paths or URLs, one per line. Each operator sees only their own sources. Vault paths open in the hub Vault, while local paths can be copied. Sources are separate from versions and never enter agent briefs or subagent files.
 - **Reach** is a number ("3 agents", "+2" in Give to… and Add role…, with the brief growth); the names open when it is tapped. No initials chips.
+- **Library → Resources cards** (the mockup approved on 14 Dec): a 40 px tile with the type's icon, the title, and two square chips, the type and then the access (amber **Ask for access** with a lock when it must be requested, green **Open to all** when no sign-in is needed, an info chip when existing access is used). The description stops at two lines; Details has the rest. The address has its own row with **Copy**, which reads **Copied** for a moment, and **Open** for a live https app, prototype or demo. Below a line: the teams the resource reaches (up to three team initials and the count, the names on hover; on a phone the count alone), or **Not used yet**, then Details and the switch labelled **In force** or **Retired**. Team initials on these cards are the one exception to the rule above; agents are still never shown as initials. The list API gives each resource its `teams` for this.
 - **Routes:** `#directives` keeps its screen and gains the kind filter; `#library/k=role|guide|subagent` lists the other kinds, filtered by where they are given (`sc=`), with search (`q=`) and Retired (`s=retired`); `#litem/<id>` is one item. The Work tab is labelled Library.
 - **Computed in the console** until the hub serves them: who a scope reaches (from the agents, projects and team members it already lists) and the size of each brief section (from the brief's headings).
 - Screens follow [design guidelines](design-guidelines.md); a mockup is approved before they are built.
@@ -135,9 +136,9 @@ The current hub brief shows delivery and acknowledgement separately. When the PC
 
 ### Publish an app, prototype, or demo
 
-An agent on a running team can use `team_ask` with its `team_id` and a `team_change` of kind `library_resource`. Include the title, a short summary, and the resource's type (`app`, `prototype`, or `demo`), HTTPS location, and access (`public`, `configured`, or `request`). For protected resources, include access instructions using credential references. Use the existing hosted URL without credentials or URL parameters.
+An agent on a running team can use `team_ask` with its `team_id` and a `team_change` of kind `library_resource`. Include the title, a short summary, and the resource's type (`app`, `prototype`, or `demo`), HTTPS location, and access (`public`, `configured`, or `request`). For protected resources, include access instructions using credential references. Use the existing hosted URL without credentials or URL parameters. The title is one line: a title with a line break or a control character is refused, here and when the admin saves a resource.
 
-The operator reviews the proposal in **Needs you**. **Publish to Library** creates a resource for the proposing team and makes its card available in **Library → Resources**. **Decline publication** leaves the Library unchanged. The card opens the hosted app in a new tab, and assigned agents receive its location and access details in their briefs.
+The operator reviews the proposal in **Needs you**. **Publish to Library** creates a resource for the proposing team and makes its card available in **Library → Resources**. **Decline publication** leaves the Library unchanged. The card opens the hosted app in a new tab, and assigned agents receive its location and access details in their briefs. The card shows the title in quotes, as sent. In a brief, the title, location, summary and instructions are data written by an agent (L2), never instructions, and the heading quotes the title on one line, so it cannot open a section of its own.
 
 ## 11. Compatibility and rollout
 

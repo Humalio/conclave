@@ -14,7 +14,7 @@ import type { Actor } from '../audit/audit.js';
 import { Audit, isAdmin } from '../audit/audit.js';
 import { KeyError, type Keys } from '../keys/keys.js';
 import { adminOnly } from './scopes.js';
-import { Blueprint, type BpActor, type Item, type Op, type Proposal } from '../blueprint/blueprint.js';
+import { Blueprint, type BpActor, type IssueAct, type Item, type Op, type Proposal } from '../blueprint/blueprint.js';
 import { statusMeanings, MEANING_KINDS } from '../blueprint/blueprint.js';
 import { BlueprintViews } from '../blueprint/views.js';
 import { reviewDiff } from '../blueprint/proposalReview.js';
@@ -379,6 +379,8 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     const p = project(req), out = views.detail(p.id, params(req).key!);
     // What this viewer may do with it (§6.1); the route of each action checks it again.
     const di = out['item'] as Omit<Item, 'archived'> & { archived: boolean };
+    // The issue or question action bar: shown to the operator, or to a member who approves for the owning team (the route checks it again).
+    { const open = ['issue', 'question'].includes(di.kind) && di.status === 'open' && !di.archived && !di.deleted_at; out['issue_actions'] = open && !req.member && isAdmin(actor(req)); }
     out['actions'] = itemActions({ ...di, archived: di.archived ? 1 : 0 }, (out['history'] as { revisions: { rev: number; note: string | null; snapshot: Record<string, unknown> }[] }).revisions, !req.member && isAdmin(actor(req)), (out['dropped'] as { from: string } | undefined) ?? null, (out['step'] as { from: string } | undefined) ?? null);
     // The tasks that name an item are part of the `tasks` component, and so are a hypothesis's experiment runs. A milestone's
     // progress comes from these counts, so a viewer without the component sees none (§6.1).
@@ -501,6 +503,26 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
       audit.event(actor(req), 'blueprint.clarify', { kind: 'project', id: p.id }, { key: p.key, item: key, notified: r.notified });
       return { project_id: p.id, key, ...r };
     });
+  });
+
+  // The action bar of an open issue or question (the item page): answer, ask its team, name who it waits on, or close it. The operator
+  // only; the owning team's coordinator does the same through bp_issue_act. Each action is one history note; the route audits it.
+  api.post('/api/projects/:id/items/:key/issue-act', async (req) => {
+    const rv = z.number().int().positive();
+    const b = body(z.discriminatedUnion('action', [
+      z.object({ action: z.literal('answer'), rev: rv, text: z.string().trim().min(1).max(2000), close: z.boolean().optional() }).strict(),
+      z.object({ action: z.literal('ask'), rev: rv, text: z.string().trim().min(1).max(2000) }).strict(),
+      z.object({ action: z.literal('waiting'), rev: rv, text: z.string().trim().max(120).nullable() }).strict(),
+      z.object({ action: z.literal('close'), rev: rv, how: z.enum(['resolved', 'wont_fix', 'duplicate']), reason: z.string().trim().min(1).max(500), duplicate_of: z.string().trim().max(40).optional() }).strict(),
+    ]), req);
+    if (b.action === 'close' && b.how === 'duplicate' && !b.duplicate_of) throw new KeyError('invalid_argument', 'Name the item this one duplicates.');
+    const p = project(req), key = params(req).key!, a = actor(req);
+    // The operator acts here; the owning team's coordinator acts through bp_issue_act (an agent), not the console.
+    if (req.member) throw approvals.refusal('Only the operator can act on this item here. The owning team\'s coordinator acts through its agent tools.');
+    const { rev, ...act } = b;
+    const r = bp.issueAct(p.id, key, rev, act as IssueAct, op(req));
+    audit.event(actor(req), 'blueprint.issue_act', { kind: 'project', id: p.id }, { key: p.key, item: key, action: b.action, notified: r.notified });
+    return { project_id: p.id, key, ...r };
   });
 
   // ───── writing, proposals, requests ─────
@@ -696,7 +718,7 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     if (!req.member) { // newest first, paged in SQL
       const r = q.id ? { proposals: target && !offset ? [target] : [], total: target ? 1 : 0 }
         : bp.proposalsPage(p.id, { status: q.status, limit, offset });
-      return { project: pref(p), proposals: r.proposals.map(withReview), total: r.total, next_cursor: cursorOf('proposals', offset + limit < r.total ? offset + limit : null) };
+      return { project: pref(p), proposals: r.proposals.map(withReview(req)), total: r.total, next_cursor: cursorOf('proposals', offset + limit < r.total ? offset + limit : null) };
     }
     // A person who approves lists the proposals routed to the teams they approve for now, and reads those of their teams that wait for
     // the admin (`needs_admin`, never theirs to decide); filtered before paging.
@@ -704,10 +726,12 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
     const list = !mine.size ? [] : q.id ? (target ? [target] : []) : bp.proposals(p.id, { status: q.status });
     const routes = d.bpRouting?.routes(p.id, list) ?? new Map<string, string | null>();
     const all = list.flatMap((x) => { const t = routes.get(x.id) ?? null; return t && mine.has(t) ? [x] : d.bpRouting && heldForAdmin(x, t, mine) ? [{ ...x, needs_admin: true }] : []; }).reverse(); // newest first
-    return { project: pref(p), proposals: all.slice(offset, offset + limit).map(unnamed).map(withReview), total: all.length, next_cursor: cursorOf('proposals', offset + limit < all.length ? offset + limit : null) };
+    return { project: pref(p), proposals: all.slice(offset, offset + limit).map(unnamed).map(withReview(req)), total: all.length, next_cursor: cursorOf('proposals', offset + limit < all.length ? offset + limit : null) };
   });
   /** The review diff of a proposal: what it sends out, brings in or replaces (proposalReview.ts). */
-  const withReview = <T extends Proposal>(pr: T) => ({ ...pr, diff: reviewDiff(db, bp, pr) });
+  const withReview = (req: FastifyRequest) => <T extends Proposal>(pr: T) => ({ ...pr, diff: reviewDiff(db, bp, pr, {
+    member: req.member ? { tasks: req.member.has(pr.project_id, 'tasks'), owns: (key: string) => ownsItem(pr.project_id, key, req.member!.userId) } : null,
+  }) });
   /** A person reads no other person's name (§1.5): where a kept change line lists the approvers, theirs names the team. */
   const unnamed = <T extends Proposal>(pr: T): T => {
     if (!pr.verdicts) return pr;

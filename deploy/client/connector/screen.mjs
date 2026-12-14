@@ -35,7 +35,7 @@ import { runRemoval } from './uninstall.mjs';
 import { notice } from './notices.mjs';
 import { installPrivateGit, GIT_OFFER } from './git.mjs';
 import { WIN, oneLine } from './paths.mjs';
-import { listDestinations, addDestination, removeDestination, destinationChanged, sameDirectory, sourceAccess, repositoryAccess, selectRepositoryFile, resolveJobDecisionGrant } from './destinations.mjs';
+import { listDestinations, addDestination, removeDestination, destinationChanged, sameDirectory, sourceAccess, repositoryAccess, repositoryProject, selectRepositoryFile, resolveJobDecisionGrant } from './destinations.mjs';
 import { restoreView, approveFolder } from './restore.mjs';
 import { waiting, deliveryLine } from './deliveries.mjs';
 import { listProfiles, addProfile, setHidden, removeProfile, bindAgent, profileOf, listTeams, bindRegisteredTeam } from './profiles.mjs';
@@ -275,7 +275,7 @@ function restoreNotes(home, hubKey, { claudeJson, win }) {
 /** Shared destinations and hub-scoped source permissions. */
 function restoreFoldersBody(home, hubs) {
   const dests = listDestinations(home);
-  const access = (read, write, decide, repository) => `<label><input type="checkbox" name="source_read"${read ? ' checked' : ''}> Allow job reading</label><label><input type="checkbox" name="source_write"${write ? ' checked' : ''}> Allow approved patches</label><label><input type="checkbox" name="agent_decisions"${decide ? ' checked' : ''}> Let jobs decide within PC permissions</label><label><input type="checkbox" name="repository_sync"${repository ? ' checked' : ''}> Sync Git history and private checkpoints with this hub</label>`;
+  const access = (read, write, decide, repository, project) => `<label><input type="checkbox" name="source_read"${read ? ' checked' : ''}> Allow job reading</label><label><input type="checkbox" name="source_write"${write ? ' checked' : ''}> Allow approved patches</label><label><input type="checkbox" name="agent_decisions"${decide ? ' checked' : ''}> Let jobs decide within PC permissions</label><label><input type="checkbox" name="repository_sync"${repository ? ' checked' : ''}> Sync Git history and private checkpoints with this hub project</label><input type="text" name="repository_project" aria-label="Project id for repository sync" placeholder="Project id" value="${esc(project ?? '')}">${repository && !project ? '<span class="muted">Name the project and save again: this approval names none, so nothing syncs.</span>' : ''}`;
   let h = '<p class="muted">Job permissions apply to the selected hub. Agent decisions let Codex run commands in the job workspace. Commands can read files available to the PC account. Windows requires the Codex MXC sandbox.</p>';
   for (const d of dests) {
     h += `<div class="row"><b>${esc(d.label)}</b><code>${esc(d.path)}</code>${destinationChanged(d) ? '<span class="muted">The folder was replaced. Approve it again below.</span>' : ''}${form('/destination-remove', { id: d.id }, 'Remove destination')}</div>`;
@@ -287,7 +287,7 @@ function restoreFoldersBody(home, hubs) {
         h += `<form method="post" action="/repository-selection" class="row"><input type="hidden" name="hub" value="${esc(key)}"><input type="hidden" name="id" value="${esc(d.id)}"><label>Untracked file for the private checkpoint on ${esc(pairing.origin)} <input name="file" placeholder="Relative file path" required></label><button>Include file</button></form>`;
         for (const file of repo.selected ?? []) h += `<div class="row"><code>${esc(file)}</code>${form('/repository-selection', { hub: key, id: d.id, file, remove: '1' }, 'Exclude file')}</div>`;
       }
-      h += `<form method="post" action="/destination-add" class="row"><input type="hidden" name="hub" value="${esc(key)}"><input type="hidden" name="destination" value="${esc(d.id)}"><span>${esc(pairing.origin)}</span>${access(Boolean(grant), grant?.write, Boolean(resolveJobDecisionGrant(home, key, d.id)), Boolean(repositoryAccess(d, key)))}<button>Save access</button></form>`;
+      h += `<form method="post" action="/destination-add" class="row"><input type="hidden" name="hub" value="${esc(key)}"><input type="hidden" name="destination" value="${esc(d.id)}"><span>${esc(pairing.origin)}</span>${access(Boolean(grant), grant?.write, Boolean(resolveJobDecisionGrant(home, key, d.id)), Boolean(repo), repositoryProject(repo))}<button>Save access</button></form>`;
     }
   }
   const select = hubs.length ? `<label>Hub for job access <select name="hub"><option value="">Choose if granting job access</option>${hubs.map(([key, pairing]) => `<option value="${esc(key)}">${esc(pairing.origin)}</option>`).join('')}</select></label>${access(false, false)}` : '';
@@ -873,7 +873,7 @@ export function startScreen(home, { port = 0, idleMs = IDLE_MS, claudeJson, win 
       const path = id ? listDestinations(home).find(d => d.id === id)?.path : String(f.get('path') ?? '').trim();
       if (!path) return back(res, { bad: true, text: 'Choose an existing folder.' });
       const decide = f.get('agent_decisions') === 'on';
-      const r = addDestination(home, path, f.get('label') ?? undefined, { hubKey, repositorySync: f.get('repository_sync') === 'on', sourceRead: f.get('source_read') === 'on', sourceWrite: f.get('source_write') === 'on',
+      const r = addDestination(home, path, f.get('label') ?? undefined, { hubKey, repositorySync: f.get('repository_sync') === 'on', repositoryProject: String(f.get('repository_project') ?? '').trim() || undefined, sourceRead: f.get('source_read') === 'on', sourceWrite: f.get('source_write') === 'on',
         ...(hubKey || decide ? { agentDecisions: decide } : {}) });
       return back(res, r.ok ? { text: id ? 'Job access saved for this hub.' : `${r.destination.label} is an approved destination.` } : { bad: true, text: r.reason });
     }

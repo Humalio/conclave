@@ -35,8 +35,8 @@ it('restores a private draft on a later PC and returns a commit without overwrit
       const auth={authorization:'Bearer '+app.keys.createAppKey({machineId:machine.id,appName:'claude-code'},system).secret};
       const folder=join(root,label,'work'),home=join(root,label,'connector'),scratch=join(root,label,'scratch');
       for(const dir of [folder,home,scratch])mkdirSync(dir,{recursive:true});
-      const dest=addDestination(home,folder,'Project checkout',{hubKey:'one',repositorySync:true}).destination;
-      await json('POST','/connector/v1/check-in',auth,{version:'1.0.30', platform:'test',node:process.version,git:'git',clients:[],destinations:reportDestinations(home,true,'one')});
+      const dest=addDestination(home,folder,'Project checkout',{hubKey:'one',repositorySync:true,repositoryProject:project.id}).destination;
+      await json('POST','/connector/v1/check-in',auth,{version:'1.0.31', platform:'test',node:process.version,git:'git',clients:[],destinations:reportDestinations(home,true,'one')});
       await consoleApi('POST',path+'/attachments',{machine_id:machine.id,destination_id:dest.id,branch:'main',resume});
       async function tick(){
         const {attachments}=await json('GET','/connector/v1/project-repositories',auth);
@@ -76,5 +76,25 @@ it('restores a private draft on a later PC and returns a commit without overwrit
     expect(git(a.folder,'show',':tracked.txt')).toBe('staged');
     expect(readFileSync(join(a.folder,'tracked.txt'),'utf8')).toBe('working\n');
     expect(readFileSync(join(a.folder,'unselected.txt'),'utf8')).toBe('keep locally\n');
+    // Uploads of shared history, resumes and detaches are audited, by ids only.
+    const events=(action:string)=>app.db.prepare('SELECT target_id,details FROM audit_events WHERE action=? ORDER BY id').all(action) as {target_id:string;details:string}[];
+    const uploads=events('repository.upload');
+    expect(uploads.length).toBeGreaterThanOrEqual(2);
+    expect(uploads.every(e=>e.target_id===project.id)).toBe(true);
+    expect(Object.keys(JSON.parse(uploads.at(-1)!.details)).sort()).toEqual(['attachment_id','base','branch','head','machine_id']);
+    expect(JSON.stringify(uploads)).not.toContain(root);
+    const {attachments}=await consoleApi('GET',path);
+    expect(attachments).toHaveLength(2);
+    await consoleApi('POST',path+'/attachments/'+attachments[0].id+'/resume',{});
+    expect(events('repository.resume').map(e=>JSON.parse(e.details).attachment_id)).toEqual([attachments[0].id]);
+    // The private checkpoint stays while one of its owner's folders still syncs the branch, and goes with the last one.
+    const checkpoints=()=>app.db.prepare("SELECT COUNT(*) n FROM repository_bundles WHERE project_id=? AND owner<>''").get(project.id);
+    const shared=()=>app.db.prepare("SELECT COUNT(*) n FROM repository_bundles WHERE project_id=? AND owner=''").get(project.id);
+    await consoleApi('DELETE',path+'/attachments/'+attachments[0].id);
+    expect(checkpoints()).toEqual({n:1});
+    await consoleApi('DELETE',path+'/attachments/'+attachments[1].id);
+    expect(checkpoints()).toEqual({n:0});
+    expect(shared()).toEqual({n:1});
+    expect(events('repository.detach').map(e=>JSON.parse(e.details).attachment_id)).toEqual([attachments[0].id,attachments[1].id]);
   } finally { await app.close(); }
 }, 90_000);

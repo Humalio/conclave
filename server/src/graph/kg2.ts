@@ -1044,6 +1044,18 @@ export class GraphExt {
       for (const o of old) if (!used.has(o.id)) this.db.prepare("UPDATE kg_summaries SET status='stale' WHERE scope='community' AND scope_ref=?").run(o.id);
       this.db.prepare('DELETE FROM kg_communities').run();
       for (const c of result) this.db.prepare('INSERT INTO kg_communities(id,level,entity_ids,computed_at,members_hash) VALUES (?,?,?,?,?)').run(c.id, 0, JSON.stringify(c.members), now, sha256Hex(c.members.join(',')));
+      // The explorer's community map, in the same transaction: each member's community, and per pair of communities the
+      // active relations between their active members (the overview's bubble-to-bubble weights).
+      this.db.prepare('DELETE FROM kg_community_members').run();
+      this.db.prepare('DELETE FROM kg_community_links').run();
+      const member = this.db.prepare('INSERT OR IGNORE INTO kg_community_members(entity_id, community_id) VALUES (?, ?)');
+      for (const c of result) for (const e of c.members) member.run(e, c.id);
+      this.db.prepare(`INSERT INTO kg_community_links(a, b, weight)
+        SELECT MIN(ma.community_id, mb.community_id), MAX(ma.community_id, mb.community_id), COUNT(*)
+        FROM kg_relations r
+        JOIN kg_entities ea ON ea.id=r.src_entity AND ea.status='active' JOIN kg_entities eb ON eb.id=r.dst_entity AND eb.status='active'
+        JOIN kg_community_members ma ON ma.entity_id=r.src_entity JOIN kg_community_members mb ON mb.entity_id=r.dst_entity
+        WHERE r.status='active' AND ma.community_id<>mb.community_id GROUP BY 1, 2`).run();
       for (const c of result) {                                  // summaries whose membership or member claims changed are queued again
         const hash = this.communityHash(c.members);
         const cur = this.db.prepare("SELECT source_revs_hash h FROM kg_summaries WHERE scope='community' AND scope_ref=? AND status='current' ORDER BY created_at DESC LIMIT 1").get(c.id) as { h: string } | undefined;

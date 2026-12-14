@@ -334,12 +334,28 @@ export function registerTeams(api: FastifyInstance, d: TeamsDeps, actor: (r: Fas
   api.get('/api/teams/:id/completed', async (req) => {
     const t = visibleTeam(req, p(req).id, 'tasks');
     // Keep the list small enough to browse even after years of work. Full text and lineage are read when a task is selected.
-    const tasks = (d.db.prepare(`SELECT id, title, dismissed_at, plan_refs, assignee_agent_id,
+    const rows = d.db.prepare(`SELECT id, title, dismissed_at, plan_refs, assignee_agent_id, reviewer_agent_id,
         COALESCE((SELECT created_at FROM task_events e WHERE e.task_id=k.id AND e.to_status='done' ORDER BY e.id DESC LIMIT 1), updated_at) AS done_at
-      FROM tasks k WHERE team_id=? AND status='done' ORDER BY done_at DESC, k.id`).all(t.id) as unknown as (TaskRow & { done_at: number })[])
-      .map((k) => ({ id: k.id, title: k.title, done_at: k.done_at, hidden: !!k.dismissed_at,
+      FROM tasks k WHERE team_id=? AND status='done' ORDER BY done_at DESC, k.id`).all(t.id) as unknown as (TaskRow & { done_at: number })[];
+    // The row badges come from one grouped query per table, not one per row: submissions (reviews), returns for changes,
+    // the first start, and the questions asked. Files come from the attachment counts the detail view already uses.
+    const ids = JSON.stringify(rows.map((k) => k.id));
+    const events = new Map((rows.length ? d.db.prepare(`SELECT task_id, SUM(to_status='in_review') AS reviews,
+        SUM(to_status='changes_requested') AS returned, MIN(CASE WHEN to_status='in_progress' THEN created_at END) AS started_at
+      FROM task_events WHERE task_id IN (SELECT value FROM json_each(?)) GROUP BY task_id`).all(ids) as { task_id: string; reviews: number; returned: number; started_at: number | null }[] : [])
+      .map((e) => [e.task_id, e]));
+    const questions = new Map((rows.length ? d.db.prepare(`SELECT task_id, COUNT(*) AS n FROM task_questions
+      WHERE task_id IN (SELECT value FROM json_each(?)) GROUP BY task_id`).all(ids) as { task_id: string; n: number }[] : []).map((q) => [q.task_id, q.n]));
+    const files = d.attachments?.counts(rows.map((k) => k.id)) ?? new Map<string, number>();
+    const tasks = rows.map((k) => {
+      const e = events.get(k.id);
+      return { id: k.id, title: k.title, done_at: k.done_at, hidden: !!k.dismissed_at,
         assignee: k.assignee_agent_id ? d.keys.agent(k.assignee_agent_id)?.label ?? null : null,
-        refs: teams.refsOf(k) }));
+        reviewer: k.reviewer_agent_id ? d.keys.agent(k.reviewer_agent_id)?.label ?? null : null,
+        refs: teams.refsOf(k),
+        reviews: Number(e?.reviews ?? 0), returned: Number(e?.returned ?? 0), files: files.get(k.id) ?? 0,
+        questions: questions.get(k.id) ?? 0, started_at: e?.started_at ?? null };
+    });
     const refs = [...new Set(tasks.flatMap((k) => k.refs))];
     const project = t.project_id && (!req.member || req.member.has(t.project_id, 'blueprint')) ? t.project_id : null;
     const items = refs.length && project

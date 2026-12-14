@@ -546,6 +546,19 @@ describe('the directive hold and Undo', () => {
     await ok('POST', `/assistant/changes/${kept.id}/undo`, {});
     expect(exempt()).toBe(0);
   });
+  it('undoing a switch of a Library guide to reference restores inline delivery', async () => {
+    quiet();
+    ({ cookie, csrf } = await adminLogin(base));
+    const guide = (await ok('POST', '/library', { kind: 'guide', title: 'Release steps', body: 'Tag, then deploy.', scope: { kind: 'team', ref: teamA } })).item.id as string;
+    const mode = () => (app.db.prepare('SELECT brief_mode FROM library_items WHERE id=?').get(guide) as { brief_mode: string }).brief_mode;
+    const id = await ask('Deliver the release guide by reference.');
+    const switched = (await good(change(id, 'PATCH', `/api/library/${guide}`, { brief_mode: 'reference' }, 'Deliver it by reference'))).change;
+    // A Library edit is not held: it applies at once.
+    expect(mode()).toBe('reference');
+    await ok('POST', `/assistant/changes/${switched.id}/undo`, {});
+    expect(mode()).toBe('inline');
+    expect(app.library!.detail(guide).versions.map((v) => v.brief_mode)).toEqual(['inline', 'reference', 'inline']);
+  });
 });
 
 describe('a project, a team and a new PC', () => {

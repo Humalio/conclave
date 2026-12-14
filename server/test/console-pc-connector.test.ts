@@ -39,8 +39,10 @@ describe('Markdown on a PC', () => {
   });
 
   it('shows the machine description as prose and uses a plain preview in the machine list', () => {
-    expect(view('pc')).toContain('${prose(p.description)}');
-    expect(fn('pcRow')).toContain('normalize(mdPlain(p.description)) !== normalize(p.name)');
+    expect(view('pc')).toContain('${prose(desc)}');
+    expect(view('pc')).toContain('const desc = pcDesc(p);');
+    expect(fn('pcRow')).toContain('const description = pcDesc(p);');
+    expect(js).toContain("const pcDesc = (p) => (p.description && pcDescKey(mdPlain(p.description)) !== pcDescKey(p.name) ? p.description : '');");
     expect(fn('pcRow')).toContain('mdText(description)');
   });
 });
@@ -180,7 +182,7 @@ describe('PC actions', () => {
     expect(js).toContain("queued: ['Waiting for the PC', 'idle'], fetched: ['Taken by the PC', 'info'], done: ['Done', 'ok'], failed: ['Failed', 'bad'], expired: ['Expired', 'idle']");
   });
   it('does not offer Resume access after a disconnect', () => {
-    expect(v).toContain("dscGone ? '' : row({ lead: ic('play'), title: 'Resume access'");
+    expect(v).toContain("dscGone ? '' : pcAct('play', 'ok', 'Resume access'");
     expect(v).toContain("dscGone ? null : { label: 'Resume access'");
   });
 });
@@ -214,9 +216,26 @@ describe('Connector versions', () => {
     expect(c).toContain('data-ver="approve"');
     expect(c).toContain('data-ver="refuse"');
     expect(view('pcs')).toContain("S.me?.role === 'admin' ? await api('/connector/versions')");
-    expect(c).toContain('Approve signed connector releases automatically');
-    expect(view('pcs')).toContain("api('/connector/auto-approve', 'PUT', { on: va.checked })");
     expect(view('pcs')).toContain("arm(b, () => ver(b.dataset.v, 'refuse'), 'Yes, refuse')");
+  });
+  it('Auto-approve is a labelled switch before History, saved before it flips; no switch without the setting, and no checkbox row', () => {
+    const sw = js.slice(js.indexOf('const switchBtn = '), js.indexOf('\n', js.indexOf('const switchBtn = ')));
+    const card = new Function('esc', 'kd', 'info', 'pill', 'plural', 'dt', 'ago', 'CN_VER',
+      `${sw}\nconst PC_VER_AUTO = 'New signed releases are approved for every PC without asking you.';\n${fn('pcVerCard')}\nreturn pcVerCard;`)(
+      String, (title: string, right: string) => `<div class="kd-h"><h3>${title}</h3>${right}</div>`, (t: string) => `[i:${t}]`, (k: string) => k,
+      (n: number, w: string) => `${n} ${w}`, String, String, { approved: ['Approved', 'ok'], retired: ['Retired', 'idle'] }) as (V: unknown[], auto?: boolean) => string;
+    const V = [{ version: '1.0.30', status: 'approved', pcs: 5 }, { version: '1.0.29', status: 'retired', pcs: 0 }];
+    const on = card(V, true);
+    expect(on).toContain('<label class="pc-ver-auto" title="New signed releases are approved for every PC without asking you."><button type="button" class="switch on" role="switch" aria-checked="true" aria-label="Auto-approve. New signed releases are approved for every PC without asking you." id="pcVerAuto"></button><span>Auto-approve</span></label><button type="button" class="btn sm" id="pcVerMore"');
+    expect(on).toContain('[i:The newest approved version is supported. PCs running retired versions continue working and need an update. Auto-approve: New signed releases are approved for every PC without asking you.]');
+    expect(card(V, false)).toContain('<button type="button" class="switch" role="switch" aria-checked="false"');
+    expect(card(V)).not.toContain('pcVerAuto');
+    expect(card(V)).toContain('id="pcVerMore"');
+    expect(js).not.toMatch(/pc-release-policy|Approve signed connector releases automatically/);
+    expect(view('pcs')).toContain("va.onclick = () => run(async () => { const on = !va.classList.contains('on'); await api('/connector/auto-approve', 'PUT', { on }); flipSwitch(va); toast(on ? 'New signed releases are approved automatically' : 'New signed releases wait for your approval'); });");
+    const css = read('server', 'public', 'style.css');
+    expect(css).toContain('#pcVer>.kd-h{flex-wrap:wrap}');
+    expect(css).not.toContain('.pc-release-policy');
   });
 });
 

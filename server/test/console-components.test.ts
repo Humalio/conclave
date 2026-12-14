@@ -14,8 +14,8 @@ const slice = (from: string, to: string) => { const a = js.indexOf(from), b = js
 /** The building blocks, in the documented order. Changing this list changes console interface version 1, CONSOLE_API (docs/modules.md). */
 const BUILDING_BLOCKS = [
   'esc', 'ic', 'cap', 'plural', 'andList', 'MON', 'day', 'dt', 'planDate', 'ago', 'left', 'taSize', 'taB64', 'msgPre', 'mdClip',
-  'raw', 'txt', 'row', 'dz', 'kd', 'overline', 'pill', 'info', 'none', 'noneQ', 'vnote', 'vtools', 'codeBox', 'moreBtn', 'filterBtn', 'deliveryLine',
-  'selField', 'fbArea', 'fbVal', 'fieldErr', 'switchBtn', 'flipSwitch', 'arm', 'confirmOnce', 'onceArm', 'onSearch', 'chipSearch', 'csrchFit', 'csrchMark', 'tipIcons',
+  'raw', 'txt', 'row', 'dz', 'kd', 'overline', 'pill', 'info', 'none', 'noneQ', 'vnote', 'vtools', 'codeBox', 'moreBtn', 'filterBtn', 'deliveryLine', 'pcTile',
+  'selField', 'agentPicker', 'agentPickerSet', 'fbArea', 'fbVal', 'fieldErr', 'switchBtn', 'flipSwitch', 'arm', 'confirmOnce', 'onceArm', 'onSearch', 'chipSearch', 'csrchFit', 'csrchMark', 'tipIcons',
   'openSheet', 'closeSheet', 'fbSheet', 'dbhSheet', 'toast', 'undo', 'taFrame',
   '$', '$$', 'post', 'run', 'usProjects', 'prjTakesTeam', 'routeOf', 'go', 'openD', 'reopen', 'refresh',
 ];

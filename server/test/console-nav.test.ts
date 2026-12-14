@@ -50,7 +50,7 @@ const region = js.slice(js.indexOf('// ROUTES begin'), js.indexOf('// ROUTES end
 /* openD and go are stubbed to their navigation bookkeeping (navEnter, navClear), so the harness can open screens and press Back:
    open() is a click from the open screen (or from Home with none), go() a fresh visit, reload() the browser's history or a link. */
 const nav = (teams: Record<string, unknown>[] = [{ id: 'team_cd', name: 'Conclave Developers', project_id: 'prj_c', created_at: 1 }, { id: 'team_cr', name: 'Conclave Reviewers', project_id: 'prj_c', created_at: 2 }]) => {
-  const DR = { type: null as string | null, arg: null as unknown, origin: null as [string, unknown] | null, stack: [] as unknown[], walk: new Set<string>() };
+  const DR = { type: null as string | null, arg: null as unknown, origin: null as [string, unknown] | null, came: null as [string, unknown] | null, cames: new Map<string, unknown>(), stack: [] as unknown[], walk: new Set<string>() };
   const S = { teams };
   const AG = (id: string) => (id === 'agt_leonor' ? { label: 'Leonor' } : undefined);
   const K = (id: string) => (id === 'key_1' ? { label: 'Laptop key' } : undefined);
@@ -62,7 +62,7 @@ const nav = (teams: Record<string, unknown>[] = [{ id: 'team_cd', name: 'Conclav
   const window = { scrollTo() {} };
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const f = new Function('DR', 'S', 'AG', 'K', 'PC', 'keyName', 'cap', 'homeListArg', 'openD', 'go', 'window',
-    `${bpArgSrc};\n${region};\nreturn { ROUTES, navTrail, navChain, navFrom, navEnter, navClear, navBack, navGo, back, navHere, navName, navKey, navSeen, bpTeam, prjTeamFor, bpFrom };`);
+    `${bpArgSrc};\n${region};\nreturn { ROUTES, navTrail, navChain, navFrom, navEnter, navClear, navBack, navGo, back, navHere, navName, navKey, navSeen, bpTeam, prjTeamFor, bpFrom, navVia };`);
   n = { DR, S, ...f(DR, S, AG, K, PC, keyName, cap, homeListArg, openD, go, window) };
   n.open = (t: string, a: unknown) => openD(t, a);
   n.go = go;
@@ -234,8 +234,9 @@ describe('navTrail', () => {
     n.navHere('bp', 'prj_c|FR-1', { label: 'FR-1', section: 2 }); n.navHere('bp', 'prj_c|FR-2', { label: 'FR-2', section: 2 });
     n.go('blueprint', 'prj_c|2'); n.open('bp', 'prj_c|FR-2'); n.open('bp', 'prj_c|FR-1'); n.open('bp', 'prj_c|FR-2');
     const walk = n.walkBack();
-    // FR-1 does not go back to FR-2, which Back already left: it goes to the section, then its team, then Home.
-    expect(walk).toEqual(['bp/prj_c|FR-1', 'blueprint/prj_c|2', 'team/team_cd', 'home']);
+    // FR-1 does not go back to FR-2, which Back already left: it goes to the section, then Home, which the section was opened
+    // from (its marked step).
+    expect(walk).toEqual(['bp/prj_c|FR-1', 'blueprint/prj_c|2', 'home']);
   });
 
   it('forgets an origin from an earlier visit: a team reached from Home goes back Home (4.A4)', () => {
@@ -243,8 +244,7 @@ describe('navTrail', () => {
     n.open('ses', 'agt_leonor|overview'); n.open('team', 'team_cd');
     expect(n.backLabel()).toBe('Leonor');
     n.go('home'); n.go('task', 'team_cd|task_1');
-    n.navBack();
-    expect(n.at()).toBe('team/team_cd');
+    // Opened from Home, so Back goes Home (the marked step), not to Leonor from the earlier visit.
     expect(n.backLabel()).toBe('Home');
     n.navBack();
     expect(n.at()).toBe('home');
@@ -708,5 +708,94 @@ describe('a Blueprint link that names no team', () => {
     expect(holds('#blueprint/prj_c%7C2')(['blueprint', 'prj_c|2'])).toBe(true);
     expect(holds('#team/team_a')(['blueprint', 'prj_c|2'])).toBe(false);
     expect(holds('#blueprint/%')(['blueprint', 'prj_c|2'])).toBe(false);
+  });
+});
+
+/* The page the operator came from (docs/design-guidelines.md, Breadcrumb): navTrail().came is the index of that crumb, or -1. */
+describe('the breadcrumb marks the page you came from', () => {
+  const marked = (n: any) => { const tr = n.navTrail(n.DR.type, n.DR.arg); return tr.came >= 0 ? tr.crumbs[tr.came].label : null; };
+  it('marks the team when a task is opened from the team page, and Back and Esc go there', () => {
+    const n = nav();
+    n.go('team', 'team_cd'); n.open('task', 'team_cd|task_1');
+    expect(n.navTrail('task', 'team_cd|task_1').crumbs.map((c: any) => c.label)).toEqual(['Home', 'Conclave Developers']);
+    expect(marked(n)).toBe('Conclave Developers');
+    expect(n.backLabel()).toBe('Conclave Developers');
+    n.navBack();
+    expect(n.at()).toBe('team/team_cd');
+  });
+  it('marks the team, not Blueprint, when a Blueprint item is opened from the team page', () => {
+    const n = nav();
+    n.navHere('bp', 'prj_c|FR-1', { label: 'FR-1', section: 2 });
+    n.go('team', 'team_cd'); n.open('bp', 'prj_c|FR-1');
+    const tr = n.navTrail('bp', 'prj_c|FR-1');
+    expect(tr.crumbs.map((c: any) => c.type)).toContain('blueprint');
+    expect(marked(n)).toBe('Conclave Developers');
+    n.navBack();
+    expect(n.at()).toBe('team/team_cd');
+  });
+  it('marks Home when the page was opened from Home', () => {
+    const n = nav();
+    n.open('task', 'team_cd|task_1');
+    expect(marked(n)).toBe('Home');
+    n.go('home'); n.go('team', 'team_cd'); n.go('home'); n.go('task', 'team_cd|task_1');
+    expect(marked(n)).toBe('Home');
+  });
+  it('marks nothing after a link, a typed address or the browser history, nor a page that is not a step', () => {
+    const n = nav();
+    n.reload('task', 'team_cd|task_1');
+    expect(marked(n)).toBeNull();
+    expect(n.backLabel()).toBe('Conclave Developers');
+    // Opened from an agent: the agent is not a step, so no step is marked and none is added.
+    n.go('ses', 'agt_leonor|overview'); n.open('task', 'team_cd|task_1');
+    expect(marked(n)).toBeNull();
+    expect(n.navTrail('task', 'team_cd|task_1').crumbs.map((c: any) => c.label)).toEqual(['Home', 'Conclave Developers']);
+  });
+  it('marks the page a console link was clicked on, though the browser opens it like an address, and nothing for a pin', () => {
+    const n = nav();
+    n.navHere('bp', 'prj_c|FR-1', { label: 'FR-1', section: 2 });
+    n.go('team', 'team_cd'); n.navVia(['team', 'team_cd']); n.reload('bp', 'prj_c|FR-1');
+    expect(marked(n)).toBe('Conclave Developers');
+    n.navBack();
+    expect(n.at()).toBe('team/team_cd');
+    n.go('home'); n.navVia(null); n.open('team', 'team_cd'); n.open('task', 'team_cd|task_1');
+    expect(marked(n)).toBe('Conclave Developers');
+    n.go('home'); n.navVia(null); n.open('task', 'team_cd|task_1');
+    expect(marked(n)).toBeNull();
+  });
+  it('keeps the mark over a redraw and a tab switch, returns it with Back, and forgets it in a new visit', () => {
+    const n = nav();
+    n.go('team', 'team_cd'); n.open('tpage', 'team_cd|members');
+    expect(marked(n)).toBe('Conclave Developers');
+    n.open('tses', 'team_cd');
+    n.navBack();
+    expect(n.at()).toBe('tpage/team_cd|members');
+    expect(marked(n)).toBe('Conclave Developers');
+    n.navEnter('tpage', 'team_cd|dirs', true); // a tab switch
+    expect(marked(n)).toBe('Conclave Developers');
+    n.go('home'); n.reload('tpage', 'team_cd|members');
+    expect(marked(n)).toBeNull();
+  });
+});
+
+describe('the breadcrumb renderer marks one step and keeps it on phones', () => {
+  const src = js.slice(js.indexOf('function crumbsH('), js.indexOf('\n}\n', js.indexOf('function crumbsH(')) + 2);
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval
+  const crumbsH = new Function('ic', 'esc', src + '\nreturn crumbsH;')((n: string, c = '') => '<svg class="i ' + c + '" data-i="' + n + '"></svg>', (v: unknown) => String(v));
+  const html = crumbsH([{ label: 'Home', href: '#home' }, { label: 'LANTEK', href: '#team/t', from: true }, { label: 'Blueprint', href: '#blueprint/p' }, { label: 'CAP-07', cur: true }]);
+  it('gives only the step you came from the accent class, a back arrow and "Back to"', () => {
+    expect(html.match(/cr-from-link/g)).toHaveLength(1);
+    expect(html).toContain('<span class="cr cr-mid cr-from">');
+    expect(html).toContain('<a href="#team/t" class="cr-from-link" aria-label="Back to LANTEK"><svg class="i " data-i="ret"></svg><span>LANTEK</span></a>');
+    expect(html).toContain('<span class="cr cr-mid"><svg class="i sep" data-i="chev"></svg><a href="#blueprint/p"><span>Blueprint</span></a></span>');
+  });
+  it('keeps the marked step when the middle steps collapse to "…", on phones and in a folded header, with tokens only', () => {
+    const css = readFileSync(join(process.cwd(), 'public', 'style.css'), 'utf8');
+    expect(css).toContain('@media (max-width:767.98px){.crumbs .cr-mid.cr-from{display:inline-flex}}');
+    expect(css).toContain('.dh.one.fold .crumbs .cr-mid.cr-from{display:inline-flex}');
+    const rule = /\.crumbs \.cr-from-link,[^{]*\{([^}]*)\}/.exec(css)![1]!;
+    expect(rule).toContain('color:var(--accent-t)');
+    expect(rule).toContain('background:var(--accent-soft)');
+    expect(rule).toContain('border-radius:var(--r-chip)');
+    expect(rule).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
   });
 });

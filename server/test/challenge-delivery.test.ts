@@ -133,6 +133,10 @@ it('returns delayed evidence to the same lead and delivers one operator decision
     // The lead's connector has completed its wake; the evidence can arrive in a later turn.
     expect(await takeWakes()).toEqual([]);
     const evidence = 'The experiment found a five-point gain.';
+    // A short form belongs to the lead's recommendation only: on an evidence turn it is refused and the turn stays.
+    const early = await source.call('challenge_reply', { challenge_id, text: evidence, turn_revision: opened.structuredContent!.turn_revision, in_short: 'Ship it' });
+    expect(early.isError).toBe(true);
+    expect(JSON.stringify(early.content)).toContain('recommendation turn only');
     const observed = await reply(source, evidence, opened.structuredContent!.turn_revision);
     expect(observed.structuredContent).toMatchObject({ stage: 'recommendation', turn_agent_id: host.id });
     expect((await reply(source, evidence, opened.structuredContent!.turn_revision)).isError).toBe(true);
@@ -141,16 +145,25 @@ it('returns delayed evidence to the same lead and delivers one operator decision
     const resumed = await host.call('challenge_read', { challenge_id });
     expect(JSON.stringify(resumed.content)).toContain(evidence);
     expect(resumed.structuredContent?.challenge).toMatchObject({ lead_id: host.id, turn_agent_id: host.id });
+    // The lead is asked for the short form the operator reads first.
+    expect(resumed.structuredContent?.next_action).toMatch(/in_short.*points/);
     const recommendation = 'Run a larger held-back validation before release.';
-    const concluded = await reply(host, recommendation, observed.structuredContent!.turn_revision);
+    const points = [
+      { label: 'Direction', text: 'Validate on held-back runs first.' },
+      { label: 'Decision rule', text: 'Release only if the gain holds.' },
+    ];
+    const tooMany = await host.call('challenge_reply', { challenge_id, text: recommendation, turn_revision: observed.structuredContent!.turn_revision, points: [...points, ...points, points[0]] });
+    expect(tooMany.isError).toBe(true);
+    const concluded = await host.call('challenge_reply', { challenge_id, text: recommendation, turn_revision: observed.structuredContent!.turn_revision, in_short: 'a larger held-back validation before release', points });
     expect(concluded.structuredContent).toMatchObject({ stage: 'decision', turn_agent_id: null });
     expect((await reply(host, recommendation, observed.structuredContent!.turn_revision)).isError).toBe(true);
     expect(await takeWakes()).toEqual([]);
     const { cookie } = await adminLogin(base);
     const decision = await fetch(base + '/api/challenges/' + challenge_id, { headers: { cookie } });
     expect(decision.status).toBe(200);
-    const operatorView = (await decision.json()) as { challenge: { stage: string }; messages: { text: string }[] };
+    const operatorView = (await decision.json()) as { challenge: { stage: string; recommendation_in_short: string | null; recommendation_points: unknown }; messages: { text: string }[] };
     expect(operatorView.challenge.stage).toBe('decision');
+    expect(operatorView.challenge).toMatchObject({ recommendation: recommendation, recommendation_in_short: 'a larger held-back validation before release', recommendation_points: points });
     expect(operatorView.messages.filter((m) => m.text === recommendation)).toHaveLength(1);
     const inbox = await fetch(base + '/api/needs-you', { headers: { cookie } });
     expect(inbox.status).toBe(200);

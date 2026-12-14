@@ -64,17 +64,33 @@ export async function syncProjectRepository({ folder, scratch, attachment, selec
   const checkpointRef = 'refs/conclave/checkpoint/' + tag;
   const pendingRef = 'refs/conclave/publishing/' + tag;
   const bundlePath = join(tmp, 'transfer.bundle');
+  // A history over the limit is refused for that head: it is not packed again until the commit or the draft changes.
+  const tooLargeFile = join(scratch, 'too-large.json');
+  const tooLargeKey = String(attachment.id) + ':' + String(attachment.branch || 'main');
+  const tooLarge = async () => { try { return JSON.parse(await readFile(tooLargeFile, 'utf8')); } catch { return {}; } };
+  const noteTooLarge = async (kind, head) => {
+    const all = await tooLarge();
+    if (head) all[tooLargeKey + ':' + kind] = head; else delete all[tooLargeKey + ':' + kind];
+    await writeFile(tooLargeFile, JSON.stringify(all), { mode: 0o600 });
+  };
+  const refuseTooLarge = async (kind, head) => { await noteTooLarge(kind, head); throw new Error('bundle_too_large'); };
   async function publish(kind, base, head) {
+    if ((await tooLarge())[tooLargeKey + ':' + kind] === head) throw new Error('bundle_too_large');
+    // Git's own count of the history's packed size, before any packing. A loose object counts more than it packs to,
+    // so only a history well past the limit is refused from the estimate; the bundle's own size decides the rest.
+    const estimate = await git(['rev-list', '--objects', '--disk-usage', head]).then(Number, () => NaN);
+    if (estimate > 2 * LIMIT) await refuseTooLarge(kind, head);
     const bare = join(tmp, kind + '.git');
     await run(tmp, ['init', '--bare', '--quiet', bare]);
     const objectDir = await git(['rev-parse', '--path-format=absolute', '--git-path', 'objects']);
     const alternate = { GIT_ALTERNATE_OBJECT_DIRECTORIES: objectDir };
     await run(bare, ['update-ref', snapshotRef, head], alternate);
     await run(bare, ['bundle', 'create', bundlePath, snapshotRef], alternate);
-    if ((await stat(bundlePath)).size > LIMIT) throw new Error('bundle_too_large');
+    if ((await stat(bundlePath)).size > LIMIT) await refuseTooLarge(kind, head);
     const bundle = (await readFile(bundlePath)).toString('base64');
     check();
     await api.put(kind, { base, head, bundle });
+    if ((await tooLarge())[tooLargeKey + ':' + kind]) await noteTooLarge(kind, null);
   }
   async function receive(kind, head, ref) {
     if (!OID.test(head)) throw new Error('invalid_head');
@@ -273,7 +289,7 @@ export async function runProjectRepositories(home, hubKey, hub, headers, { log =
           gitBin: gitPath(home) || 'git', api, approved });
       } catch (e) {
         log('Repository sync will retry (' + e.message + ').');
-        status = { status: e.message === 'remote_changed' ? 'waiting' : 'error', head: null };
+        status = { status: e.message === 'remote_changed' ? 'waiting' : e.message === 'bundle_too_large' ? 'too_large' : 'error', head: null };
       } finally {
         busyFolders.delete(localPath);
       }

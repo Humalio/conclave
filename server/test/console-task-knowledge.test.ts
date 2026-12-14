@@ -33,7 +33,33 @@ it('uses the member decision route and hides mutation controls in read-only view
   expect(html).not.toContain('data-knowledge-remove');
   expect(html).not.toContain('data-knowledge-add');
   expect(render(true)([])).toBe('');
-  expect(render()([], { canEdit: true })).toContain('Link source');
+  expect(render()([], { canEdit: true })).toBe('');
+});
+
+it('hides the card while nothing is linked, for editors and readers, and shows it from the first source', () => {
+  expect(render()([])).toBe('');
+  expect(render()([], { canEdit: true, showAccess: true, citationsPath: '/api/x/knowledge' })).toBe('');
+  expect(render()(undefined, { canEdit: true })).toBe('');
+  const one = render()([note], { canEdit: true });
+  expect(one).toContain('aria-label="Relevant knowledge"');
+  expect(one).toContain('Review lesson');
+  expect(one).toContain('data-knowledge-add');
+  expect(one).not.toContain('No sources linked');
+  // Removing the last source redraws the task with an empty list: the card goes away again.
+  expect(render()([note].filter((r) => r.id !== 'ref-note'), { canEdit: true })).toBe('');
+});
+
+it('keeps "Link source" in the task actions on desktop and phone while the card is hidden', () => {
+  const task = js.slice(js.indexOf('const canLink = operator'), js.indexOf('// Main content and People stack'));
+  expect(task).toContain('const linkFirst = canLink && !relevant_knowledge.length;');
+  // Desktop: a header action next to the other task actions.
+  expect(task).toContain('${linkFirst ? `<button type="button" class="btn sm" id="tkKnowledgeAdd" data-knowledge-add>${ic(\'plus\')}Link source</button>` : \'\'}');
+  // Phone: the same entry in the task bar's menu, opening the same sheet.
+  expect(task).toContain("linkFirst ? { label: 'Link source', icon: 'plus', fn: () => taskKnowledgeAdd(");
+  // Either button opens "Link relevant knowledge" and redraws the task, so the card appears or disappears without a reload.
+  expect(task).toContain("const knowledgeAdd = $('[data-knowledge-add]', box) || $('#tkKnowledgeAdd');");
+  expect(task).toContain('taskKnowledgeAdd(knowledgeAdd, knowledgePath, redrawTask)');
+  expect(fn('taskKnowledgeAdd')).toContain("title: 'Link relevant knowledge'");
 });
 
 it('uses that same component in task details and before the verdict in the review sheet', () => {

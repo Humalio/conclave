@@ -55,7 +55,7 @@ export interface Measures {
   bars: Record<string, Bar>;
 }
 export interface Health { key: string; health: string; at: number; team_id: string | null; age_days: number; stale: boolean; escalate: boolean }
-export interface PaperState { key: string; title: string; status: string | null; target_at: number | null; team_id: string | null; supported: number; total: number; ready: boolean; holding: string[] }
+export interface PaperState { key: string; title: string; status: string | null; target_at: number | null; team_id: string | null; supported: number; total: number; ready: boolean; holding: string[]; published_at?: number | null }
 
 export class BlueprintViews {
   constructor(private readonly db: Db, private readonly bp: Blueprint) {}
@@ -100,6 +100,31 @@ export class BlueprintViews {
     if (!r) return null;
     const age = Math.floor((now - r.created_at) / DAY);
     return { key: r.key, health: String(r.fields['health'] ?? 'unknown'), at: r.created_at, team_id: r.team_id, age_days: age, stale: age > REPORT_STALE_DAYS, escalate: r.fields['escalate'] === true };
+  }
+
+  /**
+   * The papers of a team page's tiles (§9): open papers first in deadline order (a rejected one stays among them, as before),
+   * then the finished ones: accepted, then published, newest first. A published paper carries the time it was marked
+   * published (from the Blueprint's history), or null when the history does not say.
+   */
+  private cardPapers(projectId: string, papers: PaperState[]): PaperState[] {
+    const group = (x: PaperState) => (x.status === 'accepted' ? 1 : x.status === 'published' ? 2 : 0);
+    const published = papers.some((x) => x.status === 'published') ? this.publishedAt(projectId) : new Map<string, number>();
+    const list = papers.map((x) => (x.status === 'published' ? { ...x, published_at: published.get(x.key) ?? null } : x));
+    const when = (x: PaperState) => (x.status === 'published' ? x.published_at ?? x.target_at : x.target_at) ?? -Infinity;
+    return list.map((x, i) => ({ x, i })).sort((a, b) => group(a.x) - group(b.x) || (group(a.x) ? when(b.x) - when(a.x) : 0) || a.i - b.i).map((e) => e.x);
+  }
+
+  /** When each paper of the project became published: the revision that last moved it to published, from its status history. */
+  private publishedAt(projectId: string): Map<string, number> {
+    const rows = this.db.prepare(`SELECT i.key, r.at, json_extract(r.snapshot,'$.status') AS status FROM bp_revisions r JOIN bp_items i ON i.id=r.item_id
+      WHERE i.project_id=? AND i.kind='paper' AND i.status='published' AND i.deleted_at IS NULL ORDER BY i.key, r.rev`).all(projectId) as { key: string; at: number; status: string | null }[];
+    const at = new Map<string, number>(), was = new Map<string, string | null>();
+    for (const r of rows) {
+      if (r.status === 'published' && was.get(r.key) !== 'published') at.set(r.key, r.at);
+      was.set(r.key, r.status);
+    }
+    return at;
   }
 
   papers(projectId: string, items: Item[]): PaperState[] {
@@ -240,8 +265,9 @@ export class BlueprintViews {
     const IMPACT: Record<string, number> = { high: 0, medium: 1, low: 2 };
     const risks = items.filter((i) => i.kind === 'risk' && i.status === 'open')
       .sort((a, b) => (IMPACT[String(a.fields['impact'])] ?? 3) - (IMPACT[String(b.fields['impact'])] ?? 3) || a.key.localeCompare(b.key));
-    // A published paper is done: it leaves the card's papers and their deadlines; the card counts it, and Research lists it.
-    const allPapers = this.papers(p.id, items), papers = allPapers.filter((x) => x.status !== 'published');
+    // A published paper is done: the card still shows it (after the open and accepted ones), but it has no deadline, so the
+    // nearest deadline leaves it out; the card counts it, and Research lists it.
+    const allPapers = this.papers(p.id, items), open = allPapers.filter((x) => x.status !== 'published'), papers = this.cardPapers(p.id, allPapers);
     const teams = this.teamsOf(p.id);
     const requests = projectRequests(this.db, p.id, team?.id);
     return {
@@ -263,7 +289,7 @@ export class BlueprintViews {
       health: this.health(own, now),
       next_milestone: ms ? { key: ms.key, title: ms.title, status: ms.status, target_at: (ms.fields['target_at'] as number | undefined) ?? null, delivered: this.delivered(p.id, ms.key, all) } : null,
       // The nearest deadline is a paper still being written or under review: an accepted or rejected one has none to meet.
-      papers, published_papers: allPapers.length - papers.length, nearest_paper: papers.find((x) => isOpen('paper', x.status)) ?? null,
+      papers, published_papers: allPapers.length - open.length, nearest_paper: open.find((x) => isOpen('paper', x.status)) ?? null,
       plain,
       // The card's Dropped row: the retired items of this part (§6.1, selection `dropped`).
       dropped: count(items, (i) => isRetired(i.kind, i.status)),
@@ -273,7 +299,7 @@ export class BlueprintViews {
       needs_me: this.needsMe(p.id, items, part ? team!.id : undefined, shared),
       parts: team ? undefined : teams.map((t) => {
         const mine = all.filter((i) => i.team_id === t.id);
-        return { team: { id: t.id, name: t.name, status: t.status }, items: mine.length, measures: this.measures(p.kind, mine, now), health: this.health(mine, now), papers: this.papers(p.id, mine).filter((x) => x.status !== 'published').map((x) => ({ key: x.key, ready: x.ready, supported: x.supported, total: x.total })) };
+        return { team: { id: t.id, name: t.name, status: t.status }, items: mine.length, measures: this.measures(p.kind, mine, now), health: this.health(mine, now), papers: this.cardPapers(p.id, this.papers(p.id, mine)).map((x) => ({ key: x.key, status: x.status, ready: x.ready, supported: x.supported, total: x.total })) };
       }),
     };
   }

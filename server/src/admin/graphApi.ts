@@ -5,6 +5,7 @@ import type { Db } from '../db/db.js';
 import type { Audit, Actor } from '../audit/audit.js';
 import type { Graph } from '../graph/graph.js';
 import type { OwnerScope } from '../policy/ownerScope.js';
+import { KgExplorer } from '../graph/explorer.js';
 
 export function registerGraphAdmin(api: FastifyInstance, d: { db: Db; audit: Audit; graph: Graph; ownerScope?: OwnerScope }, actor: (req: FastifyRequest) => Actor): void {
   const { graph, audit } = d;
@@ -18,6 +19,19 @@ export function registerGraphAdmin(api: FastifyInstance, d: { db: Db; audit: Aud
   api.get('/api/graph/neighborhood', async (req) => {
     const { entity } = z.object({ entity: z.string().min(1).max(100).optional() }).parse(req.query);
     return graph.ext.entityNeighborhood(entity);
+  });
+  // The knowledge graph explorer (design kg-explorer, revision 1): admin only, read-only.
+  const explorer = new KgExplorer(graph);
+  const ref = z.string().min(1).max(100);
+  api.get('/api/graph/overview', async () => explorer.overview());
+  api.get('/api/graph/focus', async (req) => {
+    const q = z.object({ entity: ref.optional(), hops: z.enum(['1', '2']).optional(), conflicts: z.enum(['0', '1']).optional(),
+      type: z.string().max(100).optional(), offset: z.coerce.number().int().min(0).max(100_000).optional(), project: ref.optional() }).strict().parse(req.query);
+    return explorer.focus({ entity: q.entity, hops: q.hops === '2' ? 2 : 1, conflicts: q.conflicts === '1', type: q.type, offset: q.offset, project: q.project });
+  });
+  api.get('/api/graph/pair', async (req) => {
+    const q = z.object({ a: ref, b: ref.optional(), project: ref.optional() }).strict().parse(req.query); // no b: all of a's claims
+    return explorer.pair(q.a, q.b, q.project);
   });
   api.get('/api/graph/flags/:id/evidence', async (req) => {
     const id = z.string().min(1).max(100).parse((req.params as { id: string }).id);

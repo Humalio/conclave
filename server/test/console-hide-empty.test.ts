@@ -18,7 +18,7 @@ describe('empty sections are hidden', () => {
   });
   it('a PC page has no empty Teams card, and no "· 0" or "No …" line in its Agents and App keys cards', () => {
     expect(js).toContain("const tmCard = !tm.length ? ''");
-    expect(js).toContain("const agCard = !agAll.length && !on ? ''");
+    expect(js).toContain("const agCard = !agAll.length ? (on ? agEmpty : '') :"); // an active PC with no agents gets the dashed Add the first agent card
     expect(js).toContain("kd(`App keys${apps.length ? ` · ${apps.length}` : ''}`");
     for (const gone of ['No agents on this PC yet', 'No app keys', 'No team has an agent on this PC']) expect(js, gone).not.toContain(gone);
   });

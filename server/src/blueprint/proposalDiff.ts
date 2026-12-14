@@ -19,11 +19,24 @@ export interface TextDiff {
 const SIMILAR = 0.6;
 /** Largest table (cells) the LCS builds; bigger inputs keep their common ends and show the middle as replaced. */
 const LCS_CELLS = 1_000_000;
+/**
+ * A changed block of more removed × added sentences than this is not paired sentence by sentence: the removed text is shown, then
+ * the added text. Pairing compares every removed sentence with the added ones, so a long rewrite would cost seconds (finding 1 of
+ * the review of the pushed main: a 16,000-character body took 12 s on the hub's one thread).
+ */
+const PAIR_BLOCK = 400;
+/** Word comparisons (LCS cells) one text may spend on pairing and word-level edits; past it, the rest is shown as rewritten. */
+const WORD_CELLS = 1_000_000;
 
 type Edit = { t: 'eq'; a: number; b: number } | { t: 'del'; a: number } | { t: 'ins'; b: number };
+/** What is left of a text's word-comparison budget (WORD_CELLS); the sentence-level alignment does not draw on it. */
+type Budget = { left: number };
 
-/** Common prefix and suffix are kept, then the middle is aligned with a longest common subsequence. */
-function align(a: string[], b: string[]): Edit[] {
+/**
+ * Common prefix and suffix are kept, then the middle is aligned with a longest common subsequence. With a budget, the table is
+ * built only if it fits in what is left (and that is spent); otherwise the middle is shown as replaced.
+ */
+function align(a: string[], b: string[], budget?: Budget): Edit[] {
   let lo = 0;
   while (lo < a.length && lo < b.length && a[lo] === b[lo]) lo++;
   let hiA = a.length, hiB = b.length;
@@ -31,7 +44,8 @@ function align(a: string[], b: string[]): Edit[] {
   const out: Edit[] = [];
   for (let i = 0; i < lo; i++) out.push({ t: 'eq', a: i, b: i });
   const n = hiA - lo, m = hiB - lo;
-  if (n * m <= LCS_CELLS) {
+  if (n * m <= LCS_CELLS && (!budget || n * m <= budget.left)) {
+    if (budget) budget.left -= n * m;
     const w = m + 1, dp = new Uint32Array((n + 1) * w);
     for (let i = n - 1; i >= 0; i--) {
       for (let j = m - 1; j >= 0; j--) {
@@ -79,20 +93,19 @@ export function sentences(text: string): string[] {
 const wordsOf = (s: string): string[] => s.match(/\S+\s*/g) ?? [];
 const normalized = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
-/** The share of words two sentences have in common, 0 to 1. */
-function similarity(a: string, b: string): number {
-  const wa = wordsOf(a).map(normalized), wb = wordsOf(b).map(normalized);
+/** The share of words two sentences (as normalized words) have in common, 0 to 1. */
+function similarity(wa: string[], wb: string[], budget: Budget): number {
   if (!wa.length && !wb.length) return 1;
   if (!wa.length || !wb.length) return 0;
-  const same = align(wa, wb).filter((e) => e.t === 'eq').length;
+  const same = align(wa, wb, budget).filter((e) => e.t === 'eq').length;
   return (2 * same) / (wa.length + wb.length);
 }
 
 /** Word-level track changes for two similar sentences; null when the edits are too scattered to read (then it is a rewrite). */
-function wordLevel(a: string, b: string): Seg[] | null {
+function wordLevel(a: string, b: string, budget: Budget): Seg[] | null {
   const wa = wordsOf(a), wb = wordsOf(b);
   const ka = wa.map(normalized), kb = wb.map(normalized);
-  const edits = align(ka, kb);
+  const edits = align(ka, kb, budget);
   let runs = 0, prevChange = false;
   for (const e of edits) {
     const change = e.t !== 'eq';
@@ -114,9 +127,27 @@ function wordLevel(a: string, b: string): Seg[] | null {
   return segs;
 }
 
+/**
+ * Long texts already compared, by their two sides: the proposals list draws every proposal's diff on each read, so a text is
+ * worked out once per proposal version, not once per read. Short texts are cheap and are not kept.
+ */
+const TEXT_CACHE = new Map<string, TextDiff>();
+const TEXT_CACHE_MIN = 2_000, TEXT_CACHE_MAX = 64;
+
 /** Text as track changes: a sentence unchanged, edited word by word, rewritten (struck whole, new one after) or added or removed. */
 export function diffText(before: string | null | undefined, after: string | null | undefined): TextDiff {
   const a = before ?? '', b = after ?? '';
+  if (a.length + b.length < TEXT_CACHE_MIN) return diffTextNow(a, b);
+  const key = `${a.length}:${a}\u0000${b}`;
+  const hit = TEXT_CACHE.get(key);
+  if (hit) { TEXT_CACHE.delete(key); TEXT_CACHE.set(key, hit); return hit; }
+  const d = diffTextNow(a, b);
+  TEXT_CACHE.set(key, d);
+  if (TEXT_CACHE.size > TEXT_CACHE_MAX) TEXT_CACHE.delete(TEXT_CACHE.keys().next().value!);
+  return d;
+}
+
+function diffTextNow(a: string, b: string): TextDiff {
   const counts = { same: 0, reworded: 0, added: 0, removed: 0 };
   if (a === b) {
     const n = sentences(a).length;
@@ -130,6 +161,9 @@ export function diffText(before: string | null | undefined, after: string | null
     if (last && last.t === t) last.s += s; else segs.push({ t, s });
   };
   const edits = align(sa.map(normalized), sb.map(normalized));
+  const budget: Budget = { left: WORD_CELLS };
+  const wordKeys = new Map<string, string[]>();
+  const keysOf = (s: string) => { let k = wordKeys.get(s); if (!k) { k = wordsOf(s).map(normalized); wordKeys.set(s, k); } return k; };
   let i = 0;
   while (i < edits.length) {
     const e = edits[i]!;
@@ -140,13 +174,18 @@ export function diffText(before: string | null | undefined, after: string | null
       if (x.t === 'del') del.push(sa[x.a] ?? ''); else ins.push(sb[x.b] ?? '');
       i++;
     }
+    if (del.length * ins.length > PAIR_BLOCK) { // too big to pair: the removed text, then the added text
+      for (const d of del) { push('del', d); counts.removed++; }
+      for (const s of ins) { push('add', s); counts.added++; }
+      continue;
+    }
     let j = 0;
     for (const d of del) {
       let best = -1;
-      for (let k = j; k < ins.length; k++) if (similarity(d, ins[k] ?? '') >= SIMILAR) { best = k; break; }
+      for (let k = j; k < ins.length; k++) if (similarity(keysOf(d), keysOf(ins[k] ?? ''), budget) >= SIMILAR) { best = k; break; }
       if (best < 0) { push('del', d); counts.removed++; continue; }
       for (; j < best; j++) { push('add', ins[j] ?? ''); counts.added++; }
-      const words = wordLevel(d, ins[best] ?? '');
+      const words = wordLevel(d, ins[best] ?? '', budget);
       if (words) for (const s of words) push(s.t, s.s);
       else { push('del', d); push('add', ins[best] ?? ''); }
       counts.reworded++;
@@ -337,8 +376,21 @@ function upsertRows(cur: CurItem | undefined, op: Extract<Op, { op: 'upsert' }>)
   if (op.team_id !== undefined) push(fieldRow('team_id', cur?.team_id ?? null, op.team_id));
   if (op.parent_key !== undefined) push(fieldRow('parent_key', cur?.parent_key ?? null, op.parent_key));
   for (const [f, v] of Object.entries(op.fields ?? {})) {
-    if (op.kind === 'summary' && f === 'roadmap') continue; // charts: their own section
+    if (op.kind === 'summary' && f === 'roadmap') { rows.push(...roadmapWordingRows(cur?.fields?.[f], v)); continue; } // charts: their own section
     push(fieldRow(f, cur?.fields?.[f] ?? null, v));
+  }
+  return rows;
+}
+
+/** The wording of the summary's Roadmap copy (its title, summary and objective), one text row per part; the views are the charts section. */
+function roadmapWordingRows(before: unknown, after: unknown): FieldRow[] {
+  const obj = (x: unknown) => (x && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, unknown> : {});
+  const b = obj(before), a = obj(after);
+  const rows: FieldRow[] = [];
+  for (const k of new Set([...Object.keys(b), ...Object.keys(a)])) {
+    if (k === 'views') continue;
+    const r = fieldRow(`roadmap.${k}`, b[k] ?? null, a[k] ?? null, { text: typeof (a[k] ?? b[k]) === 'string' });
+    if (r) rows.push({ ...r, label: `Roadmap ${label(k).toLowerCase()}` });
   }
   return rows;
 }
@@ -452,7 +504,9 @@ export function proposalDiff(input: ProposalDiffInput): ProposalDiff {
       const cur = input.item(u.key);
       const rows = upsertRows(cur, u);
       if (u.kind === 'summary' && u.fields && 'roadmap' in u.fields && input.roadmapProposed) {
-        charts = diffRoadmapViews(input.roadmapToday, input.roadmapProposed(u));
+        // Wording only, with no views: the hub keeps today's charts when it applies it, so they are compared with themselves,
+        // never shown as removed; the wording change is in the rows.
+        charts = diffRoadmapViews(input.roadmapToday, input.roadmapProposed(u) ?? input.roadmapToday);
       }
       const status: OpStatus = !cur ? 'new' : rows.length ? 'changed' : 'unchanged';
       od = { index, op: 'upsert', key: u.key, kind: u.kind, title: u.title ?? cur?.title ?? u.key, status, reason: op.reason ?? null, rows, takes_with: [],

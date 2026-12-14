@@ -123,7 +123,7 @@ export class Access {
       this.db.prepare('UPDATE access_requests SET status=?, decided_by=?, decided_at=? WHERE id=?').run(partial ? 'partially_approved' : 'approved', actor.id, now, id);
     });
     this.audit.event(actor, 'access.approve', { kind: 'access_request', id }, { grant: gid, resource, actions, seconds: dur, partial });
-    this.keys.notify(r.agent_id, 'access_decision', `Your access request ${id} was ${partial ? 'partially approved' : 'approved'}: ${actions.join(', ')} on ${resource} until ${new Date(now + dur * 1000).toISOString()}.`);
+    this.keys.notify(r.agent_id, 'access_decision', `Your access request ${id} was ${partial ? 'partially approved' : 'approved'}: ${actions.join(', ')} on ${resource} until ${new Date(now + dur * 1000).toISOString()}.`, { kind: 'access_request', id }, r.team_id ?? undefined);
     return { request: this.get(id)!, grant_id: gid, not_after: now + dur * 1000 };
   }
 
@@ -131,7 +131,7 @@ export class Access {
     const r = this.mustPending(id);
     this.db.prepare("UPDATE access_requests SET status='denied', decided_by=?, decision_note=?, decided_at=? WHERE id=?").run(actor.id, note, Date.now(), id);
     this.audit.event(actor, 'access.deny', { kind: 'access_request', id }, { note });
-    this.keys.notify(r.agent_id, 'access_decision', `Your access request ${id} was denied${note ? `: ${note}` : '.'}`);
+    this.keys.notify(r.agent_id, 'access_decision', `Your access request ${id} was denied${note ? `: ${note}` : '.'}`, { kind: 'access_request', id }, r.team_id ?? undefined);
     return this.get(id)!;
   }
   private mustPending(id: string): RequestRow {

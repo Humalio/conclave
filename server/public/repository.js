@@ -3,6 +3,7 @@ export function repositoryStatus(a, branch, enabled) {
   if (!enabled) return ['Sync paused', 'idle'];
   if (a.status === 'diverged') return ['Needs reconciliation on PC', 'warn'];
   if (a.status === 'error') return ['Sync needs attention on PC', 'bad'];
+  if (a.status === 'too_large') return ['Too large to sync', 'bad'];
   if (a.resume) return ['Awaiting draft restore', 'info'];
   if (!a.observed_at) return ['Awaiting PC confirmation', 'info'];
   if (a.unselected > 0) return [`${a.unselected} ${a.unselected === 1 ? 'file' : 'files'} only on PC`, 'warn'];
@@ -44,7 +45,8 @@ export function createRepositorySheet({ $, api, esc, ic, row, kv, pill, dt, over
         + (data.enabled ? `<details class="task-brief"><summary>${ic('chev')}What gets saved?</summary>
           <p>Commits on the linked branch are shared. Your private draft saves staged and unstaged edits and the untracked files you select on the PC.</p>
           <p>Ignored and unselected untracked files stay on the PC. Changes to tracked credential-like files can block a draft.</p>
-          <p>Select an untracked file with <code>conclave destinations include &lt;destination-id&gt; &lt;relative-file&gt; --hub &lt;hub&gt;</code>.</p></details>` : '')
+          <p>Select an untracked file with <code>conclave destinations include &lt;destination-id&gt; &lt;relative-file&gt; --hub &lt;hub&gt;</code>.</p>
+          <p>On the PC, approve a folder for this project with <code>conclave destinations access &lt;destination-id&gt; --repository-sync --repository-project ${esc(project.id)} --hub &lt;hub&gt;</code>. Only this project can attach it.</p></details>` : '')
         + (data.can_manage && (data.candidates.length || data.repository_members.length) ? button('access', 'Repository access') : '')
         + actions(button('refresh', 'Refresh status') + (data.enabled ? button('attach', 'Work locally', 'pri') : '')), focus);
     }
@@ -54,7 +56,8 @@ export function createRepositorySheet({ $, api, esc, ic, row, kv, pill, dt, over
     }
     function attachment() {
       const a = current, branch = branchFor(a.branch);
-      const note = { diverged: 'Review the two histories on this PC before syncing.', error: 'Check the connector on this PC and its folder permission.' }[a.status];
+      const note = { diverged: 'Review the two histories on this PC before syncing.', error: 'Check the connector on this PC and its folder permission.',
+        too_large: 'This branch’s history, or the private draft, is over the 32 MB sync limit. The PC tries again only when the commit or the draft changes.' }[a.status];
       display(overline(a.machine_label) + kv('Folder', esc(a.destination_label)) + kv('Branch', esc(a.branch))
         + kv('Last PC report', esc(dt(a.observed_at))) + kv('Status', pill(...repositoryStatus(a, branch, data.enabled)))
         + kv('Reported commit', oid(a.head)) + kv('Reported draft', oid(a.checkpoint))
@@ -109,7 +112,7 @@ export function createRepositorySheet({ $, api, esc, ic, row, kv, pill, dt, over
           return display('<p>Restore your latest private draft when the connector finds a clean checkout?</p>' + actions(cancel() + button('request-restore', 'Request restore', 'pri')));
         case 'request-restore': await api(attachmentPath + '/resume', 'POST', {}); break;
         case 'detach':
-          return display('<p>Disconnect this working folder? Future changes will stay on the PC.</p>' + actions(cancel() + button('disconnect', 'Disconnect folder', 'bad')));
+          return display('<p>Disconnect this working folder? Future changes will stay on the PC. If no other of your folders syncs this branch, your private draft on the hub is deleted too.</p>' + actions(cancel() + button('disconnect', 'Disconnect folder', 'bad')));
         case 'disconnect': await api(attachmentPath, 'DELETE'); break;
         case 'access':
           return display(overline('Repository access') + '<p class="hint">Selected members can read and publish shared commits.</p>'

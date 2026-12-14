@@ -86,12 +86,20 @@ describe('a paper\'s steps after submission', () => {
     expect(n[0]).toContain(`Note: ${DOI}`);
   });
 
-  it('a published paper leaves the card\'s papers and the nearest deadline; the card counts it and Research lists it', async () => {
+  it('a published paper stays on the card after the open ones, with the time it was published, but leaves the nearest deadline', async () => {
     const s = (await get(`/projects/${P}/summary`)).body;
-    expect(s.papers.map((x: { key: string }) => x.key)).not.toContain('PAP-1');
+    const keys = s.papers.map((x: { key: string }) => x.key);
+    expect(keys).toEqual(['PAP-2', 'PAP-3', 'PAP-1']);
+    const pub = s.papers.find((x: { key: string }) => x.key === 'PAP-1');
+    expect(pub).toMatchObject({ status: 'published', supported: 0, total: 1 });
+    expect(pub.published_at).toBeGreaterThan(Date.now() - 60_000);
+    expect(s.papers.find((x: { key: string }) => x.key === 'PAP-2').published_at).toBeUndefined();
     expect(s.published_papers).toBe(1);
     expect(s.nearest_paper?.key).not.toBe('PAP-1');
-    expect(JSON.stringify(s.parts ?? [])).not.toContain('PAP-1');
+    const ts = (await get(`/projects/${P}/summary?team=${T}`)).body;
+    expect(ts.papers.map((x: { key: string }) => x.key)).toEqual(['PAP-2', 'PAP-3', 'PAP-1']);
+    expect(ts.published_papers).toBe(1);
+    expect(s.parts[0].papers.map((x: { key: string; status: string }) => x.key + ' ' + x.status)).toEqual(['PAP-2 submitted', 'PAP-3 submitted', 'PAP-1 published']);
     const r = (await get(`/projects/${P}/research`)).body.papers;
     expect(r.find((x: { key: string }) => x.key === 'PAP-1')?.status).toBe('published');
   });
@@ -132,9 +140,12 @@ describe('a paper\'s steps after submission', () => {
     expect(d.step).toMatchObject({ to: 'accepted', from: 'submitted', note: 'NeurIPS 2027' });
     expect(d.actions.filter((x: { id: string }) => x.id === 'paper_step')).toEqual([{ id: 'paper_step', to: 'published' }]);
     const s = (await get(`/projects/${P}/summary`)).body;
-    expect(s.papers.map((x: { key: string }) => x.key)).toContain('PAP-2');
+    expect(s.papers.map((x: { key: string; status: string }) => x.key + ' ' + x.status)).toEqual(['PAP-1 submitted', 'PAP-3 submitted', 'PAP-2 accepted']);
     expect(s.nearest_paper?.key).not.toBe('PAP-2');
     expect((await step('PAP-2', 'published')).status).toBe(200);
+    const after = (await get(`/projects/${P}/summary`)).body;
+    expect(after.papers.map((x: { key: string; status: string }) => x.key + ' ' + x.status)).toEqual(['PAP-1 submitted', 'PAP-3 submitted', 'PAP-2 published']);
+    expect(after.papers.at(-1).published_at).toBeGreaterThan(Date.now() - 60_000);
     d = await read('PAP-2');
     expect(d.step).toMatchObject({ to: 'published', from: 'accepted', note: null });
     expect(d.history.revisions[0].note).toBe('Marked the paper published');

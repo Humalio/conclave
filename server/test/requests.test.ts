@@ -925,6 +925,8 @@ describe('requests', () => {
     const completed = '/teams/' + X.id + '/completed';
     ok(await X.c.call('task_create', { team_id: X.id, title: 'Unfinished work' }));
     expect((await api('GET', completed)).body.tasks).toMatchObject([{ id: withNote.id, hidden: false, done_at: expect.any(Number) }]);
+    // The row badges' counts come with the list, one reply for every row.
+    expect((await api('GET', completed)).body.tasks[0]).toMatchObject({ reviews: 1, returned: 0, questions: 0, files: expect.any(Number), started_at: expect.any(Number) });
     expect((await api('POST', withNote.url + '/dismiss', { dismissed: true })).status).toBe(200);
     expect((await api('GET', completed)).body.tasks[0]).toMatchObject({ id: withNote.id, hidden: true });
     const restore = await api('POST', withNote.url + '/dismiss', { dismissed: false });
@@ -1319,6 +1321,26 @@ describe('requests', () => {
     expect((await api('POST', `/asks/${done.id}/restore`, {})).body.request).toMatchObject({ state: 'done', dismissed_at: null });
     expect((await api('GET', `/asks?team=${X.id}`)).body).toMatchObject({ dismissed: 0, counts: { all: 2 } });
     expect((app.db.prepare("SELECT COUNT(*) n FROM audit_events WHERE action='request.restore' AND target_id IN (?, ?)").get(open.id, done.id) as { n: number }).n).toBe(2);
+
+    // Delete: only a dismissed request, in the dismissed state the operator saw; its work is detached and its replies go.
+    ok(await X.c.call('request_reply', { request_id: open.id, text: 'On it.' }));
+    const task = (await api('POST', `/teams/${X.id}/tasks`, { title: 'Release summary' })).body.task.id as string;
+    app.db.prepare('UPDATE tasks SET request_id=? WHERE id=?').run(open.id, task);
+    const count = (table: string) => (app.db.prepare(`SELECT COUNT(*) n FROM ${table} WHERE request_id=?`).get(open.id) as { n: number }).n;
+    expect(count('request_replies')).toBeGreaterThan(0);
+    // Not dismissed: refused, nothing removed.
+    expect((await api('DELETE', `/asks/${open.id}`, { dismissed_at: Date.now() })).status).toBe(409);
+    const dismissed = (await api('POST', `/asks/${open.id}/dismiss`)).body.request;
+    // A stale screen (another dismissal time) is refused too.
+    expect((await api('DELETE', `/asks/${open.id}`, { dismissed_at: dismissed.dismissed_at - 1 })).status).toBe(409);
+    expect(count('request_replies')).toBeGreaterThan(0);
+    expect((await api('DELETE', `/asks/${open.id}`, { dismissed_at: dismissed.dismissed_at })).body).toEqual({ deleted: true });
+    expect(app.db.prepare('SELECT 1 FROM requests WHERE id=?').get(open.id)).toBeUndefined();
+    expect(count('request_replies')).toBe(0);
+    expect(app.db.prepare("SELECT COUNT(*) n FROM agent_notices WHERE ref_kind='request' AND ref_id=?").get(open.id)).toEqual({ n: 0 });
+    expect(linked('tasks', task)).toBeNull();
+    expect(app.db.prepare("SELECT details FROM audit_events WHERE action='request.delete' AND target_id=?").get(open.id)).toEqual({ details: JSON.stringify({ team: X.id }) });
+    expect((await api('GET', `/asks/${open.id}`)).status).toBe(404);
   });
 
   it('refuses a delayed Dismiss from before the operator reopened the request', async () => {

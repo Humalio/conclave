@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
 import { Challenges } from '../src/teams/challenges.js';
 import { adminLogin, testConfig } from './hub.js';
+import { splitNotice } from '../src/notices/l2.js';
 
 const registry = vi.hoisted(() => new Map<string, { key: string; provider: string }>());
 vi.mock('../src/teams/challengeIdentity.js', async (load) => {
@@ -37,6 +38,8 @@ afterAll(async () => {
   await app?.close();
   rmSync(root, { recursive: true, force: true });
 });
+/** The challenge's revision now: every reply changes it. */
+const rev = (id: string) => service.view(id).challenge.revision;
 let seq = 0;
 function world() {
   const n = ++seq;
@@ -105,7 +108,7 @@ it('keeps challenges and discussion scoped, checks the real session on every rea
   expect(service.forAgent(lead, c.id).messages[0]?.text).toBe('test this hypothesis');
   expect(() => service.forAgent({ ...dev, appCredentialId: 'other-app' }, c.id)).toThrow();
   expect(() => service.update(c.id, { dynamic: 'prototype', revision: 1 }, op)).toThrow();
-  expect(service.update(c.id, { dynamic: 'prototype', revision: 2 }, lead).challenge.playbook.stop).toContain(
+  expect(service.update(c.id, { dynamic: 'prototype', revision: rev(c.id) }, lead).challenge.playbook.stop).toContain(
     'agreed test',
   );
   const second = service.create({ ...spec, dynamic: 'challenge_direction' }, op).challenge;
@@ -114,7 +117,7 @@ it('keeps challenges and discussion scoped, checks the real session on every rea
   app.db.prepare('UPDATE team_members SET removed_at=? WHERE team_id=? AND agent_id=?').run(Date.now(), host, dev.id);
   expect(() => service.forAgent(dev, c.id)).toThrow();
   expect(() => service.postMessage(c.id, 'stale', dev)).toThrow();
-  expect(service.update(c.id, { status: 'closed', revision: 3 }, op).challenge.status).toBe('closed');
+  expect(service.update(c.id, { status: 'closed', revision: rev(c.id) }, op).challenge.status).toBe('closed');
   expect(() => service.postMessage(c.id, 'late reply', chief)).toThrow();
 });
 
@@ -206,8 +209,9 @@ it('assigns each round to exactly one participant and preserves the recommendati
   expect(noticeTargets()).toEqual([chief.id]);
   expect(() => service.postMessage(c.id, 'stale', chief, 0)).toThrow('current turn');
   expect(() => service.postMessage(c.id, 'out of order', dev, 1)).toThrow('current turn');
+  // The operator's message reaches the lead, who has the floor anyway; the turn stays the same.
   service.postMessage(c.id, 'A clarification from the operator', op);
-  expect(noticeTargets()).toEqual([chief.id]);
+  expect(noticeTargets()).toEqual([chief.id, chief.id]);
   const first = service.postMessage(c.id, 'How might we test this?', chief, 1).challenge;
   expect([first.stage, first.turn_agent_id]).toEqual(['evidence', dev.id]);
   expect(() => service.postMessage(c.id, 'How might we test this?', chief, 1)).toThrow('current turn');
@@ -217,16 +221,16 @@ it('assigns each round to exactly one participant and preserves the recommendati
   expect([recommendation.stage, recommendation.turn_agent_id]).toEqual(['recommendation', chief.id]);
   const ready = service.postMessage(c.id, 'Adopt approach B', chief, 4).challenge;
   expect([ready.stage, ready.turn_agent_id, ready.recommendation]).toEqual(['decision', null, 'Adopt approach B']);
-  expect(noticeTargets()).toEqual([chief.id, dev.id, lead.id, chief.id]);
+  expect(noticeTargets()).toEqual([chief.id, chief.id, dev.id, lead.id, chief.id]);
   expect(() => service.postMessage(c.id, 'duplicate', chief, 4)).toThrow('current turn');
-  expect(() => service.update(c.id, { status: 'closed', revision: 1 }, lead)).toThrow('operator');
-  expect(() => service.update(c.id, { status: 'closed', revision: 1 }, op)).toThrow('decision');
+  expect(() => service.update(c.id, { status: 'closed', revision: rev(c.id) }, lead)).toThrow('operator');
+  expect(() => service.update(c.id, { status: 'closed', revision: rev(c.id) }, op)).toThrow('decision');
   const queue = () =>
     fetch(base + '/api/challenges/decisions', { headers: { cookie: auth.cookie } })
       .then((r) => r.json())
       .then((r: any) => r.challenges.map((v: any) => v.id));
   expect(await queue()).toContain(c.id);
-  const closed = service.update(c.id, { status: 'closed', revision: 1, decision: 'Proceed with B' }, op).challenge;
+  const closed = service.update(c.id, { status: 'closed', revision: rev(c.id), decision: 'Proceed with B' }, op).challenge;
   expect(closed.decision).toBe('Proceed with B');
   expect(service.view(c.id).messages.map((v) => v.stage)).toEqual([
     null,
@@ -240,26 +244,83 @@ it('assigns each round to exactly one participant and preserves the recommendati
   expect(await queue()).not.toContain(c.id);
 });
 
+it('wakes the lead once with each operator message in a led challenge, at every stage, and reopens the floor at the decision', () => {
+  const { chief, lead, dev, spec } = world();
+  const c = service.create(
+    { ...spec, selection: 'manual', participant_ids: [dev.id, chief.id, lead.id], lead_id: chief.id },
+    op,
+  ).challenge;
+  const wakes = () =>
+    app.db
+      .prepare("SELECT agent_id,body FROM agent_notices WHERE kind='challenge_update' AND body LIKE ? ORDER BY rowid")
+      .all('%' + c.id + '%') as { agent_id: string; body: string }[];
+  // Posts as the operator and returns the wakes it made, with the turn before and after.
+  const operatorSays = (text: string) => {
+    const before = wakes().length, was = service.view(c.id).challenge;
+    const now = service.postMessage(c.id, text, op).challenge;
+    return { made: wakes().slice(before), was, now };
+  };
+  const expectLeadWoken = (made: { agent_id: string; body: string }[], text: string) => {
+    expect(made.map((w) => w.agent_id)).toEqual([chief.id]);
+    // The operator's words travel with the wake, marked apart from the hub's own wording.
+    expect(splitNotice(made[0]!.body).l2).toEqual([text]);
+  };
+  const keepsTheTurn = (r: { was: any; now: any }) =>
+    expect([r.now.stage, r.now.turn_agent_id, r.now.turn_revision]).toEqual([r.was.stage, r.was.turn_agent_id, r.was.turn_revision]);
+
+  // Opening: the lead has the floor.
+  const opening = operatorSays('Keep the budget in mind.');
+  expectLeadWoken(opening.made, 'Keep the budget in mind.');
+  keepsTheTurn(opening);
+  expect(opening.made[0]!.body).toContain('the turn order stays as it is');
+  service.postMessage(c.id, 'Opening', chief, 1);
+  // Evidence: another participant has the floor and keeps it; only the lead is woken.
+  const evidence = operatorSays('Check the second supplier too.');
+  expect(evidence.was.turn_agent_id).toBe(dev.id);
+  expectLeadWoken(evidence.made, 'Check the second supplier too.');
+  keepsTheTurn(evidence);
+  service.postMessage(c.id, 'Evidence A', dev, 2);
+  service.postMessage(c.id, 'Evidence B', lead, 3);
+  // Recommendation: the lead has the floor again.
+  const recommending = operatorSays('Say what you would cut first.');
+  expect(recommending.was.stage).toBe('recommendation');
+  expectLeadWoken(recommending.made, 'Say what you would cut first.');
+  keepsTheTurn(recommending);
+  const ready = service.postMessage(c.id, 'Use approach B', chief, 4).challenge;
+  expect([ready.stage, ready.turn_agent_id]).toEqual(['decision', null]);
+  // Decision: the message opens a new round with the lead, who answers it with a revised recommendation.
+  const decision = operatorSays('Go with the most promising approach and keep it small.');
+  expectLeadWoken(decision.made, 'Go with the most promising approach and keep it small.');
+  expect(decision.made[0]!.body).toContain('You have the floor again');
+  expect([decision.now.stage, decision.now.turn_agent_id, decision.now.turn_revision]).toEqual(['recommendation', chief.id, 6]);
+  expect(() => service.postMessage(c.id, 'Out of turn', dev, 6)).toThrow('current turn');
+  const revised = service.postMessage(c.id, 'Use approach B, the smaller pilot first', chief, 6).challenge;
+  expect([revised.stage, revised.turn_agent_id, revised.recommendation]).toEqual(['decision', null, 'Use approach B, the smaller pilot first']);
+  // Every operator message made exactly one wake, always to the lead; the participants' own turns woke the others.
+  expect(wakes().filter((w) => w.agent_id === chief.id && w.body.startsWith('The operator')).length).toBe(4);
+  expect(wakes().filter((w) => w.agent_id !== chief.id).every((w) => !w.body.startsWith('The operator'))).toBe(true);
+});
+
 it('adopts only a reviewed legacy discussion and creates no agent notices', () => {
   const { chief, lead, spec } = world();
   const c = service.create(spec, op).challenge;
-  const adopt = { revision: 1, lead_id: chief.id, adopt_decision: true as const };
-  expect(() => service.update(c.id, adopt, op)).toThrow('last contribution');
+  const adopt = () => ({ revision: rev(c.id), lead_id: chief.id, adopt_decision: true as const });
+  expect(() => service.update(c.id, adopt(), op)).toThrow('last contribution');
   service.postMessage(c.id, 'Opening idea', chief);
-  expect(() => service.update(c.id, adopt, op)).toThrow('last contribution');
+  expect(() => service.update(c.id, adopt(), op)).toThrow('last contribution');
   service.postMessage(c.id, 'Independent evidence', lead);
-  expect(() => service.update(c.id, adopt, op)).toThrow('last contribution');
+  expect(() => service.update(c.id, adopt(), op)).toThrow('last contribution');
   service.postMessage(c.id, 'Suggested next step', chief);
-  expect(() => service.update(c.id, adopt, lead)).toThrow('operator');
+  expect(() => service.update(c.id, adopt(), lead)).toThrow('operator');
   const count = () =>
     app.db
       .prepare("SELECT COUNT(*) n FROM agent_notices WHERE kind='challenge_update' AND body LIKE ?")
       .get('%' + c.id + '%')!.n;
   const before = count(),
-    ready = service.update(c.id, adopt, op).challenge;
+    ready = service.update(c.id, adopt(), op).challenge;
   expect(ready.recommendation).toBe('Suggested next step');
   expect([ready.stage, ready.turn_agent_id, count()]).toEqual(['decision', null, before]);
-  expect(() => service.update(c.id, { ...adopt, revision: 2 }, op)).toThrow('Adopt');
+  expect(() => service.update(c.id, adopt(), op)).toThrow('Adopt');
 });
 
 it('allows a missing turn owner to be replaced, without reviving an old token or repeating evidence', () => {
@@ -272,11 +333,11 @@ it('allows a missing turn owner to be replaced, without reviving an old token or
   app.db.prepare('UPDATE team_members SET removed_at=? WHERE team_id=? AND agent_id=?').run(Date.now(), host, dev.id);
   expect(service.view(c.id).challenge.turn_available).toBe(false);
   expect(() => service.postMessage(c.id, 'Revoked', dev, 2)).toThrow();
-  const reassigned = service.update(c.id, { revision: 1, participant_ids: [chief.id, lead.id] }, op).challenge;
+  const reassigned = service.update(c.id, { revision: rev(c.id), participant_ids: [chief.id, lead.id] }, op).challenge;
   expect([reassigned.turn_agent_id, reassigned.turn_revision]).toEqual([lead.id, 3]);
   expect(() => service.postMessage(c.id, 'Stale', lead, 2)).toThrow('current turn');
   service.postMessage(c.id, 'Evidence', lead, 3);
-  const changed = service.update(c.id, { revision: 2, lead_id: lead.id }, op).challenge;
+  const changed = service.update(c.id, { revision: rev(c.id), lead_id: lead.id }, op).challenge;
   expect([changed.stage, changed.turn_agent_id, changed.turn_revision]).toEqual(['opening', lead.id, 5]);
   const next = service.postMessage(c.id, 'A new angle', lead, 5).challenge;
   expect(next.turn_agent_id).toBe(chief.id);
@@ -323,17 +384,18 @@ it.each(['challenge', 'question', 'design'])('settles a linked recommendation on
     });
   const ch = '/challenges/' + c.id,
     q = '/decisions/' + questionId;
+  const r0 = rev(c.id);
   expect((await req('GET', ch + '/questions')).json().questions.map((v: { id: string }) => v.id)).toEqual([questionId]);
-  expect((await req('PUT', ch + '/question', { revision: 1, question_id: questionId + 'other' })).statusCode).toBe(400);
-  const link = await req('PUT', ch + '/question', { revision: 1, question_id: questionId });
+  expect((await req('PUT', ch + '/question', { revision: r0, question_id: questionId + 'other' })).statusCode).toBe(400);
+  const link = await req('PUT', ch + '/question', { revision: r0, question_id: questionId });
   expect(link.statusCode, link.body).toBe(200);
   expect((await req('GET', q)).json().decision.linked_challenge_id).toBe(c.id);
   const queue = JSON.stringify((await req('GET', '/needs-you')).json());
   expect(queue).toContain('challenge:' + c.id);
   expect(queue).not.toContain('question:' + questionId + '"');
-  expect((await req('PATCH', ch, { revision: 2, status: 'closed', decision: 'bypass' })).statusCode).toBe(409);
+  expect((await req('PATCH', ch, { revision: r0 + 1, status: 'closed', decision: 'bypass' })).statusCode).toBe(409);
   expect(
-    (await req('POST', ch + '/answer', { revision: 1, question_id: questionId, options_version: 1, option: 'A' }))
+    (await req('POST', ch + '/answer', { revision: r0, question_id: questionId, options_version: 1, option: 'A' }))
       .statusCode,
   ).toBe(409);
   expect((await req('GET', q)).json().decision.status).toBe('open');
@@ -346,7 +408,7 @@ it.each(['challenge', 'question', 'design'])('settles a linked recommendation on
     app.db.prepare('UPDATE decisions SET refs=? WHERE id=?').run(JSON.stringify(['ADR-001']), questionId);
     const design = (await req('GET', q)).json().decision.proposed_design;
     expect(design).toMatchObject({key:'ADR-001',rev:1});
-    const answer = { revision: 2, question_id: questionId, options_version: 1, text: 'Use existing equipment.' };
+    const answer = { revision: r0 + 1, question_id: questionId, options_version: 1, text: 'Use existing equipment.' };
     expect((await req('POST', q+'/answer', {text:answer.text})).statusCode).toBe(409);
     expect((await req('POST', ch+'/answer', answer)).statusCode).toBe(409);
     expect((await req('POST', ch+'/answer', {...answer,design:{...design,rev:2,verdict:'reject'}})).statusCode).toBe(409);
@@ -378,7 +440,7 @@ it.each(['challenge', 'question', 'design'])('settles a linked recommendation on
   }
   const settled =
     side === 'challenge'
-      ? await req('POST', ch + '/answer', { ...body, revision: 2, question_id: questionId })
+      ? await req('POST', ch + '/answer', { ...body, revision: r0 + 1, question_id: questionId })
       : await req('POST', q + '/answer', body);
   expect(settled.statusCode, settled.body).toBe(200);
   expect((await req('GET', q)).json().decision.answer_text).toBe(body.text);
@@ -392,4 +454,79 @@ it.each(['challenge', 'question', 'design'])('settles a linked recommendation on
       .prepare("SELECT COUNT(*) n FROM agent_notices WHERE kind='decision' AND agent_id=? AND body LIKE ?")
       .get(lead.id, '%' + questionId + '%')!.n,
   ).toBe(1);
+});
+
+it('keeps the requesting coordinator on their own challenge when the host coordinator picks the panel (finding 6)', () => {
+  const { chief, lead, dev, spec } = world();
+  const c = service.create(spec, lead).challenge;
+  const picked = service.update(c.id, { revision: rev(c.id), participant_ids: [dev.id] }, chief).challenge;
+  expect(new Set(picked.participant_ids)).toEqual(new Set([chief.id, dev.id, lead.id]));
+  expect(service.forAgent(lead, c.id).challenge.id).toBe(c.id);
+  expect(service.update(c.id, { revision: rev(c.id), dynamic: 'prototype' }, lead).challenge.dynamic).toBe('prototype');
+});
+
+it('checks who asks before saying anything about the teams named (finding 14)', () => {
+  const { other, lead, spec } = world();
+  const unknown = { ...spec, host_team: 'team_doesnotexist0' };
+  // Not a coordinator of the source team: the same answer whether the host team exists or not.
+  expect(() => service.create(unknown, other)).toThrow('Challenge not found for this session.');
+  expect(() => service.create(spec, other)).toThrow('Challenge not found for this session.');
+  expect(() => service.create({ ...spec, source_team: 'team_doesnotexist1' }, lead)).toThrow('Challenge not found for this session.');
+  // A wrong session is refused before the teams are read too.
+  expect(() => service.create(unknown, { ...lead, appCredentialId: 'other-app' })).toThrow('Challenge not found for this session.');
+  // The coordinator still hears about a host team that does not exist.
+  expect(() => service.create(unknown, lead)).toThrow('Team not found.');
+});
+
+it('a declined linked question leaves its challenge open with the recommendation, as a withdrawn one does (finding 15)', async () => {
+  const { chief, lead, source, spec } = world();
+  const settle = async (how: 'decline' | 'withdraw') => {
+    const c = service.create({ ...spec, lead_id: chief.id }, op).challenge;
+    service.postMessage(c.id, 'Open', chief, 1);
+    service.postMessage(c.id, 'Evidence', lead, 2);
+    service.postMessage(c.id, 'Recommendation', chief, 3);
+    const q = 'dec_' + how + c.id;
+    app.db.prepare("INSERT INTO decisions(id,team_id,agent_id,question,options,created_at,updated_at) VALUES(?,?,?,'Which route?',?,1,1)")
+      .run(q, source, lead.id, JSON.stringify([{ key: 'A', label: 'Use route A' }]));
+    const call = (method: 'PUT' | 'POST', url: string, body: unknown) => app.fastify.inject({ method, url: '/api' + url,
+      headers: { cookie: auth.cookie, 'x-csrf-token': auth.csrf, origin: 'http://hub.test', 'content-type': 'application/json' }, payload: JSON.stringify(body) });
+    const link = await call('PUT', '/challenges/' + c.id + '/question', { revision: rev(c.id), question_id: q });
+    expect(link.statusCode, link.body).toBe(200);
+    const linked = rev(c.id);
+    if (how === 'decline') { const r = await call('POST', '/decisions/' + q + '/decline', { note: 'Decide within your role.' }); expect(r.statusCode, r.body).toBe(200); }
+    else app.db.prepare("UPDATE decisions SET status='withdrawn', updated_at=? WHERE id=?").run(Date.now(), q);
+    const after = service.view(c.id).challenge;
+    return { status: after.status, stage: after.stage, decision: after.decision, recommendation: after.recommendation, bumped: after.revision > linked,
+      linked: !!app.db.prepare('SELECT 1 FROM challenge_questions WHERE question_id=?').get(q) };
+  };
+  const declined = await settle('decline'), withdrawn = await settle('withdraw');
+  expect(declined).toEqual({ status: 'open', stage: 'decision', decision: null, recommendation: 'Recommendation', bumped: true, linked: false });
+  expect(declined).toEqual(withdrawn);
+});
+
+it('every reply changes the revision, so a screen opened before it cannot close the challenge (finding 16)', () => {
+  const { chief, spec } = world();
+  const c = service.create(spec, op).challenge;
+  const seen = rev(c.id);
+  const replied = service.postMessage(c.id, 'A new point', chief).challenge;
+  expect(replied.revision).toBe(seen + 1);
+  expect(() => service.update(c.id, { status: 'closed', revision: seen }, op)).toThrow('Reload');
+  service.postMessage(c.id, 'From the operator', op);
+  expect(rev(c.id)).toBe(seen + 2);
+  const led = service.create({ ...spec, lead_id: chief.id }, op).challenge;
+  service.postMessage(led.id, 'Opening', chief, 1);
+  expect(rev(led.id)).toBe(led.revision + 1);
+});
+
+it('a challenge list reads each team pair\'s seats once, not once per challenge (finding 17)', () => {
+  const { lead, host, spec } = world();
+  for (let i = 0; i < 3; i++) service.create({ ...spec, question: spec.question + ' ' + i }, lead);
+  const members = vi.spyOn(service as unknown as { members: (s: string, h: string) => unknown }, 'members');
+  try {
+    expect(service.list(host)).toHaveLength(3);
+    expect(members).toHaveBeenCalledTimes(1);
+    members.mockClear();
+    expect(service.agentList(lead)).toHaveLength(3);
+    expect(members).toHaveBeenCalledTimes(1);
+  } finally { members.mockRestore(); }
 });

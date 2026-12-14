@@ -93,7 +93,7 @@ describe('console: where the guard applies', () => {
     expect(fn('obPromptSheet')).toContain("onceArm($('.ob-pr'));");
     expect(fn('joinSheet')).toContain('onceArm(out);');
     expect(js).toContain("onceArm($('#nnOut'));");
-    expect(js).toContain('const once = ONCE && ONCE.el.contains(c) ? ONCE : null; copy(v ? v.dataset.v : c.dataset.copy, () => { if (once && ONCE === once) once.copied = true; });');
+    expect(js).toContain('const once = ONCE && ONCE.el.contains(c) ? ONCE : null; copy(v ? v.dataset.v : c.dataset.copy, () => { if (once && ONCE === once) once.copied = true; if (c.hasAttribute(\'data-copy-flash\')) copiedFlash(c); });');
   });
   it('a failed copy keeps the guard: copy() calls back only once the text is on the clipboard, on either path', async () => {
     const run = async (clip: 'ok' | 'reject' | 'none', exec: boolean | 'throw') => {

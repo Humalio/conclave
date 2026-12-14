@@ -16,7 +16,7 @@ conclave_note_id: 0b28f271-dd30-4c28-a7d3-672a1a64fcc7
 ---
 ```
 
-Let Conclave generate the value. Adding the property creates a new vault revision. A compatible property already present can be adopted without editing the note. Copying a note also copies its property, so the marker alone cannot prove which copy was intended. After an external rename and edit in the same folder, the hub can reconnect a unique match when the filesystem confirms it is the same file. A cross-folder move, a sync replacement or competing matches can require confirmation. Open **Repair link** in the task and choose the intended note. The hub keeps the revision originally cited. Removing the task link leaves the property in the file. The recovery feature supports UTF-8 Markdown notes up to 256 KiB. Recovery applies to the reference, with access checked at the destination. A path pasted into prose still needs to be updated separately.
+Let Conclave generate the value. Adding the property creates a new vault revision. A compatible property already present can be adopted without editing the note. Copying a note also copies its property, so the marker alone cannot prove which copy was intended. After an external rename and edit in the same folder, the hub can reconnect a unique match when the filesystem confirms it is the same file. An editor that saves by writing a new file over the note keeps the link too: the hub reconnects it when the new file is at the same path with the same property and is the only match. A cross-folder move, a sync replacement or competing matches can require confirmation. Open **Repair link** in the task and choose the intended note. The hub keeps the revision originally cited. Removing the task link leaves the property in the file, and the hub stops keeping that file's history apart from a later file at its path, unless another task link names it. A file the link moved away from keeps its history apart, since the cited revision stays there. The recovery feature supports UTF-8 Markdown notes up to 256 KiB. Recovery applies to the reference, with access checked at the destination. A path pasted into prose still needs to be updated separately.
 
 ## Deriving knowledge
 
@@ -184,6 +184,16 @@ The operator, and later a collaborator with **Contribute** on a folder, add, edi
 ## In the console
 
 **Vault → Knowledge** shows operator health (coverage by folder, claims, communities, open flags, queued and parked jobs, spend against the daily cap, verification and curator throughput), searches entities, lists flags with **Mark fixed** and **Dismiss**, lists jobs by state, and runs **Refresh** (recompute communities). **Settings** edits token budgets (used against cap), model-tier patterns and priority folders, picked from the vault tree and stored vault-relative (`Cases/`). It uses the [admin API](../server/src/admin/graphApi.ts); what the view must answer is in [Dashboard UX](design-guidelines.md#knowledge).
+
+**Graph explorer API.** Three admin-only, read-only routes feed the Knowledge graph explorer. Only active entities appear; a merged id opens the entity it was merged into. Invalidated claims never count, and a conflict is a claim that is `disputed` or `source_changed`.
+
+- `GET /api/graph/overview`: up to 40 communities, largest first: `{id, label, size, conflicts, entity}`, where `entity` is the most connected member a bubble opens on. The rest are summed in `other` (`{groups, entities, conflicts}`), and `links` gives the relations between two shown communities. A label is the first sentence of the community's current summary, cut at 60 characters, or else its two largest entities. Refresh builds the entity-to-community map and these weights in the same transaction as the communities (`kg_community_members`, `kg_community_links`).
+- `GET /api/graph/focus?entity=&hops=1|2&conflicts=1&type=&offset=&project=`: the entity's facts in `center` (counts, community, and claims with only a text object in `facts`), at most 25 `nodes` in rings, `folds` counting the rest per type, and one entry in `pairs` per line with its worst status.
+  - Neighbours rank by conflicts, then claim count, then newest claim.
+  - With 2 hops, ring 1 keeps up to 15 places. Ring 2 grows from the top-ranked shown ring-1 nodes until it has 200 candidates, ranked the same way.
+  - `type` with `offset` pages the next 25 neighbours of one type.
+  - `project` keeps only claims from that project's notes.
+- `GET /api/graph/pair?a=&b=&project=`: the claims between two entities in either direction, newest first. Without `b`, it returns all of the entity's live claims, text objects included. At most 50 are returned, with `more`. Each claim names its `subject` and `object` (an object's text when there is no object entity), and also gives their ids. Its quote is cut at 400 characters, its text at 250 and names at 120, so a response stays under 50 KB. A conflict carries the open `flag` to open its review page.
 
 ## Organizing project files
 

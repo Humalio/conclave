@@ -2,7 +2,8 @@
  * Work → Library and the agent page's Brief card (docs/agent-library.md §9): the kind filter over the Directives screen, the
  * Roles, Guides and Subagents lists filtered by where an item is given, Give to… and Add role… with the reach before saving, and
  * the Brief card's state, size by section and what was shortened. The operator's two changes to the approved mockup are checked too:
- * the card shows no version codes, and reach is a count of agents whose names open on a tap, never initials.
+ * the card shows no version codes, and reach is a count of agents whose names open on a tap, never initials. The one place with
+ * initials is a resource card's teams, from the resource cards mockup the operator approved on 14 Dec.
  * Static checks on the console source, evaluated with small stubs, like console-agent-cards.test.ts.
  */
 import { describe, it, expect } from 'vitest';
@@ -24,17 +25,19 @@ const helpers = [block(js, 'function dirInside(d, kind, id) {', '\n}\n') + '\n}'
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 /** The library block with stubs for the console helpers it calls. */
-function load(S: Any, DIR_PROJ: Any[]) {
+function load(S: Any, DIR_PROJ: Any[], skills = false) {
   const stubs = {
-    S, DIR_PROJ, VIEWS: {}, modOn: () => false, RID: /^[a-z]+[_-][A-Za-z0-9_-]+$/, AG: (id: string) => S.agents.find((a: Any) => a.id === id),
+    S, DIR_PROJ, VIEWS: skills ? { skills: () => null } : {}, modOn: (id: string) => skills && id === 'skills', RID: /^[a-z]+[_-][A-Za-z0-9_-]+$/, AG: (id: string) => S.agents.find((a: Any) => a.id === id),
     esc: (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
     ic: (n: string) => `<i data-ic="${n}"></i>`, pill: (k: string, t: string) => `<span class="pill ${t}">${k}</span>`,
     row: (o: Any) => `<div class="row">${o.title}${o.trail || ''}</div>`, overline: (t: string, n?: number) => `<div class="overline">${t}${n ?? ''}</div>`,
     switchBtn: (l: string, on: boolean, a: string) => `<button class="switch${on ? ' on' : ''}" ${a}></button>`, ago: () => '2h', cap: (s: string) => s[0].toUpperCase() + s.slice(1),
     dirFirstLine: (b: string) => String(b).split('\n')[0], DIR_V: { list: null }, dirLiveTeams: () => S.teams,
+    mdPlain: (l: string) => l.replace(/^#+\s*/, '').replace(/\*\*/g, '').trim(),
+    initials: (n: string) => n.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase(),
   };
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  return new Function(...Object.keys(stubs), `${helpers}\n${lib}\nreturn { libArgs, libArgStr, libKindsHtml, libHere, libAt, libRow, libResourceCard, libNodes, libWho, libReachLine, libScopeName, libGuideFields, briefParts, briefState, briefCardBody, briefRoleRows };`)(...Object.values(stubs));
+  return new Function(...Object.keys(stubs), `${helpers}\n${lib}\nreturn { libArgs, libArgStr, libKindsHtml, libHere, libAt, libRow, libResourceCard, libNodes, libWho, libReachLine, libScopeName, libGuideFields, briefParts, briefState, briefCardBody, briefRoleRows, LIB_V };`)(...Object.values(stubs));
 }
 const S = { teams: [{ id: 'tm_a', name: 'Case Command', project_id: 'prj_1', agent_ids: ['ag_1', 'ag_2'] }, { id: 'tm_b', name: 'Signals Lab', project_id: 'prj_2', agent_ids: ['ag_3'] }],
   agents: [{ id: 'ag_1', label: 'Quentin' }, { id: 'ag_2', label: 'Mira' }, { id: 'ag_3', label: 'Orla' }] };
@@ -51,8 +54,35 @@ describe('Library route', () => {
     expect(toolbar).toContain('<option value="resource" selected>Resources · 3</option>');
     expect(toolbar).toContain('<option value="directive">Rules · 5</option>');
   });
+  it('orders the tabs Resources, Skills, Rules, Roles, Guides, Subagents, in the desktop tabs and the phone picker alike', () => {
+    const order = (html: string, re: RegExp) => [...html.matchAll(re)].map((m) => m[1]);
+    const withSkills = load(S, PROJ, true).libKindsHtml('resource', { resource: 3, skills: 2, directive: 5 });
+    expect(order(withSkills, /data-lib-k="([a-z]+)"/g)).toEqual(['resource', 'skills', 'directive', 'role', 'guide', 'subagent']);
+    expect(order(withSkills, /<option value="([a-z]+)"/g)).toEqual(['resource', 'skills', 'directive', 'role', 'guide', 'subagent']);
+    // With the Skills module off, Skills is absent and Resources stays first.
+    const without = L.libKindsHtml('resource', { resource: 3, directive: 5 });
+    expect(order(without, /data-lib-k="([a-z]+)"/g)).toEqual(['resource', 'directive', 'role', 'guide', 'subagent']);
+    expect(order(without, /<option value="([a-z]+)"/g)).toEqual(['resource', 'directive', 'role', 'guide', 'subagent']);
+    // Labels and icons stay as they were.
+    expect(withSkills).toContain('<i data-ic="link"></i>Resources<span class="tabn">3</span>');
+    expect(withSkills).toContain('<i data-ic="book"></i>Skills<span class="tabn">2</span>');
+  });
+  it('opens on Resources unless this session showed another kind, or the address names one', () => {
+    // The Library button (desktop and phone) opens the Library list, not the Rules screen.
+    expect(html).toContain('<button data-go="library"><svg class="i"><use href="#i-book"/></svg>Library<i class="bdg" data-dir-badge hidden></i></button>');
+    expect(html).toContain('<button type="button" role="tab" data-go="library">Library<i class="bdg" data-dir-badge hidden></i></button>');
+    expect(html).not.toContain('data-go="directives">Library');
+    // With no kind in the address it opens the list this session last showed, which starts as Resources.
+    expect(js).toContain("  if (t === 'library' && !arg) arg = LIB_V.last;\n");
+    expect(L.LIB_V.last).toBe('k=resource');
+    expect(L.libArgs(L.LIB_V.last)).toEqual({ k: 'resource', sc: 'all', q: '', st: 'active' });
+    // An address with a kind still opens that kind, and the tab stays lit on every Library screen.
+    expect(L.libArgs('k=guide')).toMatchObject({ k: 'guide' });
+    expect(js).toContain("directives: 'library', directive: 'library', library: 'library', litem: 'library',");
+    expect(js).toContain("const agentTab = moduleScreens.get(t)?.tab === 'skills' ? 'library' :");
+  });
   it('reads and writes the kind, the scope, the search and Retired, and refuses what it never writes', () => {
-    expect(L.libArgs('')).toEqual({ k: 'role', sc: 'hub', q: '', st: 'active' });
+    expect(L.libArgs('')).toEqual({ k: 'resource', sc: 'all', q: '', st: 'active' });
     const f = L.libArgs('k=guide&sc=team:tm_a&q=commit&s=retired');
     expect(f).toEqual({ k: 'guide', sc: 'team:tm_a', q: 'commit', st: 'retired' });
     expect(L.libArgs(L.libArgStr(f))).toEqual(f);
@@ -63,11 +93,9 @@ describe('Library route', () => {
   });
   it('is registered under Work, highlights the Library tab, and renders controls in the Rules toolbar', () => {
     expect(js).toContain('library: (a) => !!libArgs(a), litem: (a) => RID.test(a),');
-    expect(js).toContain("library: 'directives', litem: 'directives',");
+    expect(js).toContain("library: 'library', litem: 'library',");
     expect(js).toContain("'directives', 'directive', 'library', 'litem', 'ob'");
     expect(js).toContain("b: (LK ? libToolbar('directive', LK, controls) : '') + (retired ? '' : dirInboxHtml())");
-    expect(html).toContain('<button data-go="directives"><svg class="i"><use href="#i-book"/></svg>Library<i class="bdg" data-dir-badge hidden></i></button>');
-    expect(html).toContain('<button type="button" role="tab" data-go="directives">Library<i class="bdg" data-dir-badge hidden></i></button>');
     expect(js).toContain("const lkind = t.closest('[data-lib-k]'); if (lkind) { e.preventDefault(); libGo(lkind.dataset.libK); return; }");
   });
 });
@@ -91,6 +119,55 @@ describe('Library list', () => {
     expect(L.libResourceCard(r)).toContain('href="https://demo.example.org/preview" target="_blank" rel="noopener noreferrer"');
     expect(L.libResourceCard({ ...r, status: 'retired' })).not.toContain('target="_blank"');
     expect(L.libResourceCard({ ...r, resource: { ...r.resource, location: 'javascript:alert(1)' } })).not.toContain('href=');
+  });
+  describe('resource cards (the mockup approved on 14 Dec)', () => {
+    const res = (resource: Any, o: Any = {}) => item('lib_r', [], { kind: 'resource', title: 'Agentic CAD', resource: { type: 'mcp', access: 'request', location: 'mcp.example.org/cad/mcp', ...resource }, ...o });
+    it('heads the card with the type tile, the title and two square chips: the type, then the access', () => {
+      const ask = L.libResourceCard(res({}));
+      expect(ask).toContain('<span class="lib-rc-ico acc" aria-hidden="true"><i data-ic="plug"></i></span>');
+      expect(ask).toMatch(/<h3>Agentic CAD<\/h3><div class="lib-rc-chips"><span class="pill lib-rc-type">MCP server<\/span><span class="pill warn" title="Request access first"><i data-ic="lock"><\/i>Ask for access<\/span><\/div>/);
+      const open = L.libResourceCard(res({ type: 'git', access: 'public' }));
+      expect(open).toContain('<span class="lib-rc-ico info" aria-hidden="true"><i data-ic="branch"></i></span>');
+      expect(open).toContain('<span class="pill lib-rc-type">Git repository</span><span class="pill ok" title="No sign-in required">Open to all</span>');
+      expect(open).not.toContain('data-ic="lock"');
+      // The third access kind, not in the mockup, gets a plain info chip.
+      expect(L.libResourceCard(res({ access: 'configured' }))).toContain('<span class="pill info" title="Use existing access">Uses existing access</span>');
+      for (const [type, tile] of [['app', 'app'], ['prototype', 'bulb'], ['demo', 'play'], ['other', 'link']])
+        expect(L.libResourceCard(res({ type }))).toContain(`<i data-ic="${tile}"></i></span>`);
+    });
+    it('cuts the description at two lines, from the first paragraph, and puts the address in its own row with Copy', () => {
+      const c = L.libResourceCard(res({}, { body: '## Sketch on a part\nCircle a **feature** and apply it.\n\nA second paragraph for Details.' }));
+      expect(c).toContain('<p class="lib-rc-desc">Sketch on a part Circle a feature and apply it.</p>');
+      expect(c).not.toContain('second paragraph');
+      expect(c).toContain('<div class="lib-rc-addr" data-v="mcp.example.org/cad/mcp"><i data-ic="link"></i><span class="id" title="mcp.example.org/cad/mcp">mcp.example.org/cad/mcp</span><button type="button" class="lib-rc-act" data-copy data-copy-flash aria-label="Copy the address of Agentic CAD">Copy</button></div>');
+      expect(css).toContain('.lib-rc-desc{color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;');
+      expect(css).toContain('.lib-rc-addr .id{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}');
+    });
+    it('shows who uses it below a line: the teams, or Not used yet, then Details and the labelled switch', () => {
+      const used = L.libResourceCard(res({}, { teams: [{ id: 't1', name: 'Case Command' }, { id: 't2', name: 'Signals Lab' }, { id: 't3', name: 'Tern Keepers' }, { id: 't4', name: 'Xeno' }] }));
+      expect(used).toContain('<span class="av" title="Case Command">CC</span><span class="av" title="Signals Lab">SL</span><span class="av" title="Tern Keepers">TK</span></span>');
+      expect(used).not.toContain('title="Xeno">');
+      expect(used).toContain('<span class="meta" title="Case Command, Signals Lab, Tern Keepers, Xeno">4 teams</span>');
+      expect(used).toContain('<span class="lib-rc-state">In force<button class="switch on" data-lsw="lib_r"></button></span>');
+      const unused = L.libResourceCard(res({}, { teams: [], status: 'retired' }));
+      expect(unused).toContain('<span class="lib-rc-users"><span class="meta">Not used yet</span></span>');
+      expect(unused).not.toContain('class="av');
+      expect(unused).toContain('<span class="lib-rc-state">Retired<button class="switch" data-lsw="lib_r"></button></span>');
+      expect(L.libResourceCard(res({}))).toContain('Not used yet');
+      // On a phone the footer keeps the count and drops the avatars; tokens only, and avatars never overlap.
+      expect(css).toContain('@media (max-width:767px){.lib-rc-avs{display:none}}');
+      const rules = block(css, '.lib-resource-card{', '@media (max-width:767px){.lib-rc-avs');
+      expect(rules).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
+      expect(rules).not.toMatch(/margin-inline-start:-/);
+    });
+    it('Copy copies the row\'s address and the button reads Copied for a moment', () => {
+      expect(js).toContain("if (c.hasAttribute('data-copy-flash')) copiedFlash(c);");
+      const flash = block(js, 'function copiedFlash(b) {', '\n}\n');
+      expect(flash).toContain("b.textContent = 'Copied';");
+      expect(flash).toContain("b._copied = setTimeout(() => { b.textContent = 'Copy'; }, 1600);");
+      expect(html).toContain('<symbol id="i-plug" viewBox="0 0 24 24">');
+      expect(html).toContain('<symbol id="i-branch" viewBox="0 0 24 24">');
+    });
   });
   it('shows the resource type, access route and location in the list', () => {
     const r = item('lib_r', [], { kind: 'resource', resource: { type: 'mcp', access: 'request', location: 'https://tools.example.org/mcp' } });
@@ -145,9 +222,12 @@ describe('Reach: a count, names on a tap, never initials', () => {
     expect(js).toContain("sec(`Reaches${reach.size ? ' ' + plural(reach.size, 'agent') : ''}`, asg + inherited + kept)");
     expect(js).not.toContain("`Reaches${reach.size ? ' · ' + reach.size : ''}`");
   });
-  it('no initials avatars anywhere in the library, the Brief card or the sheets', () => {
+  it('no initials avatars anywhere in the library, the Brief card or the sheets, except the teams on a resource card', () => {
     const src = block(js, '/* ---------- Work → Library (docs/agent-library.md §9) ----------', '\n/* One settings row:');
-    expect(src).not.toMatch(/initials\(|coAv\(|class="av/);
+    const card = block(src, 'function libResourceCard(i) {', '\n}\n');
+    expect(src.replace(card, '')).not.toMatch(/initials\(|coAv\(|class="av/);
+    // On the card, the initials are of teams (i.teams), never of the agents it reaches.
+    expect(card.match(/initials\(([^)]*)\)/g)).toEqual(['initials(t.name)']);
   });
 });
 

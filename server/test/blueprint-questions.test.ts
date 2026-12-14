@@ -205,7 +205,7 @@ describe('review follow-ups', () => {
 
   it('an answer that arrives through a proposal tells the proposer, in hub words and keys only, how to record the decision', () => {
     put([{ op: 'upsert', kind: 'question', key: 'Q-TEAM-*', parent_key: 'TEAM', title: 'Does the client want a monthly summary?' }]);
-    const seen = (app.db.prepare("SELECT COUNT(*) n FROM agent_notices WHERE agent_id=? AND kind='bp_proposal'").get(coordA) as { n: number }).n;
+    const seen = (app.db.prepare("SELECT COUNT(*) n FROM agent_notices WHERE agent_id=? AND kind IN ('bp_proposal','bp_proposal_action')").get(coordA) as { n: number }).n;
     // The answer is the coordinator's own to apply; the stakeholder edit beside it needs the operator, so the batch is one proposal.
     const r = sub(coordA, [
       { op: 'upsert', kind: 'question', key: 'Q-TEAM-03', status: 'answered', fields: { answer: 'Only the owner team, weekly.' } },
@@ -219,7 +219,10 @@ describe('review follow-ups', () => {
     expect(a.result?.offers?.map((o) => o.op.fields?.['source'])).toEqual(['bp:Q-TEAM-03']);
     expect(item('Q-TEAM-03')!.status).toBe('answered');
     expect(app.blueprint.items(P, { kinds: ['decision'] }).length).toBe(decisions);
-    const bodies = () => (app.db.prepare("SELECT body FROM agent_notices WHERE agent_id=? AND kind='bp_proposal' ORDER BY seq").all(coordA) as { body: string }[]).map((x) => x.body).slice(seen);
+    const bodies = () => (app.db.prepare("SELECT body FROM agent_notices WHERE agent_id=? AND kind IN ('bp_proposal','bp_proposal_action') ORDER BY seq").all(coordA) as { body: string }[]).map((x) => x.body).slice(seen);
+    // Recording the decision is the proposer's to do, so that notice asks for a turn; the applied notice only informs.
+    const kindOf = (re: RegExp) => (app.db.prepare('SELECT kind, body FROM agent_notices WHERE agent_id=? ORDER BY seq').all(coordA) as { kind: string; body: string }[]).filter((x) => re.test(x.body)).at(-1)?.kind;
+    expect(kindOf(/ answered Q-TEAM-03\./)).toBe('bp_proposal_action');
     expect(bodies().find((b) => b.includes(' answered '))).toBe(`Your proposal ${r.proposal.id} in ${app.blueprint.project(P)!.key} answered Q-TEAM-03. If an answer decides something, record it as a proposed decision with bp_write: an upsert of kind decision, key ADR-*, status proposed, fields.source bp:<question key>, and the question and its answer as fields.context (bp_read {keys: [Q-TEAM-03]} has them). Nothing was created by itself.`);
     // The agent's own words (the answer, the question's title) never go into a notice.
     expect(bodies().join(' ')).not.toMatch(/Only the owner team|monthly summary/);

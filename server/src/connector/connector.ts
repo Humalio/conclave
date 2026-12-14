@@ -87,7 +87,22 @@ export type OrderResultRejection = 'invalid_envelope' | 'invalid_result' | 'cont
  * resume for a member with no live task (`team_resumed_note`). Core's notices; a loaded module names its own (modules/contributions.ts).
  */
 export const TURN_NOTICES = new Set(['task_assigned', 'changes_requested', 'review_requested', 'decision', 'task_accepted', 'task_opened', 'team_resumed', 'plan_request', 'task_approved', 'task_blocked', 'task_unblocked', 'task_released', 'task_question', 'standby_stop', 'standby_resumed', 'status_request', 'decision_needs_info', 'request']);
-for (const kind of ['task_access_refused', 'task_undelivered', 'task_overdue', 'blueprint_clarified', 'budget_handoff']) TURN_NOTICES.add(kind);
+for (const kind of ['task_access_refused', 'task_undelivered', 'task_overdue', 'blueprint_clarified', 'budget_handoff', 'item_answered', 'item_asked']) TURN_NOTICES.add(kind);
+/**
+ * The answer to something the agent itself asked for and may be waiting on: an access request, approved or denied, and a
+ * recruit request, approved or denied. Each goes to the requester alone, so each wakes it (docs/connector.md, "Delivery
+ * orders"), and Wake again may send one that is still unconfirmed when no task or request waits.
+ */
+export const DECISION_NOTICES: readonly string[] = ['access_decision', 'recruit_decision'];
+for (const kind of DECISION_NOTICES) TURN_NOTICES.add(kind);
+/**
+ * Blueprint notices that ask the agent to act (docs/blueprint.md, Notices): a re-plan to rewrite and submit, or one sent back or
+ * out of date (`replan_requested`), and a proposal to act on (`bp_proposal_action`: a member's decision to accept, an answered
+ * question to record, a fresh proposal asked for, a stale one). Each wakes the agent. Their information-only twins,
+ * `replan_update` and `bp_proposal`, never do.
+ */
+export const BLUEPRINT_TURN_NOTICES: readonly string[] = ['replan_requested', 'bp_proposal_action'];
+for (const kind of BLUEPRINT_TURN_NOTICES) TURN_NOTICES.add(kind);
 /**
  * The operator's requests to an agent (Ask for an update, more detail on a question) wake a connector older than
  * NOTICE_NATIVE_FROM as one of the kinds it takes: the agent reads the request itself in its notice. Up to 1.0.10 a PC refuses a
@@ -95,7 +110,8 @@ for (const kind of ['task_access_refused', 'task_undelivered', 'task_overdue', '
  */
 export const NOTICE_WIRE: Record<string, string> = { status_request: 'plan_request', decision_needs_info: 'decision', request: 'plan_request',
   task_access_refused: 'plan_request', task_undelivered: 'plan_request', task_overdue: 'plan_request',
-  blueprint_clarified: 'plan_request', budget_handoff: 'plan_request' };
+  blueprint_clarified: 'plan_request', budget_handoff: 'plan_request', item_answered: 'plan_request', item_asked: 'plan_request',
+  access_decision: 'plan_request', recruit_decision: 'plan_request', replan_requested: 'plan_request', bp_proposal_action: 'plan_request' };
 export const NOTICE_NATIVE_FROM = '1.0.11';
 /** A fetched order is handed out again when its last hand-out is this old and no result has come. */
 export const REHAND_MS = 2 * 60_000;
@@ -215,7 +231,7 @@ export interface CheckIn {
   isolation?: (typeof ISOLATION)[number] | null; key_store?: (typeof KEY_STORES)[number] | null;
   agents?: { agent_id: string; state: (typeof PC_REPORTED)[number]; profile?: string; profile_hidden?: true }[];
   /** Restore destinations the PC's user approved on the PC: an id and a label, never a path. */
-  destinations?: { id: string; label: string; approval?: string; source_read?: true; source_approval?: string; repository_approval?: string }[];
+  destinations?: { id: string; label: string; approval?: string; source_read?: true; source_approval?: string; repository_approval?: string; repository_project?: string }[];
   /** True while the PC still holds pieces of the old setup (rollback copies, the old CA setting). A flag only: no path, no name. */
   legacy_leftovers?: boolean | null;
   /** Which kinds: fixed words, in `LEFTOVER_KIND_WORDS`. */
@@ -243,6 +259,8 @@ interface ActionRow {
   fetched_at: number | null; finished_at: number | null; expires_at: number; receipt_key_id: string | null; receipt_verifier: string | null; ended_at: number | null;
 }
 export interface UsageRow { agent_id: string; client: string; model: string; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; sessions: number; turns?: number | null }
+/** Skill calls one PC counted for one agent on one UTC day (the skill name is the one the hub delivered). */
+export interface SkillUsageRow { agent_id: string; skill: string; calls: number }
 /** Older clients could report an empty result as a turn without measuring any tokens. */
 const measuredUsage = (r: Pick<UsageRow, 'model' | 'input_tokens' | 'output_tokens' | 'cache_read_tokens' | 'cache_write_tokens'>) =>
   r.model !== 'unknown' || !!(r.input_tokens || r.output_tokens || r.cache_read_tokens || r.cache_write_tokens);
@@ -1182,9 +1200,13 @@ export class Connector {
     const pick = intendedTask ? held.find((h) => h.task_id === intendedTask) : team ? undefined : held[0];
     if (intendedTask && !pick) throw fail('invalid_state', 'This agent does not hold that task now, so there is nothing to wake it for.');
     const request = pick ? undefined : this.pendingRequests?.(agentId).find((p) => !team || p.team_id === team);
-    if (!pick && !request) throw fail('invalid_state', 'Nothing waits on this agent, so there is nothing to wake it for.');
-    if (this.pauseHold?.(agentId, pick?.task_id, request?.team_id)) throw fail('paused', "The agent's team is paused: the work is held until the team resumes, and the resume wakes the agent for it.");
-    const pc = request ? this.teamPc(request.team_id, agentId) : pick ? this.taskPc(pick.task_id, agentId) : defaultPc;
+    // A decision the agent asked for and has not confirmed (an access or recruit request answered) waits on it too.
+    const decision = pick || request ? null : this.keys.unconfirmedNotice(agentId, DECISION_NOTICES);
+    if (!pick && !request && !decision) throw fail('invalid_state', 'Nothing waits on this agent, so there is nothing to wake it for.');
+    // The decision's wake goes to its request's team (as its first wake did), unless the operator named a team.
+    const decisionTeam = decision ? team ?? decision.team ?? undefined : undefined;
+    if (this.pauseHold?.(agentId, pick?.task_id, request?.team_id ?? decisionTeam)) throw fail('paused', "The agent's team is paused: the work is held until the team resumes, and the resume wakes the agent for it.");
+    const pc = request ? this.teamPc(request.team_id, agentId) : pick ? this.taskPc(pick.task_id, agentId) : decisionTeam ? this.teamPc(decisionTeam, agentId) : defaultPc;
     const current = pc === defaultPc ? w : currentOnPc(pc);
     if (current && WAKE_LIVE.includes(current.state))
       throw fail('invalid_state', 'This agent is in a woken turn now: wait for it to end, or stop it first.');
@@ -1192,11 +1214,11 @@ export class Connector {
     if (this.keys.machine(pc)?.status !== 'active' || this.measureOnly(pc) || this.disconnected(pc)) throw fail('invalid_state', "The agent's PC has no access now, so it cannot be woken.");
     if (this.tooOld(pc, 'deliver')) throw this.tooOldFail(pc);
     const status = pick ? (this.db.prepare('SELECT status FROM tasks WHERE id=?').get(pick.task_id) as { status: string } | undefined)?.status : undefined;
-    const notice = request ? 'request' : pick?.phase === 'review' ? 'review_requested' : status === 'changes_requested' ? 'changes_requested' : 'task_assigned';
-    const r = this.deliver(agentId, { notice, task: pick?.task_id, team: request?.team_id, from: 'operator',
+    const notice = decision ? decision.kind : request ? 'request' : pick?.phase === 'review' ? 'review_requested' : status === 'changes_requested' ? 'changes_requested' : 'task_assigned';
+    const r = this.deliver(agentId, { notice, task: pick?.task_id, team: request?.team_id ?? decisionTeam, from: 'operator',
       ...(request ? { request: { id: request.id, attempt: request.reopened_at ?? 0 } } : {}) });
     if (!r) throw fail('invalid_state', "The agent's PC does not take a wake for it now (the agent is on standby, or the PC is too old for this notice).");
-    this.audit.event(actor, 'connector.wake_again', { kind: 'agent', id: agentId }, { pc, order: r.order, ...(pick ? { task: pick.task_id } : { team: request!.team_id }), notice, ...(r.folded ? { folded: true } : {}) });
+    this.audit.event(actor, 'connector.wake_again', { kind: 'agent', id: agentId }, { pc, order: r.order, ...(pick ? { task: pick.task_id } : request ? { team: request.team_id } : decisionTeam ? { team: decisionTeam } : {}), notice, ...(r.folded ? { folded: true } : {}) });
     return { order: r.order, task: pick?.task_id ?? null, pc, pc_name: this.keys.machine(pc)?.name ?? null };
   }
 
@@ -1231,7 +1253,7 @@ export class Connector {
       work_unavailable: workUnavailable,
       version: r.version, platform: r.platform, node: r.node, git: r.git, clients: parse(r.clients, [] as unknown[]),
       auto_update: bool(r.auto_update), remote_cleanup: bool(r.remote_cleanup), solo_file_jobs: r.solo_file_jobs === 1, solo_claude_jobs: r.solo_claude_jobs === 1, solo_hermes_jobs: r.solo_hermes_jobs === 1, solo_ssh_jobs: r.solo_file_jobs === 1 && r.solo_ssh_evidence === 1, remove_connector_with_last_hub: bool(r.remove_with_last_hub), usage_opt_in: bool(r.usage_opt_in),
-      destinations: parse(r.destinations, null as { id: string; label: string; approval?: string; source_read?: true; source_approval?: string; repository_approval?: string }[] | null), isolation: r.isolation, key_store: r.key_store, legacy_leftovers: bool(r.legacy_leftovers), legacy_leftover_kinds: parse(r.legacy_leftover_kinds, null as string[] | null), hermes_models: parse(r.hermes_models, [] as string[]),
+      destinations: parse(r.destinations, null as { id: string; label: string; approval?: string; source_read?: true; source_approval?: string; repository_approval?: string; repository_project?: string }[] | null), isolation: r.isolation, key_store: r.key_store, legacy_leftovers: bool(r.legacy_leftovers), legacy_leftover_kinds: parse(r.legacy_leftover_kinds, null as string[] | null), hermes_models: parse(r.hermes_models, [] as string[]),
       version_status: vs, update_available: newer.length ? newer[newer.length - 1]! : null, update_needed: vs === 'retired' || newer.length > 0,
       can_open_console: Boolean(online && r.isolation === 'standard' && r.version && cmpVersion(r.version, OPEN_CONSOLE_VERSION) >= 0
         && !this.measureOnly(machineId) && !this.isLocked(machineId)),
@@ -1858,7 +1880,8 @@ export class Connector {
     return rows.map(row=>row.id);
   }
   holdUncertain(machineId:string,id:string) {
-    this.db.prepare("UPDATE pc_actions SET state='needs_attention', result=json_object('reason','recovery_unverified','prior',result) WHERE machine_id=? AND id=? AND state='fetched' AND kind<>'disconnect'").run(machineId,id);
+    // A held order keeps no PC folder path: a work-folder check names one only until the PC answers or the hold (docs/connector.md).
+    this.db.prepare("UPDATE pc_actions SET state='needs_attention', result=json_object('reason','recovery_unverified','prior',result), payload=CASE WHEN kind='check' THEN json_remove(payload,'$.folder') ELSE payload END WHERE machine_id=? AND id=? AND state='fetched' AND kind<>'disconnect'").run(machineId,id);
     return {ok:true};
   }
 
@@ -2516,7 +2539,7 @@ export class Connector {
   // ───── signed releases found by the hub itself (releaseWatch.ts) ─────
   private setting(key: string): unknown { const r = this.db.prepare('SELECT value FROM system_settings WHERE key=?').get(key) as { value: string } | undefined; return r ? parse<unknown>(r.value, null) : undefined; }
   private put(key: string, v: unknown): void { this.db.prepare('INSERT INTO system_settings(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').run(key, JSON.stringify(v), this.now()); }
-  /** "Approve signed connector releases automatically": on unless the operator turned it off. */
+  /** The Auto-approve switch on the Connector versions card: on unless the operator turned it off. */
   autoApprove(): boolean { return this.setting('connector.auto_approve') !== false; }
   setAutoApprove(on: boolean, actor: Actor): boolean {
     this.put('connector.auto_approve', on);
@@ -2688,8 +2711,9 @@ export class Connector {
   }
 
   // ───── usage (admin only) ─────
-  reportUsage(machineId: string, day: string, report: (UsageRow | null)[]) {
+  reportUsage(machineId: string, day: string, report: (UsageRow | null)[], skillReport: (SkillUsageRow | null)[] = []) {
     const rows = this.pcText(machineId, report); // the model and client names too
+    const skillRows = this.pcText(machineId, skillReport); // skill names pass the same guard
     const st = this.status(machineId);
     if (st.usage_opt_in !== true) throw fail('invalid_state', "The PC's user has turned usage reports off.");
     const start = Date.parse(day + 'T00:00:00.000Z');
@@ -2707,6 +2731,8 @@ export class Connector {
       else if (!own.has(row.agent_id) && !historical.has(row.agent_id)) rejected.push({ index, reason: 'agent_not_bound' });
       else accepted.push(row);
     }
+    const skills: SkillUsageRow[] = [];
+    for (const row of skillRows) if (row && (own.has(row.agent_id) || historical.has(row.agent_id))) skills.push(row);
     if (!accepted.length && rejected.length) {
       const invalid = rejected.filter((item) => item.reason === 'invalid_row').length;
       throw fail('invalid_argument', `No usage rows were accepted: ${invalid} invalid, ${rejected.length - invalid} outside this PC's seat history for that day.`);
@@ -2723,6 +2749,12 @@ export class Connector {
           ON CONFLICT(machine_id,day,agent_id,client,model) DO UPDATE SET input_tokens=input_tokens+excluded.input_tokens, output_tokens=output_tokens+excluded.output_tokens,
           cache_read_tokens=cache_read_tokens+excluded.cache_read_tokens, cache_write_tokens=cache_write_tokens+excluded.cache_write_tokens, sessions=sessions+excluded.sessions,
           turns=CASE WHEN turns IS NULL OR excluded.turns IS NULL THEN NULL ELSE turns+excluded.turns END`);
+      // Skill counts follow the token rows: a complete report replaces the day's counts for current seats; the rows then replace per skill.
+      if (!rejected.length) this.db.prepare(`DELETE FROM connector_skill_usage WHERE machine_id=? AND day=? AND agent_id IN
+        (SELECT agent_id FROM credentials WHERE kind='session_key' AND bound_machine_id=? AND status<>'revoked')`).run(machineId, day, machineId);
+      const insertSkill = this.db.prepare(`INSERT INTO connector_skill_usage(machine_id,day,agent_id,skill,calls,reported_at) VALUES (?,?,?,?,?,?)
+          ON CONFLICT(machine_id,day,agent_id,skill) DO UPDATE SET calls=calls+excluded.calls, reported_at=excluded.reported_at`);
+      for (const s of skills) insertSkill.run(machineId, day, s.agent_id, s.skill, s.calls, now);
       for (const r of accepted) {
         const key = JSON.stringify([r.agent_id, r.client, r.model]);
         if (!replaced.has(key)) {

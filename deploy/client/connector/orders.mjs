@@ -149,22 +149,44 @@ const seenPath = (home, hubKey) => join(home, 'orders', `${createHash('sha256').
 /**
  * An order is HANDLED once its result is durable or a restore has begun: `wasHandled` / `markHandled`.
  * The hub hands an order out again until its result arrives, so one lost in a crash runs on the next fetch and a handled one is skipped.
+ * An order HELD back unstarted (a job or an update was running) is kept too, `holdOrder` / `wasHeld`: after a restart the hub hands
+ * it out again as already fetched, and it runs then, where an order that may have started needs the operator's review.
  */
 function orderJournal(home, hubKey) {
   const file=seenPath(home,hubKey);
   const doc=readJson(file,{ids:[]});
-  if (!Array.isArray(doc?.ids) || (doc.started !== undefined && !Array.isArray(doc.started)))
+  if (!Array.isArray(doc?.ids) || (doc.started !== undefined && !Array.isArray(doc.started)) || (doc.held !== undefined && !Array.isArray(doc.held)))
     throw new Error('The local order journal is unreadable. Restore it or review outstanding orders.');
-  return {file, ids:doc.ids, started:doc.started ?? []};
+  return {file, ids:doc.ids, started:doc.started ?? [], held:doc.held ?? []};
 }
 function writeJournal(journal) {
-  atomicWrite(journal.file,JSON.stringify({ids:journal.ids,started:journal.started})+'\n',true);
+  atomicWrite(journal.file,JSON.stringify({ids:journal.ids,started:journal.started,...(journal.held.length ? {held:journal.held} : {})})+'\n',true);
 }
 export function wasHandled(home,hubKey,id) { return orderJournal(home,hubKey).ids.includes(id); }
 export function executionStarted(home,hubKey,id) { return orderJournal(home,hubKey).started.includes(id); }
+export function wasHeld(home,hubKey,id) { return orderJournal(home,hubKey).held.includes(id); }
+/** Records an order held back before it started (the newest 500 are kept; one that is gone from the hub ages out). */
+export function holdOrder(home,hubKey,id) {
+  const journal=orderJournal(home,hubKey);
+  if (journal.held.includes(id) || journal.started.includes(id) || journal.ids.includes(id)) return;
+  journal.held=[...journal.held,id].slice(-500);writeJournal(journal);
+}
+/**
+ * Whether an order the hub offers must not run again here: its result is kept (replay it), it began and may have done part of its
+ * work, or the hub handed it out before (`rehanded`) and neither this process (`deferredHere`) nor the journal knows it as held back
+ * unstarted. Such an order is answered from its kept result, or reported uncertain for the operator's review.
+ */
+export function needsReceipt(home,hubKey,id,{rehanded=false,deferredHere=false}={}) {
+  const journal=orderJournal(home,hubKey);
+  return journal.ids.includes(id) || journal.started.includes(id) || (rehanded && !deferredHere && !journal.held.includes(id));
+}
 export function beginExecution(home,hubKey,id) {
   const journal=orderJournal(home,hubKey);
-  if (!journal.started.includes(id)) {journal.started.push(id);writeJournal(journal);}
+  const held=journal.held.includes(id);
+  if (held) journal.held=journal.held.filter(other=>other!==id);
+  if (!journal.started.includes(id)) journal.started.push(id);
+  else if (!held) return;
+  writeJournal(journal);
 }
 export function finishExecution(home,hubKey,id,handled=true) {
   const journal=orderJournal(home,hubKey);

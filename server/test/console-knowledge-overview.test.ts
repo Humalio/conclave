@@ -27,14 +27,14 @@ describe('Knowledge overview', () => {
     }
   });
 
-  it('shows the entity graph on Overview and folder counts on Coverage', async () => {
+  it('points to the Graph tab from Overview and shows folder counts on Coverage', async () => {
     const health = { notes: 2, claims: 1, coverage_pct: 0, coverage_by_folder: { Reports: { notes: 2, current: 0 } },
       oldest_queued_age_ms: 0, curator_spend_today: { used_tokens: 0, over_budget_blocks: 1 } };
     const { b } = await render.overview(health);
     expect(b).toContain('Notes indexed');
-    expect(b).toContain('Entity graph');
-    expect(b).toContain('data-kg-entity="entity-two"');
-    expect(b).toContain('applies to');
+    expect(b).toContain('<section class="pcard kg-graph-card">Graph');
+    expect(source).toContain("kd('Graph', '<button type=\"button\" class=\"btn sm\" data-kg-tab=\"graph\">Open the graph</button>')");
+    expect(b).not.toContain('Entity graph');
     expect(b).not.toContain('0 of 2 notes indexed');
     expect(render.coverage(health).b).toContain('0 of 2 notes indexed');
     expect(b).toContain('Oldest queued job');

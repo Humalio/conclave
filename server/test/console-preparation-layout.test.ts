@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { esc, mdPlain } from '../public/md.js';
 
 const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -7,7 +7,7 @@ const definition = (start: string) => {
   const at = source.indexOf(start);
   return source.slice(at, source.indexOf('\n}', at) + 2);
 };
-const declarations = source.split('\n').filter((line) => /^const (raw|txt|safeHref|cap|onSearch|keepSearch|PREPARATION_STAGES) =/.test(line));
+const declarations = source.split('\n').filter((line) => /^const (raw|txt|safeHref|cap|onSearch|keepSearch|PREPARATION_STAGES|PREP_TAB_KEY|OPENED_MORE|moreKey) =/.test(line));
 const board = new Function('api', 'esc', 'mdText', 'ic', 'ago', 'overline', 'none', 'S', '$', '$$', 'run', 'post', 'toast', 'openD',
   `${declarations.join('\n')}\n${definition('function row(')}\n${definition('function prepRoute(')}\n${definition('async function preparationBoard(')}\nreturn preparationBoard;`);
 const page = { total: 0, tasks: [], projects: [{ id: 'project-1', name: 'Project' }], postponed_total: 0 };
@@ -19,7 +19,7 @@ const render = (stages: Record<string, ReturnType<typeof card>[]>, arg = '', top
   (_i: string, label: string) => `<div class="empty">${label}</div>`,
   { teams: [{ id: 'team-1', project_name: 'Atlas' }, { id: 'team-2', project_name: '' }] },
 )(arg);
-const sectionIds = (b: string) => [...b.matchAll(/<section class="card prep-sec" id="prep-(\w+)"/g)].map((m) => m[1]);
+const sectionIds = (b: string) => [...b.matchAll(/<section class="(?:card prep-sec|prep-sec prep-sec-out)" id="prep-(\w+)"/g)].map((m) => m[1]);
 
 it('keeps the stage switch and search, puts the filters in one Filter menu, and makes the whole card title the task link', async () => {
   const title = 'Review the handoff for a long-running task with several dependencies';
@@ -82,14 +82,16 @@ it('has no stage count tiles, and lists the sections in order, each head with on
   expect(b).not.toMatch(/prep-strip|prep-tile|data-prep-tile/);
   expect(source).not.toMatch(/prep-strip|prep-tile/);
   expect(sectionIds(b)).toEqual(['ready', 'waiting']);
-  expect(b).toContain('<h2 class="prep-sec-t">Ready to start</h2><span class="prep-n">1</span></div>');
-  expect(b).toContain('<h2 class="prep-sec-t">Drafts and requests</h2><span class="prep-n">1</span></div>');
+  // Ready to start: its heading (dot and title, no count) sits above its card.
+  expect(b).toContain('<section class="prep-sec prep-sec-out" id="prep-ready"><div class="prep-sec-head"><span class="prep-dot prep-dot-acc" aria-hidden="true"></span><h2 class="prep-sec-t">Ready to start</h2></div><div class="card prep-sec-card">');
+  // Drafts and requests: its heading (dot and title, no total) sits above its card, which starts with the rows or project tabs.
+  expect(b).toContain('<section class="prep-sec prep-sec-out" id="prep-waiting"><div class="prep-sec-head"><span class="prep-dot prep-dot-idle" aria-hidden="true"></span><h2 class="prep-sec-t">Drafts and requests</h2></div><div class="card prep-sec-card">');
   expect(b).not.toContain('prep-why');
   expect(source).not.toMatch(/Choose which tasks move|You asked for these|Nothing needed from you yet|Edit a draft or mark it ready/);
   // Start top tasks… only once two or more tasks are ready.
   expect(b).not.toContain('data-prep-batch');
   const two = (await render({ ready: [card('k1', 'ready'), card('k2', 'ready')] })).b;
-  expect(two).toContain('<span class="prep-n">2</span><span class="prep-sec-x"><button type="button" class="btn sm" data-prep-batch="team-1">Start top tasks…</button></span></div>');
+  expect(two).toContain('<h2 class="prep-sec-t">Ready to start</h2><span class="prep-sec-x"><button type="button" class="btn sm" data-prep-batch="team-1">Start top tasks…</button></span></div><div class="card prep-sec-card">');
   expect(b).not.toContain('No tasks.');
 });
 
@@ -123,22 +125,84 @@ it('lists a relayed request in its own section with a status chip, and holds Bac
   expect(menu).toContain("'demote|'+ref");
 });
 
-it('groups Drafts and requests by project, opens the first group, and folds the rest behind Show N more', async () => {
-  const many = Array.from({ length: 7 }, (_, i) => card('w' + i, 'design', 'Design task ' + i));
-  const other = [{ ...card('o1', 'request', 'Other team task'), team_id: 'team-2' }];
-  const { b } = await render({ request: [...many, ...other] });
-  expect(b).toContain('<span class="prep-grp-n">Atlas</span><span class="prep-n">7</span>');
-  expect(b).toContain('<span class="prep-grp-n">No project</span><span class="prep-n">1</span>');
-  expect(b.match(/class="prep-grp open"/g)).toHaveLength(1);
-  expect(b.match(/class="prep-more" hidden/g)).toHaveLength(2);
-  expect(b).toContain('data-prep-showmore>Show 2 more</button>');
-});
+/* Drafts and requests with four projects (10, 8, 3 and 2 drafts), each project its own team. */
+const fourProjects = { CONCLAVE: 10, BOREAL: 8, CEDAR: 3, DUNE: 2 };
+const drafts = Object.entries(fourProjects).flatMap(([name, n]) =>
+  Array.from({ length: n }, (_, i) => ({ ...card(name + i, 'request', name + ' draft ' + i), team_id: 'team-' + name })));
+const renderProjects = (arg = '', top: object = page) => board(
+  (url: string) => { const s = /stage=(\w+)/.exec(url)?.[1]; return s === 'request' ? { tasks: drafts, total: drafts.length } : s ? { tasks: [], total: 0 } : top; },
+  esc, (content: string) => esc(mdPlain(content)), (name: string) => `<svg:${name}>`, () => '1m', (t: string) => t,
+  (_i: string, label: string) => `<div class="empty">${label}</div>`,
+  { teams: Object.keys(fourProjects).map((name) => ({ id: 'team-' + name, project_name: name })) },
+)(arg);
+const tabs = (b: string) => [...b.matchAll(/data-prep-tab="(\w+)">\w+<span class="prep-n">(\d+)<\/span>/g)].map((m) => m[1] + ' ' + m[2]);
+const openTab = (b: string) => /aria-selected="true"[^>]*data-prep-tab="(\w+)"/.exec(b)?.[1];
+const openPanel = (b: string) => /<div class="prep-tabpanel" id="prepPanel-\d+" role="tabpanel" aria-labelledby="prepTab-\d+">([\s\S]*?)<\/div><\/div>(?=<div class="prep-tabpanel"|<\/section>)/.exec(b)?.[1] ?? '';
+const session = (value: string | null) => {
+  const store = new Map<string, string>(value === null ? [] : [['prep-drafts-tab', value]]);
+  (globalThis as { sessionStorage?: unknown }).sessionStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) };
+};
 
-it('leaves out the project header in Drafts and requests when every draft is in one project', async () => {
-  const { b } = await render({ request: [card('r1', 'request'), card('r2', 'request')] });
-  expect(b).not.toContain('prep-grp-h');
-  expect(b).toContain('data-prep-card="r1"');
-  expect(b).toContain('data-prep-card="r2"');
+describe('Drafts and requests tabs', () => {
+  afterEach(() => { delete (globalThis as { sessionStorage?: unknown }).sessionStorage; });
+
+  it('gives each project a tab with its count, the busiest first and open, and lists five rows then Show N more', async () => {
+    const { b } = await renderProjects();
+    expect(tabs(b)).toEqual(['CONCLAVE 10', 'BOREAL 8', 'CEDAR 3', 'DUNE 2']);
+    expect(openTab(b)).toBe('CONCLAVE');
+    expect(b).toContain('<div class="tabs prep-tabs" role="tablist" aria-label="Projects">');
+    expect(b.match(/role="tabpanel"/g)).toHaveLength(4);
+    expect(b.match(/role="tabpanel"[^>]*hidden>/g)).toHaveLength(3);
+    const panel = openPanel(b);
+    expect(panel.match(/data-prep-card="CONCLAVE\d"/g)).toHaveLength(10);
+    expect(panel).not.toContain('data-prep-card="BOREAL');
+    expect(panel.match(/class="prep-more" hidden/g)).toHaveLength(5);
+    expect(panel).toContain('data-prep-showmore="CONCLAVE">Show 5 more</button>');
+    // Opened, the project's rows stay open across a refresh: the board draws them shown and without the button (OPENED_MORE).
+    expect(source).toContain("const rows = (g) => { const all = OPENED_MORE.has(moreKey('prep|' + g.name));");
+    expect(source).toContain("(g.L.length > 5 && !all ? '<button type=\"button\" class=\"prep-showmore\" data-prep-showmore=\"'+esc(g.name)+'\">Show '");
+    expect(source).toContain("b.onclick=()=>{OPENED_MORE.add(moreKey('prep|' + b.dataset.prepShowmore));");
+    expect(b).not.toContain('prep-grp');
+  });
+
+  it('opens the tab picked last in this browser session, and a project named in the address wins', async () => {
+    session('BOREAL');
+    expect(openTab((await renderProjects()).b)).toBe('BOREAL');
+    const named = { ...page, projects: [{ id: 'project-t', name: 'CEDAR' }] };
+    expect(openTab((await renderProjects('', named)).b)).toBe('BOREAL');
+    const scoped = await board(
+      (url: string) => { const s = /stage=(\w+)/.exec(url)?.[1]; return s === 'request' ? { tasks: drafts, total: drafts.length } : s ? { tasks: [], total: 0 } : named; },
+      esc, (content: string) => esc(mdPlain(content)), (name: string) => `<svg:${name}>`, () => '1m', (t: string) => t,
+      (_i: string, label: string) => `<div class="empty">${label}</div>`,
+      { teams: Object.keys(fourProjects).map((name) => ({ id: 'team-' + name, project_name: name })) },
+    )('p=project-t');
+    expect(openTab(scoped.b)).toBe('CEDAR');
+    session('A project that has no drafts now');
+    expect(openTab((await renderProjects()).b)).toBe('CONCLAVE');
+  });
+
+  it('keeps the picked tab in sessionStorage and switches panels without reloading', () => {
+    const after = definition('async function preparationBoard(');
+    expect(after).toContain("try { sessionStorage.setItem(PREP_TAB_KEY, tab.dataset.prepTab); } catch {}");
+    expect(after).toContain("const panel = document.getElementById(t.getAttribute('aria-controls')); if (panel) panel.hidden = !on;");
+    expect(after).toContain('ArrowRight: 1, ArrowLeft: -1, Home: -at, End: tabs.length - 1 - at');
+  });
+
+  it('shows no tab bar when every draft is in one project', async () => {
+    const { b } = await render({ request: [card('r1', 'request'), card('r2', 'request')] });
+    expect(b).not.toContain('prep-tabs');
+    expect(b).not.toContain('role="tab"');
+    expect(b).toContain('data-prep-card="r1"');
+    expect(b).toContain('data-prep-card="r2"');
+  });
+
+  it('styles the tabs with tokens only: the selected count in the accent, chips with the 3 px corners', () => {
+    const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const rules = css.slice(css.indexOf('/* Drafts and requests: one tab per project'), css.indexOf('.prep-showmore{'));
+    expect(rules).toContain('.prep-tabs button[aria-selected=true] .prep-n{background:var(--accent-soft);color:var(--accent-t)}');
+    expect(rules).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
+    expect(css).toContain('.prep-n{min-width:1.5rem;padding:0 var(--s1);border-radius:var(--r-chip);');
+  });
 });
 
 it('joins Ready and Parked rows without commas between them', async () => {

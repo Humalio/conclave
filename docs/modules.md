@@ -119,7 +119,7 @@ Set `home: true` to open that tab from the section's sidebar entry. Pass a `cust
 
 Use `registerPcCard({ load, card, surface })` for a machine card. Without a surface it appears on the PC details page. A module that provides another machine view can call `pcCards(pcId, surface)` to render cards registered for that view. Cards are loaded for the operator while their modules are on.
 
-For an interactive card on a PC tab, use `registerCard({ surface, load, card, mount })`. Core offers `pc.overview` for This PC, `pc.detail` for Access and `pc.compute` for Compute. The optional `mount(root, data, { reload })` callback runs after rendering. Bind controls inside `root` and call `reload()` after a change to refresh the current PC and keep its selected tab.
+For an interactive card on a PC tab, use `registerCard({ surface, load, card, mount })`. Core offers `pc.overview` for This PC, `pc.detail` for Access and `pc.compute` for Compute. `pc.tiles` adds tiles to the row under This PC's header card, after the Connector tile: return one or more `pcTile(…)` per card, with `go` set to the PC tab the tile opens, such as `'compute'`. The optional `mount(root, data, { reload })` callback runs after rendering. Bind controls inside `root` and call `reload()` after a change to refresh the current PC and keep its selected tab.
 
 A screen can specify `projectRoute: 'section'` in `registerScreen`. It receives `projectId|recordId` and opens at `#project/<projectId>/section/<recordId>`. For member screens declare `placements.memberProject` with the project part. A member API route declares scope `project_part` and maps that method and pattern under `contributes.memberRoutes`. The hub checks the project grant before calling the module; see [Member access](#member-access).
 
@@ -162,7 +162,9 @@ The list and the [slots](#console-slots) belong to console interface version 1 (
 | `moreBtn()` | The header's More actions button. |
 | `filterBtn(id, count, label)` | A Filters button with its count. |
 | `deliveryLine(message)` | The delivery line under a message sent to an agent: sent, delivered, seen, working or answered. |
+| `pcTile(label, value, tone, sub, go)` | A tile in This PC's tile row: a small label, a value (tone `ok`, `warn` or `bad` colours it), one line under it, and with `go` a button that opens that PC tab. |
 | `selField(id, label, items, current)` | A labelled select. |
+| `agentPicker({ id, agents, value, extra, label })`, `agentPickerSet(id, { agents, extra, value })` | A select of agents: each shows its app's logo (Claude Code, Codex, Hermes, or a plain one), its name and its model's short name as a chip (left out when unknown), under its team. `agents` is `[{ id, label, name, client, model, team_name }]`; `extra` holds the choices before them, `[{ value, label, note, icon }]`. The form reads the choice from the hidden input `#id`, whose change event fires on a choice. The list is a listbox: arrow keys, Enter, Esc and type-ahead. It opens under the button, or as a bottom sheet on a phone. `agentPickerSet` draws it again after its agents or value changed. |
 | `fbArea(id, label, max, rows)` | A labelled text area. |
 | `fbVal(sheet, id)` | A field's trimmed value. |
 | `fieldErr(input, message)` | Shows a field's error until the person types. |

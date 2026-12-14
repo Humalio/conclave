@@ -2,8 +2,9 @@
  * The outbox of order results (docs/connector.md, "Delivery orders"): a result is written here BEFORE it is sent and removed once
  * the hub has it, so a crash, a dropped connection or a hub that is down never loses one. Every check-in sends what is left.
  * `not_found` (404) means the hub has the result already (or the order is not this PC's), so the entry is dropped; so is any other
- * answer that a resend cannot change. Bare route 404s, suspension, authentication failures, timeouts and rate limits retain it. At 200 pending results the
- * worker waits before taking new orders. Work already in progress can still persist its result.
+ * answer that a resend cannot change. Bare route 404s, suspension, authentication failures, timeouts and rate limits retain it. Any other
+ * refusal (an answer this connector does not expect) is tried MAX_REFUSALS times, then given up and logged, so it does not hold a place
+ * forever. At 200 pending results the worker waits before taking new orders. Work already in progress can still persist its result.
  */
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -13,6 +14,9 @@ import { request as defaultRequest } from './hubclient.mjs';
 
 const INTAKE_LIMIT = 200;
 const MAX_FAILED_RESULTS = 3;
+export const MAX_REFUSALS = 5;
+// Answers that say "not now" (the hub is away, this PC is held or not signed in, a route this hub does not have yet): kept, never counted.
+const retained = (status) => !status || status >= 500 || [401, 403, 404, 408, 423, 425, 429].includes(status);
 const sending = new Set();
 const file = (home, hubKey) => join(home, 'orders', `${createHash('sha256').update(hubKey).digest('hex').slice(0, 24)}.outbox.json`);
 const load = (home, hubKey) => {
@@ -96,11 +100,32 @@ async function postResult(ctx, entry) {
     if (!current()) return { skipped: true };
   }
   if (!settled(r)) {
+    if (!retained(r.status)) {
+      const refusals = (entry.refusals ?? 0) + 1;
+      const code = r.json?.error ? ` ${r.json.error}` : '';
+      if (refusals >= MAX_REFUSALS) {
+        ctx.log?.(`order ${id}: the hub refused the result ${refusals} times (HTTP ${r.status}${code}); it is given up and the order needs review on the hub`);
+        dropResult(home, hubKey, id);
+        return { ...r, given_up: true };
+      }
+      countRefusal(home, hubKey, entry, refusals);
+      ctx.log?.(`order ${id}: the hub refused the result (HTTP ${r.status}${code}), try ${refusals} of ${MAX_REFUSALS}; it is kept for retry`);
+      return r;
+    }
     ctx.log?.(`order ${id}: the result could not be sent (${r.status || r.reason || 'no answer'}); it is kept for retry`);
     return r;
   }
   if (r.status !== 200 && r.status !== 404) ctx.log?.(`order ${id}: the hub rejected the result (HTTP ${r.status}); retry stopped`);
   return { ...r, sent: settleResult(ctx, id, solo_job, r.status === 200 || r.status === 404) };
+}
+
+// The count of unexpected refusals stays with the entry on disk, so a restart does not start it over. A newer result for the order resets it.
+function countRefusal(home, hubKey, entry, refusals) {
+  const outbox = load(home, hubKey);
+  const index = outbox.results.findIndex(row => JSON.stringify(row) === JSON.stringify(entry));
+  if (index < 0) return;
+  outbox.results[index] = { ...entry, refusals };
+  save(home, hubKey, outbox);
 }
 
 // Push and periodic check-in can both attempt to report the same journaled result.
@@ -144,6 +169,7 @@ export async function flushOutbox(ctx) {
     const response = await reportEntry(ctx, row);
     if (response.skipped) continue;
     if (response.sent) { pending.delete(row.id); sent++; continue; }
+    if (response.given_up) { pending.delete(row.id); continue; }
     if (!response.status || [401, 403, 423, 429].includes(response.status)) return sent;
     if (++failed === MAX_FAILED_RESULTS) {
       next = ordered[index + 1]?.id;
@@ -163,6 +189,8 @@ export async function replayOrderReceipt(ctx, id) {
   if (!pending && !archived) return false;
   const entry = pending ?? queueResult(ctx.home, ctx.hubKey, id, archived.state, archived.result);
   const response = await reportEntry(ctx, entry);
+  // A result given up after repeated refusals is gone: the caller asks the operator to review the order.
+  if (response.given_up) return false;
   // A definite validation failure needs review. Connection errors leave the result journaled.
   return !response.status || !settled(response) || response.status === 200 || response.status === 404;
 }

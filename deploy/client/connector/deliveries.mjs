@@ -24,6 +24,12 @@ export const NOTICE_WORDS = {
   task_overdue: ['task check-in overdue', 'task check-ins overdue'],
   blueprint_clarified: ['Blueprint clarification', 'Blueprint clarifications'],
   budget_handoff: ['budget handoff', 'budget handoffs'],
+  item_asked: ['Blueprint item question', 'Blueprint item questions'],
+  item_answered: ['Blueprint item answer', 'Blueprint item answers'],
+  access_decision: ['access request answered', 'access requests answered'],
+  recruit_decision: ['recruit request answered', 'recruit requests answered'],
+  replan_requested: ['re-plan to work on', 're-plans to work on'],
+  bp_proposal_action: ['blueprint proposal to act on', 'blueprint proposals to act on'],
   task_approved: ['task approved', 'tasks approved'],
   task_blocked: ['task blocked', 'tasks blocked'],
   task_unblocked: ['task unblocked', 'tasks unblocked'],
@@ -60,7 +66,7 @@ export function inboxReads(items, exactTask = true) {
       else partial = true;
     } else if (item?.notice === 'message') messages = true;
     else if (item?.notice === 'request') requests = true;
-    else if (['plan_request', 'task_access_refused', 'task_undelivered', 'task_overdue', 'blueprint_clarified', 'budget_handoff'].includes(item?.notice)) {
+    else if (['plan_request', 'task_access_refused', 'task_undelivered', 'task_overdue', 'blueprint_clarified', 'budget_handoff', 'item_asked', 'item_answered', 'access_decision', 'recruit_decision', 'replan_requested', 'bp_proposal_action'].includes(item?.notice)) {
       notices = true;
       if (taskId(item.task)) tasks.push(item.task);
     }

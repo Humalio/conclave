@@ -8,7 +8,7 @@
  * (release-keys.json): the manifest's signature, the version, the bundle's and the installer's size and SHA-256 against the
  * signed manifest, and SHA256SUMS against the four files. A set that fails a check is dropped and the upload is refused with
  * the reason. Once all five are there and checked, the release is recorded in `connector_releases` and adopted as a signed
- * release (approved by itself when "Approve signed connector releases automatically" is on), and the hub serves it at
+ * release (approved by itself when Auto-approve is on), and the hub serves it at
  * `/connector/v1/release/connector-v<version>/<file>` with no GitHub release needed. A checked release never changes: a later
  * upload of other bytes under the same name is refused, so the copy published on GitHub later is the same, byte for byte.
  *

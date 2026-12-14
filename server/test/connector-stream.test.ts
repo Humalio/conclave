@@ -542,7 +542,7 @@ describe('delivery reliability (docs/connector.md, "Delivery orders")', () => {
     const sent = await orders(pc);
     expect(sent.map((o) => o.payload.items.map((i: { notice: string }) => i.notice)))
       .toEqual([['task_blocked'], ['task_approved'], ['plan_request'], ['task_unblocked']]);
-    app.keys.notify(agent, 'replan_requested', 'x', {});
+    app.keys.notify(agent, 'replan_update', 'x', {});
     expect(await orders(pc)).toHaveLength(0); // still no order for the others
   });
 

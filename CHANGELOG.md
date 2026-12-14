@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.8 · Restarts and repository sync
+
+- **Approve repository folders again.** After the connector update, a folder approved for repository sync must be approved once more, naming its project; until then it does not sync. The project repository sheet shows the command.
+- A restart of the connector keeps running turns, and held and failed orders. A result the hub keeps refusing is given up after 5 tries and goes to review. A restore whose order is gone stops after 5 `not_found` answers over at least 6 hours.
+- Repository sync measures a history before packing it, records uploads in the audit log, and removes a private draft from the hub when its last folder is disconnected.
+- Migration 0296 adds that rule and deletes private drafts that no attached folder syncs any more.
+- Approving or denying an access or recruit request wakes the agent that asked, and Wake again can send the decision.
+- Re-plan and Blueprint proposal notices wake an agent only when they ask it to act.
+- Each skill shows how often agents called it, counted per agent and day with the usage reports (migration 0297).
+- Connector 1.0.31 delivers the PC-side changes.
+
 ## 2.0.7 · The agent library
 
 - The hub keeps one library of directives, roles, guides and subagents. The operator assigns each item to everyone, a project, a team, a team role or one agent, and the hub builds one brief per agent from what is assigned now. Agents confirm what they have seen with `brief_read`; a shortened directive counts as read only once the agent reads it in full.

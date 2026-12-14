@@ -17,6 +17,7 @@ const chart = z.strictObject({
   title: chartLabel,
   type: z.enum(['line', 'bar', 'scatter']),
   unit: z.string().trim().min(1).max(30),
+  takeaway: z.string().trim().min(1).max(160).optional(),
   x_label: chartLabel.optional(),
   labels: z.array(chartLabel).min(1).max(30),
   x_values: z.array(chartNumber).min(1).max(30).optional(),

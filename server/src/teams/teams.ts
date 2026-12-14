@@ -3764,7 +3764,7 @@ export class Teams {
     if (a.checks.roadmap) {
       this.notifyMembers(t.id, 'plan_request', `The operator asks you to update the Roadmap for team ${l2(t.name)} (${t.id}). Request ${r.id}. Items: ${a.keys.join(', ')}.
 Read the current Blueprint, approved decisions and recent results. Write for someone outside the project. Give each item a short everyday title and a one- or two-sentence summary of why it matters. For a line or module, use learned, open and next to say what changed, what remains uncertain and what happens next. Use one or two short sentences per section. Omit a section when it does not apply. Keep the vision readable, put measured benchmark figures in results views, and link supporting Blueprint keys in backticks when it helps.
-Submit one bp_write proposal with request_id: ${r.id}. Each upsert contains the existing kind and key, fields: {roadmap: {title, summary, learned?, open?, next?, started?, ended?, waypoints?}}, and a reason. Write plain titles that state the question or outcome without paper letters, record IDs, or status prefixes. On workstreams, explain why each started and, if it ended, give the documented reason. For each important turn add a waypoint {title, summary, sources: [Blueprint keys]} that says what changed and why it mattered. Put the primary dated record first and cite connected hypotheses, findings, decisions, or milestones after it. Use only records you can read. The project summary takes title, summary, optional objective, and optional views.
+Submit one bp_write proposal with request_id: ${r.id}. Each upsert contains the existing kind and key, fields: {roadmap: {title, summary, learned?, open?, next?, started?, ended?, waypoints?}}, and a reason. Write plain titles that state the question or outcome without paper letters, record IDs, or status prefixes. On workstreams, explain why each started and, if it ended, give the documented reason. For each important turn add a waypoint {title, summary, sources: [Blueprint keys]} that says what changed and why it mattered. Put the primary dated record first and cite connected hypotheses, findings, decisions, or milestones after it. Use only records you can read. The project summary takes title, summary, optional objective, and optional views. Each chart in a view takes title, type, unit, labels, series and sources, and a takeaway: one sentence of at most 160 characters that says what the chart shows, so add one to every chart. Keep labels under 32 characters and series names under 24; a bar chart has at most three series; a series keeps one unit across the view; and no series is one value throughout.
 
 For results, choose views and charts that explain this project's evidence. A view is {id, title, summary?, charts}; use a stable lowercase slug for id. A chart is {title, type, unit, x_label?, labels, x_values?, series, sources}. Use type line for ordered change, bar for comparisons, and scatter for numeric relationships. Scatter requires one numeric x_values entry per label. Each series is {label, values} with one number or null per label. Use null for missing measurements. Sources are existing project Blueprint keys or task:task_… references. Keep protocols or populations with different meanings separate and describe any relevant limitations. Send the complete views list if editing it, including views to retain. Omit views for copy-only changes. Read the current SUM before writing.
 
@@ -4039,7 +4039,7 @@ Keep the existing body, title, status, and evidence. The proposal requires opera
     const r = this.performRecruit(t, q.requested_by, q, rules, actor, this.coordinatorPc(m.credential_id, null), destination);
     this.db.prepare("UPDATE recruit_requests SET status='approved', agent_id=?, decided_at=? WHERE id=?").run(r.agent.id, Date.now(), id);
     this.audit.settle('recruit_request', t.id);
-    this.keys.notify(q.requested_by, 'recruit_decision', `Your request to recruit ${l2(q.label)} (${q.role}) was approved: agent ${r.agent.id} was created. ${Teams.pickupText(q.label, r.pickup, true)}`);
+    this.keys.notify(q.requested_by, 'recruit_decision', `Your request to recruit ${l2(q.label)} (${q.role}) was approved: agent ${r.agent.id} was created. ${Teams.pickupText(q.label, r.pickup, true)}`, { kind: 'recruit_request', id }, q.team_id);
     return { agent: r.agent, pickup: r.pickup };
   }
   denyRecruit(id: string, note: string | null, actor: Actor): void {
@@ -4049,7 +4049,7 @@ Keep the existing body, title, status, and evidence. The proposal requires opera
     this.db.prepare("UPDATE recruit_requests SET status='denied', note=?, decided_at=? WHERE id=?").run(note, Date.now(), id);
     this.audit.settle('recruit_request', q.team_id);
     this.audit.event(actor, 'agent.recruit_denied', { kind: 'team', id: q.team_id }, { label: q.label, note });
-    this.keys.notify(q.requested_by, 'recruit_decision', `Your request to recruit ${l2(q.label)} was denied${note ? `: ${note}` : '.'}`);
+    this.keys.notify(q.requested_by, 'recruit_decision', `Your request to recruit ${l2(q.label)} was denied${note ? `: ${note}` : '.'}`, { kind: 'recruit_request', id }, q.team_id);
   }
   /** Retire this team's recruits and cancel its pending requests. */
   private retireRecruits(teamId: string, actor: Actor): number {

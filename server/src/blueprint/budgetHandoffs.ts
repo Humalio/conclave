@@ -279,17 +279,29 @@ export function budgetHandoffs(db: Db, keys?: Pick<Keys, 'notify'>) {
     },
     decide(project: string, id: string, action: 'applied' | 'dismissed') {
       return tx(db, () => {
-        const job = get(id);
+        let job = get(id);
         if (!job || job.project_id !== project || job.status !== 'proposed') throw unavailable();
         if (action === 'applied') {
-          const incoming = view(job).snapshot;
+          let incoming = view(job).snapshot;
+          const replaced = this.list(project).filter((entry) => entry.status === 'applied' &&
+            entry.snapshot.system === incoming.system && entry.snapshot.external_id === incoming.external_id);
+          if (replaced.some((previous) => previous.snapshot.collected_at > incoming.collected_at)) throw new KeyError('conflict', 'A newer snapshot is already in the budget.');
+          // A forecast request copies the applied snapshot's staffing. A staffing import after that updates only the applied
+          // handoff, so its newer staffing and date are kept here instead of the copy's.
+          const newer = replaced.filter((previous) => (previous.snapshot.staffing_collected_at ?? 0) > (incoming.staffing_collected_at ?? 0))
+            .sort((a, b) => b.snapshot.staffing_collected_at! - a.snapshot.staffing_collected_at!)[0];
+          if (newer) {
+            const staffing = new Map(newer.snapshot.phases.filter((phase) => phase.staffing).map((phase) => [phase.id, phase.staffing]));
+            const own = JSON.parse(job.snapshot) as Snapshot;
+            const merged = budgetSnapshot.parse({ ...own, staffing_collected_at: newer.snapshot.staffing_collected_at,
+              phases: own.phases.map((phase) => staffing.has(phase.id) ? { ...phase, staffing: staffing.get(phase.id) } : phase) });
+            db.prepare('UPDATE project_budget_handoffs SET snapshot=? WHERE id=?').run(JSON.stringify(merged), id);
+            job = get(id)!;
+            incoming = view(job).snapshot;
+          }
           const proposal = budgetScopeProposal.parse(JSON.parse(job.proposal!));
           if (proposal.forecasts.length) saveBudget(db, project, forecastPlan(job, proposal), incoming.phases);
-          for (const previous of this.list(project).filter((entry) => entry.status === 'applied' &&
-            entry.snapshot.system === incoming.system && entry.snapshot.external_id === incoming.external_id)) {
-            if (previous.snapshot.collected_at > incoming.collected_at) throw new KeyError('conflict', 'A newer snapshot is already in the budget.');
-            db.prepare("UPDATE project_budget_handoffs SET status='dismissed' WHERE id=?").run(previous.id);
-          }
+          for (const previous of replaced) db.prepare("UPDATE project_budget_handoffs SET status='dismissed' WHERE id=?").run(previous.id);
         }
         db.prepare('UPDATE project_budget_handoffs SET status=? WHERE id=?').run(action, id);
       });

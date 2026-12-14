@@ -45,6 +45,9 @@ export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
   'key.tokens_suspended': ['keys', SECURITY],
   'repository.configure': 'permissions',
   'repository.attach': 'devices',
+  'repository.detach': 'devices',
+  'repository.resume': 'devices',
+  'repository.upload': 'work',
   // permissions
   'access.approve': ['permissions', SECURITY],
   'access.deny': ['permissions', SECURITY],
@@ -271,6 +274,7 @@ export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
   'blueprint.archive': 'work',
   'blueprint.ask_unclear': 'work',
   'blueprint.clarify': 'work',
+  'blueprint.issue_act': 'work',
   'blueprint.board_shared': 'work',
   'blueprint.coordinator_decide': 'work',
   'blueprint.decision_failed': 'work',

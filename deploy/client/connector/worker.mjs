@@ -41,7 +41,7 @@ import { hostname } from 'node:os';
 import { pruneShortLogins, syncShortLogins } from './shortLogin.mjs';
 import { runReach, logReach } from './reach.mjs';
 import { runningAgents } from './run.mjs';
-import { validateOrder, wasHandled, executionStarted, beginExecution, finishExecution, ORDER_REASONS } from './orders.mjs';
+import { validateOrder, wasHandled, needsReceipt, beginExecution, finishExecution, holdOrder, ORDER_REASONS } from './orders.mjs';
 import { forgetSoloCompletion, runSoloJob } from './soloJob.mjs';
 import { localContainerRuntime } from './container-runtime.mjs';
 import { sendResult, flushOutbox, resultOutboxFull, replayOrderReceipt, reconcileHeldOrders } from './outbox.mjs';
@@ -68,7 +68,7 @@ export function legacyLeftoverKindsCached(home, now = Date.now(), read = legacyL
   if (leftoversMemo.home !== home || now - leftoversMemo.at >= 60_000) leftoversMemo = { at: now, home, value: read(home) };
   return leftoversMemo.value;
 }
-import { beginRestore, runRestore, activeRestores, finishRestore, save as saveRestore } from './restore.mjs';
+import { beginRestore, runRestore, activeRestores, finishRestore, restoreAnswer, save as saveRestore } from './restore.mjs';
 import { runHandovers } from './handover.mjs';
 import { hermesModels as readHermesModels } from './hermesmodels.mjs';
 import { advance as advanceSetup, loadSetup } from './onboard.mjs';
@@ -377,12 +377,13 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       // An unfinished checkout has its own resumable journal. resumeRestores verifies the order before advancing it.
       if (raw.kind === 'restore' && rehanded.includes(raw.id) && activeRestores(home, hubKey).some(s =>
         s.order_id === raw.id && s.checkout_id === raw.payload?.checkout_id && s.destination_id === raw.payload?.destination_id)) continue;
-      if (handled || executionStarted(home,hubKey,raw.id) || (rehanded.includes(raw.id) && !deferredOrders.has(key))) {
+      if (needsReceipt(home, hubKey, raw.id, { rehanded: rehanded.includes(raw.id), deferredHere: deferredOrders.has(key) })) {
         const known = await replayOrderReceipt(outboxContext(hubKey, hub, auth), raw.id);
         if (!known) await request(hub,'POST',`/connector/v1/orders/${raw.id}/uncertain`,{headers:auth,body:{}}).catch(() => {});
         continue;
       }
-      // Work deferred in this process has not run. After a restart a rehand needs a receipt or operator review.
+      // Work deferred in this process has not run. After a restart a rehand needs a receipt or operator review, unless the journal
+      // says it was held back unstarted (held below): that one simply runs.
       if (deferredOrders.size >= 1000) deferredOrders.delete(deferredOrders.values().next().value);
       deferredOrders.add(key);
       section = sectionNow(hubKey, section);
@@ -391,20 +392,29 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       if (stopOnly && !(raw?.kind === 'deliver' && raw.payload?.reason === 'stop')) continue;
       const job = raw.kind === 'check' && ['solo_start', 'solo_cleanup'].includes(raw.payload?.operation);
       const delivery = raw.kind === 'deliver' && !['reset', 'stop'].includes(raw.payload?.reason);
-      if (job && (activeJob || updating || updateWaiting())) continue; // The hub will offer it again.
-      if (delivery && (updating || updateWaiting())) continue;
-      if (delivery && wakeDeliveries.has(hubKey)) { moreDeliveries.add(hubKey); continue; }
+      // Held back: the hub will offer it again. The journal keeps it as held, not started, across a restart.
+      const hold = () => { try { holdOrder(home, hubKey, raw.id); } catch (e) { log(`order ${raw.id}: could not note it as held (${e.message})`); } };
+      if (job && (activeJob || updating || updateWaiting())) { hold(); continue; }
+      if (delivery && (updating || updateWaiting())) { hold(); continue; }
+      if (delivery && wakeDeliveries.has(hubKey)) { hold(); moreDeliveries.add(hubKey); continue; }
       const controller = job ? new AbortController() : null;
       inflight.add(key);
       const execute = async () => {
         // Waiting orders stay eligible for redelivery. A running order is deduplicated until its result is journaled.
+        let begun = false;
         try {
           beginExecution(home,hubKey,raw.id);
+          begun = true;
           const outcome=await handleOrder(hubKey, section, hub, auth, raw, controller?.signal);
           finishExecution(home,hubKey,raw.id,outcome !== 'wait');
           if (outcome !== 'wait') deferredOrders.delete(key);
         }
-        catch (e) { log(`order ${raw.id} failed to run (${e.reason ?? e.message}); it is handed out again`); }
+        // An order that failed while running may have done part of its work, so it stays marked as started: the hub offers it again,
+        // and this PC answers with its result if one was kept, or asks the operator to review it. Only one that never began runs again.
+        catch (e) {
+          log(begun ? `order ${raw.id} failed while running (${e.reason ?? e.message}); it may have done part of its work, so it is not run again here: the hub asks the operator to review it unless its result was kept`
+            : `order ${raw.id} could not start (${e.reason ?? e.message}); nothing ran, and it is handed out again`);
+        }
         finally { inflight.delete(key); }
       };
       if (controller) {
@@ -578,6 +588,9 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
    * Carries every unfinished restore of this hub as far as it goes. A restore order stays open while its checkout is live, so
    * one the connector restarted in the middle of, or one that waits for the PC's user, is taken up again here at each check-in.
    */
+  // A restore whose order the hub no longer has (closed, expired, or the checkout gone) answers 404 not_found. A restored hub can
+  // answer that for a while, so the restore stops only after this many such answers in a row, spread over at least this long.
+  const RESTORE_GONE_ANSWERS = deps.restoreGoneAnswers ?? 5, RESTORE_GONE_MS = deps.restoreGoneMs ?? 6 * 3600_000;
   async function resumeRestores(hubKey, section, hub, auth) {
     for (const s of activeRestores(home, hubKey)) {
       if (signal?.aborted || restart) return;
@@ -585,7 +598,16 @@ export async function runWorker({ home, signal, log = logTo(home), claudeJson, d
       // The progress route accepts only this PC's open order. Preserve the journal if the hub cannot confirm it.
       const progressPath = `/connector/v1/orders/${s.order_id}/progress`;
       const permit = await request(hub, 'POST', progressPath, { headers: auth, body: { note: s.last_note || 'Checking checkout progress.' } }).catch(() => null);
-      if (permit?.status !== 200 || permit.json?.ok !== true) continue;
+      const hadGone = Boolean(s.gone);
+      const answer = restoreAnswer(s, permit, Date.now(), { answers: RESTORE_GONE_ANSWERS, ms: RESTORE_GONE_MS });
+      if (answer === 'ended') {
+        log(`restore ${s.checkout_id}: the hub no longer has its order (not found ${s.gone.answers} times since ${new Date(s.gone.since).toISOString()}); stopped`);
+        finishRestore(home, s, 'ended');
+        continue;
+      }
+      if (answer === 'gone') { saveRestore(home, s); continue; }
+      if (answer === 'absent') continue;
+      if (hadGone) saveRestore(home, s);
       const r = await (deps.runRestore ?? runRestore)({ home, hubKey, section, hub, auth, claudeJson, node: deps.node, connector: deps.connector, gitBin: deps.gitBin }, s);
       if (r.phase === 'waiting') {
         if (r.retry) log(`restore ${s.checkout_id}: will try again (${r.retry})`);

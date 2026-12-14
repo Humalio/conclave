@@ -185,7 +185,7 @@ describe('HOME-4: aliases, Teams tab removed, one Home parent', () => {
   it('the Work bar has no Teams tab and the console has no Teams view (5.A2)', () => {
     expect(HTML).not.toContain('data-go="teams"');
     const bar = HTML.slice(HTML.indexOf('id="agentsBar"'), HTML.indexOf('id="securityBar"'));
-    for (const tab of ['home', 'topology', 'feedback', 'directives']) expect(bar.match(new RegExp(`data-go="${tab}"`, 'g'))).toHaveLength(2);
+    for (const tab of ['home', 'topology', 'feedback', 'library']) expect(bar.match(new RegExp(`data-go="${tab}"`, 'g'))).toHaveLength(2);
     // Agents is Settings → Access and agents now, not a Work tab.
     expect(bar).not.toContain('data-go="sessions"');
     // Chats has no Work tab (desktop or phone): the list opens from the Msgs figure and shortcut G C, a chat from its agent or team.

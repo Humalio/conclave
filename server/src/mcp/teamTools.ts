@@ -12,7 +12,7 @@ import { parseTags, pauseLabel, WORK_NEXT_WAIT_S, WORK_NEXT_MAX_WAIT_S } from '.
 import { wakeLine, type Handoff, type TurnView } from '../teams/turns.js';
 import { SHORT_SUMMARY_MAX } from '../teams/shortSummary.js';
 import type { Decisions, DecisionView } from '../teams/decisions.js';
-import { WEB_RESOURCE_TYPES } from '../library/library.js';
+import { TITLE_BREAK, WEB_RESOURCE_TYPES } from '../library/library.js';
 import type { Requests } from '../teams/requests.js';
 import { MachineWork } from '../teams/machineWork.js';
 import { ATTACH_LIMITS, type AttachRole, type TaskAttachments, type Attacher, type AttachFile, type Staged, type UploadView } from '../shares/taskAttachments.js';
@@ -710,7 +710,7 @@ ${BLOCK_ASK_HINT}` } : o;
       team_change: z.discriminatedUnion('kind', [
         z.object({ kind: z.literal('goal'), goal: z.string().trim().min(1).max(4000) }).strict(),
         z.object({ kind: z.literal('role'), role: z.string().regex(/^[a-z][a-z0-9_]{0,29}$/), playbook: z.string().trim().min(1).max(8000) }).strict(),
-        z.object({ kind: z.literal('library_resource'), title: z.string().trim().min(1).max(120), summary: z.string().trim().min(1).max(1000),
+        z.object({ kind: z.literal('library_resource'), title: z.string().trim().min(1).max(120).refine((t) => !TITLE_BREAK.test(t), 'Write the resource title on one line, without line breaks or control characters.'), summary: z.string().trim().min(1).max(1000),
           resource: z.object({ type: z.enum(WEB_RESOURCE_TYPES), location: z.string().trim().min(1).max(1000),
             access: z.enum(['public', 'configured', 'request']), instructions: z.string().trim().max(1200).optional() }).strict(),
         }).strict(),
