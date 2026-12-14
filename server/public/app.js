@@ -15545,7 +15545,7 @@ async function preparationBoard(arg) {
   };
   // Only stages with tasks are listed (a later page of an emptied stage keeps its section for First page).
   const listed = (kind) => !!(pages[kind]?.total || pages[kind]?.tasks?.length || filters.get(kind+'Page'));
-  /* Drafts and requests: one tab per project (Bruno's approved mockup, 14 Dec). The busiest project comes first and opens (a tie goes
+  /* Drafts and requests: one tab per project (the operator's approved mockup, 14 Dec). The busiest project comes first and opens (a tie goes
      to the one with the most recent item). The tab picked last is kept for the browser session, and a project named in the address
      wins over both. Each tab lists five rows, then "Show N more". With one project there is no tab bar, only its rows. */
   const groupsH = (list) => {
@@ -15570,7 +15570,7 @@ async function preparationBoard(arg) {
   const sectionHead = (tone, title, count, extra = '') => '<div class="prep-sec-head"><span class="prep-dot '+tone+'" aria-hidden="true"></span><h2 class="prep-sec-t">'+esc(title)+'</h2>'+
     (count === null ? '' : '<span class="prep-n">'+count+'</span>')+(extra ? '<span class="prep-sec-x">'+extra+'</span>' : '')+'</div>';
   const sectionH = (id, tone, title, count, body, extra = '') => '<section class="card prep-sec" id="prep-'+id+'">'+sectionHead(tone, title, count, extra)+body+'</section>';
-  // Ready to start, and Drafts and requests (Bruno, 14 Dec): the same heading with its dot, above its card and with no count; `extra`
+  // Ready to start, and Drafts and requests (the operator, 14 Dec): the same heading with its dot, above its card and with no count; `extra`
   // (Start top tasks…) stays at the end of the heading row.
   const sectionOut = (id, tone, title, body, extra = '') => '<section class="prep-sec prep-sec-out" id="prep-'+id+'">'+sectionHead(tone, title, null, extra)+'<div class="card prep-sec-card">'+body+'</div></section>';
   let migratedHidden = false; try { migratedHidden = localStorage.getItem('prep-migrated-hidden') === '1'; } catch {}

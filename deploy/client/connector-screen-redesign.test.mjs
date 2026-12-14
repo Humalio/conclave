@@ -68,7 +68,7 @@ function visible(html) {
 describe('team cards', () => {
   test('roles read as words: code_reviewer is "Code reviewer"; a team reads "Coordinator, 4 developers, 2 reviewers, +3"', () => {
     assert.equal(roleWords('code_reviewer'), 'Code reviewer');
-    assert.equal(roleWords('daily-brief'), 'Daily brief');
+    assert.equal(roleWords('night-watch'), 'Night watch');
     const rows = [{ role: 'coordinator' }, ...Array(4).fill({ role: 'developer' }), ...Array(2).fill({ role: 'reviewer' }), { role: 'tester' }, { role: 'writer' }, { role: 'designer' }];
     assert.equal(rolesLine(rows), 'Coordinator, 4 developers, 2 reviewers, +3');
   });
@@ -114,8 +114,8 @@ describe('team cards', () => {
 describe('agents the hub removed or retired', () => {
   test('they are in one collapsed group with Clean up, never Ready to open, never red, not counted; an unknown agent is not Ready to open', async () => {
     const home = mk();
-    const hub = await stubHub({ steps: [], agents: [{ agent_id: 'ag_live', label: 'Daily Brief Reviewer', role: 'code_reviewer', team_id: 't1', team_name: 'Daily Brief', state: 'connected' }],
-      removed: [{ agent_id: 'ag_old1', label: 'Developer 5', reason: 'retired', team_id: 't1', team_name: 'Daily Brief' }, { agent_id: 'ag_old2', label: 'Developer 6', reason: 'retired', team_id: 't1', team_name: 'Daily Brief' }] });
+    const hub = await stubHub({ steps: [], agents: [{ agent_id: 'ag_live', label: 'Team C Reviewer', role: 'code_reviewer', team_id: 't1', team_name: 'Team C', state: 'connected' }],
+      removed: [{ agent_id: 'ag_old1', label: 'Developer 5', reason: 'retired', team_id: 't1', team_name: 'Team C' }, { agent_id: 'ag_old2', label: 'Developer 6', reason: 'retired', team_id: 't1', team_name: 'Team C' }] });
     try {
       const k = pairWith(home, hub.origin);
       const f5 = bind(home, 'developer_5', 'ag_old1'), f6 = bind(home, 'developer_6', 'ag_old2'), stray = bind(home, 'stray', 'ag_stray');

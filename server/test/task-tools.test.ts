@@ -370,7 +370,7 @@ describe('delegated Work folders', () => {
     const { grantDelegatedWorkFolder, runFolders, setLocalWorkControl } = await import('../../deploy/client/connector/workaccess.mjs');
     const { canonicalFolder, folderIdentity } = await import('../../deploy/client/connector/paths.mjs');
     const X = await team(), agent_id = X.w1.id;
-    const task = await started(X, { title: 'CAD Flex: write main.tex' });
+    const task = await started(X, { title: 'Paper A: write main.tex' });
     const pc = app.keys.createMachine('paper-workstation', null, sys).id;
     const member = app.teams.members(X.tid).find((m) => m.agent_id === agent_id)!;
     app.db.prepare('UPDATE credentials SET bound_machine_id=? WHERE id=?').run(pc, member.credential_id);
@@ -416,8 +416,8 @@ describe('delegated Work folders', () => {
       expect(recovered.content[0].text).toContain(note);
       expect(currentTurn()).toEqual(held);
       expect(runFolders(home, binding)).toContain(canonicalFolder(paper));
-      writeFileSync(file, '% CAD Flex fixture\n', { flag: 'wx' });
-      expect(readFileSync(file, 'utf8')).toBe('% CAD Flex fixture\n');
+      writeFileSync(file, '% Paper A fixture\n', { flag: 'wx' });
+      expect(readFileSync(file, 'utf8')).toBe('% Paper A fixture\n');
       expect(code(await X.C('team_work_permission', { team_id: X.tid, agent_id, episode: questions[0].episode }))).toBe('invalid_state');
     } finally { rmSync(fixture, { recursive: true, force: true }); }
   });

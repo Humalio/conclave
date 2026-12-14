@@ -454,7 +454,7 @@ export function createAsksView(ui) {
   }
   // Short names (rqShort): what the team and project already say is left out; the full label goes in titles and aria labels.
   const shortOf = (t, a) => rqShort(agentLabel(a) || a, [t?.name, t?.project_name, agentInfo?.(a)?.project, rqCommon(okTeams().flatMap((x) => x.agent_ids || []).map((x) => agentLabel(x) || x))]);
-  // The To button: "Brand Desk" for a team (its coordinator), "Brand Desk · Developer 1" for one agent; toFull says who in full.
+  // The To button: "Team B" for a team (its coordinator), "Team B · Developer 1" for one agent; toFull says who in full.
   const toWords = (to) => { const t = teams().find((x) => x.id === to?.team); if (!t) return 'Choose a team'; return !to.agent || to.agent === lead(t) ? t.name : `${t.name} · ${shortOf(t, to.agent)}`; };
   const toFull = (to) => { const t = teams().find((x) => x.id === to?.team); if (!t) return 'Choose a team'; const a = to.agent || lead(t);
     if (!a) return `${t.name}, which has no agents yet`;
@@ -521,7 +521,7 @@ export function createAsksView(ui) {
       return `<button type="button" class="sheet-item ql-pick-item ql-team-pick" data-ql-pick="${esc(t.id)}|${esc(lead(t))}" title="${esc(`${t.name}: goes to ${to}`)}" aria-label="${esc(`${t.name}, ${w}`)}"${cur(t, lead(t))}>${ic('team')}<span>${esc(t.name)}</span><small class="ql-who-r${t.lead_id ? '' : ' warn'}">${esc(w)}${t.status === 'paused' ? ' · paused' : ''}</small></button>`; };
     const agentBtn = (t, a) => { const s = short(t, a), coord = a === t.lead_id && !/coordinator/i.test(s);
       return `<button type="button" class="sheet-item ql-pick-item ql-pick-ag" data-ql-pick="${esc(t.id)}|${esc(a)}" title="${esc(name(a))}" aria-label="${esc(`${name(a)}, ${t.name}`)}"${cur(t, a)}>${ic('user')}<span>${esc(s)}</span>${coord ? '<small>Coordinator</small>' : ''}</button>`; };
-    // A recent pick reads like the To button: "Brand Desk" for a team, "Brand Desk · Developer 1" for one agent.
+    // A recent pick reads like the To button: "Team B" for a team, "Team B · Developer 1" for one agent.
     const recentBtn = (t, a) => (a === lead(t) ? teamBtn(t) : `<button type="button" class="sheet-item ql-pick-item" data-ql-pick="${esc(t.id)}|${esc(a)}" title="${esc(`${name(a)}, ${t.name}`)}" aria-label="${esc(`${name(a)}, ${t.name}`)}"${cur(t, a)}>${ic('user')}<span>${esc(`${t.name} · ${short(t, a)}`)}</span></button>`);
     let expanded = null;
     const draw = (q) => {

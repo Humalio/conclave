@@ -3,7 +3,7 @@ import { compareCitations } from '../src/admin/knowledgeCitations.js';
 
 const hub = 'https://hub.example.test', project = 'prj_example00000000';
 
-it('compares the four CAD Motion handoff pin formats, including an encoded slash, and ignores unpinned links', () => {
+it('compares the four Paper C handoff pin formats, including an encoded slash, and ignores unpinned links', () => {
   const links = '[Reviewed finding F-L3-25, rev 1](https://hub.example.test/#bp/prj_example00000000%7CF-L3-25) · [Run comparison F-L3-01, rev 4](https://hub.example.test/#bp/prj_example00000000%7CF-L3-01) · [PAP-3/C1, rev 13](https://hub.example.test/#bp/prj_example00000000%7CPAP-3%2FC1) · [H-L3-01, rev 11](https://hub.example.test/#bp/prj_example00000000%7CH-L3-01) · [Accepted sourcing decision ADR-164](https://hub.example.test/#bp/prj_example00000000%7CADR-164)';
   const revs: Record<string,number> = {'F-L3-25':1,'F-L3-01':4,'PAP-3/C1':13,'H-L3-01':11};
   const check = () => compareCitations(links,hub,project,key => revs[key] ?? null);

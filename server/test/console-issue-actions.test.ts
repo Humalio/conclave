@@ -25,17 +25,17 @@ const item = { key: 'I5', kind: 'issue', rev: 3, status: 'open' };
 
 describe('the item page action bar', () => {
   it('shows Answer as the primary action, then Ask the team, Waiting on… and Close', () => {
-    const html = iaBar('prj_1', item, 'GESMIND');
+    const html = iaBar('prj_1', item, 'Project A');
     expect(html).toMatch(/data-ia="answer"[^>]*>Answer</);
     expect(html).toMatch(/class="btn pri" data-ia="answer"/);
-    expect(html).toMatch(/data-ia="ask"[^>]*>Ask GESMIND</);
+    expect(html).toMatch(/data-ia="ask"[^>]*>Ask Project A</);
     expect(html).toMatch(/data-ia="waiting"[^>]*>Waiting on…</);
     expect(html).toMatch(/data-ia="close"[^>]*>Close ▾</);
     expect(html.indexOf('data-ia="answer"')).toBeLessThan(html.indexOf('data-ia="close"'));
   });
 
   it('carries the project and item in one attribute, read by the click handler', () => {
-    const html = iaBar('prj_1', item, 'GESMIND');
+    const html = iaBar('prj_1', item, 'Project A');
     expect(html).toContain('data-ia-item="prj_1|I5"');
     expect(html).toContain('aria-label="Actions on I5"');
   });

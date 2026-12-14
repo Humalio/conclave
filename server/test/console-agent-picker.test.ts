@@ -32,11 +32,11 @@ function load() {
   return { p, input, btn, events };
 }
 const AGENTS = [
-  { id: 'a1', label: 'CAXGIA · Coordinator', name: 'Coordinator', client: 'claude', model: 'claude-opus-5-5', team_name: 'CAXGIA' },
-  { id: 'a2', label: 'CAXGIA · Researcher', name: 'Researcher', client: 'claude', model: 'opus', team_name: 'CAXGIA' },
-  { id: 'a3', label: 'CAXGIA · Benchmark engineer', name: 'Benchmark engineer', client: 'codex', model: 'gpt-5', team_name: 'CAXGIA' },
+  { id: 'a1', label: 'Project A · Coordinator', name: 'Coordinator', client: 'claude', model: 'claude-opus-5-5', team_name: 'Project A' },
+  { id: 'a2', label: 'Project A · Researcher', name: 'Researcher', client: 'claude', model: 'opus', team_name: 'Project A' },
+  { id: 'a3', label: 'Project A · Benchmark engineer', name: 'Benchmark engineer', client: 'codex', model: 'gpt-5', team_name: 'Project A' },
   { id: 'a4', label: 'Lab · Tester', name: 'Tester', client: 'hermes', model: 'qwen3-coder:30b', team_name: 'Lab' },
-  { id: 'a5', label: 'CAXGIA · Reviewer', name: 'Reviewer', client: 'claude', model: null, team_name: 'CAXGIA' },
+  { id: 'a5', label: 'Project A · Reviewer', name: 'Reviewer', client: 'claude', model: null, team_name: 'Project A' },
 ];
 const LOCAL = [{ value: 'local', label: 'Discussion only', note: 'Saved here, no agent is woken', icon: 'chat' }];
 
@@ -78,7 +78,7 @@ describe('the agent picker', () => {
     p.agentPicker({ id: 'pick', agents: AGENTS, value: 'a1', extra: LOCAL });
     expect(p.apChoices('pick').map((c) => c.label)).toEqual(['Discussion only', 'Coordinator', 'Researcher', 'Benchmark engineer', 'Reviewer', 'Tester']);
     const list = p.apList('pick', 'a1');
-    expect(list.indexOf('Discussion only')).toBeLessThan(list.indexOf('<div class="ap-grp" id="pick-g1">CAXGIA</div>'));
+    expect(list.indexOf('Discussion only')).toBeLessThan(list.indexOf('<div class="ap-grp" id="pick-g1">Project A</div>'));
     expect(list).toContain('<span class="ap-n">Discussion only<small>Saved here, no agent is woken</small></span>');
     expect(list).toContain('<div role="group" aria-labelledby="pick-g2"><div class="ap-grp" id="pick-g2">Lab</div>');
     expect(list.match(/aria-selected="true"/g)).toHaveLength(1);

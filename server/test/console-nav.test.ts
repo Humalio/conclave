@@ -781,11 +781,11 @@ describe('the breadcrumb renderer marks one step and keeps it on phones', () => 
   const src = js.slice(js.indexOf('function crumbsH('), js.indexOf('\n}\n', js.indexOf('function crumbsH(')) + 2);
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const crumbsH = new Function('ic', 'esc', src + '\nreturn crumbsH;')((n: string, c = '') => '<svg class="i ' + c + '" data-i="' + n + '"></svg>', (v: unknown) => String(v));
-  const html = crumbsH([{ label: 'Home', href: '#home' }, { label: 'LANTEK', href: '#team/t', from: true }, { label: 'Blueprint', href: '#blueprint/p' }, { label: 'CAP-07', cur: true }]);
+  const html = crumbsH([{ label: 'Home', href: '#home' }, { label: 'Team B', href: '#team/t', from: true }, { label: 'Blueprint', href: '#blueprint/p' }, { label: 'CAP-07', cur: true }]);
   it('gives only the step you came from the accent class, a back arrow and "Back to"', () => {
     expect(html.match(/cr-from-link/g)).toHaveLength(1);
     expect(html).toContain('<span class="cr cr-mid cr-from">');
-    expect(html).toContain('<a href="#team/t" class="cr-from-link" aria-label="Back to LANTEK"><svg class="i " data-i="ret"></svg><span>LANTEK</span></a>');
+    expect(html).toContain('<a href="#team/t" class="cr-from-link" aria-label="Back to Team B"><svg class="i " data-i="ret"></svg><span>Team B</span></a>');
     expect(html).toContain('<span class="cr cr-mid"><svg class="i sep" data-i="chev"></svg><a href="#blueprint/p"><span>Blueprint</span></a></span>');
   });
   it('keeps the marked step when the middle steps collapse to "…", on phones and in a folded header, with tokens only', () => {

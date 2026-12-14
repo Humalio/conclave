@@ -110,15 +110,15 @@ describe('the days-left tag', () => {
 
 describe('the Papers card', () => {
   const papers = [
-    { key: 'PAP-1', title: 'Flexible fixtures for computer-aided design (CAD Flex)', supported: 6, total: 6, ready: true, target_at: Date.now() + 60 * DAY },
-    { key: 'PAP-2', title: 'Textile surfaces in modelling (CAD Tex)', supported: 8, total: 9, ready: false, target_at: Date.now() + 5 * DAY },
-    { key: 'PAP-3', title: 'Motion capture for assembly (CAD Motion)', supported: 2, total: 11, ready: false, target_at: null },
+    { key: 'PAP-1', title: 'First sample paper (Paper A)', supported: 6, total: 6, ready: true, target_at: Date.now() + 60 * DAY },
+    { key: 'PAP-2', title: 'Second sample paper (Paper B)', supported: 8, total: 9, ready: false, target_at: Date.now() + 5 * DAY },
+    { key: 'PAP-3', title: 'Third sample paper (Paper C)', supported: 2, total: 11, ready: false, target_at: null },
   ];
   const summary = (list: unknown[]) => ({ project: { id: 'prj_1', kind: 'research' }, papers: list });
 
   it('names a paper by its short-name field, else the title\'s trailing parentheses, else its key', () => {
-    expect(built.tmPaperName({ key: 'PAP-1', title: 'Long title (CAD Flex)', short: 'Flex' })).toEqual({ short: 'Flex', title: 'Long title' });
-    expect(built.tmPaperName({ key: 'PAP-1', title: 'Long title (CAD Flex)' })).toEqual({ short: 'CAD Flex', title: 'Long title' });
+    expect(built.tmPaperName({ key: 'PAP-1', title: 'Long title (Paper A)', short: 'A' })).toEqual({ short: 'A', title: 'Long title' });
+    expect(built.tmPaperName({ key: 'PAP-1', title: 'Long title (Paper A)' })).toEqual({ short: 'Paper A', title: 'Long title' });
     expect(built.tmPaperName({ key: 'PAP-1', title: 'A (mid) title' })).toEqual({ short: 'PAP-1', title: 'A (mid) title' });
     expect(built.tmPaperName({ key: 'PAP-1', title: 'No short name' })).toEqual({ short: 'PAP-1', title: 'No short name' });
   });
@@ -132,23 +132,23 @@ describe('the Papers card', () => {
     expect(built.tmPaperState({ supported: 0, total: 0 })).toEqual({ text: 'No claims yet', tone: 'idle' });
   });
 
-  it('reads CAD Flex, CAD Tex and CAD Motion for the three papers, each with its claims bar and deadline', () => {
+  it('reads Paper A, Paper B and Paper C for the three papers, each with its claims bar and deadline', () => {
     const html = built.teamPaperTiles(summary(papers));
     expect(html).toMatch(/^<section class="tm-tiles" aria-label="Papers"><a class="tm-tile"/);
     expect(html).not.toContain('What we know');
     const [flex, tex, motion] = tiles(html);
-    expect(flex).toContain('>CAD Flex</span><span class="pill ok">Ready</span>');
-    expect(flex).toContain('Flexible fixtures for computer-aided design</span>');
+    expect(flex).toContain('>Paper A</span><span class="pill ok">Ready</span>');
+    expect(flex).toContain('First sample paper</span>');
     expect(flex).toContain('6 of 6 claims supported');
     expect(flex).toContain('bp-track ok');
     expect(width(flex)).toBe(100);
     expect(flex).toContain('href="#bp/prj_1%7CPAP-1"');
     expect(flex).toContain('<span class="pill idle">60 days left</span>');
-    expect(tex).toContain('>CAD Tex</span><span class="pill warn">1 claim left</span>');
+    expect(tex).toContain('>Paper B</span><span class="pill warn">1 claim left</span>');
     expect(tex).toContain('8 of 9 claims supported');
     expect(tex).toContain('class="pb bp-track"');
     expect(tex).toContain('<span class="pill warn">5 days left</span>');
-    expect(motion).toContain('>CAD Motion</span><span class="pill idle">Early</span>');
+    expect(motion).toContain('>Paper C</span><span class="pill idle">Early</span>');
     expect(motion).toContain('2 of 11 claims supported');
     expect(width(motion)).toBe(18);
     expect(motion).toContain('No deadline set');
@@ -169,15 +169,15 @@ describe('the Papers card', () => {
     const html = built.teamPaperTiles(summary([
       ...papers.slice(1),
       { key: 'PAP-4', title: 'Accepted one (Acc)', status: 'accepted', supported: 3, total: 4, target_at: Date.now() - 3 * DAY },
-      { key: 'PAP-5', title: 'Twin calibration (TwinCal)', status: 'published', supported: 5, total: 5, target_at: Date.now() - 9 * DAY, published_at: at },
+      { key: 'PAP-5', title: 'Fifth sample paper (Paper E)', status: 'published', supported: 5, total: 5, target_at: Date.now() - 9 * DAY, published_at: at },
       { key: 'PAP-6', title: 'No date known (Older)', status: 'published', supported: 1, total: 2, target_at: null, published_at: null },
     ]));
     const t = tiles(html);
-    expect(t.map((x) => /tm-tile-l strong">([^<]+)/.exec(x)?.[1])).toEqual(['CAD Tex', 'CAD Motion', 'Acc', 'TwinCal', 'Older']);
+    expect(t.map((x) => /tm-tile-l strong">([^<]+)/.exec(x)?.[1])).toEqual(['Paper B', 'Paper C', 'Acc', 'Paper E', 'Older']);
     expect(html).toMatch(/^<section class="tm-tiles" aria-label="Papers">/);
     expect(t[2]).toContain('<span class="pill ok">Accepted</span>');
     expect(t[2]).toContain('Accepted, not published yet');
-    expect(t[3]).toContain('>TwinCal</span><span class="pill ok">Published</span>');
+    expect(t[3]).toContain('>Paper E</span><span class="pill ok">Published</span>');
     expect(t[3]).toContain('5 of 5 claims supported');
     expect(t[3]).toContain('bp-track ok');
     expect(t[3]).toContain('<span class="tm-tile-none">Published 3 Dec 2026</span>');

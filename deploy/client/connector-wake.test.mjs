@@ -837,7 +837,7 @@ describe('when a turn ends', () => {
     assert.equal(w.launches.length, 2);
   });
 
-  test('CAD Flex resumes the denied session and writes main.tex after its coordinator approves the requested folder', async () => {
+  test('Paper A resumes the denied session and writes main.tex after its coordinator approves the requested folder', async () => {
     const paper = join(mk(), 'paper', 'latex');
     mkdirSync(paper, { recursive: true });
     const target = join(paper, 'main.tex'), provider = join(fakeDir, 'cad-flex.mjs'), launches = [];
@@ -848,7 +848,7 @@ describe('when a turn ends', () => {
       "const [target, ...args] = process.argv.slice(2);",
       "const dirs = args.slice(args.indexOf('--add-dir') + 1);",
       "const allowed = dirs.slice(0, dirs.findIndex(a => a.startsWith('--'))).includes(dirname(target));",
-      "if (allowed) writeFileSync(target, '% CAD Flex manuscript\\n', { flag: 'wx' });",
+      "if (allowed) writeFileSync(target, '% Paper A manuscript\\n', { flag: 'wx' });",
       "const session = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];",
       "console.log(JSON.stringify({ type: 'result', is_error: false, session_id: session,",
       "  permission_denials: allowed ? [] : [{ tool_name: 'Write', tool_input: { file_path: target } }] }));",
@@ -884,7 +884,7 @@ describe('when a turn ends', () => {
     await restarted.tick(w.ctx);
     await w.until(() => !restarted.state('hk').agents[agent_id]?.run);
     await restarted.finishAll();
-    assert.equal(readFileSync(target, 'utf8'), '% CAD Flex manuscript\n');
+    assert.equal(readFileSync(target, 'utf8'), '% Paper A manuscript\n');
     assert.equal(launches.length, 2);
     assert.ok(launches[0].includes('--session-id') && launches[1].includes('--resume'));
     assert.equal(launches[1][launches[1].indexOf('--resume') + 1], denied.body.session_id);
