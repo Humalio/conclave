@@ -69,7 +69,7 @@ export interface SwitchChoice { into: string | null; move: 'all' | 'none' | stri
 export interface GrantInput { project_id: string; components?: string[]; vault_folders?: string[]; may_export?: boolean; delegation?: DelegationInput; collab?: Collab; collab_role?: PersonRole; contribute?: ContributeInput }
 /** A team about to become an Independent person's workspace that already holds other people's work (see the optional module documentation). */
 export interface Takeover { project_id: string; team_id: string; team_name: string; papers: number; items: number; others: number }
-export interface GrantView { project_id: string; project_key: string | null; project_name: string | null; components: Component[]; vault_folders: string[]; may_export: boolean; granted_by: string | null; granted_at: number; delegation: DelegationInput; collab: Collab; collab_role: PersonRole | null; collab_tuned: boolean; contribute: { teams: string[]; external_ok: boolean }; team_text?: string[] }
+export interface GrantView { project_id: string; project_key: string | null; project_name: string | null; components: Component[]; vault_folders: string[]; may_export: boolean; granted_by: string | null; granted_at: number; delegation: DelegationInput; collab: Collab; collab_role: PersonRole | null; collab_tuned: boolean; contribute: { teams: string[]; external_ok: boolean }; team_text?: string[]; agents_auto?: boolean }
 /** A folder grant (§1.2a): vault folders shared with a person, no project. Read by default; Contribute writes notes. */
 export type FolderMode = 'read' | 'contribute';
 export interface FolderGrantInput { path: string; mode?: FolderMode; may_export?: boolean; delegation?: { folders?: { path: string; mode: FolderMode }[] } }
@@ -229,6 +229,8 @@ export interface People {
   recentBlueprintWrites(id: string, since: number): number;
   recordBlueprintWrite(id: string, project: string, at: number): void;
   trustedAuthors(teamId: string): string[];
+  /** ADR-035: whether a collaborator's own agents' changes in their own part apply without asking (the grant's switch, on by default). Core alone: no collaborators. */
+  memberAutoApply(userId: string, projectId: string): boolean;
   /** Who approves for a team (TeamApprovals below): the account module's own, made once with what it needs from the hub. */
   approvals(kit: ApprovalsKit): TeamApprovals;
   /** Where a PC joins on a link the account module made (onboarding/agentLinks.ts): made once, at the hub's start. */
@@ -256,6 +258,7 @@ export class OperatorPeople implements People {
   facts(_id: string): AccountFacts { return { ...OPERATOR_FACTS }; }
   readonly sql: PeopleSql = OPERATOR_SQL;
   agentOwner(_agentId: string): string | null { return null; }
+  memberAutoApply(_userId: string, _projectId: string): boolean { return false; }
   agentsOwnedBy(_userId: string): string[] { return []; }
   unownedAgents(): string[] { return (this.db.prepare('SELECT id FROM agents').all() as { id: string }[]).map((r) => r.id); }
   /** Core alone stores no owner: the operator's agents and unowned ones are the same (the operator is accepted, nothing kept). */

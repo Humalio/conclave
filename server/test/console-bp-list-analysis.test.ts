@@ -79,7 +79,7 @@ describe('console: Blueprint list analysis screen', () => {
     expect(notes).toContain("'1 filter no longer applies'");
     expect(notes).toContain('filters no longer apply');
     expect(notes).toContain('lst.hidden?.[0]?.reason');
-    expect(js).toContain("body = tools + (la ? bpLaNotes(lst, f) : '') + (xOn ?");
+    expect(js).toContain("const rest = (la ? bpLaNotes(lst, f) : '') + (xOn ?");
   });
 
   it('is a table only from tablet up and a list on phones, never a sideways table on a phone', () => {

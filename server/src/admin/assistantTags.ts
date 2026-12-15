@@ -432,6 +432,7 @@ const NEVER = list(`
   POST /api/projects/:id/items/:key/paper-step
   POST /api/projects/:id/items/:key/resolve-missed
   POST /api/projects/:id/items/:key/unarchive
+  POST /api/projects/:id/items/:key/undo-auto
   POST /api/projects/:id/items/:key/undo-paper-step
   POST /api/projects/:id/member-ops
   POST /api/projects/:id/milestones/resolve-missed

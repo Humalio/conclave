@@ -162,6 +162,26 @@ describe('the viewer and Attach', () => {
     for (const s of ['id="taPrev">Previous', 'id="taNext">Next', 'id="taDl"', 'data-sheet-close>Close', "e.key === 'ArrowLeft'", 'img.naturalWidth} × ${img.naturalHeight}', 'd.download = f.name']) expect(v).toContain(s);
     expect(css).toContain('.sheet.ta-view{width:min(960px,');
   });
+  it('has a Full screen button between Next and Download that toggles full screen, with an overlay where the browser has no Fullscreen API', () => {
+    const v = slice('function taViewer(', '\n/* Preview opens');
+    // The button sits between Next and Download, and full screen keeps the name, Previous, Next and Exit in its own bar.
+    expect(v).toContain(`id="taNext">Next</button><button type="button" class="btn sm" id="taFull" aria-pressed="false">\${ic('expand')}Full screen</button><a class="btn sm" id="taDl">`);
+    for (const s of ['<b class="ta-fsn" id="taFsn"></b>', 'data-ta-step="-1">Previous', 'data-ta-step="1">Next', `data-ta-exit>\${ic('shrink')}Exit full screen`]) expect(v).toContain(s);
+    // Toggling: the Fullscreen API on the image area, else the same area as a fixed overlay; leaving undoes either.
+    expect(v).toContain('fullB.onclick = () => (isFull() ? leave() : enter());');
+    expect(v).toContain('if (big.requestFullscreen) big.requestFullscreen().then(() => mark(true), () => mark(true)); else mark(true);');
+    expect(v).toContain('if (document.fullscreenElement === big) document.exitFullscreen?.(); else mark(false);');
+    expect(v).toContain("big.classList.toggle('ta-fs', on); fullB.setAttribute('aria-pressed', String(on));");
+    expect(v).toContain("big.addEventListener('fullscreenchange', () => { if (document.fullscreenElement !== big && isFull()) mark(false); });");
+    // Esc leaves full screen before it closes the sheet; the arrow keys still step.
+    expect(v).toContain("if (e.key === 'Escape' && isFull()) { e.preventDefault(); e.stopPropagation(); leave(); return; }");
+    // The stage: fixed over the whole viewport, dark in both themes, the image as large as fits but never above its real size.
+    expect(css).toContain('.ta-big.ta-fs{position:fixed;inset:0;z-index:1000;');
+    expect(css).toContain('background:var(--stage)}');
+    expect(css).toContain('.ta-big.ta-fs img{flex:0 1 auto;min-height:0;align-self:center;max-width:100%;margin:auto;object-fit:contain}');
+    expect(css).toMatch(/--stage:#[0-9a-f]{6};/);
+    expect(html).toContain('<symbol id="i-expand"');
+  });
   it('sends at most 1 MB a time with the task\'s version, and only the operator gets it', () => {
     const u = slice('async function taUpload(', '\nVIEWS.task');
     expect(u).toContain('if (total > TA_INLINE) throw new Error(');
@@ -208,7 +228,7 @@ describe('the count elsewhere', () => {
     expect(h).not.toContain('taAttach');
     expect(L.muReviewFilesH('task_1', { brief: null, rounds: [] })).toBe('');
     const sheet = slice('function muReview(', '\nconst MU_PAGES');
-    expect(sheet).toContain("api(taskPath + '/review-files')");
+    expect(sheet).toContain('api(`/teams/${encodeURIComponent(r.scope.team_id)}/tasks/${encodeURIComponent(id)}/review-files`)');
     expect(sheet).toContain('taViewer(g, j, () => setTimeout(() => { if (!SHEET && location.hash === at) muReview(id, note, r, anchor); }));');
   });
 });

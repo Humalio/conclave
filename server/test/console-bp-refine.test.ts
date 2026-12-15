@@ -67,7 +67,7 @@ describe('console: refine surfaces', () => {
   it('has the accent button just before ⋯ in the header on desktop, in the ⋯ menu on a phone, and the sheet fields', () => {
     expect(line('+ `<button type="button" class="btn sm bp-fbtn" id="bpFilt"')).not.toContain('bpRefine');
     expect(js).toContain(`a: (canRefine ? '<button type="button" class="btn sm pri only-d" id="bpRefine" aria-haspopup="dialog">Refine with coordinator</button>' : '')
-      + (chatTeam ? '<button type="button" class="btn sm pri only-d" id="bpChat" aria-haspopup="dialog">Chat with coordinator</button>' : '') + moreBtn(),`);
+      + (chatTeam ? '<button type="button" class="btn sm pri only-d" id="bpChat" aria-haspopup="dialog">Chat with coordinator</button>' : '') + (tab === '1' ? '' : moreBtn()),`);
     expect(js).toContain("canRefine && !wide ? { label: 'Refine with coordinator'");
     expect(js).toContain("const acceptanceCriteria = tab0 === '2' && bpFilt(filt0).kind === 'ac'");
     expect(js).toContain("const secLabel = acceptanceCriteria ? 'Acceptance criteria'");

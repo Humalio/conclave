@@ -10,7 +10,9 @@ import { dirname, join, basename } from 'node:path';
 import type { Db } from '../db/db.js';
 import { tx } from '../db/db.js';
 import type { Audit } from '../audit/audit.js';
+import { createHash } from 'node:crypto';
 import { sha256Hex } from '../util/crypto.js';
+import { SNIFF_BYTES, sniffInline } from './media.js';
 import { newId } from '../util/ids.js';
 import { Vault, VaultError, isText } from './vault.js';
 import { unifiedDiff } from './diff.js';
@@ -20,7 +22,8 @@ import { peopleOf } from '../modules/people.js';
 
 export const MAX_BLOB = 16 * 1024 * 1024;         // platform pre-images / new content kept as blobs
 export const MAX_EXTERNAL_BLOB = 2 * 1024 * 1024; // observed external text kept as blobs
-export const MAX_TRACK = 64 * 1024 * 1024;        // larger files are not tracked
+export const MAX_TRACK = 64 * 1024 * 1024;        // larger files are not tracked, except video and audio:
+export const MAX_MEDIA_TRACK = 2 * 1024 * 1024 * 1024; // video and audio (by their bytes) up to 2 GB, tracked by a streamed hash and never stored
 export const MAX_CONTENT = 2 * 1024 * 1024;       // content accepted in one write call
 
 /** A person writing in the console (docs/vault.md "People writing in the vault"): the author kind and the console user id. */
@@ -43,6 +46,32 @@ const SYNC_CONFLICT = [
   { re: /^(.*) \((?:[^)]*conflicted copy[^)]*)\)(\.[^.]*)?$/i, orig: (m: RegExpExecArray) => `${m[1]}${m[2] ?? ''}` },
 ];
 const sha = (b: Buffer) => `sha256:${sha256Hex(b)}`;
+
+/** The sha256 revision of a file read in 1 MiB pieces: a large media file is never held in memory. */
+export async function shaFile(abs: string): Promise<string> {
+  const h = createHash('sha256'), fh = await fs.open(abs, 'r');
+  try {
+    const buf = Buffer.alloc(1024 * 1024);
+    for (;;) { const { bytesRead } = await fh.read(buf, 0, buf.length, null); if (!bytesRead) break; h.update(buf.subarray(0, bytesRead)); }
+  } finally { await fh.close(); }
+  return `sha256:${h.digest('hex')}`;
+}
+
+/** The largest file the vault tracks, given its first bytes: 2 GB for video and audio, 64 MB for anything else. */
+export function trackLimitFor(head: Uint8Array): number {
+  const kind = sniffInline(head)?.kind;
+  return kind === 'video' || kind === 'audio' ? MAX_MEDIA_TRACK : MAX_TRACK;
+}
+
+/** Is a file of `size` bytes at `abs` tracked? Files up to 64 MB always are; a larger one only when its bytes say video or audio. */
+export async function tracked(abs: string, size: number): Promise<boolean> {
+  if (size <= MAX_TRACK) return true;
+  if (size > MAX_MEDIA_TRACK) return false;
+  const head = Buffer.alloc(SNIFF_BYTES), fh = await fs.open(abs, 'r');
+  let n = 0;
+  try { n = (await fh.read(head, 0, head.length, 0)).bytesRead; } finally { await fh.close(); }
+  return size <= trackLimitFor(head.subarray(0, n));
+}
 
 export class VaultStore {
   readonly blobsDir: string;
@@ -196,6 +225,11 @@ export class VaultStore {
     }
     this.db.prepare('INSERT INTO blobs(hash,size,stored,created_at) VALUES (?,?,?,?) ON CONFLICT(hash) DO UPDATE SET stored=MAX(stored, excluded.stored), created_at=excluded.created_at').run(hash, buf.length, stored ? 1 : 0, Date.now());
     return { hash, stored };
+  }
+
+  /** Record that a revision's bytes are not kept (large media): the row a blob of stored=0 would have, without reading them. */
+  noteUnstored(hash: string, size: number): void {
+    this.db.prepare('INSERT INTO blobs(hash,size,stored,created_at) VALUES (?,?,0,?) ON CONFLICT(hash) DO UPDATE SET created_at=excluded.created_at').run(hash, size, Date.now());
   }
 
   /** Store a small blob inside a synchronous transaction (an idea's full text going onto a task); the same content-addressed result as putBlob. */
@@ -387,11 +421,12 @@ export class VaultStore {
       }
       return 'absent';
     }
-    if (st.size > MAX_TRACK) { if (row && this.portable.managed(row.id)) this.portable.unavailable(row.id); return 'absent'; }
+    if (st.size > MAX_TRACK && !(await tracked(abs, st.size).catch(() => false))) { if (row && this.portable.managed(row.id)) this.portable.unavailable(row.id); return 'absent'; }
     if (!row && await this.caseAlias(rel)) return 'absent'; // the file is tracked under its own name, not this alias
     const mtime = Math.round(st.mtimeMs);
     const managed = row && this.portable.managed(row.id);
     if (!known && row?.current_revision && row.size === st.size && row.mtime === mtime && (!managed || this.portable.unchanged(row))) return row.current_revision;
+    if (st.size > MAX_TRACK) return this.observeLarge(rel, abs, st, row);
     const bytes = known?.bytes ?? await fs.readFile(abs);
     const hash = sha(bytes);
     const txt = isText(bytes);
@@ -420,6 +455,29 @@ export class VaultStore {
     return hash;
   }
 
+  /**
+   * A video or audio file over 64 MB (docs/vault.md, "Large media"): its revision is a hash read in pieces, never the whole
+   * file in memory, and no copy goes to the blob store, so history records the change but cannot restore the old bytes.
+   * Listeners get no bytes (search, the knowledge graph and note tracking see only the path and revision).
+   */
+  private async observeLarge(rel: string[], abs: string, st: Stats, row: FileRow | null | undefined): Promise<string> {
+    const path = VaultStore.key(rel), mtime = Math.round(st.mtimeMs);
+    const hash = await shaFile(abs);
+    if (row?.current_revision === hash) {
+      this.db.prepare('UPDATE files SET size=?, mtime=?, is_text=0 WHERE id=?').run(st.size, mtime, row.id);
+      return hash;
+    }
+    this.noteUnstored(hash, st.size);
+    const origin: Origin = this.setting('vault.initial_scan_done') === true ? 'external_observed' : 'initial_scan';
+    const fid = tx(this.db, () => {
+      const f = this.upsertFile(path, hash, st.size, mtime, false);
+      this.insertRevision({ fileId: f.id, revision: hash, parent: row?.current_revision ?? null, path, op: 'observe', origin, size: st.size });
+      return f.id;
+    });
+    this.emit({ fileId: fid, path, revision: hash, op: 'observe', origin, agentId: null, bytes: null });
+    return hash;
+  }
+
   /** Current bytes and revision of a text file, or null if it does not exist. */
   async current(rel: string[]): Promise<{ bytes: Buffer; revision: string } | null> {
     const { abs, st } = await this.safeAbs(rel);
@@ -445,8 +503,9 @@ export class VaultStore {
       const row = this.fileByPath(p);
       const st = await this.safeStat(rel);
       if (row?.current_revision && !st) disappeared.push(row);
-      else if (!row && st?.isFile() && st.size <= MAX_TRACK) {
-        try { appeared.push({ path: p, hash: sha(await fs.readFile(join(this.vault.root, ...rel))) }); } catch { /* gone */ }
+      else if (!row && st?.isFile()) {
+        const abs = join(this.vault.root, ...rel);
+        try { if (await tracked(abs, st.size)) appeared.push({ path: p, hash: st.size > MAX_TRACK ? await shaFile(abs) : sha(await fs.readFile(abs)) }); } catch { /* gone */ }
       }
     }
     const done = new Set<string>();
@@ -733,9 +792,12 @@ export class VaultStore {
       if (!src.st) throw new VaultError('not_found', 'not allowed, or does not exist');
       if (!src.st.isFile()) throw new VaultError('invalid_argument', 'only files can be renamed');
       await this.refuseCaseAlias(from);
-      const bytes = await fs.readFile(src.abs);
-      const cur = sha(bytes);
-      await this.observeLocked(from, { bytes, st: src.st });
+      // Large media (over 64 MB) is hashed in pieces and never read whole; a file the vault does not track is refused.
+      const large = src.st.size > MAX_TRACK;
+      if (large && !(await tracked(src.abs, src.st.size))) throw new VaultError('too_large', 'The file is larger than the vault tracks (64 MB, or 2 GB for video and audio), so it cannot be renamed through the hub.');
+      const bytes = large ? null : await fs.readFile(src.abs);
+      const cur = bytes ? sha(bytes) : await shaFile(src.abs);
+      await this.observeLocked(from, bytes ? { bytes, st: src.st } : undefined);
       const file = this.fileByPath(a)!;
       if (base !== null && cur !== base) throw this.conflict(file.id, cur, base, undefined, false, who);
       const dst = await this.safeAbs(to);
@@ -747,15 +809,16 @@ export class VaultStore {
       if ((dst.st && !caseOnly) || await this.clash(dst.abs, caseOnly ? basename(src.abs) : undefined)) {
         throw new VaultError('conflict', 'The destination already exists.', { reason: 'destination_exists' });
       }
-      await this.putBlob(bytes);
+      if (bytes) await this.putBlob(bytes); else this.noteUnstored(cur, src.st.size);
       await fs.mkdir(dirname(dst.abs), { recursive: true });
       const intent = newId.intent();
       this.db.prepare('INSERT INTO write_intents(id,op,path,new_path,base_revision,agent_id,credential_id,author_kind,user_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run(intent, 'rename', a, b, cur, who.agentId ?? null, who.credentialId ?? null, who.person?.kind ?? null, who.person?.userId ?? null, Date.now());
       try {
-        const again = await fs.readFile(src.abs).catch(() => null);
-        if (!again || sha(again) !== cur) {
+        const again = large ? null : await fs.readFile(src.abs).catch(() => null);
+        const now = large ? await shaFile(src.abs).catch(() => null) : again ? sha(again) : null;
+        if (now !== cur) {
           await this.observeLocked(from, again ? { bytes: again, st: await fs.stat(src.abs) } : undefined, 'external_observed');
-          throw new VaultError('conflict', 'The file was changed by someone else while renaming. Nothing was renamed.', { current_revision: again ? sha(again) : 'absent', base_revision: base ?? cur });
+          throw new VaultError('conflict', 'The file was changed by someone else while renaming. Nothing was renamed.', { current_revision: now ?? 'absent', base_revision: base ?? cur });
         }
         who.recheck?.(); this.assertWritable(); await this.assertConfined(from); await this.assertConfined(to);
         await fs.rename(src.abs, dst.abs);
@@ -765,9 +828,9 @@ export class VaultStore {
         const stale = this.fileByPath(b, true);
         if (stale && stale.id !== file.id && stale.deleted_at !== null) this.db.prepare("UPDATE files SET path=path || '#' || id WHERE id=?").run(stale.id); // keep tombstoned history, free the path
         this.db.prepare('UPDATE files SET path=?, mtime=?, updated_at=? WHERE id=?').run(b, Math.round(nst.mtimeMs), Date.now(), file.id);
-        this.insertRevision({ fileId: file.id, revision: cur, parent: cur, path: b, op: 'rename', origin: 'platform', who, size: bytes.length });
+        this.insertRevision({ fileId: file.id, revision: cur, parent: cur, path: b, op: 'rename', origin: 'platform', who, size: src.st!.size });
       });
-      this.settle(intent, this.emit({ fileId: file.id, path: b, revision: cur, op: 'rename', origin: 'platform', agentId: who.agentId ?? null, bytes: isText(bytes) ? bytes : null }));
+      this.settle(intent, this.emit({ fileId: file.id, path: b, revision: cur, op: 'rename', origin: 'platform', agentId: who.agentId ?? null, bytes: bytes && isText(bytes) ? bytes : null }));
       return { revision: cur, path: b };
     });
   }

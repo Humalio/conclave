@@ -37,7 +37,7 @@ function load(S: Any, DIR_PROJ: Any[], skills = false) {
     initials: (n: string) => n.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase(),
   };
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  return new Function(...Object.keys(stubs), `${helpers}\n${lib}\nreturn { libArgs, libArgStr, libKindsHtml, libHere, libAt, libRow, libResourceCard, libNodes, libWho, libReachLine, libScopeName, libGuideFields, briefParts, briefState, briefCardBody, briefRoleRows, LIB_V };`)(...Object.values(stubs));
+  return new Function(...Object.keys(stubs), `${helpers}\n${lib}\nreturn { libArgs, libArgStr, libKindsHtml, libHere, libAt, libRow, libRetireText, LIB_LEGEND, libResourceCard, libNodes, libWho, libReachLine, libScopeName, libGuideFields, briefParts, briefState, briefCardBody, briefRoleRows, LIB_V };`)(...Object.values(stubs));
 }
 const S = { teams: [{ id: 'tm_a', name: 'Case Command', project_id: 'prj_1', agent_ids: ['ag_1', 'ag_2'] }, { id: 'tm_b', name: 'Signals Lab', project_id: 'prj_2', agent_ids: ['ag_3'] }],
   agents: [{ id: 'ag_1', label: 'Quentin' }, { id: 'ag_2', label: 'Mira' }, { id: 'ag_3', label: 'Orla' }] };
@@ -187,14 +187,42 @@ describe('Library list', () => {
     const N = L.libNodes({ sc: 'hub' }, [A, B, C, D]);
     expect(N.map((x: Any) => [x.label, x.n])).toEqual([['Whole hub', 2], ['Echo Case', 1], ['Case Command', 1], ['Drive', 1], ['Signals Lab', 1]]);
   });
-  it('a row has the badge of where it is given here, the number of agents it reaches, and nothing for none', () => {
-    const r = L.libRow(A, 'project', 'prj_1');
+  it('a row has the badge of where it is given here, faces and the number of agents it reaches, and no reach for none', () => {
+    const who = [{ id: 'ag_1', label: 'Quentin' }, { id: 'ag_2', label: 'Mira' }, { id: 'ag_3', label: 'Orla' }, { id: 'ag_4', label: 'Pia' }];
+    const r = L.libRow({ ...A, reached: who }, 'project', 'prj_1');
     expect(r).toContain('<span class="dir-b role">Team role</span>');
-    expect(r).toContain('<span class="dir-reach">3 agents</span>');
+    expect(r).toContain('<button type="button" class="lib-reachb" data-lwho="Code reviewer" aria-label="Reaches 3 agents: show who"><span class="lib-avs" aria-hidden="true">'
+      + '<span class="av" title="Quentin">Q</span><span class="av" title="Mira">M</span><span class="av" title="Orla">O</span></span><span class="dir-reach">3 agents</span></button>');
     expect(r).toContain('data-lsw="Code reviewer"');
     const c = L.libRow(C, 'hub', null);
-    expect(c).not.toMatch(/dir-b |agent/);
-    expect(c).toContain('<span class="dir-reach"></span>');
+    expect(c).not.toMatch(/dir-b |agent|lib-reachb|lib-avs/);
+  });
+  it('writes the state beside the switch: In force in green, Retired muted with the row greyed and no reach', () => {
+    const on = L.libRow(A, 'project', 'prj_1');
+    expect(on).toContain('<span class="lib-sw"><span class="lib-st on">In force</span><button class="switch on" data-lsw="Code reviewer"></button></span>');
+    expect(on).toContain('<div class="dir-r lib-r" ');
+    const off = L.libRow({ ...A, status: 'retired' }, 'project', 'prj_1');
+    expect(off).toContain('<div class="dir-r lib-r ret" ');
+    expect(off).toContain('<span class="lib-sw"><span class="lib-st">Retired</span><button class="switch" data-lsw="Code reviewer"></button></span>');
+    expect(off).toContain('<span class="dir-b role">Team role</span>');
+    expect(off).not.toMatch(/lib-reachb|agents/);
+    expect(css).toContain('.dir-r.ret .dir-rt,.dir-r.ret .dir-rmeta{color:var(--faint)}');
+    expect(css).toContain('.lib-st.on{color:var(--ok-t)}');
+  });
+  it('shows +N for more assignments here, and the one-line legend over the rows', () => {
+    const two = { ...A, assignments: [...A.assignments, asg('team', 'tm_a', 'lia_t2')] };
+    expect(L.libRow(two, 'project', 'prj_1')).toContain('<span class="lib-more">+1</span>');
+    expect(L.LIB_LEGEND).toBe('<p class="lib-legend"><span><b class="on">In force</b>: in the brief of every agent it reaches</span><span><b>Retired</b>: off everywhere, kept with its history</span></p>');
+    expect(js).toContain("+ (!resourceCards && rows.length ? LIB_LEGEND : '')");
+    expect(js).toContain("return head + cats + (L.length && !M.agent ? LIB_LEGEND : '')");
+  });
+  it('asks before retiring, naming how many agents lose it; restoring stays instant', () => {
+    expect(L.libRetireText(6)).toBe('It leaves the brief of these 6 agents. Running agents are told at their next call. You can turn it back on any time.');
+    expect(L.libRetireText(1)).toBe('It leaves the brief of this agent. Running agents are told at their next call. You can turn it back on any time.');
+    expect(L.libRetireText(0)).toBe('It reaches no agents now. You can turn it back on any time.');
+    expect(js).toContain("label: 'Retire', tone: 'bad', fields: `<p>${esc(libRetireText(i.reach))}</p>`,");
+    expect(js).toContain('fields: `<p>${esc(libRetireText(d.agents || 0))}</p>${fbArea(');
+    expect(js).toContain("if (i.status !== 'active') return run(async () => { await post(`/library/${encodeURIComponent(i.id)}/restore`");
   });
   it('names a scope short: the team and its role, a project or an agent by name', () => {
     expect(L.libScopeName(asg('team_role', 'tm_a|worker'))).toBe('Case Command · worker');
@@ -222,10 +250,11 @@ describe('Reach: a count, names on a tap, never initials', () => {
     expect(js).toContain("sec(`Reaches${reach.size ? ' ' + plural(reach.size, 'agent') : ''}`, asg + inherited + kept)");
     expect(js).not.toContain("`Reaches${reach.size ? ' · ' + reach.size : ''}`");
   });
-  it('no initials avatars anywhere in the library, the Brief card or the sheets, except the teams on a resource card', () => {
+  it('no initials avatars in the library, the Brief card or the sheets, except a row\'s reach faces and its names (the mockup approved on 14 Dec) and the teams on a resource card', () => {
     const src = block(js, '/* ---------- Work → Library (docs/agent-library.md §9) ----------', '\n/* One settings row:');
     const card = block(src, 'function libResourceCard(i) {', '\n}\n');
-    expect(src.replace(card, '')).not.toMatch(/initials\(|coAv\(|class="av/);
+    const faces = block(src, 'const libFaces = ', '\n'), names = block(src, 'function libWhoSheet(i, anchor) {', '\n}\n');
+    expect(src.replace(card, '').replace(faces, '').replace(names, '')).not.toMatch(/initials\(|coAv\(|class="av/);
     // On the card, the initials are of teams (i.teams), never of the agents it reaches.
     expect(card.match(/initials\(([^)]*)\)/g)).toEqual(['initials(t.name)']);
   });

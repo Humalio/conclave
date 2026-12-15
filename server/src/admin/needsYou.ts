@@ -843,7 +843,7 @@ export class NeedsYou {
       LEFT JOIN kg_entities ek ON ek.id=m.keep_id LEFT JOIN kg_entities ed ON ed.id=m.drop_id
       WHERE m.state='pending' AND (tk.id IS NULL OR tk.status IN ('done','cancelled','discarded')) ORDER BY m.created_at, m.id`).all() as Mg[]) {
       out.push({ id: `merge:${x.id}`, kind: 'merge_review', source: { kind: 'merge', id: x.id, version: 'pending' }, scope: { project_id: null, team_id: null },
-        title: x.keep_name && x.drop_name ? `Merge ${x.drop_name} into ${x.keep_name}?` : 'Entity merge to decide', reason: 'No team has a reviewer who can decide it · approve or reject it in Knowledge', open: { kind: 'merge', id: x.id }, summary: null,
+        title: x.keep_name && x.drop_name ? `Merge ${x.drop_name} into ${x.keep_name}?` : 'Entity merge to decide', reason: 'No one on the knowledge team may review it under the team’s review rule · approve or reject it in Knowledge', open: { kind: 'merge', id: x.id }, summary: null,
         actions: [{ id: 'review', label: 'Review', path: `/api/graph/merges/${enc(x.id)}/decide`, input: true }], at: x.created_at });
     }
     // A legacy unclear requirement (marked with no question): the admin asks the team, or edits or drops it with the usual admin writes.

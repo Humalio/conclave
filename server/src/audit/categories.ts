@@ -282,6 +282,8 @@ export const CORE_AUDIT: Readonly<Record<string, AuditEntry>> = {
   'blueprint.lead_team': 'work',
   'blueprint.limits': 'work',
   'blueprint.member_write': 'work',
+  'blueprint.member_auto_applied': 'work',
+  'blueprint.member_auto_undone': 'work',
   'blueprint.milestone_resolved': 'work',
   'blueprint.paper_brought_back': 'work',
   'blueprint.paper_dropped': 'work',

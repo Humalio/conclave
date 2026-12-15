@@ -1945,6 +1945,11 @@ export class Teams {
     const r = this.roleOf(team.id, agentId);
     return r === 'reviewer' || (r === 'coordinator' && !!team.coordinator_reviews);
   }
+  /** Whether the team's review rule lets this agent review: a reviewer, or a coordinator where coordinators may review. */
+  canReviewIn(teamId: string, agentId: string): boolean {
+    const team = this.team(teamId);
+    return !!team && this.canReview(team, agentId);
+  }
   private checkReviewer(teamId: string, reviewer: string, assignee: string | null): void {
     if (reviewer === assignee) throw err('invalid_argument', 'The reviewer cannot be the assignee.');
     const team = this.mustTeam(teamId);

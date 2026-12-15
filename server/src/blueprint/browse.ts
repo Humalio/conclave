@@ -50,6 +50,27 @@ export interface BrowseQuery {
   f?: string[]; gap?: string; x?: string;
   /** The tasks this viewer may read (coverage.ts): without them, no No task gap and no task dimension. */
   tasks?: TasksSeen;
+  /** Also return the insights of the whole filtered list (the console's wide-screen rail). */
+  ins?: boolean;
+}
+/** Days a draft may stay unchanged before the rail names it (Needs attention). */
+export const STALE_DRAFT_DAYS = 7;
+const INS_SHOWN = 3;
+/** Statuses that count as done in an area's bar: built or verified requirements, passing criteria. */
+const AREA_DONE = new Set(['built', 'verified', 'passing']);
+/** The rail of a Blueprint list (console, wide screens): every figure is over the whole filtered list, not the page. */
+export interface Insights {
+  total: number;
+  /** Status of each listed item that has one, in the kinds' own order; zero counts left out. */
+  status: FacetValue[];
+  /** Per area, when the kinds in view have areas: the items, those built or verified (passing for criteria), and the statuses. */
+  areas: { value: string; label: string; total: number; done: number; status: { value: string; count: number }[] }[] | null;
+  /** Drafts unchanged for STALE_DRAFT_DAYS or more, oldest first: the first few, and how many. */
+  stale: { items: { key: string; title: string; days: number }[]; count: number };
+  /** Listed items in the No task gap (agreed requirements no task names), when this viewer reads tasks. */
+  no_task: { items: { key: string; title: string }[]; count: number } | null;
+  /** Requirements built but not verified yet. */
+  built: number;
 }
 export interface FacetValue { value: string; label: string; count: number }
 export interface Facet { id: DimId; label: string; multi: boolean; values: FacetValue[] }
@@ -90,6 +111,8 @@ export interface BrowseResult {
   status_counts: FacetValue[];
   /** What this viewer is not shown, and why; the filter values left out because they no longer apply. */
   hidden: { id: string; reason: string }[]; ignored: string[];
+  /** ins only. */
+  insights?: Insights;
 }
 
 const parse = <T>(s: string | null | undefined, d: T): T => { try { return s ? JSON.parse(s) as T : d; } catch { return d; } };
@@ -296,23 +319,55 @@ export function browse(db: Db, project: { id: string; key: string }, q: BrowseQu
       ...(v ? { why: [...v.decide, ...v.risk], blocks: v.blocks, overdue: v.overdue } : {}),
     };
   });
+  let insights: Insights | undefined;
+  if (q.ins) {
+    // Each listed item once, whatever the grouping, in the list's order.
+    const L = listed;
+    const stC = new Map<string, number>();
+    for (const r of L) if (r.e.status) stC.set(r.e.status, (stC.get(r.e.status) ?? 0) + 1);
+    const status = orderValues('status', [...stC].map(([value, count]) => ({ value, label: labelOf('status', value), count })));
+    let areas: Insights['areas'] = null;
+    if (dimsInView.includes('area')) {
+      const by = new Map<string, { total: number; done: number; st: Map<string, number> }>();
+      for (const r of L) for (const v of r.e.vals.area ?? []) {
+        const a = by.get(v) ?? { total: 0, done: 0, st: new Map<string, number>() };
+        a.total++; if (r.e.status && AREA_DONE.has(r.e.status)) a.done++;
+        if (r.e.status) a.st.set(r.e.status, (a.st.get(r.e.status) ?? 0) + 1);
+        by.set(v, a);
+      }
+      const ord = orderValues('area', [...by].map(([value, a]) => ({ value, label: labelOf('area', value), count: a.total })));
+      areas = ord.length ? ord.map(({ value, label }) => {
+        const a = by.get(value)!;
+        return { value, label, total: a.total, done: a.done, status: orderValues('status', [...a.st].map(([v, count]) => ({ value: v, label: v, count }))).map((x) => ({ value: x.value, count: x.count })) };
+      }) : null;
+    }
+    const old = L.filter((r) => r.e.status === 'draft' && now - r.e.updated_at >= STALE_DRAFT_DAYS * DAY).sort((a, b) => a.e.updated_at - b.e.updated_at);
+    const nt = seen && gapsInView.includes('no_task') ? L.filter((r) => r.gaps.has('no_task')) : null;
+    insights = {
+      total: L.length, status, areas,
+      stale: { items: old.slice(0, INS_SHOWN).map((r) => ({ key: r.e.key, title: r.e.item.title, days: Math.floor((now - r.e.updated_at) / DAY) })), count: old.length },
+      no_task: nt ? { items: nt.slice(0, INS_SHOWN).map((r) => ({ key: r.e.key, title: r.e.item.title })), count: nt.length } : null,
+      built: L.filter((r) => (r.e.kind === 'fr' || r.e.kind === 'nfr') && r.e.status === 'built').length,
+    };
+  }
   const fEcho = [...filt].filter(([d]) => d !== 'status').flatMap(([d, s]) => [...s].map((v) => `${d}:${v}`)).sort();
   return {
     items, total, of, rows: lines.length, groups, next: offset + limit < lines.length ? offset + limit : null, prev: offset > 0 ? Math.max(0, offset - limit) : null,
     range: { from: items.length ? offset + 1 : 0, to: offset + items.length },
     filters: { section, kind: kinds, status: [...(filt.get('status') ?? [])], sel: q.sel ?? null, team, ...(shared ? { shared: true as const } : {}), q: words.join(' '), limit, f: fEcho, gap, x: cx ? cx.join('*') : null, g: grp, s: sort },
     selection: q.sel ? SELECTIONS[q.sel] : null, counts, statuses: offered,
-    facets, gaps: gapCounts, cross, status_counts: statusCounts, hidden, ignored,
+    facets, gaps: gapCounts, cross, status_counts: statusCounts, hidden, ignored, ...(insights ? { insights } : {}),
   };
 }
 
 export type ItemAction =
   | { id: 'add_as_claim' | 'mark_submitted' | 'add_evidence' | 'cut_claim' | 'drop_paper' | 'archive' | 'unarchive' }
   | { id: 'undo'; rev: number; to: string }
+  | { id: 'undo_auto'; rev: number }
   | { id: 'bring_back'; to: string }
   | { id: 'paper_step'; to: PaperStep }
   | { id: 'undo_step'; to: string };
-interface Rev { rev: number; note: string | null; snapshot: Record<string, unknown>; at?: number }
+interface Rev { rev: number; note: string | null; snapshot: Record<string, unknown>; at?: number; auto?: boolean }
 
 /** The operator's steps after a paper is submitted (blueprintApi.ts, POST …/paper-step): the status each one sets. */
 export type PaperStep = 'accepted' | 'rejected' | 'published' | 'drafting';
@@ -362,10 +417,13 @@ export function paperDrop(revisions: Rev[]): { from: string; reason: string | nu
  * The actions this viewer may take on an item (§6.1), from its kind, its state and the viewer's rights. Each one is the
  * admin's today, so a member gets none; the route that carries an action checks it again.
  */
-export function itemActions(it: Pick<Item, 'kind' | 'status' | 'fields' | 'deleted_at' | 'archived'>, revisions: Rev[], admin: boolean, drop: { from: string } | null = null, step: { from: string } | null = null): ItemAction[] {
+export function itemActions(it: Pick<Item, 'kind' | 'status' | 'fields' | 'deleted_at' | 'archived'> & { rev?: number }, revisions: Rev[], admin: boolean, drop: { from: string } | null = null, step: { from: string } | null = null): ItemAction[] {
   if (!admin || it.deleted_at) return [];
-  if (it.archived) return it.kind === 'report' ? [] : [{ id: 'unarchive' }];
-  const out: ItemAction[] = [];
+  // A collaborator's agent's change applied without asking (ADR-035) has Undo while the item still holds what it set: it is the latest revision.
+  const last = revisions[0];
+  const auto: ItemAction[] = last?.auto && it.rev === last.rev ? [{ id: 'undo_auto', rev: last.rev }] : [];
+  if (it.archived) return it.kind === 'report' ? [] : [...auto, { id: 'unarchive' }];
+  const out: ItemAction[] = [...auto];
   const f = it.fields;
   if ((it.kind === 'hypothesis' && it.status === 'confirmed') || (it.kind === 'finding' && ['medium', 'high'].includes(String(f['confidence'])))
     || ((it.kind === 'fr' || it.kind === 'nfr') && it.status === 'verified')) out.push({ id: 'add_as_claim' });

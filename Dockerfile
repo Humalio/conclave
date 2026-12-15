@@ -7,13 +7,17 @@ COPY server/scripts ./scripts
 COPY server/src ./src
 COPY bridge /bridge
 COPY deploy/client /deploy/client
-RUN npm run build && npm prune --omit=dev
+# pdfjs-dist pulls in the native canvas package (@napi-rs/canvas), which the hub never uses. It is removed after the prune, which would
+# install it again; the other optional packages stay, since the TypeScript compiler needs its platform package to build.
+RUN npm run build && npm prune --omit=dev && rm -rf node_modules/@napi-rs/canvas*
 
 FROM node:26-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production DATA_DIR=/data VAULT_DIR=/vault PORT=8080
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
+# The image must not carry the native canvas package: this fails the build if it ever does.
+RUN test ! -e node_modules/@napi-rs/canvas
 COPY --from=build /app/dist ./dist
 COPY server/package.json ./
 COPY server/public ./public

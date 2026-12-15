@@ -355,7 +355,7 @@ describe('console: Dropped rows and section counts', () => {
     expect(js).toContain('const acFull = it.archived ? acs : ');
   });
   it('asks the hub for a page of the browse list only when a filter is set', () => {
-    expect(js).toContain("filtered ? bpBrowse(pid, { ...fq, ...bpShared(team), x: la && f.x !== '-' ? f.x : '', limit: 25, cursor: f.at }).catch((e) => { if (kept.length) bpStKeep(pid, tab, []); throw e; }) : null");
+    expect(js).toContain("filtered ? bpBrowse(pid, { ...fq, ...bpShared(team), x: la && f.x !== '-' ? f.x : '', limit: 25, cursor: f.at, ins: 1 }).catch((e) => { if (kept.length) bpStKeep(pid, tab, []); throw e; }) : null");
     expect(js).toContain('counts: r.browse?.counts');
   });
 });

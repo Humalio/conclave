@@ -106,6 +106,21 @@ export function katexFiles(): { dist: string; version: string; fonts: Set<string
   } catch { return null; }
 }
 
+/**
+ * The files of PDF.js the hub serves under /vendor/pdfjs/ (the Vault's PDF viewer, docs/vault.md): the library, its worker,
+ * and the data files it fetches (standard fonts, character maps, colour profiles, image decoders), by exact name. The
+ * scripting sandbox (quickjs) is left out: the viewer never runs a PDF's scripts. null when pdfjs-dist is missing.
+ */
+export function pdfjsFiles(): Map<string, string> | null {
+  try {
+    const root = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
+    const files = new Map<string, string>([['pdf.min.mjs', join(root, 'build', 'pdf.min.mjs')], ['pdf.worker.min.mjs', join(root, 'build', 'pdf.worker.min.mjs')]]);
+    const dirs: [string, RegExp][] = [['standard_fonts', /^[A-Za-z0-9_-]+\.(pfb|ttf)$/], ['cmaps', /^[A-Za-z0-9_.-]+\.bcmap$/], ['iccs', /^[A-Za-z0-9_-]+\.icc$/], ['wasm', /^(openjpeg|jbig2|qcms)[a-z0-9_]*\.(wasm|js)$/]];
+    for (const [dir, re] of dirs) for (const n of readdirSync(join(root, dir))) if (re.test(n)) files.set(`${dir}/${n}`, join(root, dir, n));
+    return files;
+  } catch { return null; }
+}
+
 export async function buildApp(config: Config, extras: { demo?: import('./demo/demo.js').DemoController; /** Tests only: override the registered modules and their on/off states. */ modules?: import('./modules/registry.js').ModuleRegistry; /** Tests only: the fetch the hub gets its connector release copy with (default: GitHub). */ releaseFetch?: import('./connector/releaseCache.js').BinFetch } = {}) {
   // Modules from the protected folder, when one is configured (docs/architecture.md, "Loading from a folder"). What goes
   // wrong in one of them is logged: to the server's log once there is one.
@@ -634,6 +649,18 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
     if (!body) { body = readFileSync(join(katex.dist, 'fonts', name)); fontBodies.set(name, body); }
     const ext = name.slice(name.lastIndexOf('.') + 1);
     return reply.type(ext === 'woff2' ? 'font/woff2' : ext === 'woff' ? 'font/woff' : 'font/ttf').header('cache-control', 'public, max-age=86400').send(body);
+  });
+  // PDF.js for the Vault's PDF viewer (docs/vault.md, "PDF viewer"): the hub's own copy, never a CDN. The console loads it
+  // only when a PDF is opened. Only the names pdfjsFiles() lists; anything else is 404.
+  const pdfjs = pdfjsFiles();
+  const pdfBodies = new Map<string, Buffer>();
+  fastify.get<{ Params: { '*': string } }>('/vendor/pdfjs/*', async (req, reply) => {
+    const name = req.params['*'], file = pdfjs?.get(name);
+    if (!file) return reply.code(404).type('text/plain; charset=utf-8').send('No such PDF.js file.');
+    let body = pdfBodies.get(name);
+    if (!body) { body = readFileSync(file); pdfBodies.set(name, body); }
+    const type = /\.m?js$/.test(name) ? 'text/javascript; charset=utf-8' : name.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream';
+    return reply.type(type).header('cache-control', 'public, max-age=86400').header('X-Content-Type-Options', 'nosniff').send(body);
   });
 
   // The services an MCP server of one request gets (POST /mcp below).

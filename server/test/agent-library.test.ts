@@ -515,6 +515,8 @@ describe('admin API and console card', () => {
     expect(as.status, JSON.stringify(as.body)).toBe(200);
     const list = await api('GET', '/library?kind=role');
     expect(list.body.items.find((i: { id: string }) => i.id === id)).toMatchObject({ reach: 1, assignments: [{ scope_kind: 'team_role' }] });
+    // The row's faces and names: the agents it reaches, by name (docs/agent-library.md §9).
+    expect(list.body.items.find((i: { id: string }) => i.id === id).reached).toEqual([{ id: W.dev.id, label: expect.any(String) }]);
     const ed = await api('PATCH', `/library/${id}`, { body: 'You review code.', note: 'calmer' });
     expect(ed.body).toMatchObject({ item: { version: 2 }, warnings: [] });
     expect((await api('GET', `/library/${id}`)).body.versions.map((v: { version: number }) => v.version)).toEqual([2, 1]);

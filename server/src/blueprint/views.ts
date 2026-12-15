@@ -44,6 +44,8 @@ const actorLabel = (kind: string, id: string | null, db?: Db) => {
   return `${kind}${id ? `:${id}` : ''}`;
 };
 /** The signed-in user an operator revision names (an approver or an admin), so history reads their name and not just "operator". */
+/** A revision a collaborator's agent applied without asking (ADR-035): marked, and naming the agent (the history row's "via"). */
+const autoRev = (db: Db, agent: string | null | undefined): { auto?: true; via?: string } => agent ? { auto: true, via: (db.prepare('SELECT label FROM agents WHERE id=?').get(agent) as { label: string } | undefined)?.label ?? 'their agent' } : {};
 const userName = (db: Db, kind: string, id: string | null): string | null => kind === 'operator' && id ? (db.prepare('SELECT username FROM admin_users WHERE id=?').get(id) as { username: string } | undefined)?.username ?? null : null;
 
 export interface Bar { done: number; total: number }
@@ -380,7 +382,7 @@ export class BlueprintViews {
       },
       // Every task naming the item is listed; done/total count accepted, live work only (like team progress): not backlog, cancelled or discarded.
       tasks: { items: tasks, done: counted.filter((t) => t.status === 'done').length, total: counted.filter((t) => !NOT_COUNTED.includes(t.status)).length },
-      history: { revisions: revs.slice(0, 10).map((r) => ({ rev: r.rev, at: r.at, actor: actorLabel(r.actor_kind, r.actor_id, this.db), actor_name: userName(this.db, r.actor_kind, r.actor_id), note: r.change_note, snapshot: r.snapshot })), total: revs.length },
+      history: { revisions: revs.slice(0, 10).map((r) => ({ rev: r.rev, at: r.at, actor: actorLabel(r.actor_kind, r.actor_id, this.db), actor_name: userName(this.db, r.actor_kind, r.actor_id), note: r.change_note, snapshot: r.snapshot, ...autoRev(this.db, r.auto_agent) })), total: revs.length },
     };
     // The operator's answer to the question that marked a requirement unclear, kept after the mark is cleared (the revisions hold the ask's id).
     if (it.kind === 'fr' || it.kind === 'nfr') {
@@ -413,10 +415,10 @@ export class BlueprintViews {
       const pp = this.bp.paper(p.id, key)!;
       out['paper'] = { summary_review:pp.summary_review, ready: pp.ready, supported: pp.supported, total: pp.total, holding: pp.holding, claims: pp.claims.map((c) => ({ ...c, part: this.bp.item(p.id, c.key)?.fields['part'] ?? null, chain: this.bp.chain(p.id, c.key) })) };
       // A dropped paper: the status it had, the operator's reason and when, read from all its revisions (history keeps ten).
-      const drop = paperDrop(revs.map((r) => ({ rev: r.rev, at: r.at, note: r.change_note, snapshot: r.snapshot })));
+      const drop = paperDrop(revs.map((r) => ({ rev: r.rev, at: r.at, note: r.change_note, snapshot: r.snapshot, ...autoRev(this.db, r.auto_agent) })));
       if (drop) out['dropped'] = drop;
       // The operator's last step after submission (accepted, rejected, published, back to drafting): when, the note and what Undo restores.
-      const step = paperStep(revs.map((r) => ({ rev: r.rev, at: r.at, note: r.change_note, snapshot: r.snapshot })));
+      const step = paperStep(revs.map((r) => ({ rev: r.rev, at: r.at, note: r.change_note, snapshot: r.snapshot, ...autoRev(this.db, r.auto_agent) })));
       if (step) out['step'] = step;
     }
     return out;
@@ -448,7 +450,7 @@ export class BlueprintViews {
     const limit = Math.max(1, Math.min(HISTORY_MAX, o.limit ?? 20));
     const all = this.bp.revisions(it.id).filter((r) => o.before === undefined || r.rev < o.before);
     const page = all.slice(0, limit);
-    return { project: ref(p), key, revisions: page.map((r) => ({ rev: r.rev, at: r.at, actor: actorLabel(r.actor_kind, r.actor_id, this.db), actor_name: userName(this.db, r.actor_kind, r.actor_id), note: r.change_note, snapshot: r.snapshot })),
+    return { project: ref(p), key, revisions: page.map((r) => ({ rev: r.rev, at: r.at, actor: actorLabel(r.actor_kind, r.actor_id, this.db), actor_name: userName(this.db, r.actor_kind, r.actor_id), note: r.change_note, snapshot: r.snapshot, ...autoRev(this.db, r.auto_agent) })),
       next: all.length > limit ? page.at(-1)!.rev : null };
   }
 

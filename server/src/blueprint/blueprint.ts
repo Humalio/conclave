@@ -24,7 +24,7 @@ import { questions, blockingCount, type Questions } from './questions.js';
 import { claimSupport, paperReadiness, contradicts, decided, type Support, type ClaimState, type EvidenceItem } from './support.js';
 import { glossaryOf, findCodes, termWords, resolve, splitBody, leadingCode, acceptanceEmpty, isNoiseCode, citedSources, citedRefs, classifySource, warn, issueText, type Known, type TermRef, type Warning, type PlainCheck } from './plain.js';
 import { opRight, batchVerdict, type BpRole, type Verdict } from './rights.js';
-import { collabRight, type CollabCtx } from './collabRights.js';
+import { collabRight, inOwnPart, type CollabCtx } from './collabRights.js';
 import { STATUS_FORMAT, openRequest, openRequests, answerRequests, openRefine, requestById, refineKeys, refineChecks, refineType, type RequestScope, type RequestRow, type RefineChecks } from './requests.js';
 import { ROADMAP_KINDS, roadmapChartSource, roadmapCopySchema } from './roadmap.js';
 import { chartChecks } from './plain.js';
@@ -182,7 +182,7 @@ export interface ReplanDiff {
 /** An agent's team in a project and its blueprint role. */
 export interface Seat { team: { id: string; name: string; status: string; paused_reason: string | null }; role: BpRole }
 /** What an agent's write did: applied (the new version) or filed as one proposal for the operator. */
-export type SubmitResult = ({ status: 'applied'; rule?: BpRule; ops: OpVerdict[] } & WriteResult) | { status: 'proposed'; proposal: Proposal; why: string[]; ops: OpVerdict[] };
+export type SubmitResult = ({ status: 'applied'; rule?: BpRule; ops: OpVerdict[]; member_auto?: { for: string } } & WriteResult) | { status: 'proposed'; proposal: Proposal; why: string[]; ops: OpVerdict[] };
 
 /**
  * One op of a write, numbered from 1: the writer's right to it (`verdict`), what became of it (`result`), whom it was
@@ -381,6 +381,8 @@ interface WriteOpts {
   notes?: Record<string, string>;
   /** Keys a restore writes itself: a track's new team does not add a retagging revision to them (one revision per item, §4.2). */
   restoring?: Set<string>;
+  /** ADR-035: a remove becomes an archive, which the admin can bring back (a collaborator's agent's change applied without asking). */
+  archiveRemoves?: boolean;
 }
 /** The revision note of a requirement its coordinator agreed under the team setting; the console offers Undo on it. */
 /** A person other than the operator makes at most this many writes an hour (§1.5). */
@@ -503,6 +505,8 @@ export class Blueprint {
   /** The questions a write's unclear marks ask, opened once all its ops are in. */
   private readonly asksOf = new WeakMap<WriteResult, Omit<ItemAsk, 'dry' | 'capped'>[]>();
   additionalAccounts = () => false;
+  /** Set only while a collaborator's agent's change is applied without asking (ADR-035): its revisions name the agent. */
+  private autoWrite: { agent: string; note: string } | null = null;
   accountData?: Pick<import('../modules/people.js').People, 'recentBlueprintWrites' | 'recordBlueprintWrite' | 'trustedAuthors'>;
 
   constructor(private readonly db: Db, limits: Partial<BpLimits> = {}) {
@@ -1230,7 +1234,7 @@ export class Blueprint {
     return r && (includeDeleted || !r.deleted_at) ? toItem(r) : undefined;
   }
   links(projectId: string): LinkRow[] { return this.db.prepare('SELECT * FROM bp_links WHERE project_id=? ORDER BY from_key, rel, to_key').all(projectId) as unknown as LinkRow[]; }
-  revisions(itemId: string): { rev: number; snapshot: Record<string, unknown>; actor_kind: string; actor_id: string | null; at: number; change_note: string | null; via?: string }[] {
+  revisions(itemId: string): { rev: number; snapshot: Record<string, unknown>; actor_kind: string; actor_id: string | null; at: number; change_note: string | null; auto_agent: string | null; via?: string }[] {
     return (this.db.prepare('SELECT * FROM bp_revisions WHERE item_id=? ORDER BY rev DESC').all(itemId) as any[]).map((r) => {
       const via = r.actor_kind === 'agent' ? this.viaAt(r.actor_id, r.at) : null;
       return { ...r, snapshot: parse(r.snapshot, {}), ...(via ? { via } : {}) };
@@ -1798,8 +1802,10 @@ export class Blueprint {
   revision(itemId: string, by: BpActor, at: number, note: string | null): void {
     const r = this.db.prepare('SELECT * FROM bp_items WHERE id=?').get(itemId) as unknown as ItemRow;
     const { id: _i, project_id: _p, ...snap } = r;
-    this.db.prepare('INSERT INTO bp_revisions(item_id,rev,snapshot,actor_kind,actor_id,at,change_note) VALUES (?,?,?,?,?,?,?)')
-      .run(itemId, r.rev, JSON.stringify({ ...snap, fields: parse(r.fields, {}) }), by.kind, by.id, at, note);
+    // A collaborator's agent's change applied without asking (ADR-035) names the agent and says so in the history line.
+    const auto = by.kind === 'member' ? this.autoWrite : null;
+    this.db.prepare('INSERT INTO bp_revisions(item_id,rev,snapshot,actor_kind,actor_id,at,change_note,auto_agent) VALUES (?,?,?,?,?,?,?,?)')
+      .run(itemId, r.rev, JSON.stringify({ ...snap, fields: parse(r.fields, {}) }), by.kind, by.id, at, auto ? `${auto.note}${note ? ` · ${note}` : ''}` : note, auto?.agent ?? null);
     // Keep the newest revisions; older ones collapse into the oldest kept, marked as earlier changes.
     const keep = this.limits.revisionsPerItem;
     const n = (this.db.prepare('SELECT COUNT(*) n FROM bp_revisions WHERE item_id=?').get(itemId) as { n: number }).n;
@@ -1815,6 +1821,13 @@ export class Blueprint {
     const kids = this.db.prepare('SELECT key FROM bp_items WHERE project_id=? AND parent_key=? AND deleted_at IS NULL').all(p.id, key) as { key: string }[];
     if (kids.length) throw err('invalid_argument', `${key} still holds ${kids.map((k) => k.key).join(', ')}; remove or move them first.`);
     const by = o.by?.[key] ?? o.author ?? actor, at = o.at?.[key] ?? now;
+    if (o.archiveRemoves) {
+      // Archived, not deleted (ADR-035): it keeps its key, links and history, and Unarchive or Undo brings it back.
+      this.db.prepare('UPDATE bp_items SET archived=1, archived_with=?, rev=rev+1, updated_by_kind=?, updated_by_id=?, updated_at=? WHERE id=?').run(key, by.kind, by.id, at, r.id);
+      this.revision(r.id, by, at, 'archived');
+      res.changed.push(key);
+      return;
+    }
     this.db.prepare('UPDATE bp_items SET deleted_at=?, rev=rev+1, updated_by_kind=?, updated_by_id=?, updated_at=? WHERE id=?').run(at, by.kind, by.id, at, r.id);
     this.revision(r.id, by, at, 'removed');
     // The claims this item was evidence for change support: touch them, so their attention episode moves on.
@@ -2255,6 +2268,19 @@ export class Blueprint {
         throw err('denied', `Not yours to change: ${[...new Set(rights.filter((r) => r.verdict === 'deny').map((r) => r.why))].join('; ')}. ${RIGHTS_RULE}`);
       }
       const actor: BpActor = { kind: 'agent', id: agentId };
+      // ADR-035: a collaborator's own agent in their own part applies at once what the collaborator could apply themself.
+      const lift = verdict === 'propose' && !req ? this.memberAuto(p, team.id, a.ops, agentId) : null;
+      if (lift) {
+        const by: BpActor = { kind: 'member', id: lift.userId };
+        const r = atomic(this.db, () => {
+          this.autoWrite = { agent: agentId, note: `Applied for ${lift.name} (their agent ${lift.agent}'s change, no approval needed)` };
+          try { return this.apply(p.id, a.ops, by, { note: reason ?? this.autoWrite.note, teamId: team.id, archiveRemoves: true }, a.version); }
+          finally { this.autoWrite = null; }
+        });
+        this.deps.audit?.event({ kind: 'agent', id: agentId }, 'blueprint.member_auto_applied', { kind: 'project', id: p.id },
+          { project: p.key, collaborator: lift.userId, agent: agentId, items: [...r.added, ...r.changed, ...r.removed].slice(0, 50) });
+        return { status: 'applied', ...r, member_auto: { for: lift.name }, ops: opVerdicts(a.ops, rights.map(() => ({ verdict: 'apply' as const, why: '' })), { result: 'applied' }) };
+      }
       // A write with a refine request's id is always a proposal, even where the coordinator could write directly.
       if (verdict === 'apply' && !req) {
         const r = atomic(this.db, () => {
@@ -2761,6 +2787,72 @@ export class Blueprint {
     try { atomic(this.db, () => { box.r = this.apply(projectId, ops, actor, { ...o, trial: true }, version); throw done; }); }
     catch (e) { if (e !== done) throw e; }
     return box.r!;
+  }
+
+  /**
+   * ADR-035: the collaborator a write of this agent applies for without asking, or null for today's route. The agent must be
+   * owned by an Independent person or a Decider whose own part (workspace, or team they decide for) is the agent's team,
+   * not delegated, and the grant's switch must be on. The never-auto items are checked first (inOwnPart: project level,
+   * another part, a link out), then every op must be one the collaborator would get apply for through the console.
+   */
+  private memberAuto(p: ProjectRow, teamId: string, ops: Op[], agentId: string): { userId: string; name: string; agent: string } | null {
+    if (!this.additionalAccounts()) return null;
+    const people = peopleOf(this.db);
+    const userId = people.agentOwner(agentId);
+    if (!userId || this.contributorOf(agentId)) return null;
+    const person = people.row(userId);
+    if (!person || person.role !== 'member' || person.status !== 'active' || people.isExpired(person)) return null;
+    const c = people.memberScope(userId, !!person.external).collab(p.id);
+    const own = c.teams.includes(teamId) && (c.collab === 'independent' || (c.collab === 'teammate' && c.approves));
+    if (!own || !people.memberAutoApply(userId, p.id)) return null;
+    const made = new Map<string, ItemRow>();
+    const look = (k: string): ItemRow | undefined => made.get(k) ?? this.liveRow(p.id, k);
+    const ctx: CollabCtx = { collab: c.collab as CollabCtx['collab'], approves: c.approves, teams: new Set(c.teams), row: look, othersLead: (t) => this.othersLead(p.id, t) };
+    for (const o of ops) {
+      // The never-auto items first, so no later widening of the rights below can reach them.
+      if (!inOwnPart(o, teamId, look)) return null;
+      if (collabRight(o, ctx).verdict !== 'apply') return null;
+      if (o.op === 'upsert' && typeof o.key === 'string' && !o.key.endsWith('*') && !look(o.key)) {
+        const parent = o.parent_key ? look(o.parent_key) : undefined;
+        made.set(o.key, { kind: o.kind, key: o.key, parent_key: o.parent_key ?? null, team_id: parent ? parent.team_id : (o.team_id ?? null), status: o.status ?? KINDS[o.kind]?.statuses?.[0] ?? null,
+          title: o.title ?? '', body: o.body ?? null, fields: JSON.stringify(o.fields ?? {}), position: o.position ?? 0 } as ItemRow);
+      }
+    }
+    const agent = (this.db.prepare('SELECT label FROM agents WHERE id=?').get(agentId) as { label: string } | undefined)?.label ?? agentId;
+    return { userId, name: people.displayName(userId) ?? 'a collaborator', agent };
+  }
+
+  /**
+   * The admin's Undo of a change a collaborator's agent applied without asking (ADR-035): while the item still holds what
+   * the change set (it is the latest revision), the earlier state is written back as the operator. An item the change
+   * created is removed.
+   */
+  undoMemberAuto(projectId: string, key: string, rev: number, actor: BpActor): { version: number; item: Item | null } {
+    return atomic(this.db, () => {
+      const p = this.project(projectId);
+      if (!p) throw err('not_found', 'No such project.');
+      const r = this.row(p.id, key);
+      if (!r || r.deleted_at) throw err('not_found', `No item ${key} in this project.`);
+      const revs = this.revisions(r.id);
+      const i = revs.findIndex((x) => x.rev === rev), x = revs[i];
+      if (!x?.auto_agent) throw err('invalid_state', `Revision ${rev} of ${key} was not applied for a collaborator's agent.`);
+      if (r.rev !== rev) throw err('conflict', `${key} has changed since that change; there is nothing to undo.`);
+      const prev = revs[i + 1];
+      const note = `Undid the change applied for a collaborator's agent`;
+      if (!prev) {
+        if (rev !== 1) throw err('invalid_state', `The state before revision ${rev} of ${key} is no longer kept.`);
+        const w = this.apply(p.id, [{ op: 'remove', key }], actor, { note, teamId: r.team_id, notes: { [key]: note } });
+        return { version: w.version, item: null };
+      }
+      const s = prev.snapshot as Record<string, unknown>;
+      const now = Date.now();
+      this.db.prepare('UPDATE bp_items SET parent_key=?, title=?, body=?, fields=?, status=?, team_id=?, position=?, archived=?, archived_with=?, rev=rev+1, updated_by_kind=?, updated_by_id=?, updated_at=? WHERE id=?')
+        .run((s['parent_key'] as string | null) ?? null, String(s['title'] ?? r.title), (s['body'] as string | null) ?? null, JSON.stringify(s['fields'] ?? {}), (s['status'] as string | null) ?? null,
+          (s['team_id'] as string | null) ?? null, Number(s['position'] ?? 0), s['archived'] ? 1 : 0, (s['archived_with'] as string | null) ?? null, actor.kind, actor.id, now, r.id);
+      this.revision(r.id, actor, now, `${note}: back to revision ${prev.rev}`);
+      const version = this.replanEvent(p, r.team_id, actor, [key], `${note} on ${key}`);
+      return { version, item: this.item(p.id, key, false) ?? null };
+    });
   }
 
   /**

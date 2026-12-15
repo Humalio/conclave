@@ -2,6 +2,8 @@
  * The vault reader's routes (docs/vault-sync.md, "Hub routes"). Plain HTTPS outside /mcp and /api. A reader authenticates
  * with its own key (the PC-bound key of its teamless agent); the pairing routes take the code or its nonce. Version 1 only.
  */
+import { createReadStream, promises as fs } from 'node:fs';
+import { MAX_TRACK } from '../vault/store.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../db/db.js';
@@ -100,6 +102,14 @@ export function registerVaultSync(f: FastifyInstance, d: { db: Db; keys: Keys; a
     if (!sync.mayDownload(r, rel)) return reply.code(403).send({ error: 'forbidden', message: 'This reader may not take that file.' });
     const file = d.store.fileByPath(rel);
     if (!file || file.current_revision === null) return reply.code(404).send({ error: 'not_found', message: 'no such file' });
+    // Large media (over 64 MB, up to 2 GB) goes out as a stream from disk, never read whole into memory.
+    if ((file.size ?? 0) > MAX_TRACK) {
+      const real = await d.vault.resolve(norm.rel);
+      const st = await fs.stat(real);
+      sync.served1(r, st.size);
+      if (sync.isExternalOwner(r)) d.audit.event({ kind: 'agent', id: r.agent_id }, 'export.read', { kind: 'vault_file', id: rel }, { what: 'vault_file', path: rel, bytes: st.size, reader: r.id });
+      return reply.type('application/octet-stream').header('x-conclave-revision', file.current_revision).header('content-length', String(st.size)).send(createReadStream(real));
+    }
     const bytes = await d.vault.readBytes(norm.rel);
     sync.served1(r, bytes.length);
     if (sync.isExternalOwner(r)) d.audit.event({ kind: 'agent', id: r.agent_id }, 'export.read', { kind: 'vault_file', id: rel }, { what: 'vault_file', path: rel, bytes: bytes.length, reader: r.id });

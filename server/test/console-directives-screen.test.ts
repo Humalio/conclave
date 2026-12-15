@@ -26,7 +26,7 @@ const PIECES = ['const esc = ', 'const ic = ', 'const plural = ', 'const cap = '
   'const DIR_CATS = ', 'const DIR_CAT_LABEL = ', 'const dirCatOpts = ', 'const dirCatField = ', 'const dirFirstLine = ', 'const dirTarget = ', 'const DIR_OLD_KEYS = ', 'function dirArgs(', 'function dirArgStr(',
   'const dirScParts = ', 'const DIR_V = ', 'const dirLiveTeams = ', 'const dirRoleTeam = ', 'const dirTeamProject = ', 'function dirInside(', 'function dirWaiting(', 'function dirNodes(', 'const dirNodeName = ', 'const dirOpen = ',
   'function dirTreeHtml(', 'function dirAgentBox(', 'const dirPickHtml = ', 'const DIR_RANK = ', 'const DIR_BADGE = ', 'function dirShape(', 'const dirByPrecedence = ', 'const dirAgentsLine = ', 'async function dirScope(',
-  'function dirRuleRow(', 'const dirShown = ', 'function dirMainHtml(', 'function dirSuggestions(', 'function dirInboxHtml(', 'function dirDiff(', 'function dirSgHtml('].map(decl).join('\n');
+  'const libState = ', 'const LIB_LEGEND = ', 'const libRetireText = ', 'function dirRuleRow(', 'const dirShown = ', 'function dirMainHtml(', 'function dirSuggestions(', 'function dirInboxHtml(', 'function dirDiff(', 'function dirSgHtml('].map(decl).join('\n');
 
 type Row = Record<string, unknown>;
 const TEAMS = [
@@ -316,7 +316,7 @@ describe('Directives screen: the switch and the page', () => {
   it('a phone gets the picker instead of the tree, and rows put the badge and reach under the title', () => {
     expect(css).toMatch(/@media \(max-width:767\.98px\)\{\n {2}\/\* the tree becomes a picker[^\n]*\n {2}\.dir-grid\{grid-template-columns:minmax\(0,1fr\)\}\n {2}\.dir-tree\{display:none\}\n {2}\.dir-pick\{display:flex;/);
     expect(css).toContain('.dir-grid{display:grid;grid-template-columns:250px minmax(0,1fr)');
-    expect(css).toContain('.dir-r{display:grid;grid-template-columns:22px minmax(0,1fr) 110px 150px 64px;');
+    expect(css).toContain('.dir-r{display:grid;grid-template-columns:22px minmax(0,1fr) 110px 150px max-content;');
   });
 
   it.skipIf(!BROWSER)('lays out the tree beside the rules on a desktop and the picker over them on a phone, with no sideways scroll', async () => {

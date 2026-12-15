@@ -120,7 +120,7 @@ conclave sync remove <name>                     forgets the sync and its key her
   trash is also held to the size cap by emptying the oldest day first. Files that exist only locally are never touched; `sync
   list` counts local edits and warns about each file created in the mirror folder that the hub does not have (it is never
   uploaded, and a hub file with the same name later replaces it, keeping yours in the trash).
-- **Limits.** A file over 64 MiB is skipped and reported (the hub does not track it), and a sync stops taking files at its
+- **Limits.** A file over 64 MiB is skipped and reported. The hub tracks video and audio up to 2 GiB ([Large media](vault.md#large-media)) and streams such a file from disk if a reader asks for it, but the connector does not take them yet, and a sync stops taking files at its
   size cap (5 GB by default) and reports it, which the console shows as a warning.
 - **Path safety.** Every hub path is checked before anything is written; a refused path is reported and nothing is written.
   - On every system: not absolute, no `..` or `.` part, no empty part, no control character or backslash, no part longer than

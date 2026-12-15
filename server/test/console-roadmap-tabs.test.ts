@@ -115,3 +115,22 @@ describe('Roadmap tabs: markup and behaviour', () => {
     expect(css).toContain('.rm-tabs{margin:0 0 var(--s4)}');
   });
 });
+
+describe('Roadmap story: stage markers and titles', () => {
+  it('draws every stage marker as a solid accent dot with its icon in the accent ink, and the stage title in accent text', () => {
+    expect(css).toContain('.rm-stage{--rm-stop:var(--accent);');
+    expect(css).toContain('border:1px solid var(--rm-stop);border-radius:50%;background:var(--rm-stop);color:var(--accent-ink)}');
+    expect(css).toContain('.rm-stage:not(.rm-stage-end) h4{color:var(--accent-t)}');
+    // The old blue, green and amber stops are gone; the connector line stays the line colour.
+    expect(css).not.toMatch(/\.rm-stage-(change|open)\{--rm-stop/);
+    expect(css).toContain('width:2px;background:var(--line)}');
+  });
+  it('keeps the next stage dashed on the panel and the end stage muted', () => {
+    expect(css).toContain('.rm-stage-next .rm-stage-icon{border-style:dashed;background:var(--panel-2);color:var(--accent-t)}');
+    expect(css).toContain('.rm-stage-end{--rm-stop:var(--muted)}');
+    expect(css).toContain('.rm-stage-end .rm-stage-icon{background:var(--panel-2);color:var(--muted)}');
+    // The next stage's flag icon exists, so its marker is not blank.
+    expect(js).toContain("icon: 'flag'");
+    expect(readFileSync(join(process.cwd(), 'public', 'index.html'), 'utf8')).toContain('<symbol id="i-flag"');
+  });
+});

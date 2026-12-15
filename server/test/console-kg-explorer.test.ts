@@ -35,6 +35,9 @@ describe('the graph explorer map', () => {
     expect(s).toEqual({ e: 'ent_me', h: 2, c: true, p: 'prj_1', v: '', t: 'papers', o: 25, a: 'ent_me', b: 'ent_0001' });
     expect(K.kgxArg(s)).toBe('graph?e=ent_me&h=2&c=1&p=prj_1&t=papers&o=25&a=ent_me&b=ent_0001');
     expect(K.kgxArg(K.kgxState('graph'))).toBe('graph');
+    // The same explorer on Overview keeps its state in Overview's own address.
+    expect(K.kgxArg(K.kgxState('health?e=ent_me&h=2'), 'health')).toBe('health?e=ent_me&h=2');
+    expect(K.kgxArg(K.kgxState('health'), 'health')).toBe('health');
     expect(K.kgxState('graph?e=<script>&h=9').e).toBe('');
     expect(K.kgxState('graph?e=x&h=9').h).toBe(1);
     expect(K.kgxFocusUrl(s)).toBe('/graph/focus?entity=ent_me&hops=2&conflicts=1&project=prj_1&type=papers&offset=25'); // the type as the hub stores it: it filters on it exactly
@@ -139,7 +142,7 @@ describe('the graph explorer map', () => {
     expect(panel).toContain('data-kgx-flag');
     expect(js).toContain("openD('knowledge', 'flags/' + x.dataset.kgxFlag)");
     expect(cut('async function kgGraph(', '\n/* "also …"')).not.toMatch(/>Accept</);
-    expect(js).toContain("/^graph\\?[A-Za-z0-9_=&%.:~-]{0,600}$/.test(a)");
+    expect(js).toContain("/^(graph|health)\\?[A-Za-z0-9_=&%.:~-]{0,600}$/.test(a)");
     expect(js).toContain("if (page === 'health' && entity) return knowledgeView('graph?e=' + encodeURIComponent(entity));");
   });
 });

@@ -861,7 +861,9 @@ export class GraphExt {
     const members = this.g.teams.members(teamId).filter((m) => m.away_reason !== 'standby' && !this.g.teams.isAway(teamId, m.agent_id));
     const judge = members.find((m) => m.role === 'reviewer' && m.agent_id !== proposer);
     if (!judge) return null;
-    return { assignee: judge.agent_id, reviewer: members.find((m) => m.role === 'coordinator' && m.agent_id !== judge.agent_id)?.agent_id ?? null };
+    // The task's reviewer is someone the team's review rule lets review: never the author, never the assignee. Without one, there is no hand-off.
+    const reviewer = members.find((m) => m.agent_id !== judge.agent_id && m.agent_id !== proposer && this.g.teams.canReviewIn(teamId, m.agent_id));
+    return reviewer ? { assignee: judge.agent_id, reviewer: reviewer.agent_id } : null;
   }
   /**
    * The review task of a pending merge, raised only in the proposer's knowledge team when someone there can decide it,
@@ -912,7 +914,8 @@ export class GraphExt {
             const task = this.g.teams.task(m.task_id);
             const who = task?.team_id ? this.mergeJudge(task.team_id, m.proposed_by) : null;
             if (who && this.g.teams.assignHubDecision(m.task_id, who.assignee, who.reviewer)) return;
-            if (!who && task && this.g.teams.unstartedFinding(task)) this.g.teams.settleHubFinding(m.task_id, 'cancelled', `No one in this team can decide merge ${m.id}: it waits for the operator in Needs you.`);
+            // No eligible hand-off, or one refused: the unstarted task is cancelled with its reason, so the merge shows in Needs you.
+            if (task && this.g.teams.unstartedFinding(task)) this.g.teams.settleHubFinding(m.task_id, 'cancelled', `No one in this team can decide merge ${m.id}: it waits for the operator in Needs you.`);
             return;
           }
           const obsolete = now.state === 'rejected' && !now.decided_by;
@@ -1240,10 +1243,11 @@ export class GraphExt {
   private consoleClaims(where: string, args: string[], limit: number): Row[] {
     return (this.db.prepare(`SELECT c.id, c.text, c.quote, c.predicate, c.status, c.src_anchor AS anchor,
       subject.id AS subject_id, subject.name AS subject_name, object.id AS object_id, object.name AS object_name,
-      c.object_text, f.path, c.src_rev=COALESCE(f.current_revision, '') AS current_source
+      c.object_text, f.path, c.src_rev=COALESCE(f.current_revision, '') AS current_source, sec.heading AS section
       FROM kg_claims c JOIN kg_entities subject ON subject.id=c.subject_id
       LEFT JOIN kg_entities object ON object.id=c.object_id
       LEFT JOIN files f ON f.id=c.src_file AND f.deleted_at IS NULL
+      LEFT JOIN kg_sections sec ON sec.file_id=c.src_file AND sec.anchor=c.src_anchor
       WHERE ${where} ORDER BY c.recorded_at DESC, c.id LIMIT ?`).all(...args, limit) as Row[])
       .map((claim) => ({ ...claim, path: claim.path ? this.g.vpath(claim.path) : null }));
   }

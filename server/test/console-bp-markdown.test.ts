@@ -60,7 +60,7 @@ describe('the client Records split agrees with the server', () => {
 
 describe('option labels and pros/cons are Inline', () => {
   it('the decision card renders them through proseLine, not esc', () => {
-    const line = js.split('\n').find((l) => l.includes("overline('Options considered')"))!;
+    const line = js.split('\n').find((l) => l.includes("pc('Options considered'"))!;
     expect(line).toContain('proseLine(o.label)');
     expect(line).toContain('.map(proseLine)');
     expect(line).not.toContain('esc(o.label)');

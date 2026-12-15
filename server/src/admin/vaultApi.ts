@@ -14,8 +14,9 @@ import type { PersonScope } from '../modules/people.js';
 import { EDITABLE, READ_ONLY } from './vaultWrite.js';
 import { promises as fs } from 'node:fs';
 import { Readable } from 'node:stream';
-import { MAX_TRACK, MAX_CONTENT } from '../vault/store.js';
-import { SNIFF_BYTES, sniffInline, parseRange, disposition } from '../vault/media.js';
+import { MAX_TRACK, MAX_CONTENT, trackLimitFor } from '../vault/store.js';
+import { SNIFF_BYTES, SVG_CSP, sniffInline, parseRange, disposition } from '../vault/media.js';
+import { DOC_FILE_MAX, DocError, docKind, docPreview, type DocPreview } from '../vault/docText.js';
 
 /** Why a member's player is unavailable without the folder's export permission (shown beside it). */
 export const MEDIA_EXPORT_DENIED = 'Playing or downloading the original needs export permission on this folder.';
@@ -178,9 +179,21 @@ export function registerVaultApi(api: FastifyInstance, d: VaultApiDeps, actor: (
     const full = q(req).full === '1';
     let preview = file.is_text && file.size !== null && file.size <= PREVIEW_MAX ? await vault.read(rel, 0, full ? PREVIEW_MAX : PREVIEW_FIRST, undefined, PREVIEW_MAX) : null;
     if (preview?.truncated) { const cut = preview.content.lastIndexOf('\n'); if (cut > 0) preview = { ...preview, content: preview.content.slice(0, cut + 1) }; }
+    // A Word or RTF file comes as its text in a small safe structure (docs/vault.md, "Word and RTF files"), never as its markup;
+    // one the hub cannot read (damaged, password-protected, over the limits) comes as doc: null and opens only as a download.
+    const kind = docKind(file.path);
+    let doc: DocPreview | null | undefined;
+    if (kind) {
+      preview = null; doc = null;
+      if (file.size !== null && file.size <= DOC_FILE_MAX) {
+        try { doc = docPreview(kind, await fs.readFile(await vault.resolve(rel)), full ? PREVIEW_MAX : PREVIEW_FIRST); }
+        catch (e) { if (!(e instanceof DocError) && !(e instanceof RangeError)) throw e; }
+      }
+    }
+
     // An external user's preview is audited (see the optional module documentation); other member reads are not.
-    if (req.member?.external) audit.event(actor(req), 'vault.preview', { kind: 'vault_file', id: file.path }, { path: file.path, bytes: preview ? Buffer.byteLength(preview.content) : 0 });
-    return reply.header('Cache-Control', 'no-store').send({ ...file, preview });
+    if (req.member?.external) audit.event(actor(req), 'vault.preview', { kind: 'vault_file', id: file.path }, { path: file.path, bytes: preview ? Buffer.byteLength(preview.content) : doc ? file.size ?? 0 : 0 });
+    return reply.header('Cache-Control', 'no-store').send({ ...file, preview, ...(kind ? { doc } : {}) });
   });
 
   /**
@@ -214,14 +227,15 @@ export function registerVaultApi(api: FastifyInstance, d: VaultApiDeps, actor: (
       try {
         const st = await fh.stat();
         if (!st.isFile()) throw new VaultError('invalid_argument', 'this is a folder');
-        if (st.size > MAX_TRACK) throw new VaultError('too_large', 'The file is larger than 64 MB, so the vault does not track it.');
+        // Up to 64 MB for any file, up to 2 GB for video and audio (by their bytes); the bytes are read below either way.
+        const head = Buffer.alloc(Math.min(SNIFF_BYTES, st.size));
+        if (head.length) await fh.read(head, 0, head.length, 0);
+        if (st.size > MAX_TRACK && st.size > trackLimitFor(head)) throw new VaultError('too_large', 'The file is larger than the vault tracks (64 MB, or 2 GB for video and audio).');
         const revision = await store.observe(rel);
         const row = store.fileByPath(relStr);
         if (!revision.startsWith('sha256:')) throw noPath();
         // The open file is the one the store recorded: same revision, size and modification time.
         if (!row || row.current_revision !== revision || row.size !== st.size || row.mtime !== Math.round(st.mtimeMs)) throw new KeyError('conflict', 'The file changed while it was being read. Try again.', { reason: 'changed' });
-        const head = Buffer.alloc(Math.min(SNIFF_BYTES, st.size));
-        if (head.length) await fh.read(head, 0, head.length, 0);
         return { fh, size: st.size, revision, type: sniffInline(head) };
       } catch (e) { await fh.close(); throw e; }
     };
@@ -242,7 +256,8 @@ export function registerVaultApi(api: FastifyInstance, d: VaultApiDeps, actor: (
       }
       const etag = `"${f.revision}"`, inline = query.as !== 'attachment' && f.type !== null;
       reply.header('Cache-Control', 'private, no-cache').header('X-Content-Type-Options', 'nosniff').header('Cross-Origin-Resource-Policy', 'same-origin')
-        .header('Content-Security-Policy', "sandbox; default-src 'none'").header('Accept-Ranges', 'bytes').header('ETag', etag)
+        // An inline SVG may use its own inline styles and nothing else; every other answer allows nothing at all.
+        .header('Content-Security-Policy', inline && f.type!.mime === 'image/svg+xml' ? SVG_CSP : "sandbox; default-src 'none'").header('Accept-Ranges', 'bytes').header('ETag', etag)
         .header('Content-Disposition', disposition(inline ? 'inline' : 'attachment', rel.at(-1) ?? 'file'));
       const inm = req.headers['if-none-match'];
       if (inm && inm.split(',').map((s) => s.trim().replace(/^W\//, '')).some((t) => t === etag || t === '*')) return reply.code(304).send();

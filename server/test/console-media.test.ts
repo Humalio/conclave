@@ -24,11 +24,12 @@ describe('vault media player', () => {
     expect(fill).toMatch(/fetch\(mediaUrl\(path\), \{ method: 'HEAD', credentials: 'same-origin' \}\)/);
     expect(fill).toContain("r.headers.get('etag')");
     expect(fill).toMatch(/mediaUrl\(path, rev \? \{ rev \} : \{\}\)/);
-    // Inline only for what the hub served as an image or audio type; anything else is a Download.
-    expect(fill).toMatch(/!type\.startsWith\('image\/'\) && !type\.startsWith\('audio\/'\)\) return mediaFail\(el, '[^']+', path, rev\)/);
-    expect(fill).not.toMatch(/<video|<iframe|<object|<embed/);
+    // Inline only for what the hub served as an image, audio or video type; anything else is a Download.
+    expect(fill).toContain("if (!['image', 'audio', 'video'].includes(kind)) return mediaFail(el, MEDIA_DL_ONLY, path, rev);");
+    expect(js).toContain("const MEDIA_DL_ONLY = 'This type of file opens only as a download.';");
+    expect(fill).not.toMatch(/<iframe|<object|<embed/);
     // A refused later range stops the player with a reason.
-    expect(fill).toMatch(/addEventListener\('error', \(\) => mediaFail\(/);
+    expect(fill).toContain("p.addEventListener('error', () => (kind === 'image' ? mediaFail(el, 'This image could not be shown.')");
   });
 
   it('explains an unavailable player, and offers Download only where an attachment is allowed', () => {
@@ -61,5 +62,61 @@ describe('vault media player', () => {
     expect(js).toContain("$$('.vault-item').map((r) => r.closest('.vm-item') || r)");
     expect(css).toMatch(/\.vm-play::before\{content:'';position:absolute;inset:-6px\}/);
     expect(css).toMatch(/\.vm-item>\.lrow\{border-top:1px solid var\(--line\)\}/);
+  });
+  it('plays a video with the browser controls, Download under it, and a codec it lacks as a download', () => {
+    const fill = block('async function mediaFill(', '\nfunction mediaScan');
+    expect(fill).toContain('<video class="vmedia-video" controls preload="metadata" playsinline src="${src}" aria-label="${esc(name)}"></video>${mediaDl(path, rev)}');
+    expect(fill).toContain("if (kind === 'video' && !document.createElement('video').canPlayType(type)) return mediaFail(el, MEDIA_DL_ONLY, path, rev);");
+    expect(fill).toContain("kind === 'video' && [3, 4].includes(p.error?.code) ? mediaFail(el, MEDIA_DL_ONLY, path, rev)");
+    expect(fill).toContain("mediaFail(el, 'This clip stopped: the file changed or your access did.')");
+    // Rows and note embeds pick a video up by its name, as they do audio.
+    expect(js).toContain('video: /\\.(mp4|m4v|webm|mov)$/i');
+    expect(css).toContain('.vmedia-video{display:block;width:100%;max-height:70vh;');
+  });
+
+  it('shows an SVG only as an <img>, never its markup, with Download under it', () => {
+    const fill = block('async function mediaFill(', '\nfunction mediaScan');
+    expect(fill).toContain('<img class="vmedia-img${type === \'image/svg+xml\' ? \' vmedia-svg\' : \'\'}" src="${src}" alt="${esc(name)}">${type === \'image/svg+xml\' ? mediaDl(path, rev) : \'\'}');
+    // The file's bytes are never read into the page: no text fetch, no innerHTML of what the hub sent.
+    expect(fill).not.toMatch(/\.text\(\)|<object|<embed|<iframe|<svg/);
+    // Rows and note embeds pick an SVG up by its name, as any image.
+    expect(js).toContain('image: /\\.(png|jpe?g|gif|webp|svg)$/i');
+    expect(css).toContain('.vmedia-svg{background:#fff;');
+    // The file view and the member's file page show the picture first, the text folded under Source.
+    expect(js).toContain('preview?.preview && /\\.svg$/i.test(state.path) ? mediaH(state.path) + `<details class="vault-svg-src"><summary>Source</summary>${src}</details>`');
+    expect(js).toContain(': pv && /\\.svg$/i.test(f.path) ? mediaH(f.path) + ');
+  });
+
+  it('draws a PDF with the hub\'s own PDF.js, with eval, XFA and forms off, and falls back to Open and Download', () => {
+    const view = block('async function pdfView(', '\n}\n');
+    // The library and every file it needs come from the hub, never a CDN; the browser's plugin is never embedded.
+    expect(js).toContain("import('/vendor/pdfjs/pdf.min.mjs')");
+    expect(js).toContain("GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs'");
+    expect(js).not.toMatch(/https?:\/\/[^'"\s]*pdf/i);
+    expect(view).not.toMatch(/<iframe|<embed|<object/);
+    const opts = /const PDF_OPTS = \{([^}]*)\}/.exec(js)?.[1] ?? '';
+    expect(opts).toMatch(/isEvalSupported: false/);
+    expect(opts).toMatch(/enableXfa: false/);
+    expect(opts).not.toMatch(/https?:/);
+    // Annotations are drawn as pictures; form fields (ENABLE_FORMS) never become inputs.
+    expect(view).toContain('annotationMode: lib.AnnotationMode.ENABLE }');
+    expect(js).not.toContain('ENABLE_FORMS');
+    expect(js).not.toContain('enableScripting: true');
+    // Header, toolbar and body from the approved mockup.
+    expect(js).toContain("rel=\"noopener\">${ic('link')}Open in new tab</a>");
+    for (const want of ['PDF · ${n} page', 'pdfOpenA(src)', 'mediaDl(path, rev)', 'aria-label="Previous page"', 'of ${n}', 'aria-label="Zoom out"', 'Fit width', 'aria-label="Search in the PDF"', 'Full screen', 'pdfv-thumbs', 'pdfv-pages'])
+      expect(view, want).toContain(want);
+    // Over the size limit, damaged or locked: the line with Open in new tab and Download.
+    expect(js).toContain('const PDF_MAX = 50 * 1024 * 1024;');
+    expect(view).toContain('if (size > PDF_MAX) return pdfFail(');
+    expect(view).toContain("e?.name === 'PasswordException'");
+    expect(view).toContain("e?.name === 'InvalidPDFException'");
+    // The file views send a .pdf to the viewer, whatever its bytes look like; the hub decides from them.
+    expect(js).toContain("if (type === 'application/pdf') return pdfView(el, path, rev,");
+    expect(js).toContain('${preview && /\\.pdf$/i.test(state.path) ? mediaH(state.path) :');
+    expect(js).toContain('const content = /\\.pdf$/i.test(f.path) ? mediaH(f.path) :');
+    // A viewer that leaves the page frees its document; thumbnails are hidden on a phone.
+    expect(js).toMatch(/function pdfSweep\(\) \{\n {2}for \(const v of pdfLive\) if \(!v\.el\.isConnected\)/);
+    expect(css).toMatch(/@media \(max-width:767\.98px\)\{\n {2}\.pdfv-thumbs,\.pdfv-name\{display:none\}/);
   });
 });

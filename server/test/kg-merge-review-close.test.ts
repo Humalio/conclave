@@ -45,6 +45,9 @@ function team(o: { reviewer?: boolean } = {}): Team {
   const members = [{ agent_id: t.coordinator, role: 'coordinator' }, { agent_id: t.curator, role: 'curator' }, { agent_id: t.worker, role: 'worker' },
     ...(t.reviewer ? [{ agent_id: t.reviewer, role: 'reviewer' }] : [])];
   const created = app.teams.create({ name: `Knowledge ${++n}`, goal: 'Curate the vault', members }, sys);
+  // Coordinators may review by default, so the cases below that expect a coordinator as the task's reviewer hold; the
+  // cases that need the team's rule to refuse one set it off.
+  app.teams.update(created.id, { coordinator_reviews: true }, sys);
   app.teams.start(created.id, sys);
   return { id: created.id, ...t };
 }
@@ -85,12 +88,26 @@ const taskCount = () => (app.db.prepare('SELECT COUNT(*) n FROM tasks').get() as
 const needsMerge = async (id: string) => ((await rest('GET', '/needs-you?limit=200')).body.items as any[]).find((r) => r.id === `merge:${id}`);
 
 describe('a merge review goes to someone who can decide it', () => {
-  it('is assigned to the team reviewer, with a coordinator as the task reviewer, and never waits at Ready', () => {
+  it('is assigned to a reviewer, with another reviewer as the task reviewer (never the coordinator here), and never waits at Ready', () => {
     const t = team();
+    app.teams.update(t.id, { coordinator_reviews: false }, sys);
+    const second = agent('reviewer');
+    app.teams.addMember(t.id, { agent_id: second, role: 'reviewer' }, sys);
     for (let i = 0; i < 5; i++) app.teams.hubTask(t.id, { title: `Finding ${i}`, description: 'd' });
     expect(app.teams.hubTask(t.id, { title: 'One too many', description: 'd' })!.status).toBe('backlog');
     const p = proposal(t, entity('Acme'), entity('Acme Inc'));
-    expect(task(p.task)).toMatchObject({ status: 'assigned', assignee_agent_id: t.reviewer, reviewer_agent_id: t.coordinator });
+    const made = task(p.task);
+    expect(made.status).toBe('assigned');
+    expect(new Set([made.assignee_agent_id, made.reviewer_agent_id])).toEqual(new Set([t.reviewer, second]));
+    expect(made.assignee_agent_id).not.toBe(made.reviewer_agent_id);
+  });
+
+  it('with no one else who may review it (coordinators may not), raises no task: the merge shows in Needs you with the reason', async () => {
+    const t = team();
+    app.teams.update(t.id, { coordinator_reviews: false }, sys);
+    const p = proposal(t, entity('Initech'), entity('Initech Corp'));
+    expect(merge(p.id).task_id).toBeNull();
+    expect(await needsMerge(p.id)).toMatchObject({ kind: 'merge_review', reason: expect.stringContaining('review rule') });
   });
 
   it('with no reviewer in the team raises no task: the merge waits for the operator in Needs you', async () => {
@@ -182,6 +199,8 @@ describe('upkeep clears merge reviews that are stuck', () => {
     const stuck = legacy(t, entity('Wonka'), entity('Wonka Inc', 'merged'));
     const decided = legacy(t, entity('Tyrell'), entity('Tyrell Corp'), { state: 'merged' });
     app.db.prepare('UPDATE kg_merge_proposals SET decided_by=? WHERE id=?').run(t.reviewer, decided.id);
+    // The coordinator is the reviewer of a hand-off only where coordinators may review.
+    app.teams.update(t.id, { coordinator_reviews: true }, sys);
     const parked = legacy(t, entity('Soylent'), entity('Soylent Co'), { full: true });
     expect(task(parked.task)).toMatchObject({ status: 'backlog', assignee_agent_id: null });
     const before = taskCount();

@@ -461,13 +461,15 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
       f: list(40), gap: z.string().max(40).optional(), x: z.string().max(40).optional(),
       // Sort and group (§6.1).
       g: z.string().max(40).optional(), s: z.string().max(10).optional(),
+      // The insights of the whole filtered list, for the console's wide-screen rail.
+      ins: z.enum(['1']).optional(),
     }).strict().parse(req.query ?? {});
     if ((q.f?.length || q.gap || q.x) && d.featureOn && !d.featureOn('listAnalysis')) throw new KeyError('module_disabled', 'List analysis is off in the Blueprint module on this hub, so filters by dimension, gaps and count tables are not available.');
     const p = project(req), a = actor(req);
     // Counts that read tasks follow what the viewer may read, as the section summary does.
     const tasks = req.member ? (req.member.has(p.id, 'tasks') ? 'all' as const : null) : 'all' as const;
     const viewer = `${a.kind}:${a.id ?? ''}:${req.member ? 'member' : 'admin'}:${tasks ? 'tasks' : '-'}`;
-    const { next, prev, ...r } = browse(db, p, { section: q.section, kinds: q.kind, status: q.status, sel: q.sel, team: q.team, shared: !!q.shared, q: q.q, f: q.f, gap: q.gap, x: q.x, g: q.g, s: q.s, tasks, offset: q.cursor?.at, limit: q.limit });
+    const { next, prev, ...r } = browse(db, p, { section: q.section, kinds: q.kind, status: q.status, sel: q.sel, team: q.team, shared: !!q.shared, q: q.q, f: q.f, gap: q.gap, x: q.x, g: q.g, s: q.s, tasks, ins: q.ins === '1', offset: q.cursor?.at, limit: q.limit });
     const sig = browseSig(r.filters, viewer);
     if (q.cursor && q.cursor.sig !== sig) throw new KeyError('invalid_argument', 'This cursor was made for other filters or another viewer; start again from the first page.');
     // may_archive: whether this viewer may archive what the list shows (the admin only, §6.1); the route checks it again.
@@ -655,6 +657,13 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
   };
   api.post('/api/projects/:id/items/:key/paper-step', async (req) => ({ item: stepPaper(req, body(z.object({ rev, to: z.enum(['accepted', 'rejected', 'published', 'drafting']), note: reason.optional() }).strict(), req)) }));
   api.post('/api/projects/:id/items/:key/undo-paper-step', async (req) => ({ item: stepPaper(req, { ...body(z.object({ rev }).strict(), req), to: 'undo' }) }));
+  // The admin's Undo of a change a collaborator's agent applied without asking (ADR-035): the earlier state, written back as the operator.
+  api.post('/api/projects/:id/items/:key/undo-auto', async (req) => {
+    const who = op(req), p = project(req), key = params(req).key!, b = body(z.object({ rev }).strict(), req);
+    const r = bp.undoMemberAuto(p.id, key, b.rev, who);
+    audit.event(actor(req), 'blueprint.member_auto_undone', { kind: 'project', id: p.id }, { project: p.key, key, rev: b.rev });
+    return r;
+  });
   api.post('/api/projects/:id/ops', async (req) => {
     const b = body(z.object({ version: z.number().int().min(0), ops: z.array(opSchema).min(1).max(MAX_OPS), note: z.string().max(2000).nullable().optional(), team_id: z.string().max(100).nullable().optional() }).strict(), req);
     const p = project(req), watch = bp.supportWatch(p.id, b.ops as Op[]);

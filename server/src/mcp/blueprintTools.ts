@@ -234,9 +234,11 @@ ${extra}` : '') + contrib;
     const offers = r.offers ?? [], offered = offers.map((x) => `Offered: ${x.why} The op is in data.offers.`).join('\n');
     // A write a rule let apply says so (ADR-006): it is still the agent's writing, not the operator's approval.
     const ruled = r.rule ? ` Applied by the ${BP_RULES[r.rule].label} rule (team setting); it stays your writing, not the operator's approval.` : '';
+    // A collaborator's own agent in their own part (ADR-035): applied for them, recorded as theirs; a delete became an archive.
+    const forOwner = r.member_auto ? ` Applied for ${r.member_auto.for}, whose agent you are: no approval needed in their own part. It is recorded as theirs, and a removed item is archived (the admin can bring it back).` : '';
     // Questions the write's unclear marks asked (§2.7): ordinary team questions now, answered with Clarify in Needs you.
     const asks = r.asks ?? [], asked = asks.length ? ` Asked the operator: ${asks.map((x) => `${x.decision_id} for ${x.key}`).join(', ')} (team_decisions has them).` : '';
-    return { text: `Applied in ${p.key}: version ${r.version}${parts.length ? `; ${parts.join('; ')}` : ' (nothing changed)'}.${ruled}${asked}${offered ? `\n${offered}` : ''}${note ? `\n${note}` : ''}`, data: { status: 'applied', ...(r.rule ? { rule: r.rule } : {}), version: r.version, ops: r.ops, added: r.added, changed: r.changed, removed: r.removed, moves: r.moves, keys: r.keys, support_changed: support, ...(offers.length ? { offers } : {}), ...(asks.length ? { asks } : {}), ...plainData(check) } };
+    return { text: `Applied in ${p.key}: version ${r.version}${parts.length ? `; ${parts.join('; ')}` : ' (nothing changed)'}.${ruled}${forOwner}${asked}${offered ? `\n${offered}` : ''}${note ? `\n${note}` : ''}`, data: { status: 'applied', ...(r.rule ? { rule: r.rule } : {}), ...(r.member_auto ? { member_auto: r.member_auto } : {}), version: r.version, ops: r.ops, added: r.added, changed: r.changed, removed: r.removed, moves: r.moves, keys: r.keys, support_changed: support, ...(offers.length ? { offers } : {}), ...(asks.length ? { asks } : {}), ...plainData(check) } };
   });
 
   /** A check's answer in plain words (§4): the outcome first, then what would change, then the ops that do not simply apply. */

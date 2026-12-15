@@ -56,9 +56,10 @@ beforeAll(async () => {
     app.keys.setRules(k.credential.policy_id, [{ effect: 'allow', actions: ['tool.invoke'], resource: 'tool:*' }], 'test', sys);
     return { id: a.id, cred: k.credential.id, secret: k.secret };
   };
-  const ca = agent('coord-a'), wa = agent('worker-a'), cb = agent('coord-b');
+  const ca = agent('coord-a'), wa = agent('worker-a'), ra = agent('reviewer-a'), cb = agent('coord-b');
   coordA = ca.id; workerA = wa.id;
-  teamA = app.teams.create({ name: 'Signals Lab', goal: 'g', members: [{ agent_id: ca.id, role: 'coordinator', credential_id: ca.cred }, { agent_id: wa.id, role: 'worker', credential_id: wa.cred }] }, sys).id;
+  // A reviewer is needed: assigning a task that needs review is refused without one.
+  teamA = app.teams.create({ name: 'Signals Lab', goal: 'g', members: [{ agent_id: ca.id, role: 'coordinator', credential_id: ca.cred }, { agent_id: wa.id, role: 'worker', credential_id: wa.cred }, { agent_id: ra.id, role: 'reviewer', credential_id: ra.cred }] }, sys).id;
   teamB = app.teams.create({ name: 'Tern-9 Keepers', goal: 'g', members: [{ agent_id: cb.id, role: 'coordinator', credential_id: cb.cred }] }, sys).id;
   app.teams.start(teamA, sys); app.teams.start(teamB, sys);
   P = app.blueprint.ensureTeamProject(teamA).id;

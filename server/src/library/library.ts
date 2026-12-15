@@ -208,7 +208,9 @@ export class Library {
       return [...seen.values()].sort((x, y) => x.name.localeCompare(y.name) || x.id.localeCompare(y.id));
     };
     return rows.map((i) => ({ ...i, assignments: this.assignments(i.id).map((a) => ({ ...a, label: this.scopeLabel(a) })), exemptions: this.exemptions(i.id).map((x) => ({ ...x, label: this.directives.targetLabel(x.target_kind, x.target_ref) })),
-      reach: coverage.get(i.id)?.length ?? 0, ...(i.resource ? { teams: usedBy(i.id) } : {}) }));
+      // The agents it reaches, by name, for the faces and names on its row (docs/agent-library.md §9).
+      reach: coverage.get(i.id)?.length ?? 0, reached: (coverage.get(i.id) ?? []).map((g) => ({ id: g.id, label: g.label })).sort((x, y) => x.label.localeCompare(y.label)),
+      ...(i.resource ? { teams: usedBy(i.id) } : {}) }));
   }
   detail(id: string) {
     const i = this.must(id);

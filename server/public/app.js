@@ -1981,7 +1981,7 @@ async function knowledgeView(arg) {
   const q = h.queue || {};
   const counts = { flags: h.open_inconsistency_groups ?? (h.stale_flags_open || 0) + (h.contradictions_open || 0), merges: h.pending_merges || 0, jobs: (q.queued || 0) + (q.leased || 0) + (q.parked || 0) };
   const tabs = `<nav class="tabs kg-tabs" role="tablist" aria-label="Knowledge sections">${KG_TABS.map(([k, l]) => `<button type="button" role="tab" aria-selected="${k === tab}" class="${k === tab ? 'on' : ''}" data-kg-tab="${k}">${l}${counts[k] ? `<span class="cnt">${counts[k]}</span>` : ''}</button>`).join('')}</nav>`;
-  const body = tab === 'health' ? await kgOverview(h) : tab === 'graph' ? await kgGraph(h, kgxState(arg)) : tab === 'flags' ? await kgFlags(h, entity) : await ({ entities: kgEntities, coverage: kgCoverage, flags: kgFlags, merges: kgMerges, jobs: kgJobs, settings: kgSettings })[tab](h);
+  const body = tab === 'health' ? await kgOverview(h, kgxState(arg)) : tab === 'graph' ? await kgGraph(h, kgxState(arg)) : tab === 'flags' ? await kgFlags(h, entity) : await ({ entities: kgEntities, coverage: kgCoverage, flags: kgFlags, merges: kgMerges, jobs: kgJobs, settings: kgSettings })[tab](h);
   const canRecompute = tab === 'health' && (h.notes > 0 || h.claims > 0 || h.communities > 0);
   const canReload = tab === 'jobs' || tab === 'flags' || tab === 'merges';
   const doRefresh = () => run(async () => { const r = await post('/graph/refresh'); toast(`Refreshed: ${r.communities} ${r.communities === 1 ? 'community' : 'communities'}`); kgReopen(tab); });
@@ -2003,25 +2003,35 @@ async function knowledgeView(arg) {
 
 function kgHealth(h) {
   const q = h.queue || {}, sp = h.curator_spend_today || {};
-  const stat = (v, l) => `<div class="stat"><span class="stat-v">${v}</span><span class="stat-l">${l}</span></div>`;
   const spendPct = sp.cap_tokens ? kgPct(sp.used_tokens, sp.cap_tokens) : 0;
-  const stats = (h.notes > 0 ? stat(`${esc(h.coverage_pct)}<small>%</small>`, 'Notes indexed') : '') +
-    [[h.claims, 'Claims'], [h.communities, 'Communities'], [h.open_inconsistency_groups ?? (h.stale_flags_open || 0) + (h.contradictions_open || 0), 'Open inconsistencies'],
-      [(q.queued || 0) + (q.leased || 0), 'Work in queue'], [h.parked_jobs, 'Parked work']]
-      .filter(([count]) => count > 0).map(([count, label]) => stat(fmt(count), label)).join('');
-  const review = [h.oldest_queued_age_ms == null ? '' : kv('Oldest queued job', `waiting ${esc(ago(Date.now() - h.oldest_queued_age_ms))}`),
-    ...[['Claims whose source changed over a day ago', h.source_changed_older_than_1d], ['Entity merges waiting for review', h.merge_proposals_pending], ['Jobs blocked by a budget', sp.over_budget_blocks]]
-      .filter(([, count]) => count > 0).map(([label, count]) => kv(label, pill(String(count), 'warn')))].join('');
   const sums = Object.values(h.summaries || {}).reduce((n, x) => n + x, 0);
+  const metrics = [
+    [h.notes > 0 && h.coverage_pct != null ? h.coverage_pct + '%' : null, 'Notes indexed', 'coverage'],
+    [h.claims, 'Claims', 'entities'],
+    [h.communities, 'Communities', 'graph'],
+    [sums, 'Current summaries'],
+    [(q.queued || 0) + (q.leased || 0), 'Work in queue', 'jobs'],
+    [h.oldest_queued_age_ms == null ? null : ago(Date.now() - h.oldest_queued_age_ms), 'Oldest queued job', 'jobs'],
+    [h.open_inconsistency_groups ?? (h.stale_flags_open || 0) + (h.contradictions_open || 0), 'Open inconsistencies', 'flags', true],
+    [h.source_changed_older_than_1d, 'Sources changed over a day ago', '', true],
+    [h.merge_proposals_pending, 'Merges to review', 'merges', true],
+    [h.parked_jobs, 'Parked work', 'jobs', true],
+    [sp.over_budget_blocks, 'Jobs blocked by a budget', 'jobs', true],
+  ];
+  // One compact strip (the graph explorer gets the room below): each figure is its number, then its label; one that opens a tab is a button.
+  const stats = metrics.filter(([v]) => v != null && v !== 0).map(([v, label, tab, warn]) => {
+    const tag = tab ? 'button' : 'div';
+    const action = tab ? ` type="button" data-kg-tab="${tab}"` : '';
+    return `<${tag} class="kg-metric"${action}><span class="stat-v${warn ? ' kg-attention' : ''}">${esc(typeof v === 'number' ? v.toLocaleString('en-GB') : v)}</span><span class="stat-l">${esc(label)}</span></${tag}>`;
+  }).join('');
   const details = (sp.used_tokens > 0 ? `<div class="pcard"><div class="ohd">${overline('Curator spend today')}${info('Estimated input tokens delivered to curators today, against the vault\'s daily cap. Ordinary jobs stop at 80 %; the rest is kept for impact checks.')}</div>
       ${row({ one: true, title: sp.cap_tokens ? `${kTok(sp.used_tokens)} of ${kTok(sp.cap_tokens)} tokens` : `${kTok(sp.used_tokens)} tokens · no cap`, trail: sp.cap_tokens ? kgMeter(spendPct, 'Spend today') : '' })}
     </div>` : '') +
-    (review || sums ? `<div class="pcard">${overline('Queue and review')}${review}${sums ? kv('Current summaries', esc(sums)) : ''}</div>` : '') +
     (h.verification?.length ? `<div class="pcard"><div class="ohd">${overline('Verification', h.verification.length)}${info('A different session rechecks a sample of indexing results. Sustained disagreement restricts the jobs a model label gets.')}</div>
       ${h.verification.map((v) => row({ one: true, title: raw(`<span class="kg-id">${esc(v.model_label)}</span>`), trail: `<span>${esc(v.disagreed)} of ${esc(v.checked)} disputed</span>${v.restricted ? pill('Restricted', 'bad') : ''}` })).join('')}</div>` : '') +
     (h.throughput_24h?.length ? `<div class="pcard">${overline('Curators · last 24 h', h.throughput_24h.length)}
       ${h.throughput_24h.map((x) => row({ one: true, lead: `<span class="av lg">${esc(initials(agLabel(x.agent_id)))}</span>`, title: agLabel(x.agent_id), trail: `<span>${esc(x.jobs)} ${x.jobs === 1 ? 'job' : 'jobs'}</span>` })).join('')}</div>` : '');
-  return { stats: stats ? `<div class="pcard"><div class="stats">${stats}</div></div>` : '', details };
+  return { stats: stats ? `<div class="kg-metrics" role="group" aria-label="Knowledge health">${stats}</div>` : '', details };
 }
 
 function kgCoverage(h) {
@@ -2037,18 +2047,79 @@ function kgCoverage(h) {
 
 const kgFocusEntity = (id) => { KGX.trail = []; openD('knowledge', kgxArg({ e: String(id), h: 1 })); };
 const kgClaimLabel = (predicate) => String(predicate || '').replace(/[_-]+/g, ' ');
+/** A claim's source quote: its inline Markdown rendered (bold, italic, code, links) through mdInline, the path of proseLine, with the
+   source note as "from" so its vault links resolve; no block elements, so a heading or list marker stays text. The claim text stays plain. */
+/* The words two claim quotes do not share (the inconsistency sheet). Words are compared with the Markdown marks and punctuation at
+   their ends set aside and case ignored, by their longest common run; a word only one side has is marked. The marks are two
+   private-use characters round the word's core in the Markdown source, so mdInline still renders and escapes the quote. kgMarks then
+   turns them into <mark> in the text alone: it closes and reopens a mark at every tag, so marks always nest, and it drops any that
+   landed inside a tag (a link's address). A word with maths or a backslash is never marked: its source must stay as written. */
+const KG_M0 = '\uE000', KG_M1 = '\uE001', KG_MARKS = /[\uE000\uE001]/g;
+const kgWordEnds = /^[*_`~[\]()!?.,;:"'«»“”‘’<>-]+|[*_`~[\]()!?.,;:"'«»“”‘’<>-]+$/g;
+const kgWordCore = (word) => word.replace(kgWordEnds, '');
+function kgQuoteDiff(a, b) {
+  const split = (text) => String(text ?? '').replace(KG_MARKS, '').split(/(\s+)/);
+  const A = split(a), B = split(b), words = (W) => W.flatMap((w, i) => (/\S/.test(w) && kgWordCore(w) ? [[i, kgWordCore(w).toLowerCase()]] : []));
+  const wa = words(A), wb = words(B), n = wa.length, m = wb.length;
+  if (!n || !m || n * m > 250_000) return null;
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = wa[i][1] === wb[j][1] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const onlyA = new Set(), onlyB = new Set();
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (wa[i][1] === wb[j][1]) { i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) onlyA.add(wa[i++][0]); else onlyB.add(wb[j++][0]);
+  }
+  while (i < n) onlyA.add(wa[i++][0]);
+  while (j < m) onlyB.add(wb[j++][0]);
+  // A run of marked words is one mark: it opens before the run's first word and closes after its last, spaces included.
+  const mark = (W, only) => {
+    const on = (k) => only.has(k) && !/[$\\]/.test(W[k]);
+    return W.map((w, k) => {
+      if (!on(k)) return w;
+      const core = kgWordCore(w), at = w.indexOf(core);
+      return w.slice(0, at) + (on(k - 2) ? '' : KG_M0) + core + (on(k + 2) ? '' : KG_M1) + w.slice(at + core.length);
+    }).join('');
+  };
+  return { a: mark(A, onlyA), b: mark(B, onlyB), share: (onlyA.size + onlyB.size) / (n + m) };
+}
+function kgMarks(html) {
+  let on = false;
+  return html.split(/(<[^>]*>)/).map((part, i) => {
+    if (i % 2) return part.replace(KG_MARKS, '');
+    if (!part) return part;
+    let out = on ? '<mark class="kg-diff">' : '';
+    for (const ch of part) {
+      if (ch === KG_M0) { if (!on) { out += '<mark class="kg-diff">'; on = true; } } else if (ch === KG_M1) { if (on) { out += '</mark>'; on = false; } } else out += ch;
+    }
+    return on ? out + '</mark>' : out;
+  }).join('').replace(/<mark class="kg-diff"><\/mark>/g, '');
+}
+/** A claim's source quote: its inline Markdown rendered (bold, italic, code, links) through mdInline, the path of proseLine, with the
+   source note as "from" so its vault links resolve; no block elements, so a heading or list marker stays text. The claim text stays plain.
+   marked: the quote carries kgQuoteDiff's marks, which become <mark>; any other quote has those characters taken out first. */
+const kgQuote = (quote, from = '', marked = false) => `<blockquote>${kgMarks(mdInline(marked ? String(quote ?? '') : String(quote ?? '').replace(KG_MARKS, ''), mdCtx(from)))}</blockquote>`;
 function kgClaimEvidence(claim) {
   const link = claim.path ? `<a href="${esc(vlHref(claim.path, claim.anchor || ''))}">${esc(claim.path.split('/').pop())}</a>` : 'Source note unavailable';
-  return `<article class="kg-evidence"><strong>${esc(claim.text)}</strong>${claim.quote ? `<blockquote>${esc(claim.quote)}</blockquote>` : ''}
+  return `<article class="kg-evidence"><strong>${esc(claim.text)}</strong>${claim.quote ? kgQuote(claim.quote, claim.path || '') : ''}
     <p class="meta">${link}${claim.path && !claim.current_source ? ' · Source changed' : ''}</p></article>`;
 }
-async function kgOverview(h) {
+async function kgOverview(h, s = kgxState('')) {
   const { stats, details } = kgHealth(h);
   if (!(h.claims > 0)) return { b: stats + `<div class="pcard">${none('graph', h.notes > 0 ? 'No entity connections to show yet' : 'Add a note in Contents to get started with Knowledge.', false)}</div>` + details };
-  // The entity graph is its own tab now (Knowledge → Graph, the explorer below); Overview points to it.
-  const graph = `<section class="pcard kg-graph-card">${kd('Graph', '<button type="button" class="btn sm" data-kg-tab="graph">Open the graph</button>')}
-    <p class="meta">The vault's knowledge as groups, then one entity with its neighbours in rings and the claims behind each link.</p></section>`;
-  return { b: stats + graph + details };
+  // The graph explorer of the Graph tab (kgGraph below), under the tiles: the tiles show at once and the explorer fills in after.
+  // Its state is Overview's own address (#knowledge/health?e=…), so the Graph tab keeps its own and Back works on both.
+  const wait = `<div class="pcard kg-ov-wait"><p class="meta">Loading the graph…</p></div>`;
+  return { b: stats + `<section class="kg-ov-graph" id="kgOvGraph" aria-label="Graph">${wait}</section>` + details, after() {
+    const box = $('#kgOvGraph');
+    run(async () => {
+      let g;
+      try { g = await kgGraph(h, s, 'health'); } catch (e) { g = { b: `<div class="pcard">${none('graph', esc(e?.message || 'The graph could not be loaded.'), false)}</div>` }; }
+      if (!box.isConnected) return;
+      box.innerHTML = g.b; g.after?.();
+      // A click in the explorer reopens Overview at its new state; keep the explorer in view rather than the top of the page.
+      if (KGX.ovScroll) { KGX.ovScroll = false; box.scrollIntoView({ block: 'start' }); }
+    });
+  } };
 }
 
 /* ---------- Knowledge graph explorer (designs/kg-explorer.md, with its revision 1) ----------
@@ -2074,7 +2145,7 @@ function kgxState(arg) {
   return { e: id('e'), h: q.get('h') === '2' ? 2 : 1, c: q.get('c') === '1', p: id('p'), v: ['claims', 'graph'].includes(q.get('v')) ? q.get('v') : '',
     t, o: t ? Math.max(0, Math.min(100000, parseInt(q.get('o') || '0', 10) || 0)) : 0, a: id('a'), b: id('b') };
 }
-function kgxArg(s) {
+function kgxArg(s, tab = 'graph') {
   const q = new URLSearchParams();
   if (s.e) q.set('e', s.e);
   if (s.e && s.h === 2) q.set('h', '2');
@@ -2084,7 +2155,7 @@ function kgxArg(s) {
   if (s.e && s.t) { q.set('t', s.t); if (s.o) q.set('o', String(s.o)); }
   if (s.e && s.a && s.b) { q.set('a', s.a); q.set('b', s.b); }
   const str = q.toString();
-  return 'graph' + (str ? '?' + str : '');
+  return tab + (str ? '?' + str : '');
 }
 /** The hub route behind a state: the overview, or the focus around s.e. */
 const kgxFocusUrl = (s) => '/graph/focus?' + new URLSearchParams({ entity: s.e, hops: String(s.h), ...(s.c ? { conflicts: '1' } : {}), ...(s.p ? { project: s.p } : {}),
@@ -2275,7 +2346,7 @@ const kgxSrc = (src) => src?.path ? `<a class="kgx-src" href="${esc(vlHref(src.p
 const kgxWho = (c) => [c.by ? (/^agent-/.test(c.by) ? agLabel(c.by) : c.by) : '', c.at ? ago(c.at) + ' ago' : ''].filter(Boolean).join(' · ');
 /** One claim in the side panel: status, confidence, text, quote, source note, who and when; a conflict links to its review. */
 const kgxClaim = (c) => `<article class="kgx-claim"><div class="kgx-claim-h">${kgxStatus(c.status)}${kgxConf(c.confidence)}</div>
-  <p>${esc(c.text || '')}</p>${c.quote ? `<blockquote>${esc(c.quote)}</blockquote>` : ''}<div class="kgx-claim-f">${kgxSrc(c.src)}${kgxWho(c) ? `<span class="meta">${esc(kgxWho(c))}</span>` : ''}</div>
+  <p>${esc(c.text || '')}</p>${c.quote ? kgQuote(c.quote, c.src?.path || '') : ''}<div class="kgx-claim-f">${kgxSrc(c.src)}${kgxWho(c) ? `<span class="meta">${esc(kgxWho(c))}</span>` : ''}</div>
   ${c.flag && (c.status === 'disputed' || c.status === 'source_changed') ? `<div class="kgx-acts"><button type="button" class="btn sm" data-kgx-flag="${esc(c.flag)}">Open the conflict</button></div>` : ''}</article>`;
 /** "This entity": type, links, conflicts and communities, then the facts that have no object entity (object_text claims). */
 function kgxFacts(center) {
@@ -2341,16 +2412,17 @@ async function kgxClaimsView(data, s) {
     ${err ? `<p class="meta">${esc(err)}</p>` : rows.length ? kgxTable(rows) : `<p class="meta kgx-wrap">${s.c ? 'No claims in conflict here.' : 'No claims here yet.'}</p>`}${r?.more ? '<p class="meta kgx-wrap">Showing the newest claims only.</p>' : ''}</div>`;
 }
 
-/** Knowledge → Graph: the map (Graph) or the same selection as a table (Claims). A phone opens on Claims. */
-async function kgGraph(h, s) {
+/** Knowledge → Graph: the map (Graph) or the same selection as a table (Claims). A phone opens on Claims. The same explorer
+   shows on Overview under the tiles (tab "health"): there its states are Overview addresses, so its clicks stay on Overview. */
+async function kgGraph(h, s, tab = 'graph') {
   if (!s.v) s = { ...s, v: matchMedia('(max-width: 767.98px)').matches ? 'claims' : 'graph' };
   const projects = await usProjects();
   if (s.e) { const from = KGX.trail.findIndex((x) => x.id === s.e); if (from >= 0) KGX.trail = KGX.trail.slice(0, from); }
   let data, err = '';
   try { data = await kgxGet(s.e ? kgxFocusUrl(s) : kgxOverviewUrl(s)); } catch (e) { err = e?.message || 'The graph could not be loaded.'; }
   // A merged entity opens the one it was merged into (revision 1, item 2).
-  if (data?.center && s.e && String(data.center.id) !== s.e) { s = { ...s, e: String(data.center.id) }; history.replaceState(null, '', '#knowledge/' + kgxArg(s)); }
-  const nav = (next, replace) => openD('knowledge', kgxArg(next), replace);
+  if (data?.center && s.e && String(data.center.id) !== s.e) { s = { ...s, e: String(data.center.id) }; history.replaceState(null, '', '#knowledge/' + kgxArg(s, tab)); }
+  const nav = (next, replace) => { if (tab !== 'graph') KGX.ovScroll = true; return openD('knowledge', kgxArg(next, tab), replace); };
   const seg = (id, label, items, cur) => `<div class="seg" id="${id}" role="group" aria-label="${esc(label)}">${items.map(([v, l]) => `<button type="button" data-v="${v}" class="${String(cur) === String(v) ? 'on' : ''}" aria-pressed="${String(cur) === String(v)}">${l}</button>`).join('')}</div>`;
   const group = (data?.center?.communities || [])[0];
   const crumbs = [`<button type="button" class="kgx-crumb${s.e ? '' : ' on'}" data-kgx-go="">Vault</button>`,
@@ -2408,7 +2480,7 @@ async function kgGraph(h, s) {
     const draw = () => cv.isConnected && kgxDraw(cv, scene, view, ui);
     const fit = () => { view = kgxFit(bounds, cv.clientWidth, cv.clientHeight); draw(); };
     const world = (e) => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left - view.x) / view.k, y: (e.clientY - r.top - view.y) / view.k }; };
-    const keep = (next) => { s = next; history.replaceState(null, '', '#knowledge/' + kgxArg(s)); };
+    const keep = (next) => { s = next; history.replaceState(null, '', '#knowledge/' + kgxArg(s, tab)); };
     const showLink = async (a, b) => {
       ui.sel = { a, b }; keep({ ...s, a, b }); draw();
       const box = $('#kgxLink'); if (!box) return;
@@ -2541,30 +2613,66 @@ async function kgFlags(h, openId = '') {
     },
   };
 }
-/* A flag's evidence and, while it is open, its two outcomes: fixed (the note was corrected) or dismissed (asks to confirm). */
+/* Knowledge → Inconsistencies, one case. The header names the kind, a status chip says where it stands, and one meta line says what
+   the kind means, who raised it and when, and the note's folder (and, once closed, who decided and when). The cited claims are cards
+   A, B, … side by side from 600 px; for a contradiction between two quotes, the words only one quote has are marked, and when they
+   are few a hint says that the two may mean the same thing. Routing is one quiet line when no team can take the case, the coordinator
+   picker otherwise, and the case's review tasks as compact rows. Exactly one orange action: Send for triage while the case can still
+   be routed, Mark fixed otherwise. Not a contradiction (Not an issue) asks before it closes the case; Open both notes opens the
+   sources, the second in a new tab. A closed case shows what happened and no actions. */
+const KG_FLAG_KIND = {
+  contradiction: ['Contradiction', 'Two notes say different things about the same fact.', 'Not a contradiction'],
+  stale: ['Source changed', 'A note changed after its facts were read, so they may be out of date.', 'Not an issue'],
+};
+const kgFlagStatus = (f, routed) => (f.status === 'open' ? (routed ? ['Open · in review', 'info'] : ['Open · needs routing', 'warn'])
+  : f.status === 'fixed' ? ['Fixed', 'ok'] : [cap(f.status === 'dismissed' ? 'Dismissed' : f.status), 'idle']);
+const kgWho = (id, me = 'you') => (id === 'hub' ? 'the hub' : id === 'admin' ? me : agLabel(id));
+/** The folder a case's notes sit in, as "Parent › Folder" (its last two folders, the vault root left out). */
+const kgFolder = (path) => String(path || '').split('/').filter(Boolean).slice(0, -1).filter((part, i) => i || part !== 'vault').slice(-2).join(' › ');
+/** Shared quote marks only for two quotes of a contradiction; share is the part of their words that differ. */
+const kgFlagDiff = (f, claims) => (f.kind === 'contradiction' && claims.length === 2 && claims.every((c) => c.quote) ? kgQuoteDiff(claims[0].quote, claims[1].quote) : null);
+function kgFlagClaim(claim, i, marked) {
+  const letter = i < 26 ? String.fromCharCode(65 + i) : String(i + 1);
+  const src = claim.path ? `<a class="kg-src" href="${esc(vlHref(claim.path, claim.anchor || ''))}">${ic('file')}<span>${esc(claim.path.split('/').pop())}${claim.section ? ' · § ' + esc(claim.section) : ''}</span></a>` : '<span class="meta">Source note unavailable</span>';
+  return `<article class="kg-card"><span class="kg-card-k"><b>${letter}</b>Claim</span><strong>${esc(claim.text)}</strong>
+    ${claim.quote ? kgQuote(marked ?? claim.quote, claim.path || '', marked != null) : ''}${src}${claim.path && !claim.current_source ? '<span class="meta">Source changed since</span>' : ''}</article>`;
+}
 async function kgFlagSheet(group, anchor) {
   const f = group?.[0];
   if (!f) return;
   const open = f.status === 'open', path = '/graph/flags/' + encodeURIComponent(f.id);
   const [{ claims }, routing] = await Promise.all([api(path + '/evidence'), open ? api(path + '/routing') : null]);
   if (!anchor.isConnected) return;
-  const tasks = kgReviewTasks(group);
-  const options = routing?.options ?? [];
-  const taskRows = tasks.map((task) => `<div class="kg-case-task">${kv('Team', esc([task.project, task.team].filter(Boolean).join(' · ')))}
-    ${kv('Status', esc(kgReviewStage(task)))}${kv('Coordinator', esc(task.coordinator || 'No coordinator'))}
-    ${kv('Assigned to', esc(task.assignee || 'Unassigned'))}${kv('Reviewer', esc(task.reviewer || 'No reviewer'))}
+  const [kind, meaning, notIt] = KG_FLAG_KIND[f.kind] || [cap(f.kind), '', 'Not an issue'];
+  const tasks = kgReviewTasks(group), options = routing?.options ?? [];
+  const routed = open && (!!routing?.active?.length || kgCaseState(group) === 'routed');
+  const notes = [...new Set([...claims.map((c) => c.path), f.path, f.cause_path].filter(Boolean))];
+  const [chip, tone] = kgFlagStatus(f, routed);
+  const meta = [meaning, `Raised by ${kgWho(f.raised_by || 'hub')} on ${dt(f.created_at)}${kgFolder(notes[0]) ? ' · ' + kgFolder(notes[0]) : ''}.`,
+    open ? '' : `${chip} by ${f.decided_by ? kgWho(f.decided_by) : 'you'} on ${dt(f.resolved_at)}.`].filter(Boolean).join(' ');
+  const diff = kgFlagDiff(f, claims);
+  const cards = claims.length ? `<div class="kg-cards${claims.length === 1 ? ' one' : ''}">${claims.map((c, i) => kgFlagClaim(c, i, diff ? (i ? diff.b : diff.a) : undefined)).join('')}</div>` : '';
+  const hint = open && diff && diff.share > 0 && diff.share <= 0.2
+    ? `<p class="kg-hint">${ic('info')}<span>The two quotes differ only in the highlighted words. If they mean the same thing, mark it as not a contradiction.</span></p>` : '';
+  const plain = claims.length ? '' : (f.reason ? `<p class="kg-reason">${esc(f.reason)}</p>` : '')
+    + `<div>${kv('Note', f.path ? vaultFileLink(f.path) : 'Source note unavailable')}${f.cause_path ? kv('Caused by', vaultFileLink(f.cause_path)) : ''}</div>`;
+  const taskRows = tasks.map((task) => `<div class="kg-task">${ic('checklist')}<span class="kg-task-t"><b>${esc([...new Set([task.project, task.team].filter(Boolean))].join(' · ') || 'Review task')}</b>
+    <span class="meta">${esc([kgReviewStage(task), task.assignee && 'with ' + task.assignee, task.reviewer && 'reviewed by ' + task.reviewer].filter(Boolean).join(' · '))}</span></span>
     <button class="btn sm" type="button" data-task="${esc(task.team_id + '|' + task.id)}">Open task</button></div>`).join('');
-  const routeForm = !open || routing.active.length ? '' : options.length
-    ? `<form id="kgRoute" class="kg-case-route">${selField('kgCoordinator', 'Coordinator', [['', 'Choose coordinator'],
-      ...options.map((option, i) => [String(i), [option.project, option.team, option.coordinator].filter(Boolean).join(' · ')])], '')}
-      <p class="meta" id="kgRouteReviewer" hidden></p><button class="btn pri sm" type="submit" disabled>Send for triage</button></form>`
-    : '<p class="meta">No team has both a coordinator and an independent reviewer who can read all source notes.</p>';
-  const sh = openSheet({ title: KG_KIND[f.kind]?.[0] || cap(f.kind), anchor, cls: 'form', html: `<div class="sheet-form kg-sheet">
-    ${claims.length ? `<div class="kg-flag-evidence">${claims.map(kgClaimEvidence).join('')}</div>` : f.reason ? `<p class="kg-reason">${esc(f.reason)}</p>` : ''}
-    <div>${claims.length ? '' : kv('Note', f.path ? vaultFileLink(f.path) : 'Source note unavailable')}${!claims.length && f.cause_path ? kv('Caused by', vaultFileLink(f.cause_path)) : ''}${kv('Raised', esc(dt(f.created_at)) + (f.raised_by ? ' · ' + esc(f.raised_by === 'hub' ? 'hub' : agLabel(f.raised_by)) : ''))}
-    ${open ? '' : kv(cap(f.status), esc(dt(f.resolved_at)) + (f.decided_by ? ' · ' + esc(f.decided_by === 'admin' ? 'you' : agLabel(f.decided_by)) : ''))}</div>
-    ${taskRows || routeForm ? '<section class="kg-case-review"><h3>Review work</h3>' + taskRows + routeForm + '</section>' : ''}
-    ${open ? `<div class="sheet-acts"><button type="button" class="btn lg" id="kgDis">${ic('ban')}Dismiss</button><button type="button" class="btn lg" id="kgFix">${ic('check')}Mark fixed</button></div>` : ''}</div>` });
+  const canRoute = open && !routed && options.length > 0;
+  const both = notes.length > 2 ? 'all its notes' : notes.length === 2 ? 'both notes' : 'the note';
+  const route = canRoute
+    ? `<form id="kgRoute" class="kg-route"><select class="sel" id="kgCoordinator" aria-label="Coordinator"><option value="">Choose a coordinator</option>
+      ${options.map((option, i) => `<option value="${i}">${esc([option.project, option.team, option.coordinator].filter(Boolean).join(' · '))}</option>`).join('')}</select>
+      <button class="btn pri" type="submit" disabled>Send for triage</button><p class="meta" id="kgRouteReviewer" hidden></p></form>`
+    : open && !routed ? `<p class="kg-route-none">${ic('warn')}<span>No team can review it yet: none has a coordinator and an independent reviewer who can read ${both}.</span></p>` : '';
+  const opens = notes.slice(0, 2);
+  const acts = open ? `<div class="kg-acts"><button type="button" class="btn" id="kgDis">${ic('ban')}${esc(notIt)}</button><span class="sp"></span>
+    ${opens.length ? `<button type="button" class="btn" id="kgOpen">${opens.length === 2 ? 'Open both notes' : 'Open the note'}</button>` : ''}
+    <button type="button" class="btn${canRoute ? '' : ' pri'}" id="kgFix">${ic('check')}Mark fixed</button></div>` : '';
+  const sh = openSheet({ title: kind, anchor, cls: 'form kg-flag', headerActions: pill(chip, tone), html: `<div class="sheet-form kg-sheet">
+    ${meta ? `<p class="kg-meta">${esc(meta)}</p>` : ''}${cards}${hint}${plain}
+    ${taskRows ? `<div class="kg-tasks">${taskRows}</div>` : ''}${route}${acts}</div>` });
   if (!open) return;
   const form = $('#kgRoute', sh);
   if (form) {
@@ -2588,8 +2696,17 @@ async function kgFlagSheet(group, anchor) {
       });
     };
   }
-  const resolve = (status) => run(async () => { await post('/graph/flags/' + encodeURIComponent(f.id) + '/resolve', { status, related: group.slice(1).map(flag => flag.id) }); closeSheet(); toast(status === 'fixed' ? 'Marked fixed' : 'Dismissed'); kgReopen('flags'); });
-  arm($('#kgDis', sh), () => resolve('dismissed'), 'Dismiss flag');
+  const openBtn = $('#kgOpen', sh);
+  if (openBtn) openBtn.onclick = () => {
+    // The second note first, in a new tab, while this click still counts as the user's; then this tab goes to the first.
+    if (opens[1]) window.open(vlHref(opens[1]), '_blank', 'noopener');
+    closeSheet(); location.hash = vlHref(opens[0]);
+  };
+  const resolve = (status) => run(async () => {
+    await post('/graph/flags/' + encodeURIComponent(f.id) + '/resolve', { status, related: group.slice(1).map(flag => flag.id) });
+    closeSheet(); toast(status === 'fixed' ? 'Marked fixed' : 'Closed as ' + notIt.toLowerCase()); kgReopen('flags');
+  });
+  arm($('#kgDis', sh), () => resolve('dismissed'), 'Close as ' + notIt.toLowerCase());
   $('#kgFix', sh).onclick = () => resolve('fixed');
 }
 
@@ -3755,13 +3872,15 @@ const MU_PAGES = {
     if (!muAny('vault') || !path) throw new Error('File not found');
     const f = await api(vaultPreviewUrl(path, MU.anchor));
     const name = f.path.split('/').pop(), pv = f.preview;
-    const content = pv ? (isMarkdown(f.path) ? `<article class="md mu-md" data-md-from="${esc(f.path)}"${MU.anchor ? ` data-md-anchor="${esc(MU.anchor)}"` : ''}>${mdDoc(pv.content, f.path)}</article>` : `<pre class="vault-preview">${esc(pv.content)}</pre>`) + (pv.truncated ? vaultMoreBtn('muMore').replace('class="vault-hint"', 'class="meta mu-more"') : '')
+    // A PDF always opens in the viewer, even one whose bytes happen to be plain text.
+    const content = /\.pdf$/i.test(f.path) ? mediaH(f.path) : pv && /\.svg$/i.test(f.path) ? mediaH(f.path) + `<details class="vault-svg-src"><summary>Source</summary><pre class="vault-preview">${esc(pv.content)}</pre></details>` : pv ? (isMarkdown(f.path) ? `<article class="md mu-md" data-md-from="${esc(f.path)}"${MU.anchor ? ` data-md-anchor="${esc(MU.anchor)}"` : ''}>${mdDoc(pv.content, f.path)}</article>` : codeLang(f.path) ? `<div class="code-bar">${codeBarH(codeLang(f.path))}</div>${codeViewH(pv.content, codeLang(f.path))}` : `<pre class="vault-preview">${esc(pv.content)}</pre>`) + (pv.truncated ? vaultMoreBtn('muMore').replace('class="vault-hint"', 'class="meta mu-more"') : '')
+      : f.doc ? `<div class="doc-bar">${docChipH(f.doc)}${mediaDl(f.path)}</div>${docViewH(f.doc, 'mu-md')}` + (f.doc.truncated ? vaultMoreBtn('muMore').replace('class="vault-hint"', 'class="meta mu-more"') : '')
       : mediaH(f.path);
     // Edit: a .md or .txt file of up to 2 MB in a Write folder opens in the vault editor (docs/vault.md); the server decides.
     const rev = VED_TEXT.test(f.path) && (f.size ?? 0) <= VED_MAX && muCanWrite(f.path);
     return muPage(name, `<div class="mu-wide"><div class="card kd-card mu-file">${muCrumbs(f.path, true)}
       <p class="meta">${esc([f.size !== null ? fmtB(f.size) : '', f.modified ? 'changed ' + dt(f.modified) : ''].filter(Boolean).join(' · '))}</p>${rev ? `<button type="button" class="btn sm pri self-start" id="muEd">${ic('edit')}Edit</button>` : ''}${content}</div></div>`,
-    (rev || pv?.truncated) ? () => { if (rev) $('#muEd').onclick = () => muGo('edit', f.path); const mm = $('#muMore'); if (mm) mm.onclick = () => { VAULT_FULL.add(f.path); muRoute(); }; } : null,
+    (rev || pv?.truncated || f.doc?.truncated) ? () => { if (rev) $('#muEd').onclick = () => muGo('edit', f.path); const mm = $('#muMore'); if (mm) mm.onclick = () => { VAULT_FULL.add(f.path); muRoute(); }; } : null,
     { back: ['vault|' + f.path.slice(0, f.path.lastIndexOf('/')), 'Folder'] });
   },
   /* Editing a note: the same editor, save path and clash view as the operator's (docs/vault.md "People writing in the vault"). */
@@ -5004,7 +5123,7 @@ const ROUTE_OK = {
   asks: (a) => RQ_F.includes(a), treqs: (a) => { const [i, f = '', ...x] = a.split('|'); return RID.test(i) && RQ_F.includes(f) && !x.length; },
   // The status slot is a word, an older m:/h: research filter, or What we know's state (wnStr: q, st, g, s and m).
   blueprint: (a) => /^prj_[A-Za-z0-9_-]+(\|(ov|res|[1-6]|needs|prop|dropped|mtg|cov|q|des)?(\|([a-z]+[_-][A-Za-z0-9_-]+|project)?(\|([a-z_]{0,20}|[mh]:[A-Z][A-Za-z0-9.\/-]{0,59}|[A-Za-z0-9%=&._*+,-]{0,600})(\|[A-Za-z0-9%=&._*+,:-]{0,600})?)?)?)?$/.test(a), project: (a) => RID.test(a), objective: (a) => RID.test(a),
-  knowledge: (a) => !a || KG_TABS.some(([key]) => key === a) || /^(health|flags)\/[A-Za-z0-9_-]{1,100}$/.test(a) || /^graph\?[A-Za-z0-9_=&%.:~-]{0,600}$/.test(a),
+  knowledge: (a) => !a || KG_TABS.some(([key]) => key === a) || /^(health|flags)\/[A-Za-z0-9_-]{1,100}$/.test(a) || /^(graph|health)\?[A-Za-z0-9_=&%.:~-]{0,600}$/.test(a), // the explorer on the Graph tab, or on Overview
   // #tpage/<team>|<tab>|<sub>: the Team page; sub is a tab's own filter (Directives' tab, Decisions' and History's status).
   tpage: (a) => { const [i, t = '', s = '', ...x] = a.split('|'); return RID.test(i) && !x.length && (!t || TP_TABS.some(([k]) => k === t)) && (TP_SUB[t] || ['']).includes(s); },
   bp: (a) => /^prj_[A-Za-z0-9_-]+\|[A-Z][A-Za-z0-9.\/-]{0,59}$/.test(a), decisions: (a) => { const [i, f = ''] = a.split('|'); return RID.test(i) && ['', 'open', 'answered', 'all'].includes(f); },
@@ -5605,9 +5724,10 @@ new MutationObserver(() => { if (mmdQueued) return; mmdQueued = true; setTimeout
    One player for the operator's file view, the member's file page, folder rows and note embeds. mediaH() leaves a
    placeholder; the observer below fills it once it is in the page: a HEAD request to the one byte path (authorized like
    every range) says whether the file plays, as what, and at which revision; the player then reads that revision only. */
-const MEDIA_EXT = { image: /\.(png|jpe?g|gif|webp)$/i, audio: /\.(mp3|wav|ogg|oga|opus|flac|m4a|m4b)$/i };
+const MEDIA_EXT = { image: /\.(png|jpe?g|gif|webp|svg)$/i, audio: /\.(mp3|wav|ogg|oga|opus|flac|m4a|m4b)$/i, video: /\.(mp4|m4v|webm|mov)$/i };
 /* A guess from the name, for icons and the Play button only: the hub decides from the bytes. */
-const mediaKind = (path) => (MEDIA_EXT.image.test(path) ? 'image' : MEDIA_EXT.audio.test(path) ? 'audio' : null);
+const mediaKind = (path) => Object.keys(MEDIA_EXT).find((k) => MEDIA_EXT[k].test(path)) || null;
+const MEDIA_DL_ONLY = 'This type of file opens only as a download.';
 const mediaUrl = (path, extra = {}) => '/api/vault/media?' + new URLSearchParams({ path, ...extra });
 const MEDIA_WHY = { 403: 'Playing or downloading the original needs export permission on this folder.', 404: 'This file is not available.',
   409: 'The file changed. Open it again to see the current version.', 413: 'This file is too large to open here.' };
@@ -5627,14 +5747,25 @@ async function mediaFill(el) {
   if (!r || !r.ok) { if (r?.status === 401) showLogin(); return mediaFail(el, r ? MEDIA_WHY[r.status] || 'This file cannot be opened here.' : 'The hub did not answer. Try again.'); }
   const type = r.headers.get('content-type') || '', rev = (r.headers.get('etag') || '').replace(/^W\//, '').replace(/"/g, '');
   const src = esc(mediaUrl(path, rev ? { rev } : {}));
-  if (!type.startsWith('image/') && !type.startsWith('audio/')) return mediaFail(el, 'This type of file opens only as a download.', path, rev);
+  if (type === 'application/pdf') return pdfView(el, path, rev, Number(r.headers.get('content-length')) || 0);
+  const kind = type.split('/')[0];
+  if (!['image', 'audio', 'video'].includes(kind)) return mediaFail(el, MEDIA_DL_ONLY, path, rev);
+  // A video the browser cannot play (a codec it lacks) is a Download, as any other type.
+  if (kind === 'video' && !document.createElement('video').canPlayType(type)) return mediaFail(el, MEDIA_DL_ONLY, path, rev);
   el.dataset.vm = 'on';
-  el.innerHTML = type.startsWith('image/') ? `<img class="vmedia-img" src="${src}" alt="${esc(name)}">`
+  // An SVG is a picture too, and only ever an <img>: there it runs no script and loads nothing; its markup never enters the page.
+  el.innerHTML = kind === 'image' ? `<img class="vmedia-img${type === 'image/svg+xml' ? ' vmedia-svg' : ''}" src="${src}" alt="${esc(name)}">${type === 'image/svg+xml' ? mediaDl(path, rev) : ''}`
+    : kind === 'video' ? `<video class="vmedia-video" controls preload="metadata" playsinline src="${src}" aria-label="${esc(name)}"></video>${mediaDl(path, rev)}`
     : `<audio class="vmedia-audio" controls preload="metadata" src="${src}" aria-label="${esc(name)}"></audio>`;
-  // A range refused later (access revoked, the file changed) stops the player; say why and keep the note readable.
-  el.firstElementChild.addEventListener('error', () => mediaFail(el, type.startsWith('image/') ? 'This image could not be shown.' : 'This clip stopped: the file changed or your access did.'), { once: true });
+  // A range refused later (access revoked, the file changed) stops the player; say why and keep the note readable. A video
+  // whose stream the browser cannot decode after all (MEDIA_ERR_DECODE, MEDIA_ERR_SRC_NOT_SUPPORTED) is offered as a download.
+  const p = el.firstElementChild;
+  p.addEventListener('error', () => (kind === 'image' ? mediaFail(el, 'This image could not be shown.')
+    : kind === 'video' && [3, 4].includes(p.error?.code) ? mediaFail(el, MEDIA_DL_ONLY, path, rev)
+    : mediaFail(el, 'This clip stopped: the file changed or your access did.')), { once: true });
 }
 function mediaScan() {
+  pdfSweep();
   // A note embed resolved to a visible image or audio file (md.js: data-vault-embed) becomes the player, its chip kept.
   for (const e of $$('[data-vault-embed]:not([data-vmedia])')) {
     if (!mediaKind(e.dataset.vaultEmbed)) continue;
@@ -5662,6 +5793,199 @@ document.addEventListener('click', (e) => {
   slot.hidden = !open; slot.innerHTML = open ? mediaH(p.dataset.vmPlay) : '';
 }, true);
 const dotH = (k) => `<span class="dot lg ${dotCls(keyTone(k))}"></span>`;
+
+/* ---------- vault PDF viewer (docs/vault.md, "PDF viewer") ----------
+   A PDF opened in the file view is drawn by the hub's own PDF.js (/vendor/pdfjs/, never a CDN and never the browser's
+   plugin), with eval, XFA and form fields off and no scripting sandbox loaded: the console draws the pages, nothing inside
+   the PDF runs. Pages and thumbnails are drawn as they scroll into view. Over PDF_MAX, or for a damaged or locked PDF:
+   the line with Open in new tab and Download. Open in new tab is the hub's inline answer (sandbox CSP, nosniff). */
+const PDF_MAX = 50 * 1024 * 1024;
+const PDF_ZOOM = [0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+const PDF_OPTS = { isEvalSupported: false, enableXfa: false, useWasm: false, standardFontDataUrl: '/vendor/pdfjs/standard_fonts/',
+  cMapUrl: '/vendor/pdfjs/cmaps/', cMapPacked: true, iccUrl: '/vendor/pdfjs/iccs/', wasmUrl: '/vendor/pdfjs/wasm/' };
+let pdfLib = null;
+const pdfjsLoad = () => (pdfLib ??= import('/vendor/pdfjs/pdf.min.mjs').then((m) => { m.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs'; return m; }, (e) => { pdfLib = null; throw e; }));
+const pdfLive = new Set();
+/* A viewer whose page is gone frees its document and worker (mediaScan runs on every change to the page). */
+function pdfSweep() {
+  for (const v of pdfLive) if (!v.el.isConnected) { pdfLive.delete(v); v.dead = true; v.ro?.disconnect(); v.task?.destroy().catch(() => {}); }
+}
+const pdfOpenA = (src) => `<a class="btn sm" href="${esc(src)}" target="_blank" rel="noopener">${ic('link')}Open in new tab</a>`;
+function pdfFail(el, why, path, rev, src) {
+  mediaFail(el, why, path, rev);
+  el.querySelector('[data-vm-dl]')?.insertAdjacentHTML('beforebegin', pdfOpenA(src));
+}
+async function pdfView(el, path, rev, size) {
+  const src = mediaUrl(path, rev ? { rev } : {}), name = path.split('/').pop();
+  if (size > PDF_MAX) return pdfFail(el, `This PDF is larger than ${fmtB(PDF_MAX)}B, so it opens in a new tab or as a download.`, path, rev, src);
+  el.innerHTML = '<span class="vmedia-why" role="status">Loading the PDF…</span>';
+  const v = { el, dead: false, scale: 1, fit: true, page: 1, sizes: new Map(), vps: new Map(), drawn: new Map(), thumbs: new Set(), q: '', hits: [], cur: -1, text: null, words: null };
+  pdfLive.add(v);
+  let lib;
+  try {
+    lib = await pdfjsLoad();
+    v.task = lib.getDocument({ url: src, ...PDF_OPTS });
+    v.doc = await v.task.promise;
+  } catch (e) {
+    if (v.dead || !el.isConnected) return;
+    pdfLive.delete(v);
+    const why = e?.name === 'PasswordException' ? 'This PDF is locked with a password, so it opens in a new tab or as a download.'
+      : e?.name === 'InvalidPDFException' ? 'This PDF is damaged, so it cannot be shown here.'
+      : MEDIA_WHY[e?.status] || 'This PDF could not be shown here.';
+    return pdfFail(el, why, path, rev, src);
+  }
+  if (v.dead) return;
+  const doc = v.doc, n = doc.numPages, b1 = (await doc.getPage(1)).getViewport({ scale: 1 });
+  if (v.dead) return;
+  v.sizes.set(1, [b1.width, b1.height]);
+  const sz = (i) => v.sizes.get(i) || v.sizes.get(1);
+  el.dataset.vm = 'on';
+  const thumbs = Array.from({ length: n }, (_, k) => `<button type="button" class="pdfv-th${k ? '' : ' on'}" data-pv-go="${k + 1}" aria-label="Page ${k + 1}"><canvas style="aspect-ratio:${b1.width}/${b1.height}"></canvas><span>${k + 1}</span></button>`).join('');
+  const pages = Array.from({ length: n }, (_, k) => `<div class="pdfv-page" data-pv-p="${k + 1}"><canvas></canvas><div class="pdfv-hl"></div></div>`).join('');
+  el.innerHTML = `<div class="pdfv">
+    <div class="pdfv-head"><span class="pdfv-name">${esc(name)}</span><span class="tag">PDF · ${n} page${n === 1 ? '' : 's'} · ${esc(fmtB(size))}B</span><span class="pdfv-sp"></span>${pdfOpenA(src)}${mediaDl(path, rev)}</div>
+    <div class="pdfv-bar" role="toolbar" aria-label="PDF">
+      <span class="pdfv-grp"><button type="button" class="btn sm" data-pv="prev" aria-label="Previous page">‹</button><input class="pdfv-pg" data-pv="page" inputmode="numeric" aria-label="Page" value="1"><span class="pdfv-of">of ${n}</span><button type="button" class="btn sm" data-pv="next" aria-label="Next page">›</button></span>
+      <span class="pdfv-grp"><button type="button" class="btn sm" data-pv="out" aria-label="Zoom out">−</button><span class="pdfv-pct" data-pv="pct">100%</span><button type="button" class="btn sm" data-pv="in" aria-label="Zoom in">+</button><button type="button" class="btn sm" data-pv="fit" aria-pressed="true">Fit width</button></span>
+      <span class="pdfv-grp pdfv-findg"><span class="pdfv-find">${ic('search')}<input type="search" data-pv="q" placeholder="Search" aria-label="Search in the PDF"></span><span class="pdfv-hits" data-pv="hits" role="status"></span></span>
+      <span class="pdfv-sp"></span><button type="button" class="btn sm" data-pv="full">Full screen</button>
+    </div>
+    <div class="pdfv-body"><nav class="pdfv-thumbs" aria-label="Pages">${thumbs}</nav><div class="pdfv-pages" tabindex="0">${pages}</div></div>
+  </div>`;
+  const box = el.firstElementChild, R = box.querySelector('.pdfv-pages'), T = box.querySelector('.pdfv-thumbs');
+  const pageEls = [...R.children], thEls = [...T.children], q = (k) => box.querySelector(`[data-pv="${k}"]`);
+  const pgIn = q('page'), pct = q('pct'), qIn = q('q'), hitsEl = q('hits'), fitB = q('fit'), fullB = q('full');
+  const near = (sc, els) => { const top = sc.scrollTop - 400, bot = sc.scrollTop + sc.clientHeight + 400; return els.filter((e) => e.offsetTop + e.offsetHeight > top && e.offsetTop < bot); };
+  const layout = () => pageEls.forEach((p, k) => { const [w, h] = sz(k + 1); p.style.width = w * v.scale + 'px'; p.style.height = h * v.scale + 'px'; });
+  const fitScale = () => Math.max(0.25, (R.clientWidth - 32) / sz(v.page)[0]);
+  async function drawPage(i) {
+    const scale = v.scale;
+    if (v.drawn.get(i) === scale) return;
+    v.drawn.set(i, scale);
+    const page = await doc.getPage(i);
+    if (v.dead || v.scale !== scale) return;
+    if (!v.sizes.has(i)) { const b = page.getViewport({ scale: 1 }); v.sizes.set(i, [b.width, b.height]); }
+    const vp = page.getViewport({ scale }), dpr = window.devicePixelRatio || 1, p = pageEls[i - 1], c = document.createElement('canvas');
+    p.style.width = vp.width + 'px'; p.style.height = vp.height + 'px';
+    c.width = Math.floor(vp.width * dpr); c.height = Math.floor(vp.height * dpr);
+    try {
+      await page.render({ canvas: c, canvasContext: c.getContext('2d'), viewport: vp, transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0], annotationMode: lib.AnnotationMode.ENABLE }).promise;
+    } catch { if (v.drawn.get(i) === scale) v.drawn.delete(i); return; }
+    if (v.dead || v.scale !== scale) return;
+    p.querySelector('canvas').replaceWith(c);
+    v.vps.set(i, vp);
+    marks(i);
+  }
+  async function drawThumb(i) {
+    if (v.thumbs.has(i)) return;
+    v.thumbs.add(i);
+    const page = await doc.getPage(i);
+    if (v.dead) return;
+    const vp = page.getViewport({ scale: 144 / page.getViewport({ scale: 1 }).width }), c = document.createElement('canvas');
+    c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+    try { await page.render({ canvas: c, canvasContext: c.getContext('2d'), viewport: vp, annotationMode: lib.AnnotationMode.ENABLE }).promise; } catch { v.thumbs.delete(i); return; }
+    if (!v.dead) thEls[i - 1].querySelector('canvas').replaceWith(c);
+  }
+  function sync() {
+    if (v.dead) return;
+    for (const p of near(R, pageEls)) drawPage(Number(p.dataset.pvP));
+    const mid = R.scrollTop + R.clientHeight * 0.3;
+    let cur = 1;
+    for (const p of pageEls) { if (p.offsetTop <= mid) cur = Number(p.dataset.pvP); else break; }
+    if (cur !== v.page || !thEls[cur - 1].classList.contains('on')) {
+      v.page = cur;
+      if (document.activeElement !== pgIn) pgIn.value = String(cur);
+      thEls.forEach((t, k) => { t.classList.toggle('on', k === cur - 1); if (k === cur - 1) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); });
+      const t = thEls[cur - 1];
+      if (T.offsetParent && (t.offsetTop < T.scrollTop || t.offsetTop + t.offsetHeight > T.scrollTop + T.clientHeight)) T.scrollTop = t.offsetTop - 8;
+    }
+    if (T.offsetParent) for (const t of near(T, thEls)) drawThumb(Number(t.dataset.pvGo));
+  }
+  let raf = 0;
+  const later = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; sync(); }); };
+  const go = (i) => { i = Math.min(n, Math.max(1, i)); R.scrollTop = pageEls[i - 1].offsetTop - 12; later(); };
+  function setScale(s, fit = false) {
+    const a = pageEls[v.page - 1], off = (R.scrollTop - a.offsetTop) / (a.offsetHeight || 1);
+    v.fit = fit; v.scale = Math.min(4, Math.max(0.25, s)); v.drawn.clear(); v.vps.clear();
+    for (const p of pageEls) p.querySelector('.pdfv-hl').innerHTML = '';
+    layout();
+    R.scrollTop = a.offsetTop + off * a.offsetHeight;
+    pct.textContent = Math.round(v.scale * 100) + '%';
+    fitB.setAttribute('aria-pressed', String(fit));
+    later();
+  }
+  // Search: the text of every page, read once on the first search; hits within one text run, case ignored.
+  const hitRect = (it, at, len, vp) => {
+    const tx = lib.Util.transform(vp.transform, it.transform), fh = Math.hypot(tx[2], tx[3]), w = it.width * vp.scale, L = it.str.length || 1;
+    return { left: tx[4] + (w * at) / L, top: tx[5] - fh * 0.9, width: Math.max(2, (w * len) / L), height: fh * 1.15 };
+  };
+  function marks(i) {
+    const vp = v.vps.get(i), hl = pageEls[i - 1].querySelector('.pdfv-hl');
+    if (!vp) return;
+    hl.innerHTML = v.hits.map((h, k) => {
+      if (h.p !== i) return '';
+      const r = hitRect(v.words[i - 1][h.k], h.at, v.q.length, vp);
+      return `<span${k === v.cur ? ' class="cur"' : ''} style="left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px"></span>`;
+    }).join('');
+  }
+  const marksAll = () => { for (const i of v.vps.keys()) marks(i); };
+  async function step(d) {
+    const len = v.hits.length;
+    if (!len) return;
+    v.cur = (v.cur + d + len) % len;
+    hitsEl.textContent = `${v.cur + 1} of ${len}`;
+    marksAll();
+    const h = v.hits[v.cur], page = await doc.getPage(h.p);
+    if (v.dead) return;
+    const r = hitRect(v.words[h.p - 1][h.k], h.at, v.q.length, page.getViewport({ scale: v.scale }));
+    R.scrollTop = pageEls[h.p - 1].offsetTop + r.top - R.clientHeight / 3;
+    later();
+  }
+  async function find(text) {
+    const s = text.trim().toLowerCase();
+    v.q = s; v.hits = []; v.cur = -1;
+    if (!s) { hitsEl.textContent = ''; marksAll(); return; }
+    hitsEl.textContent = 'Searching…';
+    v.text ??= (async () => { const all = []; for (let i = 1; i <= n && !v.dead; i++) all.push((await (await doc.getPage(i)).getTextContent()).items.filter((it) => typeof it.str === 'string')); return all; })();
+    const all = await v.text;
+    if (v.dead || v.q !== s) return;
+    v.words = all;
+    all.forEach((items, pi) => items.forEach((it, k) => { const low = it.str.toLowerCase(); for (let at = low.indexOf(s); at >= 0; at = low.indexOf(s, at + s.length)) v.hits.push({ p: pi + 1, k, at }); }));
+    if (!v.hits.length) { hitsEl.textContent = 'No matches'; marksAll(); return; }
+    const from = v.hits.findIndex((h) => h.p >= v.page);
+    v.cur = (from < 0 ? 0 : from) - 1;
+    step(1);
+  }
+  let qt = 0;
+  qIn.addEventListener('input', () => { clearTimeout(qt); qt = setTimeout(() => find(qIn.value), 250); });
+  qIn.addEventListener('keydown', (e) => { if (e.key !== 'Enter') return; e.preventDefault(); if (v.q !== qIn.value.trim().toLowerCase()) { clearTimeout(qt); find(qIn.value); } else step(e.shiftKey ? -1 : 1); });
+  pgIn.addEventListener('change', () => go(parseInt(pgIn.value, 10) || v.page));
+  pgIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(parseInt(pgIn.value, 10) || v.page); } });
+  box.addEventListener('click', (e) => {
+    const t = e.target instanceof Element ? e.target : null, th = t?.closest('[data-pv-go]'), b = t?.closest('button[data-pv]');
+    if (th) return go(Number(th.dataset.pvGo));
+    if (!b) return;
+    const k = b.dataset.pv;
+    if (k === 'prev' || k === 'next') go(v.page + (k === 'next' ? 1 : -1));
+    else if (k === 'in') setScale(PDF_ZOOM.find((z) => z > v.scale + 0.001) ?? PDF_ZOOM.at(-1));
+    else if (k === 'out') setScale(PDF_ZOOM.findLast((z) => z < v.scale - 0.001) ?? PDF_ZOOM[0]);
+    else if (k === 'fit') setScale(fitScale(), true);
+    else if (k === 'full') { if (document.fullscreenElement === box) document.exitFullscreen?.(); else box.requestFullscreen?.(); }
+  });
+  box.addEventListener('fullscreenchange', () => { fullB.textContent = document.fullscreenElement === box ? 'Exit full screen' : 'Full screen'; });
+  R.addEventListener('scroll', later, { passive: true });
+  T.addEventListener('scroll', later, { passive: true });
+  // Fit width follows the panel (a resize, full screen); the first view fits, at most 100%.
+  let lastW = 0;
+  v.ro = new ResizeObserver(() => {
+    if (!R.clientWidth || R.clientWidth === lastW) return;
+    const first = !lastW, f = fitScale();
+    lastW = R.clientWidth;
+    if (first) setScale(Math.min(1, f), f <= 1); else if (v.fit) setScale(f, true);
+  });
+  layout();
+  v.ro.observe(R);
+}
 
 /* ---------- secret result view ---------- */
 /* A key's one-time result (docs/onboarding.md#key-prompts-a-new-rotated-or-reissued-session-key). A session key whose PC has no
@@ -10553,6 +10877,98 @@ function bpLaList(pid, lst, f, team, xOn = true) {
   }
   return `<div class="bp-c bp-flist">${head}${rows}</div>`;
 }
+/* The insights rail of a Blueprint list (docs/blueprint.md §9, wide screens from 1200 px): the selected row's preview, where
+   the listed items stand, a bar per area that filters on click, and what needs attention. Every figure is the hub's, over the
+   whole filtered list (browse ins=1), never the page. A card with nothing in it is not drawn, and neither is a zero. */
+const BP_RAIL_MQ = '(min-width: 1200px)';
+const BP_TONE_VAR = { ok: '--ok', info: '--info', acc: '--accent', warn: '--warn', bad: '--bad', idle: '--idle' };
+const bpStColor = (s) => `var(${BP_TONE_VAR[(BP_ST[s] || [0, 'idle'])[1]] || '--idle'})`;
+/* The row selected on a list ({at: '<project>|<section>', key}): kept while the list's filters change, dropped on another list. */
+let BP_RSEL = null;
+/* An area's name in the rail: an FR's module by its key (the title is the tooltip), an NFR category by its word. */
+const bpAreaName = (a) => (a.label.startsWith(a.value + ' ') ? a.value : a.label);
+function bpRail(ins, f, st, goF, la) {
+  if (!ins?.total) return '';
+  const bar = (S, cls) => `<span class="${cls}" aria-hidden="true">${S.map((s) => `<i style="flex:${s.count} 1 0;background:${bpStColor(s.value)}"></i>`).join('')}</span>`;
+  // Furthest along first, as the bar reads from the left.
+  const S = [...ins.status].reverse().filter((s) => s.count > 0);
+  const stand = S.length ? `<section class="bp-rc"><h4>Where they stand<span class="sp"></span><span class="meta">${ins.total}</span></h4>${bar(S, 'bp-rstack')}`
+    + `<div class="bp-rleg">${S.map((s) => `<span><i style="background:${bpStColor(s.value)}"></i>${esc(bpLabel(s.value))} ${s.count}</span>`).join('')}</div></section>` : '';
+  const A = (ins.areas || []).filter((a) => a.total > 0), crit = A.length && !ins.status.some((s) => ['built', 'verified'].includes(s.value));
+  const on = (a) => f.f.includes(`area:${a.value}`);
+  const aRow = (a) => {
+    const inner = `<b>${esc(bpAreaName(a))}</b>${bar([...a.status].reverse(), 'bp-rmini')}<span class="meta">${a.done} of ${a.total}</span>`;
+    return la ? `<button type="button" class="bp-rarea" data-bpv="${esc(goF(...bpLaSet(f, st, 'area', a.value)))}" aria-pressed="${on(a)}" title="${esc(a.label)}: ${a.done} of ${a.total} ${crit ? 'passing' : 'built or verified'}. Show only this area">${inner}</button>`
+      : `<div class="bp-rarea" title="${esc(a.label)}">${inner}</div>`;
+  };
+  const areas = A.length ? `<section class="bp-rc"><h4>By area</h4>${A.map(aRow).join('')}<p class="meta bp-rfoot">${crit ? 'Passing' : 'Built or verified'}, of all in the area.${la ? ' Click an area to filter.' : ''}</p></section>` : '';
+  // Needs attention: the drafts left alone for a week, the agreed requirements no task names, and one line for those built
+  // but not verified. An entry selects its item; a "more" line and the built line filter the list.
+  const ent = (chip, text, attrs) => `<button type="button" class="bp-risk" ${attrs}>${chip}<span class="bp-risk-t">${text}</span></button>`;
+  const stale = ins.stale || { items: [], count: 0 }, nt = ins.no_task || { items: [], count: 0 }, built = ins.built || 0;
+  const rows = [
+    ...stale.items.map((i) => ent(pill(`Draft ${plural(i.days, 'day')}`, 'warn'), mdText(i.title), `data-bp-rsel="${esc(i.key)}" title="${esc(i.key)}: unchanged for ${plural(i.days, 'day')}"`)),
+    stale.count > stale.items.length ? ent(pill('Draft', 'warn'), esc(`${stale.count - stale.items.length} more unchanged for a week or more`), `data-bpv="${esc(goF(...bpStTo(la ? { ...f, s: 'old' } : f, ['draft'])))}"`) : '',
+    ...nt.items.map((i) => ent(pill('No task', 'warn'), mdText(i.title), `data-bp-rsel="${esc(i.key)}" title="${esc(i.key)}: agreed, and no task names it"`)),
+    nt.count > nt.items.length && la ? ent(pill('No task', 'warn'), esc(`${nt.count - nt.items.length} more with no task`), `data-bpv="${esc(goF({ ...f, gap: 'no_task', at: '' }, st))}"`) : '',
+    built ? ent(pill('Built, not verified', 'bad'), esc(`${plural(built, 'requirement')} ${built === 1 ? 'waits' : 'wait'} for a check`), `data-bpv="${esc(goF(...bpStTo(f, ['built'])))}"`) : '',
+  ].filter(Boolean);
+  const n = stale.count + nt.count + built;
+  const att = rows.length ? `<section class="bp-rc"><h4>Needs attention<span class="sp"></span>${pill(String(n), 'warn')}</h4>${rows.join('')}</section>` : '';
+  return `<aside class="bp-rail" aria-label="About this list"><section class="bp-rc bp-rsel" id="bpRailSel" aria-live="polite" hidden></section>${stand}${areas}${att}</aside>`;
+}
+/* The selected item's preview (the item page's own read): title, key, area, the last change and who made it, the status, the
+   acceptance criteria and the tasks that name it, or "No task yet" with Create task for a requirement. Open › goes to its page. */
+function bpRailSel(pid, d) {
+  const it = d.item, f = it.fields || {}, arg = bpItemArg(pid, it.key);
+  const area = it.kind === 'nfr' && typeof f.category === 'string' ? cap(f.category) : it.parent || '';
+  const meta = [it.key, area, it.updated_at ? `changed ${bpAgo(it.updated_at)}${it.updated_by ? ' by ' + bpWho(it.updated_by) : ''}` : ''].filter(Boolean).join(' · ');
+  const acs = (d.children || []).filter((c) => c.kind === 'ac');
+  const tasks = d.tasks?.items || [], req = it.kind === 'fr' || it.kind === 'nfr';
+  const tk = tasks.length ? `<div class="bp-rs-h">Tasks</div>${tasks.slice(0, 5).map((k) => row({ title: k.title, meta: cap(String(k.status).replace(/_/g, ' ')), chev: true, cls: 'bp-rs-task', attrs: { 'data-task': `${k.team_id}|${k.id}` } })).join('')}${tasks.length > 5 ? `<p class="meta">and ${tasks.length - 5} more on its page</p>` : ''}`
+    : req ? `<div class="bp-rs-none">${pill('No task yet', 'warn')}<span class="sp"></span><button type="button" class="btn sm" id="bpRailTask">Create task</button></div>` : '';
+  return `<h4>Selected<span class="sp"></span>${bpSt(it.status)}<button type="button" class="lk bp-rs-open" data-bp="${esc(arg)}" aria-label="Open ${esc(it.key)}">Open ›</button></h4>`
+    + `<div class="bp-rs-t">${mdText(it.title)}</div><div class="meta bp-rs-m">${esc(meta)}</div>`
+    + (acs.length ? `<div class="bp-rs-h">Acceptance</div><ul class="bp-rs-ac">${acs.slice(0, 6).map((a) => `<li>${mdText(a.title || a.key)}</li>`).join('')}</ul>${acs.length > 6 ? `<p class="meta">and ${acs.length - 6} more on its page</p>` : ''}` : '')
+    + tk;
+}
+/* Wires the rail on a list: on a wide screen a click on a row selects it instead of opening it, Enter on a focused row opens it,
+   and Space selects it. Below 1200 px the rail is hidden and rows open as before. */
+function bpRailWire(pid, tab, box) {
+  const main = $('.bp-rl-main', box), card = $('#bpRailSel', box), at = `${pid}|${tab}`;
+  if (!main || !card) return;
+  if (BP_RSEL && BP_RSEL.at !== at) BP_RSEL = null;
+  const wide = () => matchMedia(BP_RAIL_MQ).matches;
+  let seq = 0;
+  const select = async (key) => {
+    BP_RSEL = { at, key };
+    const arg = bpItemArg(pid, key);
+    $$('.bp-flist [data-bp]', main).forEach((r) => { const s = r.dataset.bp === arg; r.classList.toggle('bp-on', s); if (s) r.setAttribute('aria-current', 'true'); else r.removeAttribute('aria-current'); });
+    const n = ++seq;
+    const d = await api(`${bpP(pid)}/items/${encodeURIComponent(key)}`).catch(() => null);
+    if (n !== seq || !card.isConnected) return;
+    if (!d) { card.innerHTML = `<h4>Selected</h4><p class="meta">${esc(key)} could not be read.</p>`; card.hidden = false; return; }
+    card.innerHTML = bpRailSel(pid, d); card.hidden = false;
+    const ct = $('#bpRailTask', card);
+    if (ct) ct.onclick = () => openTaskDraft(ct, { teamId: d.item.team_id || undefined, projectId: pid, title: `${d.item.key}: ${mdPlain(d.item.title)}`.slice(0, 200), brief: `Build ${d.item.key} so that its acceptance criteria pass.`, onSaved: () => {} });
+  };
+  main.addEventListener('click', (e) => {
+    const r = e.target.closest('.bp-flist [data-bp]');
+    // detail 0 is a keyboard press (Enter): the row opens, as below 1200 px.
+    if (!r || !wide() || e.detail === 0) return;
+    e.preventDefault(); e.stopPropagation();
+    select(r.dataset.bp.slice(pid.length + 1));
+  });
+  main.addEventListener('keydown', (e) => {
+    const r = e.target.closest?.('.bp-flist [data-bp]');
+    if (!r || !wide() || e.key !== ' ') return;
+    e.preventDefault(); select(r.dataset.bp.slice(pid.length + 1));
+  });
+  // Space would click the row on release: that is the selection already made.
+  main.addEventListener('keyup', (e) => { if (e.key === ' ' && e.target.closest?.('.bp-flist [data-bp]') && wide()) e.preventDefault(); });
+  $$('[data-bp-rsel]', box).forEach((b) => (b.onclick = () => { select(b.dataset.bpRsel); $(`.bp-flist [data-bp="${CSS.escape(bpItemArg(pid, b.dataset.bpRsel))}"]`, main)?.scrollIntoView({ block: 'nearest' }); }));
+  if (BP_RSEL) select(BP_RSEL.key);
+}
 /* Who wrote an item: "agent:<id>" reads as the agent's name, "operator:…" as you, "import:<path>" as the source file. */
 const bpWho = (s, o) => bpWho0(s) + viaTxt(o);
 const bpWho0 = (s) => { const [k, ...r] = String(s || '').split(':'), id = r.join(':'); return k === 'agent' ? agLabel(id) : k === 'operator' ? 'You' : k === 'import' ? `Import${id ? ' · ' + id : ''}` : k === 'system' ? 'Hub' : k === 'member' ? bpWhoMember(id) : id || k || '—'; };
@@ -11033,6 +11449,8 @@ if (typeof document !== 'undefined') {
   window.addEventListener('resize', rmFitSoon);
 }
 
+/* A Roadmap view's summary sits in its own card above the charts, with the Blueprint item cards' head (icon and label); none without one. */
+const rmViewSummary = (text) => (String(text ?? '').trim() ? `<section class="rm-sum" aria-label="Summary"><h4 class="bp-pch"><span class="bp-pci bp-pci-o" aria-hidden="true">✓</span><span class="bp-pcl">Summary</span></h4>${prose(text)}</section>` : '');
 function roadmapChart(chart, sourceLink = () => '') {
   const { type, labels, x_values, series, unit } = chart;
   const format = (value) => Intl.NumberFormat(undefined, { maximumSignificantDigits: 8 }).format(value);
@@ -11364,7 +11782,7 @@ VIEWS.roadmap = async (arg) => {
     </header>
     <div id="rmView0" class="rm-view-panel card">${initial ? roadTimeline() : none('graph', 'No timeline entries yet.')}</div>
     ${customViews.map((view, i) => `<section class="rm-view-panel rm-results" id="rmView${i + 1}" aria-label="${esc(view.title)}" hidden>
-      ${view.summary ? prose(view.summary) : ''}
+      ${rmViewSummary(view.summary)}
       <div class="rm-charts">${view.charts.map((entry) => roadmapChart(entry, chartSourceLink)).join('')}</div>
     </section>`).join('')}
   </section>` : '';
@@ -12499,7 +12917,7 @@ function bpMarkCodes(root, codes, pid) {
     s.append(doc.createTextNode(tok), bpTip(doc, 'Not defined', msg));
     return s;
   };
-  for (const el of root.querySelectorAll('.bp-ih-t, .bp-sum, .bp-lead, .bp-gwt dd')) if (!el.closest('a, button, code, pre, .bp-rec')) bpReplaceText(bpTextNodes(el, true), re, mk);
+  for (const el of root.querySelectorAll('.bp-ih-t, .bp-sum, .bp-lead, .bp-pc-lead, .bp-gwt dd')) if (!el.closest('a, button, code, pre, .bp-rec')) bpReplaceText(bpTextNodes(el, true), re, mk);
 }
 /* Agent ids in agent text read as the agent's name, linked to the agent (E3); an id the console does not know stays as it is. */
 const bpAgentName = (id) => AG(id)?.label || SESA(id)?.agent.label || null;
@@ -12507,7 +12925,7 @@ function bpMarkAgents(root, label = bpAgentName) {
   if (!root) return;
   const doc = root.ownerDocument;
   const mk = (id) => { const l = label(id); if (!l) return null; const a = doc.createElement('a'); a.setAttribute('href', '#'); a.setAttribute('data-ses', id); a.setAttribute('title', `Open agent ${l}`); a.textContent = l; return a; };
-  for (const el of root.querySelectorAll('.bp-ih-t, .bp-sum, .bp-lead, .bp-rec .prose, .bp-rec-body .prose, .bp-gwt dd, .bp-fields .kv-v')) if (!el.closest('a, button, code, pre')) bpReplaceText(bpTextNodes(el, false), /\bagent-[a-z0-9]{8}\b/g, mk);
+  for (const el of root.querySelectorAll('.bp-ih-t, .bp-sum, .bp-lead, .bp-pc-lead, .bp-rec .prose, .bp-rec-body .prose, .bp-gwt dd, .bp-fields .kv-v')) if (!el.closest('a, button, code, pre')) bpReplaceText(bpTextNodes(el, false), /\bagent-[a-z0-9]{8}\b/g, mk);
 }
 /* plain-marks:end */
 
@@ -12935,7 +13353,7 @@ function bpRfRow(o, i, cur, on, needs, verdict, ops = [], proposal = '') {
     ${roadmapCopy.views ? (!roadmapCopy.views.length ? '<p>Remove the custom results views.</p>'
       : `<h5>Results views in this proposal · ${roadmapCopy.views.length}</h5>${roadmapCopy.views.map(view => `<details class="task-brief">
         <summary>${esc(view.title)} <span class="meta">· ${plural(view.charts.length, 'chart')}</span></summary>
-        ${view.summary ? prose(view.summary) : ''}<div class="rm-charts">${view.charts.map(entry =>
+        ${rmViewSummary(view.summary)}<div class="rm-charts">${view.charts.map(entry =>
           roadmapChart(entry, ref => `<code>${esc(ref)}</code>`)).join('')}</div></details>`).join('')}`) : ''}
     </div>` : '';
   const detail = `${titleChanged ? `<p><b>Title</b> <del>${mdText(cur.title)}</del> <ins>${mdText(o.title)}</ins></p>` : ''}${body}${fields}${roadmap}${bpOpVerdict(verdict)}`;
@@ -13508,7 +13926,7 @@ VIEWS.blueprint = async (arg) => {
     const q = { section: tab, ...(team ? { team } : {}), ...bpShared(team) };
     // Filtered, the hub's page carries its counts; unfiltered, the section's own read brings them, so one request either way.
     const sumMode = tab === '2' && !filtered;
-    const [pg, r, dl, rl] = await Promise.all([filtered ? bpBrowse(pid, { ...fq, ...bpShared(team), x: la && f.x !== '-' ? f.x : '', limit: 25, cursor: f.at }).catch((e) => { if (kept.length) bpStKeep(pid, tab, []); throw e; }) : null, filtered ? null : bpLoad(pid, q),
+    const [pg, r, dl, rl] = await Promise.all([filtered ? bpBrowse(pid, { ...fq, ...bpShared(team), x: la && f.x !== '-' ? f.x : '', limit: 25, cursor: f.at, ins: 1 }).catch((e) => { if (kept.length) bpStKeep(pid, tab, []); throw e; }) : null, filtered ? null : bpLoad(pid, q),
       ...['decide', 'risk'].map((sel) => (sumMode ? bpBrowse(pid, { section: '2', team, ...bpShared(team), sel, limit: 100 }).catch(() => null) : null))]);
     // The summary needs both lists; without them (an older hub, a viewer who cannot browse) the grouped cards stay.
     const sumOk = !!(dl && rl && r.items.length);
@@ -13532,13 +13950,16 @@ VIEWS.blueprint = async (arg) => {
       // The count table is always above the list at full width (.bp-la, its box for bpXFit); the pager stays under the list.
       // Without the table, the list's overline carries "N of M" (an empty list keeps that line above its empty state).
       const xt = la ? bpLaTable(lst, f, stx, goF) : '', c0 = la && !xOn ? `<div class="bp-c">${bpLaHead(lst, false, false)}` : '<div class="bp-c">';
-      body = tools + (la ? bpLaNotes(lst, f) : '') + (xOn ? `<div class="bp-la">${xt}</div>` : xt) + (lst.items.length
+      // Wide screens (from 1200 px): the list on the left and the insights rail on the right; the toolbar stays above both.
+      const rail = lst.items.length ? bpRail(lst.insights, f, stx, goF, la) : '';
+      const rest = (la ? bpLaNotes(lst, f) : '') + (xOn ? `<div class="bp-la">${xt}</div>` : xt) + (lst.items.length
         ? `${la ? bpLaList(pid, lst, f, team, xOn) : `<div class="bp-c bp-flist">${overline('Matching', lst.total)}${lst.items.map((it) => bpBrowseRow(pid, it, !team)).join('')}</div>`}${bpPager(lst, (c) => goF({ ...f, at: c }))}`
         : f.sel === 'open' && !stN && !f.q && !f.kind && !laSet && lst.counts.all
           ? `${c0}${none('check', 'Nothing open in this section', true, emptyAct(`Show all (${lst.counts.all})`, `data-bpv="${esc(goF({ ...f, sel: 'all', at: '' }))}"`))}</div>`
           : f.sel === 'open' && !stN && !f.q && !f.kind && !laSet
             ? `${c0}${none('note', team ? 'Nothing in this section for this part' : 'Nothing in this section yet', false, team && team !== 'project' && ['2', '4'].includes(tab) ? emptyAct('Ask for a plan', 'data-bp-plan') : '')}</div>`
             : `${c0}${none('search', 'Nothing matches these filters', false, emptyAct('Clear search and filters', `data-bpv="${esc(clearTo)}" data-bp-fk="q"`))}</div>`);
+      body = tools + (rail ? `<div class="bp-rl"><div class="bp-rl-main">${rest}</div>${rail}</div>` : rest);
     } else {
       // An empty part of a team offers the first action there is: ask the coordinator for a plan.
       const first = team && team !== 'project' && ['2', '4'].includes(tab) ? emptyAct('Ask for a plan', 'data-bp-plan') : '';
@@ -13637,6 +14058,7 @@ VIEWS.blueprint = async (arg) => {
         if (qf) keepSearch($('.csrch-in', qf), (q) => goF({ ...f, q, at: '' }));
         // Paging keeps the route (Back returns to this page) and moves focus to the first row of the new page.
         $$('[data-bp-page]', $('#dB')).forEach((b) => (b.onclick = async () => { await openD('blueprint', b.dataset.bpPage, true); $('#dB .bp-flist .lrow')?.focus(); }));
+        const rl = $('#dB .bp-rl'); if (rl) bpRailWire(pid, tab, rl);
         const nav = (to, focus) => openD('blueprint', to, true).then(() => focus && $(focus, $('#dB'))?.focus());
         const show = $('#bpShow', $('#dB'));
         if (show) show.onchange = () => nav(goF({ ...f, sel: show.value, at: '' }), '#bpShow');
@@ -14216,6 +14638,43 @@ async function bpItemScreen(pid, key, viewer = 'admin', o = {}) {
     return template.innerHTML;
   };
   const detailCards = (text, boldHeadings) => bpDetailSections(text, boldHeadings).map(({ title, body }) => card(title, itemProse(body, 'bp-sum'))).join('');
+  // The item as cards (docs/blueprint.md §9, Item page): one card per part, each with a small coloured icon and its label.
+  // A part with nothing in it has no card.
+  const pc = (label, body, tone = 'n', icon = '•', right = '') => `<section class="sec bp-sec bp-pc"><h4 class="bp-pch"><span class="bp-pci bp-pci-${tone}" aria-hidden="true">${icon}</span><span class="bp-pcl">${esc(label)}</span>${right}</h4>${body}</section>`;
+  const plainOf = () => d.plain || { summary: String(it.body || '').trim(), records: null };
+  // The body: its text before the first ## heading is the first card (Answer so far, Summary…), then one card per ## section.
+  // In the first card a short bold first line is the status chip, and a bold first paragraph the lead line.
+  const bodyCards = (first, render = itemProse) => {
+    const p = plainOf();
+    return bpDetailSections(p.summary || '', null).map(({ title, body }, i) => {
+      const top = i === 0 && title === 'Summary';
+      let rest = body, chip = '', lead = '';
+      if (top) {
+        const c = /^\s*\*\*([^*\n]{1,40})\*\*[ \t]*(?:\n[ \t]*\n|\s*$)/.exec(rest);
+        if (c && !/[.!?:;]$/.test(c[1].trim())) {
+          const t = c[1].trim(), tone = /^(open|partly|mostly|unclear|pending)/i.test(t) ? 'warn' : /^(yes|answered|done|confirmed)/i.test(t) ? 'ok' : /^(no|rejected|dropped)/i.test(t) ? 'bad' : 'idle';
+          chip = `<span class="pill ${tone} bp-pc-chip">${esc(t)}</span>`; rest = rest.slice(c[0].length);
+        }
+        const l = /^\s*\*\*([^\n]+?)\*\*[ \t]*(?:\n[ \t]*\n|\s*$)/.exec(rest);
+        if (l) { lead = `<p class="bp-pc-lead">${proseLine(l[1])}</p>`; rest = rest.slice(l[0].length); }
+      }
+      const tone = top ? 'o' : /still open|open question|unknown|gaps?\b|unresolved|not yet/i.test(title) ? 'w' : 'n';
+      const icon = top ? '✓' : tone === 'w' ? '!' : '¶';
+      return pc(top ? first : title, lead + (rest.trim() ? render(rest, 'bp-sum') : ''), tone, icon, chip);
+    }).join('');
+  };
+  // No summary written: said in the head card (for the operator), not as an empty card.
+  const noBody = (empty) => (!plainOf().summary && d.plain && empty ? `<p class="meta warn-t bp-empty">${esc(empty)}</p>` : '');
+  // Sources and Records side by side at the end (one alone takes the width); Records folded, its head says how many entries.
+  const entries = (t) => { const L = String(t).split(/\r?\n/), n = L.filter((x) => /^(?:[-*+]|\d+[.)])[ \t]/.test(x)).length; return n || String(t).split(/\n[ \t]*\n/).filter((x) => x.trim()).length; };
+  const endCards = (render = itemProse) => {
+    const recs = plainOf().records, n = d.sources?.length || 0;
+    const parts = [n ? pc(`Sources · ${n}`, bpSources(d.sources, false), 'a', '▤') : '',
+      recs ? `<details class="sec bp-sec bp-pc bp-rec"><summary class="bp-pch"><span class="bp-pci bp-pci-n" aria-hidden="true">#</span><span class="bp-pcl">Records</span><span class="meta bp-pcr">${plural(entries(recs), 'entry', 'entries')}</span>${ic('chev')}</summary>${render(recs)}</details>` : ''].filter(Boolean);
+    return parts.length ? `<div class="bp-two${parts.length > 1 ? '' : ' one'}">${parts.join('')}</div>` : '';
+  };
+  // Short facts as small tiles in the head card; a sentence keeps its row, in a Details card.
+  const factTile = (k, v) => `<div class="bp-fact"><span class="bp-fk">${esc(k)}</span><span class="kv-v">${v}</span></div>`;
   let main = '', side = '', tail = '', acts = '', dact = '', after = [], menu = []; // menu: the overflow ("...") of the screen's own actions
   // The head (dashboard-ux.md, Clarify): a quiet meta line (status, priority, checks), the title, then an amber box when the item is
   // unclear, with the one primary Clarify button. A member sees the box without the button.
@@ -14227,14 +14686,14 @@ async function bpItemScreen(pid, key, viewer = 'admin', o = {}) {
   const parentLink = it.parent ? `<button type="button" class="bp-inl bp-par" data-bp="${esc(bpItemArg(pid, it.parent))}" title="Open ${esc(it.parent)}">${esc(par?.title ? `${it.parent} · ${par.title}` : it.parent)}</button>` : '';
   const metaText = [esc(it.key), parentLink, esc(bpLabel(d.support || it.status)), f.priority ? esc(PRI[f.priority] || f.priority) : ''].filter(Boolean).join(' · ');
   const head = `<div class="bp-ih"><p class="meta bp-ih-m">${metaText}</p><h3 class="bp-ih-t">${mdText(it.title)}</h3>${ADM ? bpCheck(d.plain) : ''}${it.deleted_at ? pill('Removed', 'bad') : ''}${it.archived ? pill('Archived', 'idle') : ''}${f.waiting_on ? `<p class="bp-waiting"><span class="chip warn">Waiting on ${esc(f.waiting_on)}</span></p>` : ''}${unclearBox}</div>`;
-  const srcs = bpSources(d.sources), xr = bpXrefs(d.external);
+  const xr = bpXrefs(d.external);
   // From (§2.7): the vault note its source names, by title and date, opening the note in the vault viewer.
   const fromL = d.from ? `<p class="meta bp-from">From: <a class="bp-vf" href="${esc(vlHref(d.from.path))}" data-vf="${esc(d.from.path)}" title="${esc(d.from.path)}">${esc(d.from.title)}</a>${d.from.date ? ` · ${esc(bpNoteDate(d.from.date))}` : ''}</p>` : '';
   const kvs = (pairs) => pairs.filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)).map(([k, v]) => kv(k, typeof v === 'object' && 'html' in v ? v.html : esc(Array.isArray(v) ? v.join(', ') : v))).join('');
   // A claim joins a paper still being written: the summary also lists published papers (the team page shows them), not here.
   const papers = (sum?.papers || []).filter((p) => p.status !== 'published');
   // The hub says what this viewer may do with the item (docs/blueprint.md §6.1) and checks it again on the write.
-  const A = ADM ? d.actions || [] : [], has = (id) => A.some((a) => a.id === id), undo = A.find((a) => a.id === 'undo');
+  const A = ADM ? d.actions || [] : [], has = (id) => A.some((a) => a.id === id), undo = A.find((a) => a.id === 'undo'), undoAuto = A.find((a) => a.id === 'undo_auto');
   if (has('add_as_claim')) { acts += `<button type="button" class="btn sm" id="bpAsClaim">${ic('plus')}Add as claim</button>`; after.push(() => { $('#bpAsClaim').onclick = (e) => bpAddClaim(pid, it, papers, e.currentTarget); }); }
 
   if (it.kind === 'paper') {
@@ -14357,15 +14816,19 @@ async function bpItemScreen(pid, key, viewer = 'admin', o = {}) {
   } else if (it.kind === 'decision') {
     const opts = Array.isArray(f.options) ? f.options : [], sup = d.links.out.filter((l) => l.rel === 'supersedes'), gov = d.links.out.filter((l) => l.rel === 'governs');
     const src = String(f.source || '');
-    main = `<section class="sec bp-sec">${head}${fromL}${xr}${f.context ? overline('Context') + prose(f.context) : ''}`
-      + (opts.length ? overline('Options considered') + `<div class="bp-opts">${opts.map((o) => `<div class="bp-opt${o.key === f.chosen ? ' ch' : ''}"><div class="bp-opt-h"><b>${esc(o.key)}. ${proseLine(o.label)}</b>${o.key === f.chosen ? pill('Chosen', 'acc') : ''}</div>${o.pros || o.cons ? `<span class="meta">${[o.pros, o.cons].filter(Boolean).map(proseLine).join(' · ')}</span>` : ''}</div>`).join('')}</div>` : '')
-      + (it.body ? overline('Decision') + bpBody(it, d.plain, '', srcs) : srcs)
-      + (f.consequences ? overline('Consequences') + prose(Array.isArray(f.consequences) ? f.consequences.join('\n') : f.consequences) : '') + '</section>';
-    side = card('Decision', kvs([['Decided', f.decided_at ? planDate(f.decided_at) : ''], ['Decided by', f.decided_by ? named(f.decided_by) : ''],
+    main = `<section class="sec bp-sec bp-pc-head">${head}${fromL}${xr}<div class="bp-ih-row"><span class="pill idle bp-kind">Decision</span></div>${noBody('')}</section>`
+      + (f.context ? pc('Context', prose(f.context), 'i', 'i') : '')
+      + (opts.length ? pc('Options considered', `<div class="bp-opts">${opts.map((o) => `<div class="bp-opt${o.key === f.chosen ? ' ch' : ''}"><div class="bp-opt-h"><b>${esc(o.key)}. ${proseLine(o.label)}</b>${o.key === f.chosen ? pill('Chosen', 'acc') : ''}</div>${o.pros || o.cons ? `<span class="meta">${[o.pros, o.cons].filter(Boolean).map(proseLine).join(' · ')}</span>` : ''}</div>`).join('')}</div>`, 'a', '≡') : '')
+      + bodyCards('Decision', prose)
+      + (f.consequences ? pc('Consequences', prose(Array.isArray(f.consequences) ? f.consequences.join('\n') : f.consequences), 'w', '→') : '');
+    tail = endCards(prose);
+    // Only the facts recorded: a decision with none has no Decision card.
+    const dk = kvs([['Decided', f.decided_at ? planDate(f.decided_at) : ''], ['Decided by', f.decided_by ? named(f.decided_by) : ''],
       // A member has no decision screen: the question it came from is named, not opened.
       ['Source', src.startsWith('team_ask:') ? !ADM ? `via question ${src.slice(9)}` : raw(`<button type="button" class="bp-inl" data-dec="${esc(src.slice(9))}">via question ${esc(src.slice(9))}</button>`)
         : /^bp:Q-[A-Z0-9.-]+$/.test(src) ? raw(`<button type="button" class="bp-inl" data-bp="${esc(bpItemArg(pid, src.slice(3)))}">From ${esc(src.slice(3))}</button>`) : src === 'adr' ? 'ADR' : src],
-      ['Governs', gov.map((l) => l.key)], ['Supersedes', sup.map((l) => l.key)], ['Superseded by', d.links.in.filter((l) => l.rel === 'supersedes').map((l) => l.key)]]));
+      ['Governs', gov.map((l) => l.key)], ['Supersedes', sup.map((l) => l.key)], ['Superseded by', d.links.in.filter((l) => l.rel === 'supersedes').map((l) => l.key)]]);
+    side = dk ? card('Decision', dk) : '';
   } else if (it.kind === 'report') {
     // Entries are one line each (bp_report); an imported report can hold paragraphs and lists in one entry, which render as prose.
     // When that entry is the start of the body (the importer copied it, cut short), the whole body stands in for it.
@@ -14437,18 +14900,26 @@ async function bpItemScreen(pid, key, viewer = 'admin', o = {}) {
     const stories = Array.isArray(f.stories) ? f.stories : [];
     const risk = it.kind === 'risk';
     const criterion = it.kind === 'ac';
+    const question = it.kind === 'question' && !it.deleted_at;
+    // The head card: the kind as a chip, and a question's steps on its right.
     const overviewHeading = criterion ? itemHeading('Acceptance criterion', parentLink ? `<p class="meta">Requirement · ${parentLink}</p>` : '')
-      + (ADM ? bpCheck(d.plain) : '') + unclearBox : head + `<p class="meta bp-kind">${esc(BP_KIND[it.kind] || it.kind)}</p>`;
+      + (ADM ? bpCheck(d.plain) : '') + unclearBox : head + `<div class="bp-ih-row"><span class="pill idle bp-kind">${esc(BP_KIND[it.kind] || it.kind)}</span>${question ? bpQSteps(it, d, par?.kind === 'line') : ''}</div>`;
     const fieldsShown = new Set(['priority', 'unclear', 'unclear_ask', 'stories', 'given', 'when', 'then', 'auto', ...(risk ? ['likelihood', 'impact', 'owner', 'control', 'mitigation', 'source'] : []), ...(it.kind === 'question' ? ['purpose'] : [])]);
     // A question (§9): its step line, then the purpose (or the soft hint), under its head.
-    const qTop = it.kind === 'question' && !it.deleted_at ? bpQSteps(it, d, par?.kind === 'line') + `<div class="bp-qpur">${overline('Purpose')}${f.purpose ? prose(f.purpose) : `<p class="meta bp-empty">${esc(BP_Q_HINT)}</p>`}</div>` : '';
+    const qTop = question && !f.purpose ? `<p class="meta bp-empty bp-qpur">${esc(BP_Q_HINT)}</p>` : '';
+    const purposeCard = question && f.purpose ? pc('Purpose', `<div class="bp-qpur">${prose(f.purpose)}</div>`, 'i', '?') : '';
     // A risk reads as how likely, how bad and whose, on one line under its title (§9).
     const lmh = (v, w) => (v ? `${cap(v)} ${w}` : '');
     const riskLine = risk ? [lmh(f.likelihood, 'likelihood'), lmh(f.impact, 'impact'), f.owner ? `Owner ${named(f.owner)}` : ''].filter(Boolean).join(' · ') : '';
     const rest = Object.entries(f).filter(([k, v]) => !fieldsShown.has(k) && v !== null && v !== '' && !(Array.isArray(v) && !v.length) && typeof v !== 'object');
     const aliases = it.kind === 'term' && Array.isArray(f.aliases) ? f.aliases.filter((a) => typeof a === 'string' && a !== it.title) : [];
     // A short value sits on the row's right edge; a sentence (evidence, a rationale) reads as prose under its label instead of right-aligned bold.
-    const fieldRows = rest.map(([k, v]) => { const r = kv(cap(k.replace(/_at$/, '').replace(/_/g, ' ')), /_at$/.test(k) && typeof v === 'number' ? esc(planDate(v)) : esc(v)); return typeof v === 'string' && v.length > 40 ? r.replace('class="kv"', 'class="kv kv-long"') : r; }).join('') + (aliases.length ? kv('Also written', `<span class="tid">${esc(aliases.join(', '))}</span>`) : '');
+    const fLabel = (k) => cap(k.replace(/_at$/, '').replace(/_/g, ' ')), fVal = (k, v) => (/_at$/.test(k) && typeof v === 'number' ? esc(planDate(v)) : esc(v));
+    const long = ([, v]) => typeof v === 'string' && v.length > 40;
+    const fieldRows = rest.filter(long).map(([k, v]) => kv(fLabel(k), fVal(k, v)).replace('class="kv"', 'class="kv kv-long"')).join('');
+    const facts = criterion ? '' : rest.filter((x) => !long(x)).map(([k, v]) => factTile(fLabel(k), fVal(k, v))).join('')
+      + (aliases.length ? factTile('Also written', `<span class="tid">${esc(aliases.join(', '))}</span>`) : '')
+      + (it.updated_at && !it.deleted_at ? factTile('Last change', esc(dt(it.updated_at))) : '');
     const nEmpty = acFull.filter((a) => a.plain?.empty_ac).length;
     const riskCards = risk ? detailCards(d.plain?.summary ?? it.body, /^(effect|response):?$/i)
       + (f.control || f.mitigation ? card('Controls and mitigation',
@@ -14457,17 +14928,20 @@ async function bpItemScreen(pid, key, viewer = 'admin', o = {}) {
       + (f.source || d.sources?.length ? card('Sources',
         (f.source ? itemProse(f.source, 'bp-sum') : '') + bpSources(d.sources, false)) : '') : '';
     if (risk && d.plain?.records) tail = recordsCard(d.plain.records, itemProse);
-    // The summary is the item (§5.1): no "Detail" overline; an AC's empty state is its given/when/then block.
-    main = `<section class="sec bp-sec">${overviewHeading}${fromL}${xr}${bpWait(pid, d)}${bpClarified(d)}${riskLine ? `<p class="meta bp-risk">${esc(riskLine)}</p>` : ''}${qTop}${bpStand(d)}`
-      + (it.kind === 'architecture' && (d.plain?.summary || it.body) ? overline('Overview') : '')
-      + (risk ? '' : bpBody(it, d.plain, it.kind === 'ac' ? '' : 'No summary written', srcs, itemProse))
-      + (stories.length ? overline('User stories') + stories.map((x) => {
+    else if (!risk) tail = endCards();
+    // The summary is the item (§5.1): its own card (Answer so far for a question), then one card per ## section.
+    main = `<section class="sec bp-sec bp-pc-head">${overviewHeading}${fromL}${xr}${bpWait(pid, d)}${bpClarified(d)}${riskLine ? `<p class="meta bp-risk">${esc(riskLine)}</p>` : ''}${qTop}${bpStand(d)}`
+      + (risk ? '' : noBody(it.kind === 'ac' ? '' : 'No summary written'))
+      + (facts ? `<div class="bp-fields bp-facts">${facts}</div>` : '') + '</section>'
+      + purposeCard
+      + (risk ? '' : bodyCards(question ? (it.status === 'open' ? 'Answer so far' : 'Answer') : it.kind === 'architecture' ? 'Overview' : 'Summary'))
+      + (stories.length ? pc('User stories', stories.map((x) => {
         const ref = d.external?.find((r) => r.system === 'tracker' && typeof r.url === 'string' && r.url.startsWith('https://') && r.id === String(x).trim().replace(/^#/, ''));
         return ref ? `<a class="bp-story" href="${esc(ref.url)}" target="_blank" rel="noopener noreferrer">${esc(x)}${ic('link')}</a>` : prose(x);
-      }).join('') : '')
-      + (fieldRows ? `<div class="bp-fields">${fieldRows}</div>` : '') + '</section>' + riskCards
+      }).join(''), 'a', '☰') : '')
+      + (fieldRows ? pc('Details', `<div class="bp-fields">${fieldRows}</div>`, 'n', '≡') : '') + riskCards
       + (criterion ? card('Test scenario', gwt(it)) : '')
-      + (acs.length ? card(`Acceptance criteria · ${bpAcCount(acFull, null) || 'none'}`, `<div class="bp-acs">${acFull.map((a) => gwt(a, true)).join('')}</div>`, nEmpty ? `<span class="warn-t"> · ${nEmpty} empty</span>` : '') : '')
+      + (acs.length ? pc(`Acceptance criteria · ${bpAcCount(acFull, null) || 'none'}`, `<div class="bp-acs">${acFull.map((a) => gwt(a, true)).join('')}</div>`, 'o', '✓', nEmpty ? `<span class="warn-t"> · ${nEmpty} empty</span>` : '') : '')
       + (d.decided_in?.length ? card(`Decided in · ${d.decided_in.length}`, bpDecidedIn(pid, d.decided_in)) : '')
       + (d.children.filter((c) => c.kind !== 'ac').length ? card('Inside', d.children.filter((c) => c.kind !== 'ac').map((c) => row({ ...bpTM(c.key, c.title, BP_KIND[c.kind] || c.kind, { 'data-bp': bpItemArg(pid, c.key) }), trail: bpSt(c.status), chev: true })).join('')) : '');
   }
@@ -14479,10 +14953,16 @@ async function bpItemScreen(pid, key, viewer = 'admin', o = {}) {
     : row({ title: k.title, meta: cap(k.status.replace('_', ' ')), chev: true, attrs: { 'data-task': `${k.team_id}|${k.id}` } }));
   side += (links.length && it.kind !== 'claim' ? card('Links', links.map(link).join('')) : '') // a claim's links are its evidence, shown on the left
     + (tasks.length ? card(`Tasks · ${d.tasks.done} of ${d.tasks.total ?? tasks.length} done`, taskRows.join('') + (ADM && blocked.length ? `<p class="meta bp-foot">${plural(blocked.length, 'blocked task')}: unblocking returns each to where it stopped.</p>` : '')) : '')
-    + (!ADM ? '' : card('History', `<div class="event-timeline" id="admBpH">${dayTimelineRows(d.history.revisions, (r) => r.at, (r) => bpRevRow(r, undo?.rev === r.rev ? `<button type="button" class="btn sm" data-bpundo="${r.rev}" aria-label="Undo: ${esc(it.key)} back to ${esc(bpLabel(undo.to).toLowerCase())}">${ic('rot')}Undo</button>` : ''))}</div>` + admBpOlder(d)
+    + (!ADM ? '' : card('History', `<div class="event-timeline" id="admBpH">${dayTimelineRows(d.history.revisions, (r) => r.at, (r) => bpRevRow(r, undoAuto?.rev === r.rev ? `<button type="button" class="btn sm" data-bpundoauto="${r.rev}" aria-label="Undo this change to ${esc(it.key)}">${ic('rot')}Undo</button>` : undo?.rev === r.rev ? `<button type="button" class="btn sm" data-bpundo="${r.rev}" aria-label="Undo: ${esc(it.key)} back to ${esc(bpLabel(undo.to).toLowerCase())}">${ic('rot')}Undo</button>` : ''))}</div>` + admBpOlder(d)
       // The rows already say who created and changed it when the first revision is in view; the line stays only for a longer history.
       + (d.history.total > d.history.revisions.length ? `<p class="meta bp-foot">Created by ${esc(bpWho(it.created_by))} ${planDate(it.created_at)} · changed by ${esc(bpWho(it.updated_by))} ${planDate(it.updated_at)}</p>` : '')));
   if (ADM) after.push(() => admBpOlderBind(P, key, d, arg));
+  // A collaborator's agent's change applied without asking (ADR-035): Undo writes the earlier state back, as you.
+  if (ADM) after.push(() => $$('[data-bpundoauto]').forEach((b) => (b.onclick = () => {
+    if (!undoAuto) return;
+    fbSheet({ title: `Undo this change to ${it.key}?`, anchor: b, label: 'Undo', fields: `<p class="meta">${esc(it.key)} goes back to how it was before this change, written as you. The history keeps both.</p>`,
+      onGo: async () => { await api(`/projects/${encodeURIComponent(pid)}/items/${encodeURIComponent(it.key)}/undo-auto`, 'POST', { rev: undoAuto.rev }); toast(`${it.key} is back as it was`); openD('bp', DR.arg, true); } });
+  })));
   if (ADM) after.push(() => $$('[data-bpundo]').forEach((b) => (b.onclick = () => {
     const was = undo?.to;
     if (!was) return;
@@ -15400,7 +15880,7 @@ function prepRoute(filters, patch) {
   return filters.toString();
 }
 const PREPARATION_STAGES = [['ready','Ready'],['request','Request'],['design','Design'],['review','Review']];
-function openTaskDraft(anchor, {card, teamId, projectId, onSaved} = {}) {
+function openTaskDraft(anchor, {card, teamId, projectId, onSaved, title: title0, brief: brief0} = {}) {
   const available = NT_TEAMS();
   const scoped = projectId ? available.filter((team) => team.project_id === projectId) : available;
   const defaultTeam = available.find((team) => team.id === teamId)?.id || (scoped.length === 1 ? scoped[0].id : '');
@@ -15425,6 +15905,9 @@ function openTaskDraft(anchor, {card, teamId, projectId, onSaved} = {}) {
   if (card) {
     $('#prepDraftTitle', sh).value = card.title;
     $('#prepDraftBrief', sh).value = card.description ?? '';
+  } else {
+    if (title0) $('#prepDraftTitle', sh).value = title0;
+    if (brief0) $('#prepDraftBrief', sh).value = brief0;
   }
 }
 function quickProjectTeam(anchor) {
@@ -16286,8 +16769,8 @@ function dirRuleRow(d, ctx = {}) {
     .map(([c, w, o, from]) => `<p class="dir-clash${c ? ' ' + c : ''}">${ic('warn')}<span>${w} <button type="button" class="lnk" data-dsel="${esc(o.id)}">"${esc(o.title)}"</button>${esc(from)}</span></p>`).join('');
   const where = ctx.where || 'here';
   const swName = d.kept ? `Kept off ${where}: apply ${d.title} again` : d.inherited ? `In force ${where}: keep ${d.title} off ${where}` : `In force: retire ${d.title}`;
-  const sw = d.retired || ctx.noSwitch ? '<span></span>' : ctx.select ? '<span></span>'
-    : `<button type="button" class="switch" role="switch" aria-checked="${d.on ? 'true' : 'false'}" data-dsw="${esc(d.id)}" aria-label="${esc(swName)}" title="${esc(swName)}"${d.inherited && !d.kept && !ctx.canKeepOff ? ' disabled' : ''}></button>`;
+  const sw = d.retired || ctx.noSwitch ? (d.retired && !ctx.noSwitch ? `<span class="lib-sw">${libState(false)}</span>` : '<span></span>') : ctx.select ? '<span></span>'
+    : `<span class="lib-sw">${d.kept ? '<span class="lib-st">Kept off</span>' : libState(true)}<button type="button" class="switch" role="switch" aria-checked="${d.on ? 'true' : 'false'}" data-dsw="${esc(d.id)}" aria-label="${esc(swName)}" title="${esc(swName)}"${d.inherited && !d.kept && !ctx.canKeepOff ? ' disabled' : ''}></button></span>`;
   const lead = ctx.select && d.own && !d.retired ? `<input type="checkbox" class="dl-chk" data-dchk="${esc(d.id)}" aria-label="Select ${esc(d.title)}"${DIR_V.checked.has(d.id) ? ' checked' : ''}>` : `<span class="dir-n">${n}</span>`;
   return `<div class="dir-r${d.inherited ? ' inh' : ''}${d.kept ? ' off' : ''}" data-dopen="${esc(d.id)}">${lead}`
     + `<div class="dir-rm"><button type="button" class="dir-rt" data-dopen="${esc(d.id)}">${esc(d.title)}</button><p class="dir-rmeta">${esc(meta)}</p>${clash}</div>`
@@ -16318,7 +16801,7 @@ function dirMainHtml(f, M) {
   const k = DIR_V.checked.size, canRev = [...DIR_V.checked].some((id) => M.rows.find((d) => d.id === id && d.reported_by && !d.reviewed_at));
   const bulk = DIR_V.sel && k ? `<div class="dl-bulk" role="region" aria-label="Selected directives"><span class="dl-bn">${k} selected</span>
     <button type="button" class="btn sm" id="dlRev"${canRev ? '' : ' disabled'}>${ic('check')}Mark reviewed</button><button type="button" class="btn sm" id="dlCat">${ic('tag')}Set category</button><button type="button" class="btn sm" id="dlRetire">${ic('ban')}Retire</button><button type="button" class="btn sm ic ghost" id="dlClr" aria-label="Clear selection">${ic('x')}</button></div>` : '';
-  return head + cats + `<div class="dir-rows" aria-live="polite">${L.length ? body : empty}</div>` + bulk;
+  return head + cats + (L.length && !M.agent ? LIB_LEGEND : '') + `<div class="dir-rows" aria-live="polite">${L.length ? body : empty}</div>` + bulk;
 }
 /* Redraw the main card in place (search, category, In effect here / Only this …, select mode) and replace the route. */
 function dirSet(patch) {
@@ -16350,7 +16833,7 @@ function dirSwitch(btn, d, f) {
     return;
   }
   fbSheet({ title: `Retire "${d.title}"?`, anchor: btn, label: 'Retire', tone: 'bad',
-    fields: `<p>Agents it reaches are told to stop following it. It stays under Retired.</p>${fbArea('dsN', 'Why (optional, agents see it)', 500, 2)}`,
+    fields: `<p>${esc(libRetireText(d.agents || 0))}</p>${fbArea('dsN', 'Why (optional, agents see it)', 500, 2)}`,
     onGo: async (s) => { await post(`/directives/${encodeURIComponent(d.id)}/retire`, { note: fbVal(s, 'dsN') || null }); toast('Retired; agents are told'); reopen(); } });
 }
 function dirBindMain(f) {
@@ -16867,15 +17350,26 @@ const libPickHtml = (f, N) => `<label class="fld dir-pick"><span class="vlabel">
 /* An item's line under its title: a subagent's description, else the first line of its text. */
 const libMeta = (i) => i.resource ? [LIB_RESOURCE_TYPES[i.resource.type], LIB_RESOURCE_ACCESS[i.resource.access], i.resource.location].join(' · ')
   : i.kind === 'subagent' ? i.description || '' : dirFirstLine(i.body);
-/* One row, in the directives' row layout: kind icon, title and line, the badge of where it is given here, how many agents it
-   reaches (nothing when none), and the switch (on: in force; off retires it, and on a retired row brings it back). */
+/* One row, in the directives' row layout (docs/agent-library.md §9): kind icon, title and line; the chip of where it is given here
+   (+N for more); who it reaches, up to 3 faces and "N agents", which opens the names (nothing when it reaches no one, or is
+   retired); and the switch with its state written beside it, In force or Retired (off retires it after a confirm; on restores). */
+const libFaces = (who) => `<span class="lib-avs" aria-hidden="true">${who.slice(0, 3).map((a) => `<span class="av" title="${esc(a.label)}">${esc(initials(a.label).slice(0, 1))}</span>`).join('')}</span>`;
+const libState = (live) => `<span class="lib-st${live ? ' on' : ''}">${live ? 'In force' : 'Retired'}</span>`;
 function libRow(i, kind, id) {
   const at = libAt(i, kind, id), [bl, bc] = at.length ? LIB_SCOPE[at[0].scope_kind] : ['', ''], live = i.status === 'active';
-  const more = at.length > 1 ? `<span class="dir-node-c">+${at.length - 1}</span>` : '';
-  return `<div class="dir-r lib-r" data-lopen="${esc(i.id)}"><span class="dir-n">${ic(LIB_ICON[i.kind])}</span>`
+  const more = at.length > 1 ? `<span class="lib-more">+${at.length - 1}</span>` : '';
+  const who = live && i.reach ? `<button type="button" class="lib-reachb" data-lwho="${esc(i.id)}" aria-label="${esc(`Reaches ${plural(i.reach, 'agent')}: show who`)}">${libFaces(i.reached || [])}<span class="dir-reach">${esc(plural(i.reach, 'agent'))}</span></button>` : '';
+  return `<div class="dir-r lib-r${live ? '' : ' ret'}" data-lopen="${esc(i.id)}"><span class="dir-n">${ic(LIB_ICON[i.kind])}</span>`
     + `<div class="dir-rm"><button type="button" class="dir-rt" data-lopen="${esc(i.id)}">${esc(i.title)}</button>${libMeta(i) ? `<p class="dir-rmeta">${esc(libMeta(i))}</p>` : ''}</div>`
-    + `<span class="dir-rx"><span class="lib-bw">${bl ? `<span class="dir-b ${bc}">${bl}</span>${more}` : ''}</span><span class="dir-reach">${live && i.reach ? esc(plural(i.reach, 'agent')) : ''}</span></span>`
-    + switchBtn(live ? `In force: retire ${i.title}` : `Retired: restore ${i.title}`, live, `data-lsw="${esc(i.id)}"`) + '</div>';
+    + `<span class="dir-rx"><span class="lib-bw">${bl ? `<span class="dir-b ${bc}">${bl}</span>${more}` : ''}</span>${who}</span>`
+    + `<span class="lib-sw">${libState(live)}${switchBtn(live ? `In force: retire ${i.title}` : `Retired: restore ${i.title}`, live, `data-lsw="${esc(i.id)}"`)}</span></div>`;
+}
+/* The one-line legend over a list of rows with switches. */
+const LIB_LEGEND = '<p class="lib-legend"><span><b class="on">In force</b>: in the brief of every agent it reaches</span><span><b>Retired</b>: off everywhere, kept with its history</span></p>';
+/* The names behind "N agents". */
+function libWhoSheet(i, anchor) {
+  const who = i.reached || [];
+  openSheet({ title: `Reaches ${plural(i.reach, 'agent')}`, anchor, html: `<ul class="lib-who-list">${who.map((a) => `<li><span class="av" aria-hidden="true">${esc(initials(a.label))}</span><a href="#" data-ses="${esc(a.id)}">${esc(a.label)}</a></li>`).join('')}</ul>` });
 }
 /* A resource's card: its type as an icon tile and a chip, whether access must be asked for, the description cut at two lines
    (the full text is in Details), the address with Copy (and Open for a live https app, prototype or demo), and below a line
@@ -16903,9 +17397,11 @@ function libResourceCard(i) {
     </div></article>`;
 }
 /* Retire after a confirm (the agents it reaches lose it from their brief); restore at once. */
-function libSwitch(i, onDone) {
+/* What retiring says first: how many agents lose it from their brief. */
+const libRetireText = (n) => (n ? `It leaves the brief of ${n === 1 ? 'this agent' : `these ${n} agents`}. Running agents are told at their next call. ` : 'It reaches no agents now. ') + 'You can turn it back on any time.';
+function libSwitch(i, onDone, anchor) {
   if (i.status !== 'active') return run(async () => { await post(`/library/${encodeURIComponent(i.id)}/restore`, {}); toast(`${i.title} restored`); onDone(); });
-  fbSheet({ title: `Retire "${i.title}"?`, label: 'Retire', tone: 'bad', fields: i.reach ? `<p class="meta">${esc(plural(i.reach, 'agent'))} lose it from their brief.</p>` : '',
+  fbSheet({ title: `Retire "${i.title}"?`, anchor, label: 'Retire', tone: 'bad', fields: `<p>${esc(libRetireText(i.reach))}</p>`,
     onGo: async () => { await post(`/library/${encodeURIComponent(i.id)}/retire`, {}); toast(`${i.title} retired`); onDone(); } });
 }
 VIEWS.library = async (arg = '') => {
@@ -16931,7 +17427,7 @@ VIEWS.library = async (arg = '') => {
     b: libToolbar(f.k, n, controls)
       + `<div class="dir-grid">${libTreeHtml(f, N)}<div class="dir-mainw">${libPickHtml(f, N)}<section class="${resourceCards ? 'dir-main' : 'card dir-main'}" id="llMain" aria-label="${esc(node.label)}">`
       + (resourceCards ? '' : `<div class="dir-mh"><div class="dir-mh-t"><h2>${esc(node.label)}</h2></div></div>`)
-      + `<div class="dir-rows${resourceCards ? ' lib-resource-grid' : ''}" aria-live="polite">${rows.length ? rows.map((i) => resourceCards ? libResourceCard(i) : libRow(i, sk, sid)).join('') : empty}</div></section></div></div>`,
+      + (!resourceCards && rows.length ? LIB_LEGEND : '') + `<div class="dir-rows${resourceCards ? ' lib-resource-grid' : ''}" aria-live="polite">${rows.length ? rows.map((i) => resourceCards ? libResourceCard(i) : libRow(i, sk, sid)).join('') : empty}</div></section></div></div>`,
     after() {
       if (fa !== arg) { DR.arg = fa; setRoute('library', fa, false); }
       const go = (patch) => openD('library', libArgStr({ ...f, ...patch }), true);
@@ -16946,7 +17442,8 @@ VIEWS.library = async (arg = '') => {
       main.onclick = (e) => {
         if (e.target.closest('[data-lclr]')) { go({ q: '' }); return; }
         if (e.target.closest('[data-lnew]')) { libSheet({ kind: f.k, anchor: e.target.closest('[data-lnew]') }); return; }
-        const sw = e.target.closest('[data-lsw]'); if (sw) { e.stopPropagation(); const i = all.find((x) => x.id === sw.dataset.lsw); if (i) libSwitch(i, () => go({})); return; }
+        const sw = e.target.closest('[data-lsw]'); if (sw) { e.stopPropagation(); const i = all.find((x) => x.id === sw.dataset.lsw); if (i) libSwitch(i, () => go({}), sw); return; }
+        const w = e.target.closest('[data-lwho]'); if (w) { e.stopPropagation(); const i = all.find((x) => x.id === w.dataset.lwho); if (i) libWhoSheet(i, w); return; }
         const o = e.target.closest('[data-lopen]'); if (o) openD('litem', o.dataset.lopen);
       };
     },
@@ -18994,19 +19491,33 @@ function taRounds(rounds, versions) {
 function taViewer(gi, i, onClose) {
   const G = TA_G[gi];
   if (!G?.length) return;
-  const sh = openSheet({ cls: 'wide ta-view', onClose, html: `<div class="ta-vh"><b class="ta-vn" id="taVn"></b><span class="ta-vb"><button type="button" class="btn sm" id="taPrev">Previous</button><button type="button" class="btn sm" id="taNext">Next</button><a class="btn sm" id="taDl">${ic('dl')}Download</a><button type="button" class="btn sm pri" data-sheet-close>Close</button></span></div><div class="ta-big"><img id="taImg" alt=""></div>` });
+  const sh = openSheet({ cls: 'wide ta-view', onClose, html: `<div class="ta-vh"><b class="ta-vn" id="taVn"></b><span class="ta-vb"><button type="button" class="btn sm" id="taPrev">Previous</button><button type="button" class="btn sm" id="taNext">Next</button><button type="button" class="btn sm" id="taFull" aria-pressed="false">${ic('expand')}Full screen</button><a class="btn sm" id="taDl">${ic('dl')}Download</a><button type="button" class="btn sm pri" data-sheet-close>Close</button></span></div><div class="ta-big" id="taBig"><div class="ta-fsbar"><b class="ta-fsn" id="taFsn"></b><span class="ta-vb"><button type="button" class="btn sm" data-ta-step="-1">Previous</button><button type="button" class="btn sm" data-ta-step="1">Next</button><button type="button" class="btn sm" data-ta-exit>${ic('shrink')}Exit full screen</button></span></div><img id="taImg" alt=""></div>` });
   sh.setAttribute('aria-label', 'Image viewer');
   const show = (j) => {
     i = (j + G.length) % G.length;
     const f = G[i], img = $('#taImg', sh), n = $('#taVn', sh), d = $('#taDl', sh);
-    n.textContent = `${f.name} · ${taSize(f.size)}`; img.alt = f.name;
+    const fsn = $('#taFsn', sh);
+    n.textContent = `${f.name} · ${taSize(f.size)}`; fsn.textContent = f.name; img.alt = f.name;
     img.onload = () => { n.textContent = `${f.name} · ${img.naturalWidth} × ${img.naturalHeight} · ${taSize(f.size)}`; };
     img.src = f.url; d.href = f.url; d.download = f.name;
-    $('#taPrev', sh).disabled = $('#taNext', sh).disabled = G.length < 2;
+    $('#taPrev, #taNext, [data-ta-step]', sh).forEach((b) => { b.disabled = G.length < 2; });
   };
   $('#taPrev', sh).onclick = () => show(i - 1);
   $('#taNext', sh).onclick = () => show(i + 1);
-  sh.addEventListener('keydown', (e) => { if (G.length > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); show(i + (e.key === 'ArrowLeft' ? -1 : 1)); } });
+  // Full screen: the image area takes the whole screen with its own bar (name, Previous, Next, Exit). Where the browser has no
+  // Fullscreen API (some phones), the same area becomes a fixed overlay over the viewport instead; Esc then leaves the overlay first.
+  const big = $('#taBig', sh), fullB = $('#taFull', sh);
+  const isFull = () => big.classList.contains('ta-fs');
+  const mark = (on) => { big.classList.toggle('ta-fs', on); fullB.setAttribute('aria-pressed', String(on)); if (on) big.querySelector('[data-ta-exit]').focus(); else if (sh.isConnected) fullB.focus(); };
+  const enter = () => { if (big.requestFullscreen) big.requestFullscreen().then(() => mark(true), () => mark(true)); else mark(true); };
+  const leave = () => { if (document.fullscreenElement === big) document.exitFullscreen?.(); else mark(false); };
+  fullB.onclick = () => (isFull() ? leave() : enter());
+  big.addEventListener('fullscreenchange', () => { if (document.fullscreenElement !== big && isFull()) mark(false); });
+  big.addEventListener('click', (e) => { const s = e.target.closest?.('[data-ta-step]'); if (s) show(i + Number(s.dataset.taStep)); else if (e.target.closest?.('[data-ta-exit]')) leave(); });
+  sh.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isFull()) { e.preventDefault(); e.stopPropagation(); leave(); return; }
+    if (G.length > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); show(i + (e.key === 'ArrowLeft' ? -1 : 1)); }
+  });
   show(i);
 }
 /* Preview opens the locked frame under its mockup card (a task's or an idea's); pressing it again, or Close, removes it. The frame is sandbox="allow-same-origin"
@@ -23123,6 +23634,136 @@ document.addEventListener('click', (e) => {
 const VAULT_FULL = new Set();
 const vaultPreviewUrl = (path, anchor) => '/vault/preview?path=' + encodeURIComponent(path) + (VAULT_FULL.has(path) || anchor ? '&full=1' : '');
 const vaultMoreBtn = (id) => `<p class="vault-hint">Showing the first part of this file. <button type="button" class="btn sm" id="${id}">Show the whole file</button></p>`;
+/* The code view (docs/vault.md, "Code files"): a text preview of a known code format shows in colour, with line numbers, Copy and
+   Wrap lines. A small built-in highlighter: every piece of text is escaped first and only <span class> is added, so markup in a file
+   (a <script> in a .tex or an .html) stays text. A rule is [class, regex] or [[classes per group], regex], tried in order at each
+   place; the first that matches wins. Over CODE_MAX characters the view shows plain lines (still numbered). */
+const CODE_MAX = 200000;
+const CODE_STR = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/;
+const CODE_NUM = /-?\b(?:0x[\da-fA-F]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b/;
+const codeKw = (words) => new RegExp(`\\b(?:${words.split(' ').join('|')})\\b`);
+const CODE_HASH = /(?:^|(?<=\s))#.*/; // a # comment starts a line or follows a space, so a "#fff" or "$#" is not one
+const CODE_TAG = [['tk-tag', /<\/?[\w:.-]+|\/?>/], ['tk-attr', /[\w:.-]+(?=\s*=)/], ['tk-str', /"[^"]*"|'[^']*'/]];
+const CODE_JS = [['tk-c', /\/\/.*|\/\*[\s\S]*?\*\//], ['tk-str', /`(?:\\[\s\S]|[^`\\])*`/], ['tk-str', CODE_STR], ['tk-num', CODE_NUM],
+  ['tk-kw', codeKw('async await break case catch class const continue default delete do else enum export extends false finally for from function if implements import in instanceof interface let new null of private protected public readonly return static super switch this throw true try type typeof undefined var void while yield')]];
+const CODE_LANGS = {
+  latex: ['LaTeX', /\.(?:tex|sty|cls|bst)$/i, [['tk-c', /%.*/], ['tk-math', /\$\$[\s\S]*?\$\$|\$(?:\\.|[^$\\\n])+\$|\\\[[\s\S]*?\\\]/],
+    [['tk-cmd', 'tk-br', 'tk-env', 'tk-br'], /(\\(?:begin|end))(\{)([^{}\n]*)(\})/], [['tk-cmd', 'tk-br', 'tk-arg', 'tk-br'], /(\\[A-Za-z@]+\*?)(\{)([^{}\n]*)(\})/],
+    ['tk-cmd', /\\(?:[A-Za-z@]+\*?|.)/], ['tk-br', /[{}[\]]/]]],
+  bibtex: ['BibTeX', /\.bib$/i, [['tk-c', /^%.*/], [['tk-kw', 'tk-br', 'tk-env'], /(@[A-Za-z]+)(\s*[{(])([^,\s{}()]*)/],
+    [['tk-attr', 'tk-br', 'tk-str'], /([A-Za-z][\w-]*)(\s*=\s*)(\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}|"(?:\\.|[^"\\])*"|\w+)/], ['tk-br', /[{}(),]/]]],
+  json: ['JSON', /\.(?:json|jsonc|geojson|webmanifest)$/i, [['tk-c', /\/\/.*|\/\*[\s\S]*?\*\//], ['tk-attr', /"(?:\\.|[^"\\\n])*"(?=\s*:)/], ['tk-str', /"(?:\\.|[^"\\\n])*"/],
+    ['tk-num', CODE_NUM], ['tk-kw', codeKw('true false null')]]],
+  yaml: ['YAML', /\.ya?ml$/i, [['tk-c', CODE_HASH], [['', 'tk-attr', 'tk-br'], /^(\s*(?:-\s+)?)([\w.$-]+|"[^"\n]*"|'[^'\n]*')(\s*:)(?=\s|$)/],
+    ['tk-str', CODE_STR], ['tk-num', CODE_NUM], ['tk-kw', codeKw('true false null yes no on off')], ['tk-kw', /~|^---$|^\.\.\.$/]]],
+  javascript: ['JavaScript', /\.(?:js|mjs|cjs|jsx)$/i, CODE_JS],
+  typescript: ['TypeScript', /\.(?:ts|mts|cts|tsx)$/i, CODE_JS],
+  python: ['Python', /\.(?:py|pyw|pyi)$/i, [['tk-c', /#.*/], ['tk-str', /[rbfuRBFU]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?''')/], ['tk-str', new RegExp('[rbfuRBFU]{0,2}(?:' + CODE_STR.source + ')')],
+    ['tk-attr', /@[\w.]+/], ['tk-num', CODE_NUM],
+    ['tk-kw', codeKw('and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return self True try while with yield')]]],
+  shell: ['Shell', /\.(?:sh|bash|zsh)$/i, [['tk-c', CODE_HASH], ['tk-str', /"(?:\\.|[^"\\])*"|'[^']*'/], ['tk-attr', /\$(?:\{[^}\n]*\}|\w+|[@#?$!*-])/], ['tk-num', CODE_NUM],
+    ['tk-kw', codeKw('if then else elif fi for while until do done case esac in function return local export readonly set unset shift exit source')]]],
+  powershell: ['PowerShell', /\.(?:ps1|psm1|psd1)$/i, [['tk-c', /<#[\s\S]*?#>|#.*/], ['tk-str', /@"[\s\S]*?"@|@'[\s\S]*?'@|"(?:`.|[^"`])*"|'(?:''|[^'])*'/],
+    ['tk-attr', /\$[\w:]+|\$\{[^}\n]*\}/], ['tk-cmd', /\b[A-Za-z]+-[A-Za-z]+\b/], ['tk-num', CODE_NUM],
+    ['tk-kw', codeKw('begin break catch class continue data do dynamicparam else elseif end enum exit filter finally for foreach function if in param process return switch throw trap try until using while')], ['tk-kw', /-(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|and|or|not|in|notin|contains)\b/i]]],
+  html: ['HTML', /\.(?:html?|xhtml)$/i, [['tk-c', /<!--[\s\S]*?-->/], ['tk-kw', /<![^>]*>/], [CODE_TAG, /<\/?[\w:.-]+(?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*\s*\/?>/]]],
+  xml: ['XML', /\.(?:xml|xsd|xsl|xslt|plist|csproj|props)$/i, [['tk-c', /<!--[\s\S]*?-->/], ['tk-kw', /<!\[CDATA\[[\s\S]*?\]\]>|<[!?][^>]*>/], [CODE_TAG, /<\/?[\w:.-]+(?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'))?)*\s*\/?>/]]],
+  css: ['CSS', /\.(?:css|scss|less)$/i, [['tk-c', /\/\*[\s\S]*?\*\/|\/\/.*/], ['tk-str', CODE_STR], ['tk-kw', /@[\w-]+/], [['tk-attr', 'tk-br'], /([\w-]+)(\s*:)(?=[^;{}]*[;}])/],
+    ['tk-num', /#[\da-fA-F]{3,8}\b|-?\b\d*\.?\d+(?:px|em|rem|%|s|ms|vh|vw|vmin|vmax|deg|fr|ch)?\b/], ['tk-br', /[{}]/]]],
+};
+const codeLang = (path) => Object.keys(CODE_LANGS).find((k) => CODE_LANGS[k][1].test(path || '')) || null;
+const CODE_RE = new Map();
+/* The tokens of a text: [class, text] pairs that join back to the text exactly. A rule's class list splits its match by its groups. */
+function codeTokens(text, rules) {
+  let all = CODE_RE.get(rules);
+  if (!all) { all = [new RegExp(rules.map((r) => `(?:${r[1].source})`).join('|'), 'gm'), rules.map((r) => [r[0], new RegExp(r[1].source, 'ym')])]; CODE_RE.set(rules, all); }
+  const [any, each] = all, out = [];
+  let at = 0;
+  any.lastIndex = 0;
+  for (let m; (m = any.exec(text));) {
+    if (!m[0]) { any.lastIndex++; continue; }
+    if (m.index > at) out.push(['', text.slice(at, m.index)]);
+    const rule = each.find(([, re]) => { re.lastIndex = m.index; const x = re.exec(text); return x && x[0] === m[0]; }) || ['', null];
+    if (Array.isArray(rule[0]) && typeof rule[0][0] === 'string') {
+      rule[1].lastIndex = m.index; const g = rule[1].exec(text);
+      let used = 0;
+      rule[0].forEach((cls, n) => { const part = g?.[n + 1] || ''; if (part) out.push([cls, part]); used += part.length; });
+      if (used < m[0].length) out.push(['', m[0].slice(used)]);
+    } else if (Array.isArray(rule[0])) out.push(...codeTokens(m[0], rule[0]));
+    else out.push([rule[0], m[0]]);
+    at = m.index + m[0].length;
+  }
+  if (at < text.length) out.push(['', text.slice(at)]);
+  return out;
+}
+/* The lines of the view, each a block of its own: a span never runs across a line, and the line number is the block's ::before,
+   so copying the selection or with Copy gives the file's text and no numbers. */
+function codeLinesH(text, lang) {
+  const body = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\n$/, '');
+  const toks = lang && body.length <= CODE_MAX ? codeTokens(body, CODE_LANGS[lang][2]) : [['', body]];
+  const lines = [''];
+  for (const [cls, t] of toks) t.split('\n').forEach((part, n) => {
+    if (n) lines.push('');
+    if (part) lines[lines.length - 1] += cls ? `<span class="${cls}">${esc(part)}</span>` : esc(part);
+  });
+  return lines.map((l) => `<span class="cl">${l}</span>`).join('');
+}
+let codeWrap = false;
+try { codeWrap = localStorage.getItem('ah-code-wrap') === '1'; } catch { /* ignore */ }
+/* The file bar's part: the language chip, Copy and Wrap lines. */
+const codeBarH = (lang) => `<span class="pill p-idle code-lang">${esc(CODE_LANGS[lang][0])}</span><span class="code-acts"><button type="button" class="btn sm" data-code-copy>${ic('copy')}Copy</button>`
+  + `<button type="button" class="btn sm${codeWrap ? ' on' : ''}" data-code-wrap aria-pressed="${codeWrap}">Wrap lines</button></span>`;
+const codeViewH = (text, lang, attrs = '') => `<pre class="vault-preview code-view${codeWrap ? ' wrap' : ''}"${attrs}${lang ? ` data-code="${lang}"` : ''}>${codeLinesH(text, lang)}</pre>`;
+// Copy gives the lines' text (what is shown, joined with line ends); Wrap lines turns wrapping on or off for every code view, remembered in this browser.
+document.addEventListener('click', (e) => {
+  const copy = e.target.closest?.('[data-code-copy]'), wrap = e.target.closest?.('[data-code-wrap]');
+  if (copy) {
+    const pre = $('pre.code-view', copy.closest('.vault-file-bar,.code-bar')?.parentElement || document);
+    if (!pre) return;
+    navigator.clipboard.writeText($$('.cl', pre).map((l) => l.textContent).join('\n')).then(() => toast('Copied'), () => toast('Could not copy', true));
+  } else if (wrap) {
+    codeWrap = !codeWrap;
+    try { localStorage.setItem('ah-code-wrap', codeWrap ? '1' : '0'); } catch { /* ignore */ }
+    $$('pre.code-view').forEach((p) => p.classList.toggle('wrap', codeWrap));
+    $$('[data-code-wrap]').forEach((b) => { b.classList.toggle('on', codeWrap); b.setAttribute('aria-pressed', String(codeWrap)); });
+  }
+});
+/* Word and RTF files (docs/vault.md, "Word and RTF files"): the hub sends their text as a small structure (paragraphs, headings, lists,
+   tables, bold, italic, underline, line breaks) and this builds the page from it. Every piece of text is escaped; no markup from the
+   file is used. A file the hub could not read (doc: null) keeps the "opens only as a download" line. */
+const DOC_KIND = { docx: 'Word document', rtf: 'RTF' };
+const docRunsH = (runs) => (Array.isArray(runs) ? runs : []).map((r) => {
+  if (r && r.br) return '<br>';
+  let h = esc(r?.text ?? '');
+  if (r?.u) h = `<u>${h}</u>`;
+  if (r?.i) h = `<em>${h}</em>`;
+  if (r?.b) h = `<strong>${h}</strong>`;
+  return h;
+}).join('');
+function docBlocksH(blocks) {
+  const out = [];
+  let list = null; // the list being built: its tag and items
+  const endList = () => { if (list) out.push(`<${list.tag} class="doc-list">${list.items.join('')}</${list.tag}>`); list = null; };
+  for (const b of Array.isArray(blocks) ? blocks : []) {
+    if (b?.t === 'li') {
+      const tag = b.ordered ? 'ol' : 'ul';
+      if (!list || list.tag !== tag) { endList(); list = { tag, items: [] }; }
+      const lv = Math.max(0, Math.min(8, Number(b.level) || 0));
+      list.items.push(`<li${lv ? ` class="doc-lv${lv}"` : ''}>${docRunsH(b.runs)}</li>`);
+      continue;
+    }
+    endList();
+    if (b?.t === 'table') {
+      const rows = Array.isArray(b.rows) ? b.rows : [], cols = Math.max(0, ...rows.map((r) => (Array.isArray(r) ? r.length : 0)));
+      out.push(`<div class="tscroll"><table class="md-table doc-table"><tbody>${rows.map((r) => `<tr>${Array.from({ length: cols }, (_, j) => `<td>${docRunsH(r?.[j])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+    } else if (b?.t === 'h1' || b?.t === 'h2' || b?.t === 'h3') out.push(`<${b.t}>${docRunsH(b.runs)}</${b.t}>`);
+    else out.push(`<p>${docRunsH(b?.runs)}</p>`);
+  }
+  endList();
+  return out.join('');
+}
+const docChipH = (doc) => `<span class="pill p-idle doc-kind">${esc(DOC_KIND[doc?.kind] || 'Document')}</span>`;
+const docViewH = (doc, cls = 'pcard') => `<article class="md ${cls} doc-view">${docBlocksH(doc.blocks) || '<p class="meta">This document has no text.</p>'}</article>`;
 let mdMode = 'preview';
 try { mdMode = localStorage.getItem('ah-md-mode') === 'source' ? 'source' : 'preview'; } catch { /* ignore */ }
 
@@ -23160,11 +23801,12 @@ VIEWS.vault = async arg => {
   const editable = mayWrite && state.file && VED_TEXT.test(state.path) && ((entry?.size ?? preview?.size ?? 0) <= VED_MAX);
   const contents = () => {
     if (state.file) {
-      const md = isMarkdown(state.path) && preview?.preview;
-      const src = preview?.preview ? `<pre class="vault-preview" data-md-pane="source"${md && mdMode === 'preview' ? ' hidden' : ''}>${esc(preview.preview.content)}</pre>` : '';
+      const md = isMarkdown(state.path) && preview?.preview, doc = preview?.doc;
+      const lang = !md && preview?.preview ? codeLang(state.path) : null;
+      const src = lang ? codeViewH(preview.preview.content, lang) : preview?.preview ? `<pre class="vault-preview" data-md-pane="source"${md && mdMode === 'preview' ? ' hidden' : ''}>${esc(preview.preview.content)}</pre>` : '';
       return `<div class="vault-file-bar"><div class="vault-file-meta only-d">${preview ? esc(fmtB(preview.size)) : ''}${touchedBy ? ' · touched by ' + esc(touchedBy) : ''}</div>
-          ${editable ? `<button type="button" class="btn sm pri" id="vaEdit">${ic('edit')}Edit</button>` : ''}${md ? `<div class="seg" id="mdMode" role="group" aria-label="View">${[['preview', 'Preview', 'eye'], ['source', 'Source', 'note']].map(([k, l, icn]) => `<button type="button" data-md="${k}" class="${mdMode === k ? 'on' : ''}">${ic(icn)}${l}</button>`).join('')}</div>` : ''}</div>
-        ${preview?.preview ? (md ? `<article class="md pcard" data-md-pane="preview" data-md-from="${esc(state.path)}"${state.anchor ? ` data-md-anchor="${esc(state.anchor)}"` : ''}${mdMode === 'preview' ? '' : ' hidden'}>${mdDoc(preview.preview.content, state.path)}</article>` : '') + src + (preview.preview.truncated ? vaultMoreBtn('vaWhole') : '') : preview ? mediaH(state.path) : none('file', 'No preview')}`;
+          ${editable ? `<button type="button" class="btn sm pri" id="vaEdit">${ic('edit')}Edit</button>` : ''}${lang ? codeBarH(lang) : ''}${doc ? docChipH(doc) + mediaDl(state.path) : ''}${md ? `<div class="seg" id="mdMode" role="group" aria-label="View">${[['preview', 'Preview', 'eye'], ['source', 'Source', 'note']].map(([k, l, icn]) => `<button type="button" data-md="${k}" class="${mdMode === k ? 'on' : ''}">${ic(icn)}${l}</button>`).join('')}</div>` : ''}</div>
+        ${preview && /\.pdf$/i.test(state.path) ? mediaH(state.path) : preview?.preview && /\.svg$/i.test(state.path) ? mediaH(state.path) + `<details class="vault-svg-src"><summary>Source</summary>${src}</details>` : preview?.preview ? (md ? `<article class="md pcard" data-md-pane="preview" data-md-from="${esc(state.path)}"${state.anchor ? ` data-md-anchor="${esc(state.anchor)}"` : ''}${mdMode === 'preview' ? '' : ' hidden'}>${mdDoc(preview.preview.content, state.path)}</article>` : '') + src + (preview.preview.truncated ? vaultMoreBtn('vaWhole') : '') : doc ? docViewH(doc) + (doc.truncated ? vaultMoreBtn('vaWhole') : '') : preview ? mediaH(state.path) : none('file', 'No preview')}`;
     }
     const rows = [...current.folders.map(item => ({ item, file: false })), ...current.files.map(item => ({ item, file: true }))];
     const one = ({ item, file }) => {

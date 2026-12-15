@@ -58,6 +58,18 @@ function movesTo(op: Op, row: CollabCtx['row']): string | null | undefined {
 /** The end of a link that is his own when it crosses a wall: evidence lands on his claim, studies leave his paper (ADR-016); any other link crosses nowhere. */
 function ownEnd(op: Extract<Op, { op: 'link' | 'unlink' }>): 'from' | 'to' | null { return (op.rel === 'evidence' || op.rel === 'contradicts') ? 'to' : op.rel === 'studies' ? 'from' : null; }
 
+/**
+ * ADR-035, checked before anything is lifted: does this op stay inside one team's own part? Project-level items (even for
+ * the project's only or lead team), another team's part, moving an item out of the part and a link with an end outside it
+ * all answer false, so they keep today's route whatever the collaborator's rights say.
+ */
+export function inOwnPart(op: Op, teamId: string, row: CollabCtx['row']): boolean {
+  if (op.op === 'link' || op.op === 'unlink') return (row(op.from)?.team_id ?? null) === teamId && (row(op.to)?.team_id ?? null) === teamId;
+  if (teamOf(op, row) !== teamId) return false;
+  const to = movesTo(op, row);
+  return to === undefined || to === teamId;
+}
+
 export function collabRight(op: Op, c: CollabCtx): CollabRight {
   let team = teamOf(op, c.row);
   let mine = !!team && c.teams.has(team);

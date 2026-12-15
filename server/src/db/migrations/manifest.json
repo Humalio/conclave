@@ -67,5 +67,6 @@
   "0295_challenge_short_recommendation.sql": "f6f747afb35bd694d70bb3145595b58fb3d7b7d9cdd909a822a1ec4f0dadd677",
   "0296_repository_checkpoint_lifetime.sql": "3448669e8da5f6e720a4331a1621994afc637b6229727d064c5d1111b884670b",
   "0297_connector_skill_usage.sql": "b15b4e7883e48e9c4f7aba8759712ae6745051ff889a5480a137f1d971c4e6b7",
-  "0298_kg_explorer.sql": "c737c494cdf118f55772c2fa6cb2d1532908f9fed3802af16b00a80f744fad19"
+  "0298_kg_explorer.sql": "c737c494cdf118f55772c2fa6cb2d1532908f9fed3802af16b00a80f744fad19",
+  "0299_bp_auto_agent.sql": "6802dd7fbe257689a706415bcdc7754e748fc5c87b5e316145ad9fddd6127b02"
 }

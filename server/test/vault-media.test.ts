@@ -9,11 +9,11 @@ import { HAS_ACCOUNT_PROVIDER } from './builtins.js';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildApp, type App } from '../src/app.js';
+import { buildApp, pdfjsFiles, type App } from '../src/app.js';
 import type { Config } from '../src/config.js';
 import { totp } from '../src/util/crypto.js';
 import { testConfig, adminLogin, ADMIN_PASSWORD } from './hub.js';
-import { sniffInline, parseRange, disposition, MAX_RANGE_BYTES } from '../src/vault/media.js';
+import { SVG_CSP, sniffInline, parseRange, disposition, MAX_RANGE_BYTES } from '../src/vault/media.js';
 
 let app: App, base = '', vaultDir = '';
 type S = { cookie: string; csrf: string };
@@ -35,6 +35,9 @@ const rows = (action: string) => (app.db.prepare(`SELECT *, CASE WHEN actor_kind
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(2000, 7)]);
 const MP3 = Buffer.concat([Buffer.from('ID3\x04\x00\x00\x00\x00\x00\x00', 'latin1'), Buffer.from(Array.from({ length: 300_000 }, (_, i) => (i * 31) % 251))]);
 const WAV = (n: number) => { const b = Buffer.alloc(n, 3); b.write('RIFF', 0, 'latin1'); b.write('WAVE', 8, 'latin1'); return b; };
+/** An MP4 (isom brand) of n bytes: an ftyp box, then filler a player would read in ranges. */
+const MP4 = (n: number, brand = 'isom') => { const b = Buffer.from(Array.from({ length: n }, (_, i) => (i * 17) % 253)); b.writeUInt32BE(0x20, 0); b.write('ftyp' + brand, 4, 'latin1'); return b; };
+const MOVIE = MP4(400_000);
 const put = (rel: string, bytes: Buffer | string) => { const abs = join(vaultDir, ...rel.split('/')); mkdirSync(join(abs, '..'), { recursive: true }); writeFileSync(abs, bytes); };
 const V = (rel: string) => `/vault/${rel}`;
 
@@ -48,6 +51,14 @@ beforeAll(async () => {
   put('Media/fake.png', '<html><body><script>alert(1)</script></body></html>');
   put('Media/icon.svg', '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
   put('Media/empty.mp3', Buffer.alloc(0));
+  put('Media/movie.mp4', MOVIE);
+  put('Media/scene.mov', MP4(5000, 'qt  '));
+  put('Media/moved.mp4', MP4(5000));
+  put('Media/diagram.svg', '<?xml version="1.0"?>\n<!-- a diagram -->\n<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#f07a5f"/></svg>');
+  put('Media/page.svg', '<!doctype html><html><body><svg></svg></body></html>');
+  // A PDF whose page holds a JavaScript action: served inline it is still sandboxed, so the action cannot run.
+  put('Media/report.pdf', '%PDF-1.7\n1 0 obj << /Type /Catalog /OpenAction << /S /JavaScript /JS (app.alert(1)) >> >> endobj\n%%EOF\n');
+  put('Media/notes.pdf', '<html><body>not a pdf</body></html>');
   put('Media/Restricted/secret.png', PNG);
   put('Other/elsewhere.png', PNG);
   put('.obsidian/hidden.png', PNG);
@@ -101,8 +112,23 @@ describe('types from the bytes', () => {
     expect(sniffInline(ogg('\x80theora'))).toBeNull();
     const mp4 = (brand: string) => Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftyp' + brand), Buffer.alloc(20)]);
     expect(sniffInline(mp4('M4A '))?.mime).toBe('audio/mp4');
-    expect(sniffInline(mp4('isom'))).toBeNull(); // may be video: attachment only
-    for (const active of ['<svg xmlns="http://www.w3.org/2000/svg"/>', '<!doctype html><html>', '%PDF-1.7', '']) expect(sniffInline(Buffer.from(active))).toBeNull();
+    // Video: the MP4 video brands, QuickTime (with ftyp or an old movie atom first) and WebM; Matroska and HEIF stay attachments.
+    for (const br of ['isom', 'mp42', 'avc1', 'iso5', 'M4V ', 'dash']) expect(sniffInline(mp4(br)), br).toEqual({ mime: 'video/mp4', kind: 'video' });
+    expect(sniffInline(mp4('qt  '))).toEqual({ mime: 'video/quicktime', kind: 'video' });
+    expect(sniffInline(Buffer.concat([Buffer.from([0, 0, 0, 8]), Buffer.from('wide'), Buffer.alloc(20)]))?.mime).toBe('video/quicktime');
+    expect(sniffInline(Buffer.concat([Buffer.from([0, 0, 0x10, 0]), Buffer.from('moov'), Buffer.alloc(20)]))?.mime).toBe('video/quicktime');
+    for (const other of ['heic', 'mif1', '3gp4', 'mjp2']) expect(sniffInline(mp4(other)), other).toBeNull();
+    const ebml = (doc: string) => Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01, 0x42, 0x82, 0x80 | doc.length]), Buffer.from(doc, 'latin1'), Buffer.alloc(30)]);
+    expect(sniffInline(ebml('webm'))).toEqual({ mime: 'video/webm', kind: 'video' });
+    expect(sniffInline(ebml('matroska'))).toBeNull();
+    for (const active of ['<!doctype html><html>', ' %PDF-1.7', '%PD', '']) expect(sniffInline(Buffer.from(active))).toBeNull();
+    // SVG: text whose first element is <svg>, after a BOM, an XML declaration, comments or a doctype without entities.
+    for (const svg of ['<svg xmlns="http://www.w3.org/2000/svg"/>', '\ufeff  <svg>', '<?xml version="1.0" encoding="UTF-8"?>\n<!-- made by hand -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg\nviewBox="0 0 1 1">'])
+      expect(sniffInline(Buffer.from(svg)), svg).toEqual({ mime: 'image/svg+xml', kind: 'image' });
+    // Not an SVG: HTML holding one, a doctype defining entities (an expansion bomb), an <svgx> element, an unclosed comment.
+    for (const not of ['<html><svg>', '<!DOCTYPE svg [<!ENTITY a "aaaa">]><svg>', '<svgx>', '<!-- <svg>', '<?xml version="1.0"?><html>'])
+      expect(sniffInline(Buffer.from(not)), not).toBeNull();
+    expect(sniffInline(Buffer.from('%PDF-1.7\n'))).toEqual({ mime: 'application/pdf', kind: 'pdf' });
     expect(sniffInline(Buffer.from([0xff, 0xf1, 0x50, 0x80]))).toBeNull(); // AAC ADTS frame, not Layer III
   });
 
@@ -174,8 +200,76 @@ describe('the byte path for the operator', () => {
     expect(empty.h.get('content-length')).toBe('0');
   });
 
-  it('serves a disguised active file, SVG and as=attachment only as attachments', async () => {
-    for (const p of ['Media/fake.png', 'Media/icon.svg']) {
+  it('streams a video inline in ranges, like audio, bound to its revision', async () => {
+    const head = await get(admin, V('Media/movie.mp4'), { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(head.h.get('content-type')).toBe('video/mp4');
+    expect(head.h.get('content-disposition')).toMatch(/^inline; filename="movie.mp4"/);
+    expect(head.h.get('accept-ranges')).toBe('bytes');
+    expect(head.h.get('content-security-policy')).toBe("sandbox; default-src 'none'");
+    const rev = head.h.get('etag')!.replace(/"/g, '');
+    // A player's first range, a seek, and the tail where an MP4 often keeps its index.
+    const first = await get(admin, V('Media/movie.mp4'), { q: { rev }, headers: { range: 'bytes=0-' } });
+    expect(first.status).toBe(206);
+    expect(first.h.get('content-range')).toBe(`bytes 0-${MOVIE.length - 1}/${MOVIE.length}`);
+    expect(first.buf.equals(MOVIE)).toBe(true);
+    const seek = await get(admin, V('Media/movie.mp4'), { q: { rev }, headers: { range: 'bytes=200000-200999' } });
+    expect(seek.status).toBe(206);
+    expect(seek.h.get('content-type')).toBe('video/mp4');
+    expect(seek.buf.equals(MOVIE.subarray(200_000, 201_000))).toBe(true);
+    const tail = await get(admin, V('Media/movie.mp4'), { q: { rev }, headers: { range: 'bytes=-4096' } });
+    expect(tail.buf.equals(MOVIE.subarray(MOVIE.length - 4096))).toBe(true);
+    expect((await get(admin, V('Media/movie.mp4'), { headers: { range: `bytes=${MOVIE.length}-` } })).status).toBe(416);
+    const mov = await get(admin, V('Media/scene.mov'), { headers: { range: 'bytes=0-99' } });
+    expect(mov.status).toBe(206);
+    expect(mov.h.get('content-type')).toBe('video/quicktime');
+    // The file changes while it plays: the next range for the old revision is refused before any byte.
+    const was = (await get(admin, V('Media/moved.mp4'), { method: 'HEAD' })).h.get('etag')!.replace(/"/g, '');
+    put('Media/moved.mp4', MP4(6000));
+    const next = await get(admin, V('Media/moved.mp4'), { q: { rev: was }, headers: { range: 'bytes=1000-1999' } });
+    expect(next.status).toBe(409);
+    expect(next.json.reason).toBe('changed');
+    // Downloading the original is the same path as an attachment.
+    const dl = await get(admin, V('Media/movie.mp4'), { q: { as: 'attachment' } });
+    expect(dl.h.get('content-type')).toBe('application/octet-stream');
+    expect(dl.h.get('content-disposition')).toMatch(/^attachment; filename="movie.mp4"/);
+  });
+
+  it('serves an SVG, even one holding a script, inline as an image with a CSP that runs and loads nothing', async () => {
+    for (const p of ['Media/icon.svg', 'Media/diagram.svg']) {
+      const r = await get(admin, V(p));
+      expect(r.status).toBe(200);
+      expect(r.h.get('content-type')).toBe('image/svg+xml');
+      expect(r.h.get('content-disposition')).toMatch(/^inline;/);
+      expect(r.h.get('content-security-policy')).toBe(SVG_CSP);
+      expect(SVG_CSP).toBe("default-src 'none'; style-src 'unsafe-inline'; sandbox");
+      expect(r.h.get('x-content-type-options')).toBe('nosniff');
+    }
+    // Downloaded, it is an attachment with the strict policy, like any other file.
+    const dl = await get(admin, V('Media/icon.svg'), { q: { as: 'attachment' } });
+    expect(dl.h.get('content-type')).toBe('application/octet-stream');
+    expect(dl.h.get('content-security-policy')).toBe("sandbox; default-src 'none'");
+  });
+
+  it('serves a PDF inline for Open in new tab, sandboxed and never sniffed, and as an attachment for Download', async () => {
+    const r = await get(admin, V('Media/report.pdf'));
+    expect(r.status).toBe(200);
+    expect(r.h.get('content-type')).toBe('application/pdf');
+    expect(r.h.get('content-disposition')).toMatch(/^inline; filename="report.pdf"/);
+    expect(r.h.get('content-security-policy')).toBe("sandbox; default-src 'none'");
+    expect(r.h.get('x-content-type-options')).toBe('nosniff');
+    expect(r.h.get('cross-origin-resource-policy')).toBe('same-origin');
+    const dl = await get(admin, V('Media/report.pdf'), { q: { as: 'attachment' } });
+    expect(dl.h.get('content-type')).toBe('application/octet-stream');
+    expect(dl.h.get('content-disposition')).toMatch(/^attachment; filename="report.pdf"/);
+    // A file named .pdf that is not one is an attachment like any other.
+    const fake = await get(admin, V('Media/notes.pdf'));
+    expect(fake.h.get('content-type')).toBe('application/octet-stream');
+    expect(fake.h.get('content-disposition')).toMatch(/^attachment;/);
+  });
+
+  it('serves a disguised active file and as=attachment only as attachments', async () => {
+    for (const p of ['Media/fake.png', 'Media/page.svg']) {
       const r = await get(admin, V(p));
       expect(r.status).toBe(200);
       expect(r.h.get('content-type')).toBe('application/octet-stream');
@@ -344,5 +438,24 @@ describe.runIf(HAS_ACCOUNT_PROVIDER)('the byte path for members', () => {
     // The first request that sends bytes is the one recorded.
     expect((await get(ana, V('Media/icon.svg'))).status).toBe(200);
     expect(rows('export.read').filter((x) => x.actor_id === ids.ana && x.target_id === V('Media/icon.svg'))).toHaveLength(1);
+  });
+});
+
+describe('PDF.js for the viewer', () => {
+  it('is served by the hub itself, by exact file name, without the scripting sandbox', async () => {
+    const files = pdfjsFiles()!;
+    expect(files.has('pdf.min.mjs') && files.has('pdf.worker.min.mjs')).toBe(true);
+    expect([...files.keys()].some((k) => /quickjs/.test(k))).toBe(false);
+    const g = (url: string) => app.fastify.inject({ method: 'GET', url });
+    const lib = await g('/vendor/pdfjs/pdf.min.mjs');
+    expect(lib.statusCode).toBe(200);
+    expect(lib.headers['content-type']).toMatch(/^text\/javascript/);
+    expect(lib.headers['x-content-type-options']).toBe('nosniff');
+    expect((await g('/vendor/pdfjs/pdf.worker.min.mjs')).statusCode).toBe(200);
+    const font = [...files.keys()].find((k) => k.startsWith('standard_fonts/'))!;
+    expect((await g('/vendor/pdfjs/' + font)).headers['content-type']).toBe('application/octet-stream');
+    expect((await g('/vendor/pdfjs/cmaps/Adobe-Japan1-UCS2.bcmap')).statusCode).toBe(200);
+    for (const bad of ['wasm/quickjs-eval.js', 'package.json', '../package.json', 'build/pdf.mjs', 'pdf.min.mjs.map', 'standard_fonts/..%2F..%2Fpackage.json', 'web/viewer.mjs', 'cmaps/LICENSE'])
+      expect((await g('/vendor/pdfjs/' + bad)).statusCode, bad).toBe(404);
   });
 });
