@@ -323,3 +323,178 @@ export function mdPlain(src) {
     .replace(HOLD_RE, (_, i) => keep[+i])
     .replace(/\s+/g, ' ').trim();
 }
+
+/* Track changes over Markdown (the proposal review in app.js, pdText): the text renders as the item page renders it, with the
+   added words underlined in green and the removed ones struck through in red, each run with a screen-reader word.
+   - Blocks first: paragraphs, list items, headings, quotes, code and tables. A block that is the same on both sides renders as
+     it is; a changed paragraph, list item or heading is paired with its closest counterpart and compared word by word; a block
+     with no counterpart (a list item added, a paragraph split) is marked whole. A changed code block or table shows whole, removed
+     and then added: a word mark inside them would break their layout.
+   - Words: the Markdown marks (**, _, `, ~~, ==, list markers, line breaks) come from one side only, the proposed text (the
+     current one for Today), so a change that moves a closing ** never breaks the bold: only the words carry marks.
+   - Safety: the text goes through mdRender (everything escaped, no raw HTML); the marks travel as private-use characters,
+     stripped from the input first, and become <ins>/<del> only after rendering.
+   mode: 'all' (both, inline), 'before' (Today: removed words marked) or 'after' (Proposed: added words marked). */
+const DM = { addOpen: '', addClose: '', delOpen: '', delClose: '' };
+const DM_RE = /[-]/g;
+const DM_LIST = /^\s*(?:[-*+]|\d+[.)])\s+/;
+const DM_FENCE = /^ {0,3}(`{3,}|~{3,})/;
+const DM_PRE = /^(\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+)?)/;
+const DM_TOK = /(?<link>!?\[\[[^\]\n]*\]\]|!?\[[^\]\n]*\]\([^)\n]*\)|<https?:[^>\s]*>|https?:\/\/[^\s<>]*[^\s<>.,;:!?'")\]])|(?<syn>`+|\*+|~~|==|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}]))|(?<ws>[^\S\n]+)|(?<word>[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*|[^\n])/gu;
+
+/** The blocks of a Markdown text, each with the blank lines before it (sep) and its kind. */
+function mdBlocks(src) {
+  const lines = src.split('\n'), out = [];
+  let blanks = 0, i = 0;
+  const kindOf = (l) => (DM_FENCE.test(l) ? 'code' : /^\s*\|/.test(l) ? 'table' : DM_LIST.test(l) ? (/^\s*\d/.test(l) ? 'ol' : 'ul')
+    : /^\s{0,3}#{1,6}\s/.test(l) ? 'h' + /#+/.exec(l)[0].length : /^\s{0,3}>/.test(l) ? 'quote' : 'p');
+  while (i < lines.length) {
+    const l = lines[i];
+    if (!l.trim()) { blanks++; i++; continue; }
+    const kind = kindOf(l), body = [l];
+    if (kind === 'code') {
+      const close = new RegExp(`^\\s*${DM_FENCE.exec(l)[1][0] === '`' ? '`' : '~'}{${DM_FENCE.exec(l)[1].length},}\\s*$`);
+      while (++i < lines.length) { body.push(lines[i]); if (close.test(lines[i])) { i++; break; } }
+    } else {
+      i++;
+      while (i < lines.length && lines[i].trim()) {
+        const k = kindOf(lines[i]);
+        // A table and a quote take their own lines; a list item its indented lines; a paragraph runs to the next block.
+        if (kind === 'table' || kind === 'quote' ? k !== kind : kind === 'ul' || kind === 'ol' ? !/^\s+\S/.test(lines[i]) || DM_LIST.test(lines[i])
+          : kind.startsWith('h') || k !== 'p') break;
+        body.push(lines[i++]);
+      }
+    }
+    out.push({ kind, text: body.join('\n'), sep: out.length ? '\n'.repeat(blanks + 1) : '' });
+    blanks = 0;
+  }
+  return out;
+}
+
+/** A block's tokens: its line prefixes (list marker, heading, quote), Markdown marks, line breaks, spaces, words and links. */
+function mdTokens(text) {
+  const out = [];
+  text.split('\n').forEach((line, n) => {
+    if (n) out.push({ t: 'nl', s: '\n' });
+    const pre = DM_PRE.exec(line)[1];
+    if (pre) out.push({ t: 'pre', s: pre });
+    for (const m of line.slice(pre.length).matchAll(DM_TOK)) {
+      const g = m.groups;
+      out.push({ t: g.link ? 'word' : g.syn ? 'syn' : g.ws ? 'ws' : 'word', s: m[0] });
+    }
+  });
+  return out;
+}
+
+/** The longest common subsequence of two token lists, as same/del/add operations; null when the lists are too long to compare. */
+function mdLcs(a, b, eq) {
+  const n = a.length, m = b.length;
+  if (n * m > 250000) return null;
+  const L = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = eq(a[i], b[j]) ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const ops = [];
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (eq(a[i], b[j])) { ops.push({ op: 'same', a: a[i++], b: b[j++] }); }
+    else if (L[i + 1][j] >= L[i][j + 1]) ops.push({ op: 'del', a: a[i++] });
+    else ops.push({ op: 'add', b: b[j++] });
+  }
+  while (i < n) ops.push({ op: 'del', a: a[i++] });
+  while (j < m) ops.push({ op: 'add', b: b[j++] });
+  return ops;
+}
+
+/** One block (or a pair) as Markdown source with the change marks in it. The marks of the base side (the proposed text, or the
+    current one for Today and for a removed block) are kept; the other side's marks are dropped and its words marked. */
+function mdMerge(before, after, mode) {
+  const ops = mdLcs(mdTokens(before), mdTokens(after), (x, y) => x.t === y.t && x.s === y.s);
+  if (!ops) return null;
+  const base = mode === 'before' || !after ? 'del' : 'add';
+  const shown = (op) => op === 'same' || mode === 'all' || (mode === 'before' ? op === 'del' : op === 'add');
+  const pieces = [];
+  for (const o of ops) {
+    const tok = o.op === 'add' ? o.b : o.a;
+    if (!shown(o.op)) continue;
+    const onBase = o.op === 'same' || o.op === base;
+    if (tok.t === 'word') pieces.push({ s: tok.s, mark: o.op === 'same' ? null : o.op });
+    else if (onBase) pieces.push({ s: tok.s, mark: null, ws: tok.t === 'ws' });
+    else if (tok.t === 'ws' || tok.t === 'nl') pieces.push({ s: ' ', mark: null, ws: true }); // keeps the other side's words apart
+  }
+  // A space between two words of one change belongs to the change: one mark per run, one screen-reader word per run.
+  pieces.forEach((p, k) => {
+    if (!p.ws) return;
+    const prev = pieces.slice(0, k).reverse().find((x) => !x.ws), next = pieces.slice(k + 1).find((x) => !x.ws);
+    if (prev?.mark && prev.mark === next?.mark) p.mark = prev.mark;
+  });
+  let s = '', open = null;
+  for (const p of pieces) {
+    if (p.mark !== open) {
+      if (open) s += open === 'add' ? DM.addClose : DM.delClose;
+      if (p.mark) s += p.mark === 'add' ? DM.addOpen : DM.delOpen;
+      open = p.mark;
+    }
+    s += p.s;
+  }
+  if (open) s += open === 'add' ? DM.addClose : DM.delClose;
+  // A removed run right before the run that replaces it (or the other way round): a space between, so the two words read apart.
+  return s.replaceAll(DM.delClose + DM.addOpen, DM.delClose + ' ' + DM.addOpen).replaceAll(DM.addClose + DM.delOpen, DM.addClose + ' ' + DM.delOpen);
+}
+
+const mdWords = (t) => new Set(t.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
+function mdLike(a, b) {
+  const A = mdWords(a), B = mdWords(b);
+  if (!A.size && !B.size) return 1;
+  let both = 0;
+  for (const w of A) if (B.has(w)) both++;
+  return both / (A.size + B.size - both);
+}
+const mdWordy = (kind) => kind === 'p' || kind === 'ul' || kind === 'ol' || kind.startsWith('h');
+
+/** Markdown with tracked changes, rendered: see the comment above DM. */
+export function mdDiff(before, after, mode = 'all', context) {
+  const clean = (s) => String(s ?? '').replace(DM_RE, '').replace(/\r\n?/g, '\n');
+  const A = mdBlocks(clean(before)), B = mdBlocks(clean(after));
+  const ops = mdLcs(A, B, (x, y) => x.text === y.text) || [...A.map((a) => ({ op: 'del', a })), ...B.map((b) => ({ op: 'add', b }))];
+  // Each run of removed and added blocks between unchanged ones: pair a removed block with the first later added block of its
+  // kind that shares at least half its words; the rest are whole blocks.
+  const seq = [];
+  for (let k = 0; k < ops.length;) {
+    if (ops[k].op === 'same') { seq.push({ kind: 'same', blk: ops[k].b }); k++; continue; }
+    const dels = [], adds = [];
+    while (k < ops.length && ops[k].op !== 'same') { if (ops[k].op === 'del') dels.push(ops[k].a); else adds.push(ops[k].b); k++; }
+    const pair = new Map();
+    let from = 0;
+    dels.forEach((d, di) => {
+      if (!mdWordy(d.kind)) return;
+      for (let ai = from; ai < adds.length; ai++) if (adds[ai].kind === d.kind && mdLike(d.text, adds[ai].text) >= 0.5) { pair.set(ai, di); from = ai + 1; break; }
+    });
+    const done = new Set();
+    const flushDels = (upTo) => { for (let di = 0; di < upTo; di++) if (!done.has(di) && ![...pair.values()].includes(di)) { seq.push({ kind: 'del', blk: dels[di] }); done.add(di); } };
+    adds.forEach((a, ai) => {
+      if (pair.has(ai)) { const di = pair.get(ai); flushDels(di); seq.push({ kind: 'pair', blk: a, was: dels[di] }); done.add(di); }
+      else { flushDels(Math.min(ai + 1, dels.length)); seq.push({ kind: 'add', blk: a }); }
+    });
+    flushDels(dels.length);
+  }
+  // Markdown parts render together (a list stays one list); a whole code block or table renders on its own, in a marked box.
+  const parts = [];
+  let md = '';
+  const put = (text, sep) => { md += (md ? sep || '\n\n' : '') + text; };
+  const box = (blk, how) => {
+    if (md) { parts.push(mdRender(md, context)); md = ''; }
+    parts.push(`<div class="pd-blk pd-${how}"><span class="pd-sr">${how === 'ins' ? 'Added: ' : 'Removed: '}</span>${mdRender(blk.text, context)}</div>`);
+  };
+  for (const x of seq) {
+    if (x.kind === 'same') { put(x.blk.text, x.blk.sep); continue; }
+    if (x.kind === 'pair') {
+      const merged = mdMerge(x.was.text, x.blk.text, mode);
+      if (merged !== null) { put(merged, (mode === 'before' ? x.was : x.blk).sep); continue; }
+    }
+    const wasBlk = x.kind === 'pair' ? x.was : x.kind === 'del' ? x.blk : null, nowBlk = x.kind === 'del' ? null : x.blk;
+    if (wasBlk && mode !== 'after') { if (mdWordy(wasBlk.kind) || wasBlk.kind === 'quote') put(mdMerge(wasBlk.text, '', mode) ?? wasBlk.text, wasBlk.sep); else box(wasBlk, 'del'); }
+    if (nowBlk && mode !== 'before') { if (mdWordy(nowBlk.kind) || nowBlk.kind === 'quote') put(mdMerge('', nowBlk.text, mode) ?? nowBlk.text, nowBlk.sep); else box(nowBlk, 'ins'); }
+  }
+  if (md) parts.push(mdRender(md, context));
+  return parts.join('').replaceAll(DM.addOpen, '<ins class="pd-ins"><span class="pd-sr">Added: </span>').replaceAll(DM.addClose, '</ins>')
+    .replaceAll(DM.delOpen, '<del class="pd-del"><span class="pd-sr">Removed: </span>').replaceAll(DM.delClose, '</del>');
+}

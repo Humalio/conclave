@@ -2,8 +2,9 @@
  * The sources a blueprint item cites, resolved per viewer (docs/blueprint.md §2.7, proposal addendum E4), with the vault's
  * one link resolver (vault/links.ts, docs/vault.md Links in notes): a source is a vault file when the vault has it at the
  * cited path from the root, at that path under one of the team's granted folders, or as the only file in those folders
- * whose path ends with it (a shortest-path link) or, for a path cited from another checkout, by its file name; else it
- * is missing. Commits, URLs and drive paths are outside the vault.
+ * whose path ends with it (a shortest-path link) or, for a path cited from another checkout, by its file name. When no
+ * file matches, a vault folder at the cited path (from the root or under one of those folders) is the source, with
+ * `folder` set: a paper's manuscript is often a folder of chapters. Else it is missing. Commits, URLs and drive paths are outside the vault.
  *
  * Security: every candidate goes through Vault.normalise (hidden names) and Vault.resolve (the realpath check), never
  * Vault.exists. A viewer gets a path only where its canSee allows it (a person's PersonScope, an agent's own fs.read
@@ -16,9 +17,8 @@ import type { Vault } from '../vault/vault.js';
 import { authorize, type Rule } from '../policy/engine.js';
 import { classifySource } from './plain.js';
 import { hasExt, resolveLinks, tailMatch, type LinkLookup } from '../vault/links.js';
-import { COORDINATOR_FOLDER_NOTE } from '../teams/teams.js';
 
-export interface Source { text: string; where: 'vault' | 'missing' | 'outside'; path?: string; cited?: string }
+export interface Source { text: string; where: 'vault' | 'missing' | 'outside'; path?: string; cited?: string; folder?: true }
 
 const READS = new Set(['fs.read', 'fs.*', '*']);
 
@@ -31,15 +31,14 @@ export class Sources {
   /**
    * The vault folders (vault-relative, '' for the whole vault) the team's current members may read: allow rules on
    * `path:` resources with fs.read in their credentials' policies. A project-level item (no team) gets the union of the
-   * project's teams. The folders
-   * every coordinator reads are the coordinator's own, not a team's, so they are left out.
+   * project's teams. The shared folders the team's coordinator reads (its "folders every coordinator reads" grants) are
+   * searched too: a paper's manuscript often lives there. Each viewer still sees only what its own canSee allows.
    */
   folders(projectId: string, teamId: string | null): string[] {
     const teams = teamId ? [teamId] : (this.db.prepare('SELECT id FROM teams WHERE project_id=?').all(projectId) as { id: string }[]).map((t) => t.id);
     if (!teams.length) return [];
     const rows = this.db.prepare(`SELECT DISTINCT r.resource, r.actions FROM team_members m JOIN credentials c ON c.id=m.credential_id JOIN permission_rules r ON r.policy_id=c.policy_id
-      WHERE m.removed_at IS NULL AND m.team_id IN (${teams.map(() => '?').join(',')}) AND r.effect='allow' AND r.resource LIKE 'path:%'
-        AND COALESCE(r.note,'') NOT LIKE ?`).all(...teams, `%${COORDINATOR_FOLDER_NOTE}`) as { resource: string; actions: string }[];
+      WHERE m.removed_at IS NULL AND m.team_id IN (${teams.map(() => '?').join(',')}) AND r.effect='allow' AND r.resource LIKE 'path:%'`).all(...teams) as { resource: string; actions: string }[];
     const out = new Set<string>();
     for (const r of rows) {
       let acts: unknown;
@@ -68,6 +67,18 @@ export class Sources {
       if (member && !member.canSee(r)) return null;
       const s = await stat(await this.vault.resolve(n.rel));
       return s.isFile() ? r : null;
+    } catch { return null; }
+  }
+
+  /** The vault-relative path when it names a folder this viewer may open, else null. */
+  private async dir(rel: string, member?: Viewer): Promise<string | null> {
+    try {
+      const n = this.vault.normalise(`/${this.vault.alias}/${rel}`);
+      if (!n.rel.length) return null;
+      const r = n.rel.join('/');
+      if (member && !member.canSee(r)) return null;
+      const s = await stat(await this.vault.resolve(n.rel));
+      return s.isDirectory() ? r : null;
     } catch { return null; }
   }
 
@@ -111,9 +122,23 @@ export class Sources {
     };
     const want = texts.filter((t) => classifySource(t) !== 'outside').map((t) => Sources.target(t));
     const found = await resolveLinks(want, { alias: this.vault.alias, from: null, look, bases: folders.filter(Boolean).map((f) => f.split('/')) });
-    return texts.map((text): Source => {
+    const out: Source[] = [];
+    for (const text of texts) out.push(await this.one(text, found, folders, member));
+    return out;
+  }
+
+  private async one(text: string, found: Map<string, string[][]>, folders: string[], member?: Viewer): Promise<Source> {
+    {
       if (classifySource(text) === 'outside') return { text, where: 'outside' };
       const t = Sources.target(text), hits = found.get(t) ?? [];
+      // No file: a folder at the cited path, from the root or under one granted folder (no tail match), when exactly one is visible.
+      if (!hits.length) {
+        let cited = t.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+        if (cited.startsWith(`${this.vault.alias}/`)) cited = cited.slice(this.vault.alias.length + 1);
+        const dirs = new Set<string>();
+        if (cited) for (const base of ['', ...folders.filter(Boolean)]) { const d = await this.dir(base ? `${base}/${cited}` : cited, member); if (d) dirs.add(d); }
+        if (dirs.size === 1) { const rel = [...dirs][0]!; return { text, where: 'vault', path: `/${this.vault.alias}/${rel}`, folder: true, ...(rel !== cited ? { cited: text } : {}) }; }
+      }
       // One match only: a source with several equally good matches is ambiguous, so it is missing.
       if (hits.length !== 1) return { text, where: 'missing' };
       const rel = hits[0]!.join('/');
@@ -121,6 +146,6 @@ export class Sources {
       let cited = t.replace(/\\/g, '/').replace(/^\/+/, '');
       if (cited.startsWith(`${this.vault.alias}/`)) cited = cited.slice(this.vault.alias.length + 1);
       return { text, where: 'vault', path: `/${this.vault.alias}/${rel}`, ...(rel !== cited && rel !== `${cited}.md` ? { cited: text } : {}) };
-    });
+    }
   }
 }

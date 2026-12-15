@@ -7,6 +7,8 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { proposalDiff, type RoadmapView } from '../src/blueprint/proposalDiff.js';
+// @ts-expect-error: a plain ES module without types
+import { mdDiff } from '../public/md.js';
 
 const js = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
@@ -17,9 +19,9 @@ const ic = () => '';
 
 /** The renderer from app.js, evaluated with the few console helpers it calls. */
 const start = js.indexOf('const PD_ST'), end = js.indexOf('function bpProposal(pr, cur)');
-const ui = new Function('esc', 'plural', 'ic', 'bpK', 'BP_KIND', 'agLabel', 'viaTxt', 'bpPropTeam', 'ago', 'bpSt', 'prose',
+const ui = new Function('esc', 'plural', 'ic', 'bpK', 'BP_KIND', 'agLabel', 'viaTxt', 'bpPropTeam', 'ago', 'bpSt', 'prose', 'mdDiff', 'mdCtx',
   js.slice(start, end) + '\nreturn { bpProposalDiff, bpProposalDiffSheet };')(
-  esc, plural, ic, (k: string) => `<span class="id">${esc(k)}</span>`, { fr: 'Requirement' }, () => 'Agent', () => '', () => 'Team', () => '1 min', () => '', (s: string) => `<p>${esc(s)}</p>`) as {
+  esc, plural, ic, (k: string) => `<span class="id">${esc(k)}</span>`, { fr: 'Requirement' }, () => 'Agent', () => '', () => 'Team', () => '1 min', () => '', (s: string) => `<p>${esc(s)}</p>`, mdDiff, () => ({})) as {
   bpProposalDiff: (pr: { id: string; diff: unknown }) => string;
   bpProposalDiffSheet: (pr: Record<string, unknown>) => string;
 };
@@ -266,5 +268,73 @@ describe('re-plans are grouped by track', () => {
     expect(html.indexOf('Tern-9 Keepers')).toBeLessThan(html.indexOf('Signals Lab'));
     const flat = ui.bpProposalDiff({ id: 'rp2', type: 'ops', diff: { ...d, against: 'current', stale: false, base_version: 1, current_version: 1, charts: null } as never });
     expect(flat.includes('class="pd-track"')).toBe(false);
+  });
+});
+
+describe('Markdown text renders as on the item page, with the changes marked inside', () => {
+  // A paper's body before and after a proposal (invented text), through the hub's real diff and the console's renderer.
+  const body = (before: string, after: string) => {
+    const diff = proposalDiff({
+      ops: [{ op: 'upsert', kind: 'fr', key: 'PAP-1', body: after }],
+      item: () => cur('PAP-1', { title: 'Paper', body: before }) as never, links: [],
+      roadmapToday: [], roadmapProposed: () => [],
+    });
+    const html = ui.bpProposalDiff({ id: 'p1', diff: { ...diff, against: 'current', stale: false, base_version: 1, current_version: 1 } });
+    const part = (cls: string) => { const i = html.indexOf(`<div class="pd-text ${cls}">`); return html.slice(i, html.indexOf('<div class="pd-text', i + 10) > -1 ? html.indexOf('<div class="pd-text', i + 10) : undefined); };
+    return { html, inline: part('pd-inline'), side: part('pd-side') };
+  };
+  const ADD = '<ins class="pd-ins"><span class="pd-sr">Added: </span>', DEL = '<del class="pd-del"><span class="pd-sr">Removed: </span>';
+
+  it('keeps the bold when its closing ** moves: only the words differ', () => {
+    const { inline, side } = body('**Published 2024** in the journal.\n\nSecond paragraph.', '**Published** 2024 in the new journal.\n\nSecond paragraph.');
+    expect(inline).toContain('<div class="md prose pd-md">');
+    expect(inline).toContain(`<p><strong>Published</strong> 2024 in the ${ADD}new</ins> journal.</p>`);
+    expect(inline).toContain('<p>Second paragraph.</p>');
+    expect(inline).not.toContain('**');
+    // Side by side: Today in its own bold, Proposed in the new one.
+    expect(side).toContain('<h6>Today</h6><div class="md prose pd-md"><p><strong>Published 2024</strong> in the journal.</p>');
+    expect(side).toContain(`<h6>Proposed</h6><div class="md prose pd-md"><p><strong>Published</strong> 2024 in the ${ADD}new</ins> journal.</p>`);
+  });
+
+  it('marks an added list item whole, inside the same list', () => {
+    const { inline } = body('Results:\n\n- **Isaac Sim** scenes\n- Real captures', 'Results:\n\n- **Isaac Sim** scenes\n- Real captures\n- Synthetic noise');
+    expect(inline).toMatch(new RegExp(`<ul>\\n<li><strong>Isaac Sim</strong> scenes\\n</li>\\n<li>Real captures\\n</li>\\n<li>${ADD.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}Synthetic noise</ins>\\n</li></ul>`));
+    expect(inline.match(/<ul>/g)).toHaveLength(1);
+  });
+
+  it('marks a changed word inside a numbered item, keeping the number and the bold', () => {
+    const { inline } = body('1. **Signal** strength is low\n2. Latency', '1. **Signal** strength is high\n2. Latency');
+    expect(inline).toContain(`<ol>\n<li><strong>Signal</strong> strength is ${DEL}low</del> ${ADD}high</ins>\n</li>\n<li>Latency\n</li></ol>`);
+  });
+
+  it('shows a removed paragraph whole before the one that replaced it', () => {
+    const { inline } = body('Intro.\n\nThe old plan covers trains.', 'Intro.\n\nA different idea entirely.');
+    expect(inline.indexOf(`<p>${DEL}The old plan covers trains.</del></p>`)).toBeGreaterThan(-1);
+    expect(inline.indexOf(`<p>${DEL}`)).toBeLessThan(inline.indexOf(`<p>${ADD}A different idea entirely.</ins></p>`));
+  });
+
+  it('escapes HTML written in a field, like the item page', () => {
+    const { html } = body('Line one.\n\nSafe <b>text</b>.', 'Line one.\n\nSafe <img src=x onerror=alert(1)> text.');
+    expect(html).not.toMatch(/<img|<b>text/);
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+  });
+
+  it('keeps the change marks out of the text: private-use characters in a field are dropped, not turned into marks', () => {
+    const { html } = body('One.\n\nTwo x.', 'One.\n\nTwo x more.');
+    expect(html).not.toMatch(/[-]/);
+    expect(html).toContain(`<p>Two x ${ADD}more</ins>.</p>`);
+  });
+
+  it('shows a changed code block whole, removed and then added, without marks inside the code', () => {
+    const { inline } = body('Run:\n\n```\nmake a\n```', 'Run:\n\n```\nmake b\n```');
+    expect(inline).toContain('<div class="pd-blk pd-del"><span class="pd-sr">Removed: </span><pre class="md-code"><code>make a</code></pre></div>');
+    expect(inline).toContain('<div class="pd-blk pd-ins"><span class="pd-sr">Added: </span><pre class="md-code"><code>make b</code></pre></div>');
+  });
+
+  it('keeps the plain inline diff for a one-line field', () => {
+    const html = ui.bpProposalDiff({ id: 'p1', diff: fixture() });
+    expect(html).toContain(`${DEL}reference </del>`);
+    expect(html).not.toContain('pd-md');
+    expect(css).toContain('.pd-text .pd-md{white-space:normal}');
   });
 });

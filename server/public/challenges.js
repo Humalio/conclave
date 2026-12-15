@@ -1,4 +1,4 @@
-export function createChallengesView({ $, $$, api, post, esc, ic, row, sec, pill, prose, dt, selField, fbSheet, openD, toast, run, link, teamName, markEdited }) {
+export function createChallengesView({ $, $$, api, post, esc, ic, row, sec, pill, prose, dt, selField, fbSheet, openD, toast, run, link, teamName, markEdited, seatLogo = () => '', modelName = m => m || '' }) {
   const dynamics = {
     brainstorm: ['Brainstorm', 'A shortlist of ideas and a recommendation.'],
     challenge_direction: ['Challenge the direction', 'The strongest alternative and the evidence that would change the decision.'],
@@ -38,36 +38,49 @@ export function createChallengesView({ $, $$, api, post, esc, ic, row, sec, pill
     dynamicHelp(sh, d.dynamic);
     $('#chDynamic', sh).onchange = e => dynamicHelp(sh, e.target.value);
   }
+  // Take to the Conclave: four plain steps (the question, how to work, who joins, which providers), with the summary of what
+  // starts beside the sheet's buttons. Every choice is a native radio or checkbox, so the keyboard works as it does elsewhere.
+  const dynIcons = { brainstorm: 'bulb', challenge_direction: 'dir', prototype: 'flask' };
+  const provLogos = { anthropic: ['app-claude', 'cl'], openai: ['app-codex', 'oa'], gateway: ['lock', 'no'], local: ['pc', 'no'] };
+  const provLogo = key => { const [icon, tone] = provLogos[key] || ['server', 'no']; return `<span class="ap-logo ap-${tone}" aria-hidden="true">${ic(icon)}</span>`; };
+  const step = (n, title, body, extra = '') => `<section class="ch-step" aria-labelledby="chStep${n}"><div class="ch-step-hd"><h3 id="chStep${n}">${n} · ${title}</h3>${extra}</div>${body}</section>`;
+  const waysInput = value => `<div class="ch-ways" role="radiogroup" aria-label="How to work">${Object.entries(dynamics).map(([id, [name, outcome]]) =>
+    `<label class="ch-way"><input type="radio" name="chDynamic" value="${esc(id)}"${id === value ? ' checked' : ''}><span class="ch-way-ico" aria-hidden="true">${ic(dynIcons[id] || 'chat')}</span><b>${esc(name)}</b><span class="ch-way-out">${esc(outcome)}</span></label>`).join('')}</div>`;
+  const whoInput = value => `<div class="ch-seg" role="radiogroup" aria-label="Who chooses the seats">${[['chief', 'Coordinator chooses'], ['manual', 'I choose']].map(([id, name]) =>
+    `<label><input type="radio" name="chSelection" value="${id}"${id === value ? ' checked' : ''}><span>${name}</span></label>`).join('')}</div>`;
+  const toggles = (available, chosen) => available.length ? `<div class="ch-provs">${available.map(p =>
+    `<label class="ch-pv">${provLogo(p)}<span>${esc(providerName(p))}</span><input type="checkbox" role="switch" class="ch-sw" name="chProvider" value="${esc(p)}"${chosen.includes(p) ? ' checked' : ''}></label>`).join('')}</div>`
+    : '<p class="meta">No providers configured.</p>';
+  const radio = (sh, name) => $(`input[name="${name}"]:checked`, sh)?.value || '';
   async function editor(team, anchor, current = null, fromTeam = team) {
     const path = teamUrl(team);
     let options = await api(path + (current ? '&host_team=' + encodeURIComponent(current.host_team) : ''));
     if (!options.host_team || !options.hosts.length) {
-      return fbSheet({ title: 'Bring a challenge', anchor, label: 'Done', fields: '<p>No team is accepting challenges from this team. Enable a host in Team settings → Challenge defaults.</p>', onGo: () => null });
+      return fbSheet({ title: 'Take to the Conclave', anchor, label: 'Done', fields: '<p>No team is accepting challenges from this team. Enable a host in Team settings → Challenge defaults.</p>', onGo: () => null });
     }
     let pending = false, change = 0, selected = new Set(current?.participant_ids || []);
     let lead = current?.lead_id || '';
     const optionsHtml = () => {
-      const o = options, d = o.defaults;
-      const available = d.allowed_providers;
+      const d = options.defaults, available = d.allowed_providers;
       const allowed = current ? current.allowed_providers.filter(p => available.includes(p)) : available;
-      return providersInput(available, allowed) + dynamicsInput(current?.dynamic || d.dynamic)
-        + '<p class="meta" id="chOutcome"></p>'
-        + selField('chSelection', 'Participants', [['chief', 'Let the host coordinator choose'], ['manual', 'Choose specific seats']], current?.selection || 'chief')
-        + '<div id="chSeats"></div><div id="chLeadField"></div><div id="chPreview" class="ch-preview" aria-live="polite"></div>';
+      return step(current ? 1 : 2, 'How to work', waysInput(current?.dynamic || d.dynamic))
+        + step(current ? 2 : 3, 'Who joins', '<div class="ch-seats" id="chSeats"></div><p class="meta" id="chLeadHelp" aria-live="polite"></p>', whoInput(current?.selection || 'chief'))
+        + step(current ? 3 : 4, 'Providers allowed', toggles(available, allowed), '<span class="meta">Seats on a provider you switch off can’t join.</span>');
     };
-    const sh = fbSheet({ title: current ? 'Edit challenge setup' : 'Bring a challenge', anchor, label: current ? 'Save setup' : 'Start challenge',
-      fields: (current ? '' : `<label class="fld"><span class="vlabel">What is the challenge?</span><textarea class="inp" rows="3" id="chQuestion" data-req maxlength="8000"></textarea></label>`)
-        + (!current && options.hosts.length > 1 ? selField('chHost', 'Host team', options.hosts.map(h => [h.id, h.name]), options.host_team)
-          : `<p class="meta">Host team · ${esc(options.hosts.find(h => h.id === options.host_team)?.name || teamName(options.host_team))}</p>`)
-        + `<div class="ch-options" id="chOptions">${optionsHtml()}</div>`,
+    const hostName = () => esc(options.hosts.find(h => h.id === options.host_team)?.name || teamName(options.host_team));
+    const question = current ? '' : step(1, 'The question', `<textarea class="inp" rows="3" id="chQuestion" data-req maxlength="8000" aria-label="What is the challenge?" placeholder="What should the Conclave work on?"></textarea>`
+      + (options.hosts.length > 1 ? `<label class="ch-host">Hosted by ${selField('chHost', 'Host team', options.hosts.map(h => [h.id, h.name]), options.host_team)}</label>`
+        : `<p class="meta ch-host">Hosted by ${hostName()}</p>`));
+    const sh = fbSheet({ title: current ? 'Edit challenge setup' : 'Take to the Conclave', anchor, label: current ? 'Save setup' : 'Take to the Conclave',
+      fields: question + `<div class="ch-options" id="chOptions">${optionsHtml()}</div>`,
       onGo: async s => {
         if (pending) return 'Wait for the host settings to load.';
-        const allowed = checked(s, 'chProvider'), selection = $('#chSelection', s).value, dynamic = $('#chDynamic', s).value;
+        const allowed = checked(s, 'chProvider'), selection = radio(s, 'chSelection'), dynamic = radio(s, 'chDynamic');
         const eligible = options.participants.filter(p => allowed.includes(p.provider));
         const ids = selection === 'manual' ? eligible.filter(p => selected.has(p.agent_id)).map(p => p.agent_id) : current ? chiefPanel(eligible, current).map(p => p.agent_id) : [];
-        const question = current?.question || $('#chQuestion', s).value.trim();
+        const text = current?.question || $('#chQuestion', s).value.trim();
         if (current?.lead_id && !lead) return 'Choose a discussion lead.';
-        if (!question) return ['Enter a question or goal.', 'chQuestion'];
+        if (!text) return ['Enter a question or goal.', 'chQuestion'];
         if (!allowed.length) return 'Choose at least one allowed provider.';
         if (selection === 'manual' && !eligible.some(p => p.side === 'host' && ids.includes(p.agent_id))) return 'Choose at least one seat from the host team.';
         if (selection === 'chief' && !eligible.some(p => p.side === 'host' && chiefSeat(p))) return 'The host coordinator needs an allowed provider. Choose specific seats or change the allowed providers.';
@@ -75,51 +88,69 @@ export function createChallengesView({ $, $$, api, post, esc, ic, row, sec, pill
           const setup = { allowed_providers: allowed, selection, participant_ids: ids, dynamic };
           if (lead && lead !== current?.lead_id) setup.lead_id = lead;
           const result = current ? await api(challengePath(current.id), 'PATCH', { ...setup, revision: current.revision })
-            : await post('/challenges', { ...setup, source_team: team, host_team: options.host_team, question });
+            : await post('/challenges', { ...setup, source_team: team, host_team: options.host_team, question: text });
           await openD('challenges', routeArg(fromTeam, result.challenge.id), !!current);
         } catch (e) { return e.message; }
       } });
+    sh.classList.add('ch-sheet');
+    // The summary sits in the footer, beside Cancel and the one orange action.
+    $('.sheet-acts', sh)?.insertAdjacentHTML('afterbegin', '<span id="chPreview" class="ch-preview" aria-live="polite"></span>');
+    // One seat: its app's logo, name and role, its model, and the Starts and Lead tags; a checkbox when the operator chooses.
+    const seatRow = (p, { manual, on, starts, canLead, off }) => {
+      const role = off ? (p.provider ? `${providerName(p.provider)} is switched off` : 'Provider unverified')
+        : manual ? `${p.side === 'host' ? 'Host' : 'Requesting'} ${p.role || 'seat'}` : chiefSeat(p) ? `${p.side === 'host' ? 'Host' : 'Requesting'} coordinator` : 'May be invited';
+      const model = modelName(p.model);
+      const isLead = lead === p.agent_id;
+      return `<div class="ch-seat${off ? ' off' : ''}">`
+        + (manual ? `<input type="checkbox" name="chSeat" value="${esc(p.agent_id)}" aria-label="${esc(seatLabel(p))} joins"${on ? ' checked' : ''}${off ? ' disabled' : ''}>` : '')
+        + seatLogo(p.client) + `<span class="ch-seat-who"><b>${esc(seatLabel(p))}</b><small>${esc(role)}</small></span>`
+        + (model ? `<span class="ap-model${/^(Fable|Opus)$/.test(model) ? ' top' : ''}">${esc(model)}</span>` : '')
+        + '<span class="ch-tags">' + (starts ? '<span class="ch-tag st">Starts</span>' : '')
+        + (canLead ? `<button type="button" class="ch-lead${isLead ? ' on' : ''}" data-ch-lead="${esc(p.agent_id)}" aria-pressed="${isLead}" aria-label="${esc(seatLabel(p))} leads">Lead</button>` : '')
+        + '</span></div>';
+    };
     function updateSeats() {
-      const allowed = checked(sh, 'chProvider'), manual = $('#chSelection', sh).value === 'manual';
+      const allowed = checked(sh, 'chProvider'), manual = radio(sh, 'chSelection') === 'manual';
       const people = options.participants.filter(p => allowed.includes(p.provider));
       const ineligible = options.participants.filter(p => !allowed.includes(p.provider));
-      const renderChoice = p => `<label class="ch-seat"><input type="checkbox" name="chSeat" value="${esc(p.agent_id)}"${selected.has(p.agent_id) ? ' checked' : ''}><span><b>${esc(seatLabel(p))}</b><small>${esc(runtime(p))}</small></span></label>`;
-      const group = side => people.filter(p => p.side === side);
       const automatic = chiefPanel(people, current);
-      $('#chSeats', sh).innerHTML = manual ? ['source','host'].filter(s => group(s).length).map(s => `<fieldset class="ch-field"><legend>${s === 'source' ? 'Requesting team' : 'Host team'}</legend>${group(s).map(renderChoice).join('')}</fieldset>`).join('')
-        : `<div class="ch-field"><b>${current ? 'Participants after saving' : 'Receives the question at start'}</b>${renderSeats(automatic) || '<p class="meta">No eligible coordinator.</p>'}</div>`
-          + (people.some(p => !automatic.includes(p)) ? `<details><summary>Seats the coordinator may invite</summary>${renderSeats(people.filter(p => !automatic.includes(p)))}</details>` : '');
-      if (ineligible.length) $('#chSeats', sh).insertAdjacentHTML('beforeend', `<details><summary>${ineligible.length} unavailable with these providers</summary>${renderSeats(ineligible)}</details>`);
       const audience = manual ? people.filter(p => selected.has(p.agent_id)) : automatic;
-      updateLead(audience);
-      $('#chPreview', sh).textContent = `${current ? 'Setup' : 'Start'} with ${audience.length} ${audience.length === 1 ? 'seat' : 'seats'} · ${terms($('#chDynamic', sh).value)[0]}`;
-      const hasHost = audience.some(p => p.side === 'host' && (manual || chiefSeat(p)));
-      if (!hasHost) $('#chPreview', sh).textContent = manual ? 'Choose at least one eligible host seat.' : 'The host coordinator needs an allowed provider. Choose specific seats or confirm a provider in the seat’s Effective setup.';
-      $('#fbGo', sh).disabled = pending || !allowed.length || !hasHost || (!!current?.lead_id && !lead);
-    }
-    function updateLead(audience) {
-      const field = $('#chLeadField', sh);
-      const seats = audience.map(p => [p.agent_id, seatLabel(p)]);
       if (!audience.some(p => p.agent_id === lead)) lead = '';
+      const starts = p => (lead ? lead === p.agent_id : audience.includes(p));
+      const order = [...(manual ? people : [...automatic, ...people.filter(p => !automatic.includes(p))]), ...ineligible];
+      $('#chSeats', sh).innerHTML = order.map(p => {
+        const off = !people.includes(p);
+        return seatRow(p, { manual, on: selected.has(p.agent_id), off, starts: !off && audience.includes(p) && starts(p), canLead: !off && audience.includes(p) });
+      }).join('') || '<p class="meta">No seats can join from these teams.</p>';
       const existing = !!current?.lead_id;
-      const choices = [[ '', existing ? 'Choose a lead' : 'Open discussion' ], ...seats];
-      field.innerHTML = selField('chLead', 'Discussion lead', choices, lead)
-        + (lead ? '<p class="meta">The lead opens the question, gathers evidence and recommends a decision for you.</p>' : '')
-        + (existing && lead !== current.lead_id ? '<p class="meta">Changing the lead starts a new opening turn.</p>' : '');
+      $('#chLeadHelp', sh).textContent = lead ? 'The lead opens the question, gathers evidence and recommends a decision for you.'
+        + (existing && lead !== current.lead_id ? ' Changing the lead starts a new opening turn.' : '')
+        : existing ? 'Choose a lead: tap Lead on a seat.' : 'No lead: an open discussion. Tap Lead on a seat to have one seat lead.';
+      const hasHost = audience.some(p => p.side === 'host' && (manual || chiefSeat(p)));
+      const missing = !allowed.length ? 'Switch on at least one provider.'
+        : !hasHost ? (manual ? 'Choose at least one eligible host seat.' : 'The host coordinator needs an allowed provider. Choose the seats yourself or switch on its provider.')
+        : existing && !lead ? 'Choose a discussion lead.' : '';
+      const n = manual ? audience.length : people.length;
+      const leadName = lead ? seatLabel(options.participants.find(p => p.agent_id === lead) || { agent_id: lead }) + ' leads' : 'Open discussion';
+      $('#chPreview', sh).textContent = missing || `${n} ${n === 1 ? 'seat' : 'seats'} · ${terms(radio(sh, 'chDynamic'))[0]} · ${leadName}`;
+      $('#chPreview', sh).classList.toggle('bad', !!missing);
+      $('#fbGo', sh).disabled = pending || !!missing;
     }
-    const changeOptions = () => {
-      dynamicHelp(sh, $('#chDynamic', sh).value); updateSeats();
-    };
+    sh.addEventListener('click', e => {
+      const b = e.target.closest?.('[data-ch-lead]');
+      if (!b) return;
+      const id = b.dataset.chLead;
+      lead = lead === id ? '' : id; // at most one lead; tapping the lead again makes it an open discussion
+      updateSeats();
+      $$('[data-ch-lead]', sh).find(x => x.dataset.chLead === id)?.focus();
+    });
     sh.addEventListener('change', e => {
       if (e.target.name === 'chSeat') {
         if (e.target.checked) selected.add(e.target.value); else selected.delete(e.target.value);
-        const visible = checked(sh, 'chSeat');
-        updateLead(options.participants.filter(p => visible.includes(p.agent_id)));
-        const n = visible.length;
-        $('#chPreview', sh).textContent = `${current ? 'Setup' : 'Start'} with ${n} ${n === 1 ? 'seat' : 'seats'} · ${terms($('#chDynamic', sh).value)[0]}`;
-        $('#fbGo', sh).disabled = pending || (!!current?.lead_id && !lead) || !options.participants.some(p => p.side === 'host' && visible.includes(p.agent_id));
-      } else if (e.target.id === 'chLead') { lead = e.target.value; updateSeats(); $('#chLead', sh).focus(); }
-      else if (e.target.name === 'chProvider' || ['chSelection', 'chDynamic'].includes(e.target.id)) changeOptions();
+        updateSeats();
+        const v = e.target.value;
+        $$('input[name="chSeat"]', sh).find(x => x.value === v)?.focus();
+      } else if (['chProvider', 'chSelection', 'chDynamic'].includes(e.target.name)) updateSeats();
     });
     const host = $('#chHost', sh);
     if (host) host.onchange = async () => {
@@ -129,20 +160,20 @@ export function createChallengesView({ $, $$, api, post, esc, ic, row, sec, pill
         const updated = await api(path + '&host_team=' + encodeURIComponent(host.value));
         if (seq !== change) return;
         options = updated; selected = new Set(); pending = false;
-        $('#chOptions', sh).innerHTML = optionsHtml(); $('#fbErr', sh).textContent = ''; changeOptions();
+        $('#chOptions', sh).innerHTML = optionsHtml(); $('#fbErr', sh).textContent = ''; updateSeats();
       } catch (e) {
         if (seq !== change) return;
-        $('#fbErr', sh).textContent = e.message; host.value = options.host_team; pending = false; changeOptions();
+        $('#fbErr', sh).textContent = e.message; host.value = options.host_team; pending = false; updateSeats();
       }
     };
-    changeOptions();
+    updateSeats();
   }
   async function list(team) {
     const { challenges } = await api(teamPath(team) + '/challenges');
     const start = e => run(() => editor(team, e.currentTarget));
     return { cardLayout: 'header', t: `${ic('chat')}Challenges`, here: { label: 'Challenges' },
-      a: `<button type="button" class="btn sm pri" id="chStart">${ic('plus')}Bring a challenge</button>`,
-      dbar: { title: 'Challenges', act: `<button type="button" class="ibtn" data-ch-start aria-label="Bring a challenge">${ic('plus')}</button>` },
+      a: `<button type="button" class="btn sm pri" id="chStart">${ic('plus')}Take to the Conclave</button>`,
+      dbar: { title: 'Challenges', act: `<button type="button" class="ibtn" data-ch-start aria-label="Take to the Conclave">${ic('plus')}</button>` },
       b: sec('Team challenges', challenges.length ? challenges.map(c => row({ title: c.question.split(/\r?\n/, 1)[0], meta: `${c.source_name} → ${c.host_name} · ${terms(c.dynamic)[0]}`, trail: pill(c.status === 'closed' ? 'Closed' : stages[c.stage] || 'Open', c.stage === 'decision' && c.status !== 'closed' ? 'warn' : c.status === 'closed' ? 'idle' : 'ok'), href: link(routeArg(team,c.id)), chev: true })).join('') : '<p class="meta">No challenges yet.</p>'),
       after() { $$('#chStart,[data-ch-start]').forEach(b => b.onclick = start); } };
   }

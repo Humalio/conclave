@@ -68,5 +68,6 @@
   "0296_repository_checkpoint_lifetime.sql": "3448669e8da5f6e720a4331a1621994afc637b6229727d064c5d1111b884670b",
   "0297_connector_skill_usage.sql": "b15b4e7883e48e9c4f7aba8759712ae6745051ff889a5480a137f1d971c4e6b7",
   "0298_kg_explorer.sql": "c737c494cdf118f55772c2fa6cb2d1532908f9fed3802af16b00a80f744fad19",
-  "0299_bp_auto_agent.sql": "6802dd7fbe257689a706415bcdc7754e748fc5c87b5e316145ad9fddd6127b02"
+  "0299_bp_auto_agent.sql": "6802dd7fbe257689a706415bcdc7754e748fc5c87b5e316145ad9fddd6127b02",
+  "0300_bp_walled_team_part.sql": "1de6e5532035a5739ab759daf0bf0f8ec9d2b03a2f4a4df75c73931f456ef609"
 }

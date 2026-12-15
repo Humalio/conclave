@@ -538,9 +538,9 @@ describe('Teams with one team in the project', () => {
 });
 
 describe('highlighted project tools', () => {
-  it('marks Budget, Bring a challenge and Task drafts & backlog with an accent flag, not by their labels', () => {
+  it('marks Budget, Take to the Conclave and Task drafts & backlog with an accent flag, not by their labels', () => {
     expect(fn('function prjPopActs(')).toContain("{ label: 'Budget', icon: 'note', accent: true, fn:");
-    expect(team).toContain("{ label: 'Bring a challenge', icon: 'plus', accent: true, fn:");
+    expect(team).toContain("{ label: 'Take to the Conclave', icon: 'plus', accent: true, fn:");
     expect(team).toContain("{ label: 'Task drafts & backlog', icon: 'note', accent: true, fn:");
     // The other project tools stay plain.
     for (const label of ['Project repository', 'Export', 'Challenges', 'Log work…', 'Discarded']) {

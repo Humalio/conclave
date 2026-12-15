@@ -13,6 +13,7 @@ import { issueText, type Warning } from './plain.js';
 import { NOT_COUNTED } from '../teams/teams.js';
 import { isRetired, isOpen, paperDrop, paperStep } from './browse.js';
 import { parseSystems } from './external.js';
+import { orderValues } from './facets.js';
 import { coverage, type Coverage, type TasksSeen } from './coverage.js';
 import { questions, blockingCount } from './questions.js';
 
@@ -48,7 +49,13 @@ const actorLabel = (kind: string, id: string | null, db?: Db) => {
 const autoRev = (db: Db, agent: string | null | undefined): { auto?: true; via?: string } => agent ? { auto: true, via: (db.prepare('SELECT label FROM agents WHERE id=?').get(agent) as { label: string } | undefined)?.label ?? 'their agent' } : {};
 const userName = (db: Db, kind: string, id: string | null): string | null => kind === 'operator' && id ? (db.prepare('SELECT username FROM admin_users WHERE id=?').get(id) as { username: string } | undefined)?.username ?? null : null;
 
-export interface Bar { done: number; total: number }
+/** status: how many items stand at each status, in the Blueprint's status order (the team page's stacked bars). */
+export interface Bar { done: number; total: number; status?: { value: string; count: number }[] }
+const byStatus = (xs: Item[]): { value: string; count: number }[] => {
+  const n = new Map<string, number>();
+  for (const x of xs) if (x.status) n.set(x.status, (n.get(x.status) ?? 0) + 1);
+  return orderValues('status', [...n].map(([value, count]) => ({ value, label: value, count }))).map(({ value, count }) => ({ value, count }));
+};
 /** The hypothesis statuses the research screen's Needs evidence list holds. */
 export const NEEDS_EVIDENCE = ['untested', 'testing', 'inconclusive'];
 export interface Measures {
@@ -57,7 +64,10 @@ export interface Measures {
   bars: Record<string, Bar>;
 }
 export interface Health { key: string; health: string; at: number; team_id: string | null; age_days: number; stale: boolean; escalate: boolean }
-export interface PaperState { key: string; title: string; status: string | null; target_at: number | null; team_id: string | null; supported: number; total: number; ready: boolean; holding: string[]; published_at?: number | null }
+export interface PaperState { key: string; title: string; status: string | null; target_at: number | null; team_id: string | null; supported: number; total: number; ready: boolean; holding: string[]; published_at?: number | null;
+  /** The paper's live claims (cut ones left out) by support, least supported first; a support no claim has is left out. */
+  support: { value: string; count: number }[] }
+const SUPPORT_ORDER = ['unsupported', 'contradicted', 'weak', 'supported'];
 
 export class BlueprintViews {
   constructor(private readonly db: Db, private readonly bp: Blueprint) {}
@@ -91,8 +101,8 @@ export class BlueprintViews {
     // Each total is the browse list it opens (§6.1): the live FRs and NFRs, criteria and milestones.
     const frs = [...st('fr'), ...st('nfr')].filter(liveOf), acs = st('ac').filter(liveOf), ms = st('milestone').filter(liveOf);
     return { kind, bars: {
-      frs: { done: count(frs, (f) => f.status === 'verified'), total: frs.length },
-      acs: { done: count(acs, (a) => a.status === 'passing'), total: acs.length },
+      frs: { done: count(frs, (f) => f.status === 'verified'), total: frs.length, status: byStatus(frs) },
+      acs: { done: count(acs, (a) => a.status === 'passing'), total: acs.length, status: byStatus(acs) },
       milestones: { done: count(ms, (m) => m.status === 'reached'), total: ms.length },
     } };
   }
@@ -133,8 +143,9 @@ export class BlueprintViews {
     const papers = items.filter((i) => i.kind === 'paper' && i.status !== 'dropped');
     const claims = papers.length ? this.bp.claimStates(projectId, { papers: papers.map((i) => i.key) }) : [];
     return papers.map((i) => {
-      const pp = Blueprint.readiness(claims.filter((c) => c.parent === i.key));
-      return { key: i.key, title: i.title, status: i.status, target_at: (i.fields['target_at'] as number | undefined) ?? null, team_id: i.team_id, supported: pp.supported, total: pp.total, ready: pp.ready, holding: pp.holding };
+      const mine = claims.filter((c) => c.parent === i.key), pp = Blueprint.readiness(mine), live = mine.filter((c) => c.status !== 'cut');
+      const support = SUPPORT_ORDER.map((value) => ({ value, count: live.filter((c) => c.support === value).length })).filter((x) => x.count > 0);
+      return { key: i.key, title: i.title, status: i.status, target_at: (i.fields['target_at'] as number | undefined) ?? null, team_id: i.team_id, supported: pp.supported, total: pp.total, ready: pp.ready, holding: pp.holding, support };
     }).sort((a, b) => (a.target_at ?? Infinity) - (b.target_at ?? Infinity) || a.key.localeCompare(b.key));
   }
 

@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { buildApp, type App } from '../src/app.js';
 import type { Op } from '../src/blueprint/blueprint.js';
 import { splitBody, slugCode, findCodes, glossaryOf, resolve, acceptanceEmpty, citedSources, citedRefs, isItemKey, trimCited, warn, issueText, classifySource, warningText, leadingCode, EMPTY_AC_TITLE } from '../src/blueprint/plain.js';
+import { COORDINATOR_FOLDER_NOTE } from '../src/teams/teams.js';
 import { Sources } from '../src/blueprint/sources.js';
 import { testConfig } from './hub.js';
 
@@ -286,7 +287,8 @@ describe('standing (E1)', () => {
 describe('sources (E4)', () => {
   it('resolves for the operator by exact path, under a team folder and by unique name, and says Found at', async () => {
     const s = new Sources(app.db, app.vault);
-    expect(s.folders(P, team)).toEqual(['ECHO Papers (copy 2026-11-10)', 'Projects/Lab']);
+    // The folders every coordinator reads (90 Templates by default) are searched too (fb_ofcxaztsjbwzo).
+    expect(s.folders(P, team)).toEqual(['90 Templates', 'ECHO Papers (copy 2026-11-10)', 'Projects/Lab']);
     expect(s.folders(P, null)).toEqual(s.folders(P, team));
     const r = await s.resolve(P, team, ['Projects/Lab/notes.md', 'notes.md', 'Develop/projects/flexout/experiments/c2/ledger_c2.md', 'protocol', 'Nowhere/x.md', 'f6f163d', 'HR/pay.md']);
     expect(r).toEqual([
@@ -308,6 +310,27 @@ describe('sources (E4)', () => {
     expect(r.map((x) => x.path)).toEqual([lab, lab, lab, lab, pro, pro, lab]);
     // Found at the cited path (from the root, with or without the alias or .md): no "Found at" note.
     expect(r.map((x) => 'cited' in x)).toEqual([false, false, false, true, true, false, true]);
+  });
+
+  it('a cited folder is the source when no file matches, and the coordinator\'s shared folders are searched (fb_ofcxaztsjbwzo)', async () => {
+    mkdirSync(join(dir, 'vault', 'Shared', 'Drafts', 'Manuscript'), { recursive: true });
+    writeFileSync(join(dir, 'vault', 'Shared', 'Drafts', 'Manuscript', 'ch1.md'), '# one\n');
+    // A team rule from the "folders every coordinator reads" grant, copied from one of the member's rules.
+    const row = app.db.prepare('SELECT * FROM permission_rules WHERE policy_id=(SELECT policy_id FROM credentials WHERE id=?) LIMIT 1').get(cred) as Record<string, unknown>;
+    const shared = { ...row, id: 'rule_shared_drafts', resource: 'path:/vault/Shared/Drafts/**', actions: JSON.stringify(['fs.read']), note: `team Lab: ${COORDINATOR_FOLDER_NOTE}` };
+    app.db.prepare(`INSERT INTO permission_rules (${Object.keys(shared).join(',')}) VALUES (${Object.keys(shared).map(() => '?').join(',')})`).run(...(Object.values(shared) as never[]));
+    const s = new Sources(app.db, app.vault);
+    expect(s.folders(P, team)).toContain('Shared/Drafts');
+    expect(await s.resolve(P, team, ['Projects/Lab/Records', 'Records/', 'Manuscript', 'HR', 'Nowhere'])).toEqual([
+      { text: 'Projects/Lab/Records', where: 'vault', path: '/vault/Projects/Lab/Records', folder: true },
+      { text: 'Records/', where: 'vault', path: '/vault/Projects/Lab/Records', folder: true, cited: 'Records/' },
+      { text: 'Manuscript', where: 'vault', path: '/vault/Shared/Drafts/Manuscript', folder: true, cited: 'Manuscript' },
+      { text: 'HR', where: 'vault', path: '/vault/HR', folder: true }, // the operator reads the whole vault
+      { text: 'Nowhere', where: 'missing' },
+    ]);
+    // A file of that name still wins over a folder.
+    expect((await s.resolve(P, team, ['Manuscript/ch1.md']))[0]).toMatchObject({ where: 'vault', path: '/vault/Shared/Drafts/Manuscript/ch1.md' });
+    app.db.prepare("DELETE FROM permission_rules WHERE id='rule_shared_drafts'").run();
   });
 
   it.runIf(HAS_ACCOUNT_PROVIDER)('a member gets missing for a file outside their grant, the same answer as for no file', async () => {

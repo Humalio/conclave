@@ -125,6 +125,14 @@ describe('browse lists (BLUEPRINT-02 to 06)', () => {
       expect(s.measures.bars.frs.total).toBe(25);
       expect(s.measures.bars.acs.total).toBe((await get(`/projects/${P}/browse?kind=ac&sel=live${t}`)).body.total);
       expect(s.measures.bars.milestones.total).toBe((await get(`/projects/${P}/browse?kind=milestone&sel=live${t}`)).body.total);
+      // The team page's stacked bars: the same counts, in the same order, as the list's rail ("Where they stand").
+      const pair = (x: { value: string; count: number }) => ({ value: x.value, count: x.count });
+      for (const [bar, kind] of [['frs', 'fr,nfr'], ['acs', 'ac']] as const) {
+        const ins = (await get(`/projects/${P}/browse?kind=${kind}&sel=live&ins=1${t}`)).body.insights;
+        expect(s.measures.bars[bar].status).toEqual(ins.status.map(pair));
+        expect(s.measures.bars[bar].status.reduce((n: number, x: { count: number }) => n + x.count, 0)).toBe(s.measures.bars[bar].total);
+      }
+      expect(s.measures.bars.frs.status.length).toBeGreaterThan(1);
       expect(s.risks.open).toBe((await get(`/projects/${P}/browse?kind=risk&sel=open${t}`)).body.total);
       expect(s.dropped).toBe((await get(`/projects/${P}/browse?sel=dropped${t}`)).body.total);
     }

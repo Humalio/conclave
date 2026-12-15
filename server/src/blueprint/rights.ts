@@ -31,6 +31,8 @@ export interface RightCtx {
    * `since` is when the delegation started: items the agent created after it are its own.
    */
   contributor?: { agentId: string; since: number; delegate: string } | null;
+  /** The caller holds its team's reviewer seat: it may write the review field of a proposed decision in its part (docs/decisions.md, Designs). */
+  reviewer?: boolean;
 }
 /** `decided`: applied only because the operator lets this coordinator agree requirements (audited, in the operator's digest). */
 export interface OpRight { verdict: Verdict; why: string; decided?: boolean; rule?: BpRule }
@@ -185,13 +187,19 @@ function upsertRight(op: Extract<Op, { op: 'upsert' }>, c: RightCtx): OpRight {
       if (!own) return r(P, `${k} is outside your team's part`);
       return r(PAPER_OPEN.includes(parent?.status ?? '') ? A : P, `${parentKey} is ${parent?.status}; its claims need the operator`);
     }
-    case 'decision':
+    case 'decision': {
+      // The reviewer writes a proposed design's review, and nothing else on it (docs/decisions.md, Designs).
+      const reviewOnly = !!cur && changedFields.length === 1 && changedFields[0] === 'review' && !moved && !teamChange
+        && (op.title === undefined || op.title.trim() === cur.title) && (op.body === undefined || op.body === cur.body)
+        && (op.parent_key === undefined || op.parent_key === cur.parent_key) && (op.position === undefined || op.position === cur.position);
+      if (member && c.reviewer && reviewOnly && own && was === 'proposed') return r(A, '');
       if (member) return !cur && own && to === 'proposed'
         ? r(P, 'a new decision in your part can be proposed for approval')
         : r(D, 'members may propose a new decision in their part; changes to existing decisions are the coordinator’s and operator’s');
       if (act || was !== 'proposed') return r(P, `accepting, rejecting or changing a settled decision (${k}) is the operator's`);
       if (c.othersLead && !own) return r(P, `${k} is not in your team's part; the shared decisions are the lead team's`);
       return r(A, '');
+    }
     case 'milestone': case 'release':
       if (member) return r(D, `${kind}s are the coordinator's and the operator's`);
       if (!own) return r(P, `${k} is outside your team's part`);

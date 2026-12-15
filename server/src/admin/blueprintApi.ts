@@ -439,7 +439,7 @@ export function registerBlueprintApi(api: FastifyInstance, d: BlueprintApiDeps, 
       if (!x.manuscript) return { ...x, manuscript: null };
       const [m] = d.sources ? await d.sources.resolve(p.id, x.team_id, [x.manuscript], req.member) : [];
       // The text is the paper's own field (Blueprint content); only the vault path that opens it is gated.
-      return { ...x, manuscript: m ? { text: m.text, where: m.where, ...(m.path ? { path: m.path } : {}) } : { text: x.manuscript, where: 'missing' } };
+      return { ...x, manuscript: m ? { text: m.text, where: m.where, ...(m.path ? { path: m.path } : {}), ...(m.folder ? { folder: true } : {}) } : { text: x.manuscript, where: 'missing' } };
     }));
     return { ...r, papers, project_id: p.id };
   });

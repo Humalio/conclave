@@ -278,7 +278,7 @@ describe('summary and export', () => {
   it('summarises the project and one team part for the card and the Overview', async () => {
     const s = await get(`/projects/${P}/summary`);
     expect(s.body).toMatchObject({ project: { id: P, key: 'ECHO', kind: 'implementation' }, scope: 'project', teams: 2, health: { health: 'at_risk', stale: false } });
-    expect(s.body.measures.bars.frs).toEqual({ done: 0, total: 1 });
+    expect(s.body.measures.bars.frs).toMatchObject({ done: 0, total: 1 });
     expect(s.body.nearest_paper).toMatchObject({ key: 'PAP-1', supported: 2, total: 2, ready: true });
     expect(s.body.risks).toMatchObject({ open: 1, top: [{ key: 'RK-01', impact: 'high' }] });
     expect(s.body.parts.map((x: any) => x.team.name)).toEqual(['Signals Lab', 'Tern-9 Keepers']);

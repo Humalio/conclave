@@ -42,7 +42,7 @@ it('opens a listed challenge in the team from which it was accessed', async () =
   const result = await createView({ ...helpers, api, link: (id: string) => '#challenges/' + id }).view('strategy');
   expect(api).toHaveBeenCalledWith('/teams/strategy/challenges');
   expect(result.b).toContain('#challenges/strategy|q1');
-  expect(result.a).toContain('Bring a challenge');
+  expect(result.a).toContain('Take to the Conclave');
 });
 
 
@@ -296,5 +296,148 @@ describe('the header actions still do their work', () => {
     buttons.adopt.onclick!();
     await sheets[0].onGo({});
     expect(calls).toContainEqual(['/challenges/q1', 'PATCH', { revision: 7, lead_id: 'designer', adopt_decision: true }]);
+  });
+});
+
+describe('Take to the Conclave', () => {
+  // Invented seats: the host team's coordinator (Anthropic), a host analyst (OpenAI) and the requesting team's coordinator (gateway).
+  const seats = [
+    { agent_id: 'chief', label: 'Chief of Staff', role: 'coordinator', side: 'host', provider: 'anthropic', client: 'claude', model: 'claude-opus-4' },
+    { agent_id: 'analyst', label: 'Engineering Advisor', role: 'analyst', side: 'host', provider: 'openai', client: 'codex', model: 'gpt-5' },
+    { agent_id: 'asker', label: 'Research Critic', role: 'coordinator', side: 'source', provider: 'gateway', client: null, model: null },
+  ];
+  const choices = { host_team: 'strategy', hosts: [{ id: 'strategy', name: 'Strategy & Governance' }], participants: seats,
+    defaults: { allowed_providers: ['anthropic', 'openai', 'gateway'], dynamic: 'brainstorm' } };
+  // A stand-in for the sheet: it keeps what the inputs hold and answers the selectors the editor reads.
+  const open = async (extra: object = {}) => {
+    const state = { providers: new Set(['anthropic', 'openai', 'gateway']), selection: 'chief', dynamic: 'brainstorm', question: 'Move the rollout?', seats: new Set<string>() };
+    const els: Record<string, any> = {
+      '#chSeats': { innerHTML: '' }, '#chLeadHelp': { textContent: '' }, '#fbGo': { disabled: false }, '#fbErr': { textContent: '' },
+      '#chPreview': { textContent: '', classList: { toggle: vi.fn() } }, '#chQuestion': { get value() { return state.question; } },
+      '.sheet-acts': { insertAdjacentHTML: vi.fn() },
+    };
+    const on: Record<string, (e: object) => void> = {};
+    const sh = { classList: { add: vi.fn() }, addEventListener: (type: string, fn: (e: object) => void) => { on[type] = fn; } };
+    let sheet!: { title: string; label: string; fields: string; onGo: (s: object) => Promise<unknown> };
+    const post = vi.fn(async () => ({ challenge: { id: 'q9' } })), openD = vi.fn();
+    const $ = (sel: string) => {
+      const radio = /^input\[name="(chSelection|chDynamic)"\]:checked$/.exec(sel);
+      if (radio) return { value: radio[1] === 'chSelection' ? state.selection : state.dynamic };
+      return els[sel] ?? null;
+    };
+    const $$ = (sel: string) => sel === 'input[name="chProvider"]:checked' ? [...state.providers].map(value => ({ value }))
+      : sel === 'input[name="chSeat"]:checked' ? [...state.seats].map(value => ({ value })) : [];
+    await createView({ ...helpers, $, $$, post, openD, api: async () => choices, teamName: String,
+      selField: (id: string) => `<select id="${id}"></select>`,
+      seatLogo: (client: string) => `<logo ${client}>`, modelName: (m: string) => (m ? m.toUpperCase() : ''),
+      fbSheet: (o: typeof sheet) => { sheet = o; return sh; }, ...extra }).editor('research');
+    const lead = (id: string) => on.click({ target: { closest: () => ({ dataset: { chLead: id } }) } });
+    const change = (name: string, value = '', checked = true) => on.change({ target: { name, value, checked, id: '' } });
+    return { sheet, els, state, lead, change, post, openD, go: () => sheet.onGo(sh) };
+  };
+
+  it('is named Take to the Conclave in the team menu, the sheet, its start button and the Challenges page', async () => {
+    const js = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+    expect(js).toContain("{ label: 'Take to the Conclave', icon: 'plus', accent: true, fn:");
+    expect(js + source).not.toContain('Bring a challenge');
+    const { sheet } = await open();
+    expect(sheet.title).toBe('Take to the Conclave');
+    expect(sheet.label).toBe('Take to the Conclave');
+    const page = await createView({ ...helpers, api: async () => ({ challenges: [] }) }).view('strategy');
+    expect(page.a).toContain('Take to the Conclave</button>');
+    expect(page.t).toContain('Challenges');
+  });
+
+  it('asks in four numbered steps, with cards for how to work and switches for the providers instead of dropdowns', async () => {
+    const { sheet } = await open();
+    const at = (text: string) => sheet.fields.indexOf(text);
+    for (const [n, title] of ['The question', 'How to work', 'Who joins', 'Providers allowed'].entries()) expect(at(`${n + 1} · ${title}</h3>`), title).toBeGreaterThan(-1);
+    expect(at('1 · The question')).toBeLessThan(at('2 · How to work'));
+    expect(sheet.fields).toContain('Hosted by Strategy & Governance</p>');
+    // How to work: one radio group of three cards, each with its icon, name and outcome; the host's default is chosen.
+    expect(sheet.fields).toContain('<div class="ch-ways" role="radiogroup" aria-label="How to work">');
+    expect(sheet.fields.match(/<label class="ch-way"><input type="radio" name="chDynamic"/g)).toHaveLength(3);
+    expect(sheet.fields).toContain('<input type="radio" name="chDynamic" value="brainstorm" checked>');
+    expect(sheet.fields).toContain('<b>Prototype to decide</b><span class="ch-way-out">A small test with a success criterion and a decision.</span>');
+    // Who joins: a two-way switch.
+    expect(sheet.fields).toContain('<input type="radio" name="chSelection" value="chief" checked><span>Coordinator chooses</span>');
+    expect(sheet.fields).toContain('<input type="radio" name="chSelection" value="manual"><span>I choose</span>');
+    // Providers: a pill per provider with its logo and a switch, all on to start with.
+    expect(sheet.fields.match(/role="switch" class="ch-sw" name="chProvider"/g)).toHaveLength(3);
+    expect(sheet.fields).toContain('ap-logo ap-cl');
+    expect(sheet.fields).toContain('<span>Private gateway</span><input type="checkbox" role="switch" class="ch-sw" name="chProvider" value="gateway" checked>');
+    expect(sheet.fields).toContain('Seats on a provider you switch off can’t join.');
+    expect(sheet.fields).not.toMatch(/<select id="ch(Dynamic|Selection|Lead)"/);
+  });
+
+  it('shows each seat with its logo, role and model, marks who starts, and offers one Lead tag that toggles', async () => {
+    const { els, lead } = await open();
+    const html = () => els['#chSeats'].innerHTML as string;
+    expect(html()).toContain('<logo claude><span class="ch-seat-who"><b>Chief of Staff</b><small>Host coordinator</small></span><span class="ap-model">CLAUDE-OPUS-4</span>');
+    expect(html()).toContain('<b>Engineering Advisor</b><small>May be invited</small>');
+    expect(html()).toContain('<span class="ch-tag st">Starts</span>');
+    // Coordinator chooses: the coordinators receive the question and can lead; the others are only invited.
+    expect(html().match(/data-ch-lead=/g)).toHaveLength(2);
+    expect(html()).not.toContain('data-ch-lead="analyst"');
+    expect(els['#chPreview'].textContent).toBe('3 seats · Brainstorm · Open discussion');
+    lead('chief');
+    expect(html()).toContain('class="ch-lead on" data-ch-lead="chief" aria-pressed="true"');
+    expect(html().match(/Starts/g)).toHaveLength(1);
+    expect(els['#chPreview'].textContent).toBe('3 seats · Brainstorm · Chief of Staff leads');
+    lead('asker'); // at most one lead
+    expect(html().match(/class="ch-lead on"/g)).toHaveLength(1);
+    expect(html()).toContain('data-ch-lead="asker" aria-pressed="true"');
+    lead('asker'); // tapping the lead again: an open discussion
+    expect(html()).not.toContain('ch-lead on');
+    expect(els['#chPreview'].textContent).toBe('3 seats · Brainstorm · Open discussion');
+  });
+
+  it('dims the seats of a provider that is switched off and says in the summary what is missing', async () => {
+    const { els, state, change, go } = await open();
+    state.providers.delete('openai'); change('chProvider', 'openai', false);
+    expect(els['#chSeats'].innerHTML).toContain('<div class="ch-seat off"><logo codex><span class="ch-seat-who"><b>Engineering Advisor</b><small>OpenAI is switched off</small>');
+    expect(els['#chPreview'].textContent).toBe('2 seats · Brainstorm · Open discussion');
+    expect(els['#fbGo'].disabled).toBe(false);
+    state.providers.delete('anthropic'); change('chProvider', 'anthropic', false);
+    expect(els['#chPreview'].textContent).toBe('The host coordinator needs an allowed provider. Choose the seats yourself or switch on its provider.');
+    expect(els['#chPreview'].classList.toggle).toHaveBeenLastCalledWith('bad', true);
+    expect(els['#fbGo'].disabled).toBe(true);
+    expect(await go()).toContain('The host coordinator needs an allowed provider.');
+    state.providers.clear(); change('chProvider', 'gateway', false);
+    expect(els['#chPreview'].textContent).toBe('Switch on at least one provider.');
+    expect(await go()).toBe('Choose at least one allowed provider.');
+  });
+
+  it('with I choose, gives each seat a checkbox and needs a host seat before it starts', async () => {
+    const { els, state, change, lead, go, post } = await open();
+    state.selection = 'manual'; change('chSelection', 'manual');
+    expect(els['#chSeats'].innerHTML.match(/<input type="checkbox" name="chSeat"/g)).toHaveLength(3);
+    expect(els['#chPreview'].textContent).toBe('Choose at least one eligible host seat.');
+    expect(els['#fbGo'].disabled).toBe(true);
+    state.seats.add('analyst'); change('chSeat', 'analyst', true);
+    expect(els['#chSeats'].innerHTML).toContain('value="analyst" aria-label="Engineering Advisor joins" checked');
+    expect(els['#chPreview'].textContent).toBe('1 seat · Brainstorm · Open discussion');
+    lead('analyst');
+    state.dynamic = 'prototype'; change('chDynamic', 'prototype');
+    expect(els['#chPreview'].textContent).toBe('1 seat · Prototype to decide · Engineering Advisor leads');
+    await go();
+    expect(post).toHaveBeenCalledWith('/challenges', { allowed_providers: ['anthropic', 'openai', 'gateway'], selection: 'manual', participant_ids: ['analyst'],
+      dynamic: 'prototype', lead_id: 'analyst', source_team: 'research', host_team: 'strategy', question: 'Move the rollout?' });
+  });
+
+  it('starts a challenge with the same request body as before', async () => {
+    const { lead, go, post, openD } = await open();
+    lead('chief');
+    await go();
+    expect(post).toHaveBeenCalledWith('/challenges', { allowed_providers: ['anthropic', 'openai', 'gateway'], selection: 'chief', participant_ids: [],
+      dynamic: 'brainstorm', lead_id: 'chief', source_team: 'research', host_team: 'strategy', question: 'Move the rollout?' });
+    expect(openD).toHaveBeenCalledWith('challenges', 'research|q9', false);
+  });
+
+  it('lays the cards out in a row on desktop and stacked on a phone', () => {
+    const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+    expect(css).toContain('.ch-ways{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))');
+    expect(css).toMatch(/@media \(max-width:767px\)\{\n {2}\.ch-ways\{grid-template-columns:minmax\(0,1fr\)\}/);
+    expect(css).toContain('.ch-seat{display:flex;flex-wrap:wrap;');
   });
 });

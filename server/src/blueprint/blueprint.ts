@@ -482,6 +482,8 @@ function itemTrust(r: ItemRow, mates: Set<string>, side?: TrustSide): Trust {
   const one = (kind: string, id: string | null): Trust => (L0_WRITERS.has(kind) || (own && kind === 'member') ? 'L0' : kind === 'agent' && id && mates.has(id) ? 'L1' : kind === 'member' && id && side?.teamText.has(id) ? 'L1' : 'L2');
   return lowestTrust([one(r.created_by_kind, r.created_by_id), one(r.updated_by_kind, r.updated_by_id)]);
 }
+/** Project-level kinds a walled team's new item keeps in its own part (ADR-016). */
+const WALLED_DEFAULT_KINDS = ['decision', 'risk', 'issue', 'reference'];
 const auditActor = (a: BpActor): Actor => a.kind === 'member' ? { kind: 'admin', id: a.id, role: 'member' } : ({ kind: a.kind === 'operator' ? 'admin' as const : a.kind === 'agent' ? 'agent' as const : 'system' as const, id: a.id });
 
 /** The id of a team question (team_ask): dec_ and its token. Any other text in unclear_ask is the question itself (§2.7). */
@@ -1718,7 +1720,10 @@ export class Blueprint {
 
     // Team part: tracks carry it; items inside a track take the track's; project-level items may name one.
     // A new track or paper written for a team (its bp_write or proposal) is that team's part unless the op says otherwise.
-    const ownable = !!KINDS[op.kind]!.track || op.kind === 'paper';
+    // So is a new decision, risk, issue or reference written for a walled team: at the project level it would be outside
+    // that team's part, and the wall would stop the team editing what it wrote (ADR-016).
+    const walledWriter = !!o.teamId && WALLED_DEFAULT_KINDS.includes(op.kind) && this.wallsOf(p.id).includes(o.teamId);
+    const ownable = !!KINDS[op.kind]!.track || op.kind === 'paper' || walledWriter;
     let teamId = op.team_id === undefined ? (cur ? cur.team_id : ownable && !parent && o.teamId ? o.teamId : null) : op.team_id;
     if (parent) teamId = parent.team_id;
     // A project-level question is in no team's part: it needs the operator (§4), so no team_id makes it a team's.
@@ -2874,8 +2879,14 @@ export class Blueprint {
     const rules = role === 'coordinator' ? this.activeRules(p.id, teamId) : undefined;
     // Contributor mode while the agent is delegated to a person (§4, Contributor column).
     const contributor = agentId ? this.contributorOf(agentId) : null;
-    const rights = ops.map((o) => {
-      const right = opRight(o, { role, teamId, row: look, replan, decides, keeps, othersLead, rules, contributor });
+    // The team's reviewer seat (team_members.role), which the blueprint role folds into member.
+    const reviewer = role === 'member' && !!agentId && !!this.db.prepare("SELECT 1 FROM team_members WHERE team_id=? AND agent_id=? AND role='reviewer' AND removed_at IS NULL").get(teamId, agentId);
+    // A walled team's new project-level item lands in its own part (write below), so judge it there too.
+    const walled = this.wallsOf(p.id).includes(teamId);
+    const rights = ops.map((o0) => {
+      const o: Op = walled && o0.op === 'upsert' && WALLED_DEFAULT_KINDS.includes(o0.kind) && o0.team_id === undefined && !o0.parent_key
+        && typeof o0.key === 'string' && !look(o0.key) ? { ...o0, team_id: teamId } : o0;
+      const right = opRight(o, { role, teamId, row: look, replan, decides, keeps, othersLead, rules, contributor, reviewer });
       if (o.op === 'upsert' && typeof o.key === 'string' && !o.key.endsWith('*') && !look(o.key)) {
         const parent = o.parent_key ? look(o.parent_key) : undefined;
         made.set(o.key, {

@@ -22,6 +22,8 @@ type Built = {
 };
 const built = (() => {
   const src = [line('const BP_SECTION = '), line('const bpSecN = '), line('const bpArg = '), line('const bpItemArg = '), line('const bpFiltStr = '), line('const bpPct = '), line('const bpTrack = '),
+    between('const BP_ST = {', 'const bpSt = '), line('const bpLabel = '), line('const BP_TONE_VAR = '), line('const bpStColor = '),
+    between('/* A stacked bar of status counts', '/* The row selected on a list'),
     between("/* The team page's Delivery and Papers cards", '/* What waits on a Blueprint for this viewer.'),
     'return { teamPaperTiles, teamDeliveryCard, tmPaperName, tmPaperState, tmDaysLeft };'].join('\n');
   const stubs: Record<string, unknown> = {
@@ -73,10 +75,37 @@ describe('the Delivery card', () => {
     expect(ms).toContain('href="#bp/prj_1%7CM2"');
   });
 
-  it('leaves out the failing tag when none fail, and says when none are unclear', () => {
+  it('leaves out the failing tag when none fail, and the unclear count when none are unclear', () => {
     const html = built.teamDeliveryCard(summary({ needs_me: { unclear: 0, failing_acs: 0 } }), 'tm_a');
     expect(html).not.toContain('failing</span>');
-    expect(html).toContain('None unclear');
+    expect(html).not.toContain('unclear');
+    expect(tiles(html)[0]).not.toContain('tm-tile-m');
+  });
+
+  it('shows requirements and criteria by status, as the Blueprint rail does, and the board bar as before', () => {
+    const bars = {
+      frs: { done: 4, total: 43, status: [{ value: 'draft', count: 20 }, { value: 'agreed', count: 12 }, { value: 'built', count: 7 }, { value: 'verified', count: 4 }, { value: 'dropped', count: 0 }] },
+      acs: { done: 1, total: 162, status: [{ value: 'open', count: 150 }, { value: 'passing', count: 1 }, { value: 'failing', count: 3 }, { value: 'waived', count: 8 }] },
+    };
+    const [req, ac, ms] = tiles(built.teamDeliveryCard(summary({ measures: { bars } }), 'tm_a'));
+    const segs = (tile: string) => [...tile.matchAll(/<i style="flex:(\d+) 1 0;background:var\((--[a-z]+)\)"><\/i>/g)].map((m) => `${m[1]} ${m[2]}`);
+    const legend = (tile: string) => [...(/<span class="bp-rleg">(.*?)<\/span><\/span>/.exec(tile)?.[1] ?? '').matchAll(/<\/i>([^<]+)/g)].map((m) => m[1]);
+    // Furthest along first, as the bar reads from the left; a status with nothing in it is left out of both.
+    expect(req).toContain('<span class="tm-tile-bar"><span class="bp-rstack" aria-hidden="true">');
+    expect(segs(req)).toEqual(['4 --ok', '7 --info', '12 --accent', '20 --idle']);
+    expect(legend(req)).toEqual(['Verified 4', 'Built 7', 'Agreed 12', 'Draft 20']);
+    expect(req).not.toContain('Dropped');
+    expect(req).toContain('<b>4</b><span class="tm-tile-of">/ 43</span>');
+    expect(req).not.toContain('bp-track');
+    expect(segs(ac)).toEqual(['8 --idle', '3 --bad', '1 --ok', '150 --idle']);
+    expect(legend(ac)).toEqual(['Waived 8', 'Failing 3', 'Passing 1', 'Open 150']);
+    expect(ac).toContain('<span class="pill bad">3 failing</span>');
+    expect(ms).toContain('class="pb bp-track"');
+    expect(ms).not.toContain('bp-rstack');
+    // The rail draws its card with the same builder, and the legend wraps on a phone.
+    expect(js).toMatch(/function bpRail[\s\S]*?S = bpStanding\(ins\.status\)/);
+    expect(js.match(/class="bp-rleg"/g)).toHaveLength(1);
+    expect(css).toMatch(/\.bp-rleg\{display:flex;flex-wrap:wrap/);
   });
 
   it('points to Project Management when nothing is planned', () => {
@@ -151,8 +180,27 @@ describe('the Papers card', () => {
     expect(motion).toContain('>Paper C</span><span class="pill idle">Early</span>');
     expect(motion).toContain('2 of 11 claims supported');
     expect(width(motion)).toBe(18);
-    expect(motion).toContain('No deadline set');
+    // No deadline: nothing is said about one.
+    expect(motion).not.toContain('No deadline set');
+    expect(motion).not.toContain('tm-tile-f');
     expect(html).not.toMatch(/chev/);
+  });
+
+  it('shows a paper\'s claims by support in the rail\'s stacked bar, and drops the supported bar', () => {
+    const support = [{ value: 'unsupported', count: 6 }, { value: 'contradicted', count: 1 }, { value: 'weak', count: 2 }, { value: 'supported', count: 2 }];
+    const [motion, none] = tiles(built.teamPaperTiles(summary([{ ...papers[2], support }, { key: 'PAP-9', title: 'Empty (Nine)', supported: 0, total: 0, support: [] }])));
+    const segs = [...motion.matchAll(/<i style="flex:(\d+) 1 0;background:var\((--[a-z]+)\)"><\/i>/g)].map((m) => `${m[1]} ${m[2]}`);
+    const legend = [...(/<span class="bp-rleg">(.*?)<\/span><\/span>/.exec(motion)?.[1] ?? '').matchAll(/<\/i>([^<]+)/g)].map((m) => m[1]);
+    expect(motion).toContain('<span class="tm-tile-bar"><span class="bp-rstack" aria-hidden="true">');
+    expect(segs).toEqual(['2 --ok', '2 --warn', '1 --bad', '6 --idle']);
+    expect(legend).toEqual(['Supported 2', 'Not decided 2', 'Contradicted 1', 'No evidence yet 6']);
+    expect(motion).not.toContain('bp-track');
+    // The title, subtitle, stage chip and count stay.
+    expect(motion).toContain('>Paper C</span><span class="pill idle">Early</span>');
+    expect(motion).toContain('2 of 11 claims supported');
+    // A paper with no claims keeps the empty supported bar.
+    expect(none).toContain('bp-track');
+    expect(none).not.toContain('bp-rstack');
   });
 
   it('writes the deadline as "Due 26 Feb 2027" and tiles every paper', () => {

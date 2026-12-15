@@ -1,5 +1,5 @@
 /* Conclave dashboard — vanilla ES module, no build. */
-import { mdInline, mdRender, mdPlain, mdSlug, isMarkdown, MD_UNAVAILABLE } from './md.js';
+import { mdInline, mdRender, mdPlain, mdSlug, isMarkdown, MD_UNAVAILABLE, mdDiff } from './md.js';
 import { createChallengesView } from './challenges.js';
 import { createRepositorySheet } from './repository.js';
 import { createRequestsView } from './requests.js';
@@ -10883,17 +10883,24 @@ function bpLaList(pid, lst, f, team, xOn = true) {
 const BP_RAIL_MQ = '(min-width: 1200px)';
 const BP_TONE_VAR = { ok: '--ok', info: '--info', acc: '--accent', warn: '--warn', bad: '--bad', idle: '--idle' };
 const bpStColor = (s) => `var(${BP_TONE_VAR[(BP_ST[s] || [0, 'idle'])[1]] || '--idle'})`;
+/* A stacked bar of status counts, one segment per status, and "Where they stand": that bar (furthest along first, as it reads
+   from the left) with its legend. status is the hub's [{value, count}] in its status order; a status with no item is left
+   out, and with none at all nothing is drawn. The rail's card and the team page's Requirements, Acceptance criteria and paper
+   tiles. st names and colours the values (BP_ST's [label, tone]); a paper's claims bring their own. */
+const bpStackBar = (S, cls, col = bpStColor) => `<span class="${cls}" aria-hidden="true">${S.map((s) => `<i style="flex:${s.count} 1 0;background:${col(s.value)}"></i>`).join('')}</span>`;
+function bpStanding(status, st = BP_ST) {
+  const S = [...(status || [])].reverse().filter((s) => s.count > 0);
+  const col = (v) => `var(${BP_TONE_VAR[(st[v] || [0, 'idle'])[1]] || '--idle'})`, lab = (v) => (st[v] || [String(v).replace(/_/g, ' ')])[0];
+  return S.length ? bpStackBar(S, 'bp-rstack', col) + `<span class="bp-rleg">${S.map((s) => `<span><i style="background:${col(s.value)}"></i>${esc(lab(s.value))} ${s.count}</span>`).join('')}</span>` : '';
+}
 /* The row selected on a list ({at: '<project>|<section>', key}): kept while the list's filters change, dropped on another list. */
 let BP_RSEL = null;
 /* An area's name in the rail: an FR's module by its key (the title is the tooltip), an NFR category by its word. */
 const bpAreaName = (a) => (a.label.startsWith(a.value + ' ') ? a.value : a.label);
 function bpRail(ins, f, st, goF, la) {
   if (!ins?.total) return '';
-  const bar = (S, cls) => `<span class="${cls}" aria-hidden="true">${S.map((s) => `<i style="flex:${s.count} 1 0;background:${bpStColor(s.value)}"></i>`).join('')}</span>`;
-  // Furthest along first, as the bar reads from the left.
-  const S = [...ins.status].reverse().filter((s) => s.count > 0);
-  const stand = S.length ? `<section class="bp-rc"><h4>Where they stand<span class="sp"></span><span class="meta">${ins.total}</span></h4>${bar(S, 'bp-rstack')}`
-    + `<div class="bp-rleg">${S.map((s) => `<span><i style="background:${bpStColor(s.value)}"></i>${esc(bpLabel(s.value))} ${s.count}</span>`).join('')}</div></section>` : '';
+  const bar = bpStackBar, S = bpStanding(ins.status);
+  const stand = S ? `<section class="bp-rc"><h4>Where they stand<span class="sp"></span><span class="meta">${ins.total}</span></h4>${S}</section>` : '';
   const A = (ins.areas || []).filter((a) => a.total > 0), crit = A.length && !ins.status.some((s) => ['built', 'verified'].includes(s.value));
   const on = (a) => f.f.includes(`area:${a.value}`);
   const aRow = (a) => {
@@ -11041,6 +11048,8 @@ const tmPaperState = (p) => {
   if (p.supported * 2 < p.total) return { text: 'Early', tone: 'idle' };
   return { text: 'In progress', tone: 'info' };
 };
+/* A paper's live claims by support, on its tile: as the claim pages word them ("No evidence yet", evidence "not decided"). */
+const TM_CLAIM_ST = { unsupported: ['No evidence yet', 'idle'], contradicted: ['Contradicted', 'bad'], weak: ['Not decided', 'warn'], supported: ['Supported', 'ok'] };
 /* A finished paper: accepted or published. It shows its status instead of its readiness, and no countdown. */
 const tmPaperDone = (p) => p.status === 'accepted' || p.status === 'published';
 /* The tiles stay in the hub's order: open papers first, then accepted, then published, newest first. Over six papers, the
@@ -11055,13 +11064,14 @@ function teamPaperTiles(summary) {
     const st = pub ? { text: 'Published', tone: 'ok' } : fin ? { text: 'Accepted', tone: 'ok' } : tmPaperState(paper);
     const foot = pub ? `<span class="tm-tile-none">${esc(paper.published_at ? `Published ${tmDue(paper.published_at)}` : 'Published')}</span>`
       : fin ? '<span class="tm-tile-none">Accepted, not published yet</span>'
-      : paper.target_at ? `<span>${esc(`Due ${tmDue(paper.target_at)}`)}</span>${tmDaysTag(paper.target_at)}` : '<span class="tm-tile-none">No deadline set</span>';
+      : paper.target_at ? `<span>${esc(`Due ${tmDue(paper.target_at)}`)}</span>${tmDaysTag(paper.target_at)}` : '';
     return tmTile({
       href: routeOf('bp', bpItemArg(pid, paper.key)), title: `${paper.key} · ${paper.title}`,
       label: esc(n.short), labelCls: 'strong', tag: pill(st.text, st.tone),
       body: `<span class="tm-tile-t">${esc(bpOneLine(n.title))}</span>`,
       meta: esc(`${paper.supported || 0} of ${paper.total || 0} claims supported`),
-      bar: bpTrack(paper.supported || 0, paper.total || 0, `${n.short} claims supported`, all_ ? 'ok' : ''),
+      // Its claims by support; a hub without the counts, or a paper with no claims, keeps the supported bar.
+      bar: (paper.support?.length ? bpStanding(paper.support, TM_CLAIM_ST) : '') || bpTrack(paper.supported || 0, paper.total || 0, `${n.short} claims supported`, all_ ? 'ok' : ''),
       foot,
     });
   };
@@ -11072,6 +11082,8 @@ function teamPaperTiles(summary) {
     + `<details class="tm-fin"><summary class="btn sm ghost"><span class="tm-fin-show">Show ${done.length} finished</span><span class="tm-fin-hide">Show fewer</span></summary>`
     + `<div class="tm-tiles">${done.map(tile).join('')}</div></details></section>`;
 }
+/* A delivery tile's bar: its items by status, as the Blueprint rail's "Where they stand"; a hub without the counts gives the done bar. */
+const tmStand = (b, label, tone) => (b.status?.length ? bpStanding(b.status) : '') || bpTrack(b.done, b.total, label, tone);
 /* An implementation project's team page has a Delivery card (requirements, acceptance, next milestone); the Project popup then leaves those rows out. */
 const teamHasDelivery = (summary) => summary?.project.kind === 'implementation';
 function teamDeliveryCard(summary, team) {
@@ -11087,11 +11099,12 @@ function teamDeliveryCard(summary, team) {
   const tiles = [
     tmTile({ href: section('2', 'fr,nfr'), label: 'Requirements',
       body: frs.total ? tmFrac(frs.done, frs.total, 'met') : '<span class="tm-tile-t">No requirements yet</span>',
-      meta: frs.total ? esc(unclear ? `${unclear} unclear` : 'None unclear') : '',
-      bar: frs.total ? bpTrack(frs.done, frs.total, 'Requirements met', 'ok') : '' }),
+      // Unclear requirements only when there are some; the bar and legend: how many stand at each status.
+      meta: frs.total && unclear ? esc(`${unclear} unclear`) : '',
+      bar: frs.total ? tmStand(frs, 'Requirements met', 'ok') : '' }),
     tmTile({ href: section('2', 'ac'), label: 'Acceptance criteria', tag: failing ? pill(`${failing} failing`, 'bad') : '',
       body: acs.total ? tmFrac(acs.done, acs.total, 'passing') : '<span class="tm-tile-t">No acceptance criteria yet</span>',
-      bar: acs.total ? bpTrack(acs.done, acs.total, 'Acceptance criteria passing', 'ok') : '' }),
+      bar: acs.total ? tmStand(acs, 'Acceptance criteria passing', 'ok') : '' }),
     milestone ? tmTile({ href: routeOf('bp', bpItemArg(pid, milestone.key)), label: 'Next milestone', title: `${milestone.key} · ${milestone.title}`,
       tag: milestone.target_at ? tmDaysTag(milestone.target_at) : '',
       body: `<span class="tm-tile-t strong">${esc(bpOneLine(milestone.title))}</span>`,
@@ -13165,8 +13178,17 @@ function pdTrack(segs, which) {
     return esc(x.s);
   }).join("");
 }
-/* One text: inline, or two columns (Today and Proposed) when Side by side is on. */
+/* One text: inline, or two columns (Today and Proposed) when Side by side is on. Text of more than one line is Markdown (a body,
+   a description): it renders as on the item page, with the changes marked inside (mdDiff in md.js). One line keeps the plain diff. */
 function pdText(t, id) {
+  const segs = t?.segs || [], side = (drop) => segs.filter((x) => x.t !== drop).map((x) => x.s).join("");
+  const before = side("add"), after = side("del");
+  if (before.includes("\n") || after.includes("\n")) {
+    const md = (mode) => `<div class="md prose pd-md">${mdDiff(before, after, mode, mdCtx())}</div>`;
+    if (!t.changed) return `<div class="pd-text">${md("after")}</div>`;
+    return `<div class="pd-text pd-inline">${md("all")}</div>`
+      + `<div class="pd-text pd-side"><div class="pd-col"><h6>Today</h6>${md("before")}</div><div class="pd-col"><h6>Proposed</h6>${md("after")}</div></div>`;
+  }
   if (!t || !t.changed) return `<div class="pd-text">${esc(t?.segs?.[0]?.s ?? "")}</div>`;
   return `<div class="pd-text pd-inline">${pdTrack(t.segs, "all")}</div>`
     + `<div class="pd-text pd-side"><div class="pd-col"><h6>Today</h6>${pdTrack(t.segs, "before")}</div><div class="pd-col"><h6>Proposed</h6>${pdTrack(t.segs, "after")}</div></div>`;
@@ -14722,7 +14744,8 @@ async function bpItemScreen(pid, key, viewer = 'admin', o = {}) {
     // Readiness sits beside the title and manuscript in the overview.
     // The manuscript shows its file name and opens the vault viewer (the full path in its tooltip); one this viewer cannot read shows no path at all.
     const ms = f.manuscript ? (d.sources || []).find((s) => s.text === f.manuscript) : null;
-    const msFile = !f.manuscript ? '' : ms?.where === 'vault' && ms.path ? `<a class="bp-vf" href="${esc(vlHref(ms.path))}" data-vf="${esc(ms.path)}" title="${esc(ms.path)}">${esc(ms.path.split('/').pop())}</a>`
+    const msFile = !f.manuscript ? '' : ms?.where === 'vault' && ms.path && ms.folder ? `<a class="bp-vf" href="${esc(vlHref(ms.path + '/'))}" title="${esc(ms.path)}">${esc(ms.path.split('/').pop())}/</a>`
+      : ms?.where === 'vault' && ms.path ? `<a class="bp-vf" href="${esc(vlHref(ms.path))}" data-vf="${esc(ms.path)}" title="${esc(ms.path)}">${esc(ms.path.split('/').pop())}</a>`
       : ms?.where === 'outside' ? `<span class="id" title="${esc(f.manuscript)}">${esc(String(f.manuscript).split(/[\\/]/).pop() || f.manuscript)}</span>` : '<span class="meta bp-na">Not available to you</span>';
     const deliveryList = delivered.length ? card('Delivers', `<ul class="bp-delivers">${delivered.map((l) => `<li><button type="button" class="bp-inl" data-bp="${esc(bpItemArg(pid, l.key))}"><span>${mdText(l.title || l.short || l.key)}</span>${ic('chev')}</button></li>`).join('')}</ul>`) : '';
     const auth = (f.authors || []).map(named).join(', ');
@@ -18600,7 +18623,7 @@ VIEWS.team = async (id) => {
   })];
   if (S.me?.role === 'admin' && soleTeam) projectActions.push({ label: 'New team', icon: 'plus', fn: newTeam });
   if (S.me?.role === 'admin') projectActions.push(
-    { label: 'Bring a challenge', icon: 'plus', accent: true, fn: anchor => run(() => challenges.editor(id, anchor)) },
+    { label: 'Take to the Conclave', icon: 'plus', accent: true, fn: anchor => run(() => challenges.editor(id, anchor)) },
     { label: 'Challenges', icon: 'chat', fn: () => openD('challenges', id) });
   projectActions.push({ label: 'Task drafts & backlog', icon: 'note', accent: true, fn: () => openD('prep', blArg({ team: id })) });
   if (S.me?.role === 'admin') projectActions.push({ label: 'Log work…', icon: 'check',
@@ -24186,6 +24209,7 @@ VIEWS.diff = async (arg) => {
 /* requests + grants */
 const repositorySheet = createRepositorySheet({ $, api, esc, ic, row, kv, pill, dt, overline, selField, switchBtn, twRow, openSheet });
 const challenges = createChallengesView({ $, $$, api, post, esc, ic, row, sec, pill, prose, dt, selField, fbSheet, openD, toast, run, markEdited,
+  seatLogo: client => apMark({ client }), modelName: apModel,
   link: arg => routeOf('challenges', arg), teamName: id => S.teams.find(t => t.id === id)?.name || id });
 VIEWS.challenges = challenges.view;
 REFRESH_VIEWS.add('challenges'); TEAM_SCREENS.add('challenges'); AREA.agents.push('challenges');

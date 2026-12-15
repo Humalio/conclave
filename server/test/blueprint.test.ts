@@ -327,7 +327,11 @@ describe('papers, claims and evidence (§2.4)', () => {
     let paper = bp.paper(p.id, 'PAP-1')!;
     expect(paper).toMatchObject({ ready: false, supported: 1, total: 2, holding: ['PAP-1/C1'] });
     expect(paper.claims.map((c) => [c.key, c.support])).toEqual([['PAP-1/C1', 'contradicted'], ['PAP-1/C2', 'supported']]);
+    // The team page's paper tile: its live claims by support, least supported first; a cut claim is left out.
+    const tile = () => new BlueprintViews(app.db, bp).papers(p.id, bp.items(p.id)).find((x) => x.key === 'PAP-1')!.support;
+    expect(tile()).toEqual([{ value: 'contradicted', count: 1 }, { value: 'supported', count: 1 }]);
     w([{ op: 'upsert', kind: 'claim', key: 'PAP-1/C1', status: 'cut' }]);
+    expect(tile()).toEqual([{ value: 'supported', count: 1 }]);
     paper = bp.paper(p.id, 'PAP-1')!;
     expect(paper).toMatchObject({ ready: true, supported: 1, total: 1, holding: [] });
     // Removing the evidence item removes its link, so the claim falls back.

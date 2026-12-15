@@ -9,7 +9,16 @@ const batch = () => { const r = fn('refresh'); return r.slice(r.indexOf('await P
 
 describe('console: loading and polling', () => {
   it('reads identity once at start and never in a poll', () => {
-    expect(js).toContain("api('/me').then(enter, () => showLogin());");
+    // Start-up (startConsole) runs once at load; Retry reloads the page. A signed-out browser goes to sign-in from the session
+    // probe without asking /me, and a signed-in one reads /me once and enters.
+    const start = fn('startConsole');
+    expect(js.match(/^startConsole\(\);$/gm)).toHaveLength(1);
+    expect(js).toContain("$('#bootRetry').onclick = () => location.reload();");
+    expect(start.match(/'\/me'/g)).toHaveLength(1);
+    expect(start).toContain("await enter(await api('/me'));");
+    expect(start.indexOf("if (state?.signed_in === false) { showLogin(); return; }")).toBeGreaterThan(-1);
+    expect(start.indexOf("if (state?.signed_in === false)")).toBeLessThan(start.indexOf("api('/me')"));
+    expect(start).toContain('if (error.status === 401) { showLogin(); return; }');
     for (const f of ['refresh', 'refreshTopo', 'wmPoll', 'pollRoom', 'muPoll']) expect(fn(f)).not.toContain("'/me'");
   });
 
