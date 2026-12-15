@@ -524,3 +524,18 @@ describe('working files from the PC', () => {
     });
   });
 });
+
+describe('two files with one name in one call (feedback fb_i47vzq3cicyrc)', () => {
+  it('refuses the call by name before the task changes or an upload starts', async () => {
+    const f = await team('SameNameCall');
+    const id = await started(f);
+    mkdirSync(join(f.worker.folder, 'one'), { recursive: true });
+    mkdirSync(join(f.worker.folder, 'two'), { recursive: true });
+    const a = png(join(f.worker.folder, 'one', 'Shot.png'), 1), b = png(join(f.worker.folder, 'two', 'shot.PNG'), 1);
+    const version = app.teams.task(id)!.version;
+    const r = await f.worker.call('task_submit', { task_id: id, summary: 'x', local_paths: [a, b] });
+    expect([r.error, r.data.error]).toEqual([true, 'invalid_argument']);
+    expect(r.text).toContain('"shot.PNG"');
+    expect(app.teams.task(id)!.version).toBe(version);
+  });
+});

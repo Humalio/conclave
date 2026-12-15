@@ -435,6 +435,24 @@ const apMark = (c) => c.extra ? `<span class="ap-logo ap-no" aria-hidden="true">
 const apChip = (c) => (c.model ? `<span class="ap-model${/^(Fable|Opus)$/.test(c.model) ? ' top' : ''}">${esc(c.model)}</span>` : '');
 const apFace = (c) => (c ? apMark(c) + `<span class="ap-name">${esc(c.label)}</span>` + apChip(c) : '') + '<span class="ap-caret" aria-hidden="true">▾</span>';
 const apSays = (c, label) => label + ': ' + (c ? [c.label, c.extra ? '' : apApp(c.client), c.model].filter(Boolean).join(', ') : 'none');
+/* An agent's avatar, everywhere the console shows one: the logo of the app it runs on (AP_APPS, the set the Send to picker and
+   Take to the Conclave use) on the avatar tile when the hub knows it, its initials when not, and the status dot when the place
+   shows one. agent: an id, or an agent with { id, label, client } (a session's agent, a team member); the client and label
+   missing there come from the agents list. A known agent with no client runs on Claude Code, as everywhere in the hub and
+   console; an agent the console has no record of shows its initials. People keep their initials: this is for agents only.
+   st: the dot's classes ('' grey, 'on' green, 'warn' amber), null for no dot; tip: the dot's tooltip. small: the 24 px avatar
+   (stacks of faces), else 32 px. hidden: the face sits in a part a screen reader skips (its name is said beside it).
+   tag/attrs: a button face (a room's members) instead of a span. full: the name for the label and the tooltip when the
+   initials come from a shorter one (the topology's names without their shared prefix). */
+function agAv(agent, { st = null, tip = '', small = false, hidden = false, tag = 'span', attrs = '', cls = '', full = '' } = {}) {
+  const a = typeof agent === 'string' ? { id: agent } : agent || {}, known = (a.id && AG(a.id)) || {};
+  const rec = a.client !== undefined ? a : known.id ? known : null, client = rec ? rec.client || 'claude' : '', app = AP_APPS[client];
+  const name = a.label || a.name || known.label || (a.id ? agLabel(a.id) : '') || 'Agent', said = full || name;
+  const face = app ? ic('app-' + client) : esc(initials(name));
+  const dot = st === null ? '' : `<i class="st${st ? ' ' + st : ''}"${tip ? ` title="${esc(tip)}"` : ''}></i>`;
+  const say = tag === 'span' ? (hidden ? ' aria-hidden="true"' : ` role="img" aria-label="${esc(app ? `${said}, ${app[0]}` : said)}"`) : '';
+  return `<${tag} class="av${small ? '' : ' lg'}${app ? ` ag-logo ap-${app[1]}` : ''}${cls ? ' ' + cls : ''}"${say} title="${esc(app ? `${said} · ${app[0]}` : said)}"${attrs}>${face}${dot}</${tag}>`;
+}
 function agentPicker({ id, agents = [], value, extra = [], label = 'Send to' }) {
   AP.set(id, { agents, extra, label });
   const cs = apChoices(id), cur = cs.find((c) => c.value === String(value ?? '')) || cs[0];
@@ -1027,7 +1045,7 @@ function readViewCatalog(type) {
   const names = {
     team: ['agents', 'pcs', 'sessions'], members: ['agents', 'pcs', 'keys', 'sessions'],
     keys: ['keys', 'pcs', 'agents'], key: ['keys', 'pcs', 'agents'], grant: ['keys', 'pcs', 'agents'],
-    pcs: ['keys', 'pcs', 'enrolments'], pc: ['keys', 'pcs', 'enrolments'],
+    pcs: ['keys', 'pcs', 'enrolments'], pc: ['keys', 'pcs', 'enrolments', 'agents'], vault: ['agents'],
     sessions: ['agents', 'pcs', 'keys'], topology: ['keys', 'agents', 'pcs', 'teamList'],
   };
   return Promise.all((names[type] || names[from] || []).map(name => readCatalog(name, 10000)));
@@ -1218,7 +1236,7 @@ const coDone = (h) => h.status === 'written' || h.status === 'consumed';
 const coWaiting = (h) => (h.status === 'merged' ? (h.report?.leftovers || []).filter((l) => !l.approved && !l.refused) : []);
 const coStPill = (s) => { const x = CO_ST[s] || [cap(s), 'idle']; return pill(x[0], x[1]); };
 const coHPill = (s) => { const x = CO_HST[s] || [cap(s), 'idle']; return pill(x[0], x[1]); };
-const coAv = (name) => `<span class="av lg">${esc(initials(name))}</span>`;
+const coAv = (name, id) => agAv({ id, label: name });
 /* One line per agent: where its checkpoint stands. */
 function coHMeta(h, c) {
   const r = h.report || {}, b = h.body || {}, cp = b.checkpoint || r;
@@ -1259,12 +1277,12 @@ function coPackCard(t, c) {
   return `<div class="pcard kd-card">${kd('Data', `<span class="meta">${P.filter((p) => p.state === 'staged' || p.state === 'unpacked').length} of ${P.length} sent</span>`)}${P.map((p) => { const n = coName(t, p.agent_id), [meta, tone, word] = coPackLine(p, pc);
     const left = p.left_count ? `<p class="hint">Stayed on ${esc(pc)}: ${esc((p.left || []).join(', '))}${p.left_count > (p.left || []).length ? ` and ${p.left_count - (p.left || []).length} more` : ''} (credential files and role-file edits never leave).</p>` : '';
     const can = CO_OPEN.includes(c.status) && !['staged', 'unpacked', 'expired'].includes(p.state);
-    return row({ lead: coAv(n), title: n, meta, trail: pill(word, tone) }) + left
+    return row({ lead: coAv(n, p.agent_id), title: n, meta, trail: pill(word, tone) }) + left
       + (can ? `<div class="tk-act"><span class="ellip">${esc(p.state === 'failed' ? `Move ${n} without its data?` : `Stop waiting for ${n}’s data?`)}</span><span class="co-acts"><button type="button" class="btn sm" data-co-soul="${esc(p.agent_id)}">${ic('play')}Go on as Soul only</button></span></div>` : ''); }).join('')}
     <p class="hint co-foot">Sealed for the target PC: the hub never reads it. Names are reported by ${esc(pc)}.</p></div>`;
 }
 const coHRow = (t, c, h) => { const n = coName(t, h.agent_id), w = coWaiting(h).length;
-  return row({ lead: coAv(n), title: n, meta: coHMeta(h, c), trail: w ? pill(`${w} to review`, 'warn') : coHPill(h.status), chev: true, attrs: { 'data-co-agent': h.agent_id, 'aria-label': `Open the checkpoint and handout of ${n}` } }); };
+  return row({ lead: coAv(n, h.agent_id), title: n, meta: coHMeta(h, c), trail: w ? pill(`${w} to review`, 'warn') : coHPill(h.status), chev: true, attrs: { 'data-co-agent': h.agent_id, 'aria-label': `Open the checkpoint and handout of ${n}` } }); };
 /* A leftover exception: the agent's item and reason (L2), and its state. act adds Approve and Refuse under it. */
 const coLoRow = (lo, h, i, act, who = '') => {
   const st = lo.approved ? ['met', 'check', 'Approved'] : lo.refused ? ['bad', 'x', 'Refused'] : ['unclear', 'warn', 'Waiting for you'];
@@ -1300,7 +1318,7 @@ function coFormHtml(t, c, o, f) {
        <p class="hint co-gap">${f.rotate ? 'Old keys are revoked once the agents resume.' : 'Old and new sessions look alike. New keys are safer.'}</p>`
     : `<p class="hint">New keys: keys can't reach another user or PC.</p>`;
   const perm = (a, x) => (o.permissions || Object.keys(CO_PERM)).filter((p, i, L) => i <= L.indexOf(f.max[a] || 'default')).map((p) => `<option value="${esc(p)}"${p === x.permissions ? ' selected' : ''}>${esc(CO_PERM[p] || p)}</option>`).join('');
-  const agents = Object.entries(f.agents).map(([a, x]) => `<div class="co-ag" data-co-ag="${esc(a)}"><div class="co-ag-n">${coAv(coName(t, a))}<b class="ellip">${esc(coName(t, a))}</b></div>
+  const agents = Object.entries(f.agents).map(([a, x]) => `<div class="co-ag" data-co-ag="${esc(a)}"><div class="co-ag-n">${coAv(coName(t, a), a)}<b class="ellip">${esc(coName(t, a))}</b></div>
       <label class="fld"><span class="vlabel">Provider</span><select class="sel" data-co-f="provider">${(o.providers || Object.keys(clientLabels())).map((p) => `<option value="${esc(p)}"${p === x.provider ? ' selected' : ''}>${esc(clientLabels()[p] || p)}</option>`).join('')}</select></label>
       <label class="fld"><span class="vlabel">Model</span><input class="inp" data-co-f="model" value="${esc(x.model || '')}" placeholder="Default" maxlength="80" autocomplete="off"></label>
       <label class="fld"><span class="vlabel">Permissions</span><select class="sel" data-co-f="permissions">${perm(a, x)}</select></label>
@@ -1385,7 +1403,7 @@ async function coView(id) {
         ${c.status !== 'restored' ? '<p class="hint co-foot">Merges stay; open tasks go on from the checkout branch.</p>' : ''}</div>` : '';
     main = `${ended}${c ? coScanCard(t, c, d.scans) : ''}<div class="pcard kd-card">${kd(c ? 'Check out again' : `Check out ${t.name}`, info('The whole team moves to another OS user or PC. Each agent stops at a good point, merges its work and writes a handout; you then choose the target and keys.'))}
       ${canStart ? '' : vnote(coHeld(t) ? 'A checkout already holds this team.' : `A ${esc(t.status)} team can't be checked out.`)}
-      ${overline('Who writes a handout', t.members.length)}${t.members.map((m) => row({ lead: coAv(m.label || m.agent_id), title: m.label || m.agent_id, meta: obTr(m.role) })).join('') || none('team', 'No members to move')}
+      ${overline('Who writes a handout', t.members.length)}${t.members.map((m) => row({ lead: coAv(m.label || m.agent_id, m.agent_id), title: m.label || m.agent_id, meta: obTr(m.role) })).join('') || none('team', 'No members to move')}
       ${canStart && t.members.length ? `<div class="actionbar co-ab"><span class="hint only-d">Nothing changes on the keys until you create the prompt.</span><button type="button" class="btn pri" id="coStart">${ic('play')}Start checkout</button></div>` : ''}</div>`;
   } else if (c.status === 'collecting') {
     const n = H.filter(coDone).length, missing = H.filter((h) => !coDone(h)), W = H.flatMap((h) => (h.report?.leftovers || []).map((l, i) => [l, h, i]).filter(([l]) => h.status === 'merged' && !l.approved && !l.refused));
@@ -2030,7 +2048,7 @@ function kgHealth(h) {
     (h.verification?.length ? `<div class="pcard"><div class="ohd">${overline('Verification', h.verification.length)}${info('A different session rechecks a sample of indexing results. Sustained disagreement restricts the jobs a model label gets.')}</div>
       ${h.verification.map((v) => row({ one: true, title: raw(`<span class="kg-id">${esc(v.model_label)}</span>`), trail: `<span>${esc(v.disagreed)} of ${esc(v.checked)} disputed</span>${v.restricted ? pill('Restricted', 'bad') : ''}` })).join('')}</div>` : '') +
     (h.throughput_24h?.length ? `<div class="pcard">${overline('Curators · last 24 h', h.throughput_24h.length)}
-      ${h.throughput_24h.map((x) => row({ one: true, lead: `<span class="av lg">${esc(initials(agLabel(x.agent_id)))}</span>`, title: agLabel(x.agent_id), trail: `<span>${esc(x.jobs)} ${x.jobs === 1 ? 'job' : 'jobs'}</span>` })).join('')}</div>` : '');
+      ${h.throughput_24h.map((x) => row({ one: true, lead: agAv(x.agent_id), title: agLabel(x.agent_id), trail: `<span>${esc(x.jobs)} ${x.jobs === 1 ? 'job' : 'jobs'}</span>` })).join('')}</div>` : '');
   return { stats: stats ? `<div class="kg-metrics" role="group" aria-label="Knowledge health">${stats}</div>` : '', details };
 }
 
@@ -3653,7 +3671,7 @@ const MU_PAGES = {
     const acts = [p && !muSole() ? `<button type="button" class="btn" data-mu-go="p|${esc(p.id)}">${ic('proj')}Open ${esc(p.name)}</button>` : '',
       p && muHas(p.id, 'messages') ? `<button type="button" class="btn" data-mu-go="msgs">${ic('chat')}Message the team</button>` : ''].join('');
     const tasks = `<div class="card kd-card" id="mu-tasks">${kd('Ongoing', `<span class="meta">${open.length} open</span>`)}${muCapped(open.map(muTaskRow)) || none('check', 'No open tasks', true)}</div>`;
-    const who = (m) => row({ lead: `<span class="av lg">${esc(initials(m.label || '?'))}</span>`, title: m.label || 'Agent', meta: [obTr(m.role || 'member'), m.last_activity_at ? `active ${ago(m.last_activity_at)} ago` : ''].filter(Boolean).join(' · ') });
+    const who = (m) => row({ lead: agAv({ id: m.agent_id, label: m.label || '?' }), title: m.label || 'Agent', meta: [obTr(m.role || 'member'), m.last_activity_at ? `active ${ago(m.last_activity_at)} ago` : ''].filter(Boolean).join(' · ') });
     const agents = `<div class="card kd-card" id="mu-agents">${kd('Agents', `<span class="meta">${L.length}</span>`)}${muCapped(L.map(who)) || none('team', 'No agents in this team', true)}</div>`;
     const st = muStartH((await muDraftTeams()).filter((x) => x.id === id));
     return muPage(t.name, `${st}${t.goal ? `<p class="mu-vision">${esc(t.goal)}</p>` : ''}${acts ? `<div class="mu-qa">${acts}</div>` : ''}<div class="kd-grid mu-grid"><div class="kd-col">${needs}${tasks}</div><div class="kd-col">${agents}</div></div>`);
@@ -3914,7 +3932,7 @@ const MU_PAGES = {
       .concat(FG.map((f) => row({ lead: `<span class="tm-ico">${ic('vault')}</span>`, title: f.path, meta: `Folder · ${mode(f.mode)}`, trail: f.may_export ? '<span class="meta">Exports on</span>' : '', chev: true, attrs: { 'data-mu-go': 'vault|' + vpath(f.path) } })));
     const agentMeta = (a) => [...a.teams.map((t) => (t.project_name ? `${t.name} (${t.project_name})` : t.name)), ...a.folders.map((f) => `${f.path} · ${mode(f.mode)}`)].join(' · ') || 'No team or folder work allowed yet';
     const agentWhat = (a) => [...a.teams.map((t) => `${t.name}: ${(t.operations || []).map((o) => o.label.toLowerCase()).join('; ')}`), ...a.folders.map((f) => `${f.path}: ${f.mode === 'contribute' ? 'read and revise notes' : 'read'}`)].join('. ');
-    const agentRows = AG.map((a) => row({ lead: `<span class="tm-ico">${ic('bot')}</span>`, title: a.label, meta: agentMeta(a), attrs: { title: agentWhat(a) || agentMeta(a) } }));
+    const agentRows = AG.map((a) => row({ lead: agAv(a), title: a.label, meta: agentMeta(a), attrs: { title: agentWhat(a) || agentMeta(a) } }));
     const scope = `<div class="card kd-card mu-acc-access">${kd(`Your access · ${accessRows.length}`)}${accessRows.join('') || none('lock', 'No access yet')}
       <p class="hint">The admin sets your access, when it ends and what your agents may do. Ask the admin to change them.</p></div>
       ${muChannels(me, 'mu-channels')}<div class="card kd-card mu-acc-agents">${kd(`Your agents · ${AG.length}`)}${AG.length && !me.owner_enforcement ? '<p class="hint">Not enforced yet: your agents follow their key rules.</p>' : ''}${agentRows.join('') || none('bot', 'No agents')}
@@ -4013,7 +4031,7 @@ function muTopoCard(topo, p) {
   const A = new Map(src.agents.map((a) => [a.id, a]));
   const one = (t) => {
     const L = t.agent_ids.map((id) => ({ a: A.get(id), c: sent.get(id + '|' + t.room_id) || 0 })).sort((x, y) => y.c - x.c);
-    return overline(t.name, plural(L.length, 'agent')) + L.map(({ a, c }) => row({ lead: `<span class="av lg">${esc(initials(a.label || '?'))}</span>`, title: a.label || 'Agent', meta: cap(a.role || 'member'),
+    return overline(t.name, plural(L.length, 'agent')) + L.map(({ a, c }) => row({ lead: agAv(a), title: a.label || 'Agent', meta: cap(a.role || 'member'),
       trail: `<span class="meta">${c ? plural(c, 'message') : 'Quiet'}</span>` })).join('');
   };
   return `<div class="card kd-card mu-topo" id="mu-topo">${kd('Map', '<span class="meta">Team chats · 7 days</span>')}${topoStatic(src, 300, 320, `${p.name}: ${plural(src.agents.length, 'agent')}`)}${src.teams.map(one).join('')}</div>`;
@@ -7183,7 +7201,7 @@ function egoChrome() {
 /* The side panel (desktop) and the list under the graph (phones) show the focused node's connections by kind. */
 function egoPanelHtml() {
   const G = EGO.G, M = G.M, f = EGO.focus, n = G.nodes.get(f), nb = EGO.nb;
-  const lead = (x) => (x.kind === 'agent' ? `<span class="av lg">${esc(initials(x.name ?? x.label))}<i class="st${M.live.has(x.id) ? ' on' : ''}"></i></span>` : `<span class="av lg">${ic(x.kind === 'team' ? 'team' : 'chat')}</span>`);
+  const lead = (x) => (x.kind === 'agent' ? agAv({ id: x.id, label: x.name ?? x.label }, { st: M.live.has(x.id) ? 'on' : '', full: x.label }) : `<span class="av lg">${ic(x.kind === 'team' ? 'team' : 'chat')}</span>`);
   let meta, open;
   if (n.kind === 'agent') {
     const st = M.act.get(f);
@@ -7386,7 +7404,7 @@ function renderTgRank(M) {
   const win = (TGW.find(([, ms]) => ms === TG_S.win) || ['24h'])[0].replace(/(\d)([a-z])/, '$1 $2');
   const L = [...by].sort((x, y) => y[1].calls - x[1].calls).slice(0, 8);
   htmlIf(box, overline('Most active', 'last ' + win) + (L.map(([aid, o]) => row({
-    lead: `<span class="av lg">${esc(initials(EGO.G?.nodes.get(aid)?.name ?? agLabel(aid)))}<i class="st${M.live.has(aid) ? ' on' : ''}"></i></span>`, title: agLabel(aid),
+    lead: agAv({ id: aid, label: EGO.G?.nodes.get(aid)?.name ?? agLabel(aid) }, { st: M.live.has(aid) ? 'on' : '', full: agLabel(aid) }), title: agLabel(aid),
     meta: raw(`<span class="tid">${esc(o.tool)}</span> · ${plural(o.calls, 'call')}`), trail: `<span>${ago(o.last)}</span>`, attrs: { 'data-ses': aid } })).join('') || none('pulse', 'No calls in this window')));
 }
 function renderTopoFeed(M, only) {
@@ -7431,7 +7449,7 @@ const sesDot = (s) => `<span class="dot${s.live ? ' pulse ok' : ' idle'}"></span
 const actWhen = (a) => (a.last_active_at ? ago(a.last_active_at) : 'not connected yet');
 function sesCard(s) {
   const a = s.agent, l = s.logins[0], lc = s.last_tool_call;
-  const lead = `<span class="av lg">${esc(initials(a.label || '?'))}<i class="st${s.live ? ' on' : ''}" title="${esc(loginTip(s.live, wakeBlockOf(a.id)))}"></i></span>`;
+  const lead = agAv(a, { st: s.live ? 'on' : '', tip: loginTip(s.live, wakeBlockOf(a.id)) });
   const role = [a.role, a.project].filter(Boolean).join(' · ') || 'No role';
   const meta = raw(`${lc ? `<span class="tid">${esc(lc.tool)}</span> · ` : ''}${esc(role)}`);
   const when = actWhen(a);
@@ -7948,7 +7966,7 @@ VIEWS.ses = async (arg) => {
         { key: 'links', col: 2, narrow: 5, html: card('link', 'Links', `<div>${LK.map((l) => { const out = l.from_agent_id === id, o = out ? l.to_agent_id : l.from_agent_id;
           // The hub keeps the Chief of Staff's links: Settings changes them, so the row offers neither switch nor remove.
           const kept = l.kind === 'hub:chief_of_staff' && !l.created_by;
-          return row({ lead: `<span class="av lg">${esc(initials(agLabel(o)))}</span>`, title: raw(`<button type="button" class="mem-name" data-ses="${esc(o)}">${esc(agLabel(o))}</button>`), meta: kept ? 'Chief of Staff link · set in Settings' : `${out ? 'Outgoing' : 'Incoming'} · ${l.kind}`,
+          return row({ lead: agAv(o), title: raw(`<button type="button" class="mem-name" data-ses="${esc(o)}">${esc(agLabel(o))}</button>`), meta: kept ? 'Chief of Staff link · set in Settings' : `${out ? 'Outgoing' : 'Incoming'} · ${l.kind}`,
             trail: kept ? '' : `${switchBtn('Messaging with ' + agLabel(o), l.grants_messaging, `data-lm="${esc(l.id)}" data-on="${l.grants_messaging ? 0 : 1}"`)}<button type="button" class="btn ic sm" data-ld="${esc(l.id)}" aria-label="Remove link">${ic('x')}</button>` }); }).join('') || none('link', 'No links')}</div>`, `<button type="button" class="btn sm" id="lNew">${ic('plus')}Add link</button>`) },
         ...(ms ? [{ key: 'msgs', col: 2, narrow: 3, html: card('chat', 'Messages', agMsgH(ms.states, chats), info("Per conversation: messages not delivered yet, delivered, shown to the agent's session (the PC reports this) and read (the agent confirmed them).")) }] : []),
         { key: 'chats', col: 2, narrow: 4, html: card('chat', 'Chats', subTabs('data-chat-kind', [['', 'All'], ['direct', 'Direct'], ['group', 'Group']], '') + `<div id="sesChats">${chats.map(convRow).join('') || none('chat', 'No chats')}</div>`) },
@@ -8234,7 +8252,7 @@ function pcRow(p) {
     <span class="tm-c tm-lead" role="cell" aria-hidden="true"><span class="tm-ico">${ic('pc')}</span></span>
     <span class="tm-c tm-name" role="cell"><b class="mono">${esc(p.name)}</b>${description ? `<span class="meta only-d">${mdText(description)}</span>` : ''}<span class="meta only-m">${esc(mMeta)}</span></span>
     <span class="tm-c pc-apps meta" role="cell">${plural(apps.length, 'app key')} · ${live ? `<span class="ok-t">${live} signed in</span>` : 'no one signed in'}</span>
-    <span class="tm-c pc-ag" role="cell">${ag.length ? tmAvatars(ag.map((a) => a.label)) : '<span class="faint">–</span>'}</span>
+    <span class="tm-c pc-ag" role="cell">${ag.length ? tmAvatars(ag) : '<span class="faint">–</span>'}</span>
     <span class="tm-c pc-tm meta" role="cell">${tm.length || '–'}</span>
     <span class="tm-c tm-when" role="cell" title="${p.last_seen_at ? 'Last seen ' + esc(dt(p.last_seen_at)) : 'Never seen'}">${pcSeen(p)}${ic('chev', 'chev only-m')}</span>
     <span class="tm-c tm-st pc-br" role="cell">${flag ? `<span class="only-m">${flag}</span>` : ''}<span class="only-d">${off ? pill('Suspended', 'bad') : pcConnH(p)}${!off && p.connector?.update_needed === true ? pill('Update needed', 'warn') : ''}</span></span>
@@ -8684,7 +8702,7 @@ VIEWS.pc = async (arg) => {
   const tA = tl?.agents || [], inTl = new Set([...tA.map((a) => a.agent_id), ...(tl?.retired?.agents || []).map((a) => a.agent_id)].filter(Boolean));
   const agAll = [...tA, ...ag.filter((a) => !inTl.has(a.id)).map((a) => ({ agent_id: a.id, label: a.label, team_id: null, state: 'connected', connected_at: a.connected_at, last_active_at: a.last_active_at ?? a.last_at, pc_reported: null }))];
   const teamOf = (a) => (a.team_id ? S.teams.find((t) => t.id === a.team_id)?.name : null) || (a.agent_id ? agTeams({ id: a.agent_id }).join(' · ') : '') || 'No team';
-  const agRow = (a, i) => row({ lead: ic('bot'), title: a.label, meta: `${teamOf(a)}${CN_PCREP[a.pc_reported] ? ` · ${CN_PCREP[a.pc_reported]}` : ''}${a.pc_reported && CN_ISO[cn.isolation] ? ` · ${CN_ISO[cn.isolation]}` : ''}${a.pc_reported === 'open' && pcProfileText(a.pc_profile) ? ` · ${esc(pcProfileText(a.pc_profile))}` : ''}${a.next ? ` · Next: ${esc(a.next.action)} (${esc(CN_WHO[a.next.who] || a.next.who)})` : ''}`,
+  const agRow = (a, i) => row({ lead: agAv({ id: a.agent_id, label: a.label }), title: a.label, meta: `${teamOf(a)}${CN_PCREP[a.pc_reported] ? ` · ${CN_PCREP[a.pc_reported]}` : ''}${a.pc_reported && CN_ISO[cn.isolation] ? ` · ${CN_ISO[cn.isolation]}` : ''}${a.pc_reported === 'open' && pcProfileText(a.pc_profile) ? ` · ${esc(pcProfileText(a.pc_profile))}` : ''}${a.next ? ` · Next: ${esc(a.next.action)} (${esc(CN_WHO[a.next.who] || a.next.who)})` : ''}`,
     trail: `${pill(...(CN_AG[a.state] || [cap(a.state), 'idle']))}${(cn.run_problems || []).filter((x) => x.agent_id === a.agent_id && RUN_PROBLEM[x.problem]).map((x) => pill(RUN_PROBLEM[x.problem][0], RUN_PROBLEM[x.problem][1])).join('')}${a.state === 'connected' && a.last_active_at ? `<span>Last active ${ago(a.last_active_at)} ago</span>` : ''}`,
     chev: !!a.agent_id, cls: i >= AGN ? 'more-extra' : '', attrs: a.agent_id ? { 'data-ses': a.agent_id, 'aria-label': `Open agent ${a.label}` } : {} });
   const agEmpty = `<div class="pc-empty" id="pcAgEmpty"><span class="pc-empty-ico" aria-hidden="true">${ic('bot')}</span><div class="pc-empty-t"><b>Add the first agent to this PC</b><span class="meta">A session key lets an agent client on this PC sign in.</span></div><button type="button" class="btn sm pri" id="pcKey" title="A session key bound to ${esc(p.name)}">${ic('plus')}New session key</button></div>`;
@@ -9944,7 +9962,7 @@ function tmGroups(f, D) {
   const need = R.filter((x) => x.attn.asks), look = R.filter((x) => !x.attn.asks && (x.attn.blocked || x.attn.stalled)), ok = R.filter((x) => !x.attn.asks && !x.attn.blocked && !x.attn.stalled);
   return [{ k: 'need', label: 'Needs you', L: need.sort(tmCmp) }, { k: 'look', label: 'Stalled or blocked', L: look.sort(tmCmp) }, { k: 'ok', label: 'No issues', L: ok.sort((a, b) => tmByStatus(a, b) || b.last - a.last) }].filter((g) => g.L.length);
 }
-const tmAvatars = (labels) => `<span class="tm-avs" title="${esc(labels.join(', '))}">${labels.slice(0, 4).map((n) => `<span class="av">${esc(initials(n))}</span>`).join('')}${labels.length > 4 ? `<span class="av more">+${labels.length - 4}</span>` : ''}</span>`;
+const tmAvatars = (agents) => `<span class="tm-avs" title="${esc(agents.map((a) => a.label).join(', '))}">${agents.slice(0, 4).map((a) => agAv(a, { small: true, hidden: true })).join('')}${agents.length > 4 ? `<span class="av more">+${agents.length - 4}</span>` : ''}</span>`;
 const tmGrip = (t) => `<button type="button" class="tl-grip" data-tlgrip="${esc(t.id)}" aria-label="Move team ${esc(t.name)}: drag, or press the up and down arrow keys" title="Drag to reorder">${ic('grip')}</button>`;
 const tmArrows = (t, o) => [['-1', 'up', 'up', o.i === 0], ['1', 'down', 'down', o.i === o.n - 1]].map(([d, icon, w, off]) => `<button type="button" class="btn sm ic" data-tlmv="${esc(t.id)}" data-d="${d}" aria-label="Move ${esc(t.name)} ${w}"${off ? ' disabled' : ''}>${ic(icon)}</button>`).join('');
 /* One team row. The pin toggle leads, the name is the open button (the whole row also opens the team), up to two attention pills
@@ -9966,7 +9984,7 @@ function tmRow(x, o = {}) {
 /* An agent in no team, in the same row: agent icon · name and role · Live when logged in · last seen. */
 function tmPoolRow(p) {
   const { a } = p, meta = [a.role || 'No role', a.project || ''].filter(Boolean).map(esc).join(' · ');
-  return `<div class="tl-row tl-agent" role="listitem" data-ses="${esc(a.id)}" title="Open agent ${esc(a.label)}"><span class="tm-ico agent" aria-hidden="true">${ic('bot')}</span><span class="tl-nm"><button type="button" class="tl-open" aria-label="Open agent ${esc(a.label)}">${esc(a.label)}</button><span class="meta">${meta}</span></span><span class="tl-at">${p.live ? pill('Live', 'ok') : ''}</span><span class="tl-wh" title="${p.last ? 'Last seen' : 'Never signed in'}">${p.last ? ago(p.last) : '–'}</span></div>`;
+  return `<div class="tl-row tl-agent" role="listitem" data-ses="${esc(a.id)}" title="Open agent ${esc(a.label)}">${agAv(a, { hidden: true })}<span class="tl-nm"><button type="button" class="tl-open" aria-label="Open agent ${esc(a.label)}">${esc(a.label)}</button><span class="meta">${meta}</span></span><span class="tl-at">${p.live ? pill('Live', 'ok') : ''}</span><span class="tl-wh" title="${p.last ? 'Last seen' : 'Never signed in'}">${p.last ? ago(p.last) : '–'}</span></div>`;
 }
 const tmHead = (label, n, acts = '') => `<div class="overline tl-ov"><span>${esc(label)}</span>${n == null ? '' : `<span>· ${n}</span>`}<span class="sp"></span>${acts}</div>`;
 /* A project group's pin, denied-calls pill and connections graph. */
@@ -11199,7 +11217,7 @@ const tmSwMeta = (x, kind) => [kind ? dynKindL(kind) : '', plural(tmSwN(x), 'mem
 const TM_SW_TONE = { running: 'ok', paused: 'warn', draft: 'info' };
 const tmSwChip = (x) => pill(cap(x.status), TM_SW_TONE[x.status] || 'idle');
 function tmSwitchH(t, { others = null, kinds = {}, project = '', use = '', canNew = false } = {}) {
-  const avs = t.members.length ? `<span class="t-avs" aria-hidden="true">${t.members.slice(0, 4).map((m) => `<span class="av">${esc(initials(m.label || m.agent_id || '?'))}</span>`).join('')}${t.members.length > 4 ? `<span class="av more">+${t.members.length - 4}</span>` : ''}</span>` : '';
+  const avs = t.members.length ? `<span class="t-avs" aria-hidden="true">${t.members.slice(0, 4).map((m) => agAv({ id: m.agent_id, label: m.label || m.agent_id || '?' }, { small: true, hidden: true })).join('')}${t.members.length > 4 ? `<span class="av more">+${t.members.length - 4}</span>` : ''}</span>` : '';
   const card = (x, kind, current = false) => `<button type="button" class="tsw-card" data-tm-row ${current ? `data-tpage="${esc(x.id)}" aria-current="true"` : `data-tm-switch="${esc(x.id)}"`}>
     <span class="tsw-ic" aria-hidden="true">${esc(initials(x.name))}</span><span class="tsw-b"><span class="tsw-nm"><b>${esc(x.name)}</b>${tmSwChip(x)}${current ? pill('Current team', 'acc') : ''}</span>
     <span class="meta">${esc(tmSwMeta(x, kind))}</span>${current ? avs : ''}</span>${ic('chev', 'tsw-chev')}</button>`;
@@ -15422,7 +15440,7 @@ async function openExistingTaskAgent(anchor) {
   try {
     const [{ recipients }] = await Promise.all([api('/asks/recipients'), readCatalog('teamList', 0), readCatalog('agents', 10000)]);
     if (S.me !== account || !sh.isConnected) return;
-    list.innerHTML = recipients.length ? recipients.map((r, i) => `<button type="button" class="jn-opt" data-task-recipient="${i}">${ic('bot')}
+    list.innerHTML = recipients.length ? recipients.map((r, i) => `<button type="button" class="jn-opt" data-task-recipient="${i}">${agAv({ id: r.agent_id, label: r.agent_label }, { small: true, hidden: true })}
       <span><b>${esc(r.agent_label)}</b><span>${esc(r.team_name)} · ${esc(r.pc_name || 'No paired PC')} · ${esc(deliveryLabel[r.delivery] || deliveryLabel.unknown)}</span></span>${ic('chev')}</button>`).join('')
       : '<p class="meta">No team members can receive an Ask right now.</p>';
     if (document.activeElement === list) ($('[data-task-recipient]', list) || $('[data-task-back]', sh)).focus();
@@ -17115,7 +17133,7 @@ const DAG_MORE = 'data-cs-filt="dagMore"';
 function dirAgRow(c) {
   const tm = (c.teams || []).map((t) => `${t.name} · ${t.role}`).join(', '), [l, tone] = DIR_AG[c.read];
   const when = c.acked_at ? `confirmed v${c.version} ${ago(c.acked_at)} ago` : 'has not confirmed it';
-  return row({ lead: `<span class="av lg">${esc(initials(c.label))}</span>`, title: c.label, meta: [tm, when].filter(Boolean).join(' · '),
+  return row({ lead: agAv({ id: c.agent_id, label: c.label }), title: c.label, meta: [tm, when].filter(Boolean).join(' · '),
     trail: pill(c.read === 'outdated' && c.version ? `${l} · v${c.version}` : l, tone), chev: true, attrs: { 'data-ses': c.agent_id, role: 'listitem' } });
 }
 /* The part that changes with the filters: the list overline ("4 of 9 agents · 2 not confirmed", the live region) and the list,
@@ -17376,7 +17394,7 @@ const libMeta = (i) => i.resource ? [LIB_RESOURCE_TYPES[i.resource.type], LIB_RE
 /* One row, in the directives' row layout (docs/agent-library.md §9): kind icon, title and line; the chip of where it is given here
    (+N for more); who it reaches, up to 3 faces and "N agents", which opens the names (nothing when it reaches no one, or is
    retired); and the switch with its state written beside it, In force or Retired (off retires it after a confirm; on restores). */
-const libFaces = (who) => `<span class="lib-avs" aria-hidden="true">${who.slice(0, 3).map((a) => `<span class="av" title="${esc(a.label)}">${esc(initials(a.label).slice(0, 1))}</span>`).join('')}</span>`;
+const libFaces = (who) => `<span class="lib-avs" aria-hidden="true">${who.slice(0, 3).map((a) => agAv(a, { small: true, hidden: true })).join('')}</span>`;
 const libState = (live) => `<span class="lib-st${live ? ' on' : ''}">${live ? 'In force' : 'Retired'}</span>`;
 function libRow(i, kind, id) {
   const at = libAt(i, kind, id), [bl, bc] = at.length ? LIB_SCOPE[at[0].scope_kind] : ['', ''], live = i.status === 'active';
@@ -17392,7 +17410,7 @@ const LIB_LEGEND = '<p class="lib-legend"><span><b class="on">In force</b>: in t
 /* The names behind "N agents". */
 function libWhoSheet(i, anchor) {
   const who = i.reached || [];
-  openSheet({ title: `Reaches ${plural(i.reach, 'agent')}`, anchor, html: `<ul class="lib-who-list">${who.map((a) => `<li><span class="av" aria-hidden="true">${esc(initials(a.label))}</span><a href="#" data-ses="${esc(a.id)}">${esc(a.label)}</a></li>`).join('')}</ul>` });
+  openSheet({ title: `Reaches ${plural(i.reach, 'agent')}`, anchor, html: `<ul class="lib-who-list">${who.map((a) => `<li>${agAv(a, { small: true, hidden: true })}<a href="#" data-ses="${esc(a.id)}">${esc(a.label)}</a></li>`).join('')}</ul>` });
 }
 /* A resource's card: its type as an icon tile and a chip, whether access must be asked for, the description cut at two lines
    (the full text is in Details), the address with Copy (and Open for a live https app, prototype or demo), and below a line
@@ -17885,7 +17903,7 @@ function taskRow(k, main, t, id, nm) {
    The mark stands where the context bar was: a member that is not woken has none to watch, and a phone keeps the name.
    A member row trails with Run location and ⋯ (Message is the first item there; no chat button of its own). */
 const memberStandby = (m) => (!m.standby ? '' : m.standby_stopping ? pill('Going on standby', 'warn') : `<span class="pill idle mem-sb-pill">${ic('pause')}Standby</span>`);
-const memberRow = (m, nm) => row({ cls: m.standby && !m.standby_stopping ? 'mem-sb' : '', lead: `<span class="av lg">${esc(initials(m.label || m.agent_id || '?'))}${m.standby && !m.standby_stopping ? '' : `<i class="st ${m.stalled || m.standby ? 'warn' : 'on'}"></i>`}</span>`,
+const memberRow = (m, nm) => row({ cls: m.standby && !m.standby_stopping ? 'mem-sb' : '', lead: agAv({ id: m.agent_id, label: m.label || m.agent_id || '?' }, { st: m.standby && !m.standby_stopping ? null : m.stalled || m.standby ? 'warn' : 'on' }),
   title: raw(`<button type="button" class="mem-name" data-ses="${esc(m.agent_id)}">${esc(m.label || m.agent_id)}</button>`),
   meta: `${obTr(m.role)}${m.recruited_by ? ` · recruited by ${nm(m.recruited_by)}` : ''} · ${m.standby_stopping ? 'writing its handout, at most 10 minutes' : m.standby ? `on standby · active ${ago(m.last_activity_at)} ago` : `active ${ago(m.last_activity_at)} ago`}${m.pending_items ? ` · ${m.pending_items} pending` : ''}`,
   trail: `${memberStandby(m)}${m.stalled && !m.standby ? pill('Stalled', 'warn') : ''}
@@ -18088,7 +18106,7 @@ function dynKeep(p, role, id) {
  */
 function dynPreviewHtml(p, { t, def, applied, tasks }) {
   const byId = new Map(t.members.map((m) => [m.agent_id, m])), nm = (id) => byId.get(id)?.label || id;
-  const who = (m, meta, tag) => row({ lead: `<span class="av lg">${esc(initials(m.label))}</span>`, title: m.label, meta, trail: tag });
+  const who = (m, meta, tag) => row({ lead: agAv({ id: m.agent_id, label: m.label }), title: m.label, meta, trail: tag });
   const of_ = (id, as) => p.tasks.filter((k) => k.agent_id === id && k.as === as).length;
   const blocked = p.blockers.length ? `<div class="alert full bad" role="alert"><div class="alert-hd"><span class="alert-ico">${ic('warn')}</span><div><div class="alert-title">Can’t switch now</div><div class="alert-msg">${mdText(p.blockers.map((b) => b.message).join(' '))}</div></div></div></div>` : '';
   const reset = p.tuned.length ? vnote(`Changed by hand since the last switch: ${esc(p.tuned.map((f) => (DYN_FIELD[f] || f).toLowerCase()).join(', '))}. Switching resets it.`) : '';
@@ -18988,7 +19006,7 @@ VIEWS.tses = async (teamId) => {
   const roleOf = (aid) => t.members.find((m) => m.agent_id === aid)?.role;
   const tsRow = (s) => {
     const a = s.agent, l = s.logins[0], lc = s.last_tool_call, r = roleOf(a.id);
-    const lead = `<span class="av lg">${esc(initials(a.label || '?'))}<i class="st${s.live ? ' on' : ''}" title="${esc(loginTip(s.live, wakeBlockOf(a.id)))}"></i></span>`;
+    const lead = agAv(a, { st: s.live ? 'on' : '', tip: loginTip(s.live, wakeBlockOf(a.id)) });
     const meta = raw([r ? esc(cap(r)) : '', lc ? `<span class="tid">${esc(lc.tool)}</span>` : s.live ? '' : 'Not logged in'].filter(Boolean).join(' · ') || 'No calls yet');
     const when = actWhen(a);
     const trail = `${wbPill(wakeBlockOf(a.id))}${s.concurrent_use ? pill('Shared', 'warn') : ''}${lc && lc.result !== 'ok' ? pill(cap(lc.result), 'bad') : ''}${l ? `<span class="tr-where">${esc((l.pc?.name || '—') + ' · ' + (agentClientName(a, l.app) || '—'))}</span>` : ''}<span class="tr-when">${esc(when)}</span>`;
@@ -19121,7 +19139,7 @@ VIEWS.tpage = async (arg) => {
       const s = sess.find((x) => x.agent.id === m.agent_id), l = s?.logins?.[0], k = doing(m.agent_id), name = m.label || m.agent_id;
       const state = m.standby ? 'On standby' : k ? `Working · ${k.title}` : s?.live ? ['Live', l?.pc?.name, l ? agentClientName(s.agent, l.app) : ''].filter(Boolean).join(' · ')
         : m.last_activity_at ? `Idle · active ${ago(m.last_activity_at)} ago` : 'Idle';
-      return row({ cls: 'tp-mem', lead: `<span class="av lg">${esc(initials(name || '?'))}<i class="st${s?.live ? ' on' : ''}${m.stalled ? ' warn' : ''}"></i></span>`, title: name,
+      return row({ cls: 'tp-mem', lead: agAv({ ...(s?.agent || {}), id: m.agent_id, label: name || '?' }, { st: [s?.live ? 'on' : '', m.stalled ? 'warn' : ''].filter(Boolean).join(' ') }), title: name,
         meta: raw(`<span class="tp-st">${esc(state)}</span>` + (cx[i]?.shared ? cxBar(cx[i]) : '')), trail: `<span>${esc(obTr(m.role))}</span>`, chev: true, attrs: { 'data-ses': m.agent_id, title: `Open ${name}` } });
     };
     const all = (label, attrs) => `<button type="button" class="btn sm ghost" ${attrs}>${esc(label)}${ic('chev')}</button>`;
@@ -19523,7 +19541,7 @@ function taViewer(gi, i, onClose) {
     n.textContent = `${f.name} · ${taSize(f.size)}`; fsn.textContent = f.name; img.alt = f.name;
     img.onload = () => { n.textContent = `${f.name} · ${img.naturalWidth} × ${img.naturalHeight} · ${taSize(f.size)}`; };
     img.src = f.url; d.href = f.url; d.download = f.name;
-    $('#taPrev, #taNext, [data-ta-step]', sh).forEach((b) => { b.disabled = G.length < 2; });
+    $$('#taPrev, #taNext, [data-ta-step]', sh).forEach((b) => { b.disabled = G.length < 2; });
   };
   $('#taPrev', sh).onclick = () => show(i - 1);
   $('#taNext', sh).onclick = () => show(i + 1);
@@ -19729,7 +19747,7 @@ VIEWS.task = async (arg) => {
     const edit = S.me?.role === 'admin' && Array.isArray(k.people_changes?.[role])
       ? `<button type="button" class="btn sm" data-tk-person="${role}" aria-label="${action} ${role}">${action}</button>` : '';
     const r = t.members.find((m) => m.agent_id === aid)?.role;
-    return aid ? row({ as: 'div', lead: `<span class="av lg">${esc(initials(label))}</span>`, title: raw(who(aid, label)), meta: [what, r && cap(r) !== what && cap(r)].filter(Boolean).join(' · '), sub: what === 'Assignee' ? cxBar(kcx, { quiet: true }) : '', trail: edit + askBtn(aid) })
+    return aid ? row({ as: 'div', lead: agAv({ id: aid, label }), title: raw(who(aid, label)), meta: [what, r && cap(r) !== what && cap(r)].filter(Boolean).join(' · '), sub: what === 'Assignee' ? cxBar(kcx, { quiet: true }) : '', trail: edit + askBtn(aid) })
       : row({ as: 'div', cls: 'tk-none', lead: `<span class="av lg tk-nav">${ic('user')}</span>`, title: what === 'Assignee' ? 'Not assigned' : 'No reviewer', meta: what, trail: edit });
   };
   // A cancelled or discarded task's share is dropped by the hub: the row goes (its attachments, if any, still show above).
@@ -20350,7 +20368,7 @@ VIEWS.room = async (id) => {
     a: `<a class="btn sm" href="${href}" download>${ic('dl')}Export</a>`,
     here: { label: r.room.name || id, meta: `${plural(r.room.message_count, 'message')} · ${plural(nMem, 'member')}` },
     dbar: { title: r.room.name || id, menu: [{ label: 'Export', icon: 'dl', fn: exportRoom }] },
-    b: `<div class="rm-mem"><span class="avs">${mem.map((m) => m.agent_id ? `<button type="button" class="av" data-ses="${esc(m.agent_id)}" title="${esc(m.label || m.agent_id)}" aria-label="${esc(m.label || m.agent_id)}">${esc(initials(m.label || m.agent_id))}</button>` : `<span class="av" title="${esc(m.label || '')}">${esc(initials(m.label || '?'))}</span>`).join('')}</span><span class="meta rm-names">${esc(mem.map((m) => m.label || m.agent_id).join(', '))}</span></div><div class="msgs" id="rmL"></div>${r.room.kind === 'team' && !r.room.archived && S.me?.role === 'admin' ? rmPostH(rmTeam(id)) : r.room.archived ? '<p class="meta rm-arch">This conversation is archived.</p>' : ''}`,
+    b: `<div class="rm-mem"><span class="avs">${mem.map((m) => m.agent_id ? agAv({ id: m.agent_id, label: m.label || m.agent_id }, { small: true, tag: 'button', attrs: ` type="button" data-ses="${esc(m.agent_id)}" aria-label="${esc(m.label || m.agent_id)}"` }) : `<span class="av" title="${esc(m.label || '')}">${esc(initials(m.label || '?'))}</span>`).join('')}</span><span class="meta rm-names">${esc(mem.map((m) => m.label || m.agent_id).join(', '))}</span></div><div class="msgs" id="rmL"></div>${r.room.kind === 'team' && !r.room.archived && S.me?.role === 'admin' ? rmPostH(rmTeam(id)) : r.room.archived ? '<p class="meta rm-arch">This conversation is archived.</p>' : ''}`,
     after() { drawRoom(true); rmPostWire(); requestAnimationFrame(() => { const L = $('#rmL'); if (L) rmStick(L); }); },
   };
 };
@@ -20640,7 +20658,7 @@ const dbhReopen = () => { if (DR.type === 'db' && !DR.arg) openD('db', '', true)
 const RPC_OUT = { removed: ['Removed', 'bad'], kept: ['Archived, kept', 'info'], detached: ['Detached', 'idle'] };
 async function pcRemoveSheet(p, anchor) {
   const { preview: v } = await api(`/pcs/${encodeURIComponent(p.id)}/remove`);
-  const agents = v.agents.map((a) => row({ lead: ic('bot'), title: a.label,
+  const agents = v.agents.map((a) => row({ lead: agAv(a), title: a.label,
     meta: [a.teams.length ? a.teams.map((t) => `${t.name} · ${t.role}`).join(', ') : 'No team', a.outcome === 'detached' ? 'also used from another PC' : a.wrote ? 'wrote something' : 'never wrote anything'].join(' · '),
     trail: a.blocks ? pill('Blocks removal', 'warn') : pill(...RPC_OUT[a.outcome]) })).join('');
   const agInfo = info('An agent of this PC is one whose key is bound to it or used from it, and never from another PC. One used from another PC too is only detached: its keys there keep working.');
@@ -22559,7 +22577,7 @@ async function usageAgents() {
   const chips = () => [F.team && auChip('team', usageTeamName(F.team), 'team'), F.share && auChip('share', F.share === 'yes' ? 'Shared' : 'Not shared', 'sharing'), F.all && auChip('all', 'With no activity', 'activity')].filter(Boolean);
   const cell = (r, k) => ({ tokens: usageNum(r.tokens, cnNum), eur: r.eur === null ? (r.unpriced ? '<span class="faint">Unpriced</span>' : '<span class="faint">—</span>') : `≈ €${r.eur.toFixed(2)}${r.unpriced ? '+' : ''}`, cache: usageNum(r.cache, pc), fill: usageNum(r.fill, pc),
     compacts: usageNum(r.compacts), tasks: String(r.tasks), calls: String(r.calls), coord: usageNum(r.coord, pc) })[k];
-  const rowH = (r) => `<div class="ut-row" role="row"><span class="ut-c ut-n" role="cell"><span class="av lg">${esc(initials(r.label))}</span><span class="ut-t"><a href="#" data-ses="${esc(r.id)}">${esc(r.label)}</a><span class="meta">${esc(r.teams || 'No team')}</span></span></span>
+  const rowH = (r) => `<div class="ut-row" role="row"><span class="ut-c ut-n" role="cell">${agAv({ id: r.id, label: r.label }, { hidden: true })}<span class="ut-t"><a href="#" data-ses="${esc(r.id)}">${esc(r.label)}</a><span class="meta">${esc(r.teams || 'No team')}</span></span></span>
     ${UA_SORT.slice(1).map(([k]) => `<span class="ut-c ut-v only-d" role="cell">${k === 'tokens' && r.shared && r.tokens === null ? '<span class="faint">No measurement</span>' : r.shared || ['tasks', 'calls', 'coord'].includes(k) ? cell(r, k) : k === 'tokens' ? pill('Not shared', 'idle') : '<span class="faint">—</span>'}</span>`).join('')}
     <span class="ut-c ut-m only-m meta" role="cell">${r.shared ? `${r.tokens === null ? 'No token measurement' : esc(cnNum(r.tokens)) + ' tokens'}${r.eur !== null || r.unpriced ? ' · ' + cell(r, 'eur') : ''} · ` : 'Not shared · '}${plural(r.tasks, 'task')} done · ${plural(r.calls, 'call')}</span></div>`;
   const draw = () => {
@@ -22694,7 +22712,7 @@ async function auditTelemetry() {
         ${d.spend.agents_reported ? `<div class="stats">${stat(cnNum(d.spend.total_tokens), 'Total tokens')}${stat(cnNum(d.spend.input_tokens), 'Uncached input')}${stat(cnNum(d.spend.output_tokens), 'Output')}${stat(cnNum(d.spend.cache_read_tokens), 'Cache reads')}${stat(cnNum(d.spend.cache_write_tokens), 'Cache writes')}${stat(d.spend.cache_read_pct === null ? '—' : `${d.spend.cache_read_pct}<small>%</small>`, 'Cache read')}
           ${stat(d.context.fill_pct === null ? '—' : `${d.context.fill_pct}<small>%</small>`, 'Context fill')}${stat(d.context.compacts, 'Times context was cut down')}${stat(d.context.resets, 'Resets')}</div>` : none('pulse', 'No token measurements in this window')}
         ${d.spend.agents_not_shared ? `<p class="tm-sub">${plural(d.spend.agents_not_shared, 'agent')} not shared</p>` : ''}
-        ${spendTop.map((u) => row({ as: 'div', lead: `<span class="av lg">${esc(initials(u.label))}</span>`, title: raw(`<a href="#" data-ses="${esc(u.agent_id)}">${esc(u.label)}</a>`),
+        ${spendTop.map((u) => row({ as: 'div', lead: agAv({ id: u.agent_id, label: u.label }), title: raw(`<a href="#" data-ses="${esc(u.agent_id)}">${esc(u.label)}</a>`),
           meta: u.shared ? `${esc(kTok(u.total_tokens))} tokens · cache ${u.cache_read_pct === null ? '—' : u.cache_read_pct + '%'} · fill ${u.fill_pct === null ? '—' : u.fill_pct + '%'} · ${plural(u.compacts ?? 0, 'compaction')} · ${plural(u.tasks_done, 'task')} done` : `Not shared · ${plural(u.tasks_done, 'task')} done`,
           trail: u.shared ? `<span title="Estimate: tokens in the window divided by tasks done">${u.est_tokens_per_task === null ? '—' : '≈ ' + esc(kTok(u.est_tokens_per_task)) + ' / task'}</span>` : pill('Not shared', 'idle') })).join('')}${usageAll('agents', nAgents, 'agent')}</section>` +
       `<section class="tm-card tm-compare"><div class="tm-compare-head"><div class="ohd"><h2>Usage comparison</h2>${info('Hub token estimates cover its recorded replies. The starting point uses the numbers you enter.')}</div>
@@ -23062,7 +23080,7 @@ const vaMeta = (a) => {
 };
 function vaItem(id, a, state, note = '') {
   const keys = S.keys.filter((k) => k.kind === 'session_key' && k.agent_id === id && k.effective_status === 'active');
-  const lead = `<span class="av lg">${esc(initials(agLabel(id)))}</span>`;
+  const lead = agAv(id);
   const name = agLabel(id);
   const open = keys[0] ? raw(`<a href="#" data-ses-tab="${esc(id)}|permissions|${encodeURIComponent(state.path)}">${esc(name)}</a>`) : name;
   if (!a || !keys.length) return `<div class="va-item" data-vai="${esc(id)}">${row({ as: 'div', cls: 'va-ag', lead, title: open, meta: keys.length ? 'Could not load access' : 'No active session key', trail: keys.length ? '' : pill('No access', 'idle') })}${note ? `<p class="va-why" role="status">${esc(note)}</p>` : ''}</div>`;
@@ -23283,7 +23301,7 @@ function asstReqHtml(q, who, now = Date.now(), prompts = new Map(), results = ne
 function asstTopHtml(s) {
   const r = s.role;
   if (!r) return `<div class="as-role">${ic('bot')}<span class="as-grow">No agent holds the Assistant role.</span>${asstBtn('role', '', 'Give the role', 'pri')}</div>`;
-  return `<div class="as-role">${ic('bot')}<span class="as-grow"><b>${esc(r.agent_label)}</b><span class="meta">Role ends ${esc(dt(r.expires_at))}</span>${r.standby ? '<span class="meta">On standby in its team; answering as Assistant only</span>' : ''}</span>${asstBtn('role', '', 'Role')}</div>`;
+  return `<div class="as-role">${agAv({ id: r.agent_id, label: r.agent_label }, { small: true, hidden: true })}<span class="as-grow"><b>${esc(r.agent_label)}</b><span class="meta">Role ends ${esc(dt(r.expires_at))}</span>${r.standby ? '<span class="meta">On standby in its team; answering as Assistant only</span>' : ''}</span>${asstBtn('role', '', 'Role')}</div>`;
 }
 const asstBack = () => asstBtn('chat', '', 'Back to the chat');
 const asstWarn = (text) => `<p class="as-warn">${ic('warn')}<span>${esc(text)}</span></p>`;
@@ -24740,7 +24758,7 @@ VIEWS.fbr = async (id) => {
     r.fixed_in ? kv('Fixed in', esc(r.fixed_in), { id: true }) : r.status === 'fixed' && r.fixed_after ? kv(raw(`Fixed in ${info('The hub closed it when its linked tasks were done: the fix reaches agents with the next deploy. Set the exact version with Mark fixed.')}`), esc(`after ${r.fixed_after}`), { id: true }) : '', r.hidden ? kv('Visibility', pill('Hidden', 'idle')) : '',
     d.notices.notified ? kv(raw(`Last decision ${info('How many agents received the latest status notice, and how many have confirmed it.')}`), `${d.notices.seen} of ${d.notices.notified} seen`) : '',
   ].join('');
-  const bkRow = (b) => row({ as: 'div', one: true, lead: `<span class="av">${esc(initials(b.label))}</span>`, title: raw(fbWho(b.agent_id, b.label)), trail: b.filer ? '<span>Filer</span>' : `<span title="${esc([b.teams.map((t) => t.name).join(', '), b.app, b.client].filter(Boolean).join(' · '))}">${ago(b.since)}</span>` });
+  const bkRow = (b) => row({ as: 'div', one: true, lead: agAv({ id: b.agent_id, label: b.label }, { small: true }), title: raw(fbWho(b.agent_id, b.label)), trail: b.filer ? '<span>Filer</span>' : `<span title="${esc([b.teams.map((t) => t.name).join(', '), b.app, b.client].filter(Boolean).join(' · '))}">${ago(b.since)}</span>` });
   const E = d.hub_evidence;
   const callRow = (x) => row({ one: true, cls: 'aud', attrs: { 'data-go': 'log', 'data-arg': `calls|agent:${x.agent_id}`, title: `${x.tool} · ${x.invocation_id} · ${x.agent_label}` }, title: raw(`<time title="${esc(new Date(x.created_at).toLocaleString())}">${esc(dt(x.created_at))}</time>`),
     trail: x.result === 'ok' ? `<span>${esc(x.duration_ms)} ms</span>` : pill(x.result + (x.error_code && x.result !== 'denied' ? ' · ' + x.error_code : ''), x.result === 'denied' ? 'bad' : 'warn'), chev: true });
@@ -24749,7 +24767,7 @@ VIEWS.fbr = async (id) => {
   const canAssign = !['duplicate', 'withdrawn'].includes(r.status);
   const asg = d.assignee;
   const assignCard = `<section class="pcard fb-sec fb-asg">${overline('Assigned to', null, info('The agent gets a notice with the report, your note and the guidance, and finds it with feedback_find assigned "me". It counts as read only when the agent opens it with feedback_read, not when it acknowledges the notice. It reads the summary layer only. You still mark the report fixed.'))}
-    ${asg ? row({ as: 'div', lead: `<span class="av">${esc(initials(asg.label))}</span>`, title: raw(fbWho(asg.agent_id, asg.label)), meta: `${fbReadText(asg.read_at).replace(/^./, (c) => c.toUpperCase())} · since ${dt(asg.since)}` }) + (asg.note ? `<p class="fb-asg-note">${esc(asg.note)}</p>` : '') : '<p class="faint fb-asg-none">Nobody yet</p>'}
+    ${asg ? row({ as: 'div', lead: agAv({ id: asg.agent_id, label: asg.label }, { small: true }), title: raw(fbWho(asg.agent_id, asg.label)), meta: `${fbReadText(asg.read_at).replace(/^./, (c) => c.toUpperCase())} · since ${dt(asg.since)}` }) + (asg.note ? `<p class="fb-asg-note">${esc(asg.note)}</p>` : '') : '<p class="faint fb-asg-none">Nobody yet</p>'}
     ${asg && !asg.read_at && asg.on_demand ? `<div class="fb-asg-wake">${vnote('This agent only sees it when woken. Tell its session:')}${codeBox(`read feedback ${r.id}`)}</div>` : ''}
     ${canAssign ? `<div class="fb-asg-acts"><button type="button" class="btn sm" id="fbAsg">${ic('user')}${asg ? 'Reassign' : 'Assign to…'}</button>${asg ? `<button type="button" class="btn sm ghost" id="fbUnasg">Unassign</button>` : ''}</div>` : ''}</section>`;
   // Linked tasks: the tasks that fix the report, with Unlink; Link a task… adds one (docs/feedback.md#linked-tasks).

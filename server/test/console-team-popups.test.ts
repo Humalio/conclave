@@ -10,6 +10,8 @@ import { mdPlain } from '../public/md.js';
 
 const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const css = readFileSync(join(process.cwd(), 'public', 'style.css'), 'utf8').replace(/\r\n/g, '\n');
+// The shared agent avatar (agAv) and the app logo set it draws from, as app.js has them.
+const avatar = (() => { const a = js.indexOf('const AP_APPS = '), f = js.indexOf('function agAv('); return js.slice(a, js.indexOf('\n', a) + 1) + js.slice(f, js.indexOf('\n}\n', f) + 3); })();
 const fn = (head: string) => { const i = js.indexOf(head); expect(i, head).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n}', i) + 2); };
 const line = (head: string) => { const i = js.indexOf(head); expect(i, head).toBeGreaterThan(-1); return js.slice(i, js.indexOf('\n', i)); };
 const team = fn('VIEWS.team = async');
@@ -183,7 +185,8 @@ describe('the Teams popup, a team switcher', () => {
       overline: (t: string, n: unknown = '') => `<o>${t}${n !== '' ? ' ' + n : ''}</o>`, pill: (l: string, tone: string) => `(${l}:${tone})`, cap: (s: string) => s[0]!.toUpperCase() + s.slice(1), esc: (s: string) => s, initials: (s: string) => s.slice(0, 2).toUpperCase(), plural: (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`,
       planDate: (t: number) => (t === 1 ? '28 Nov' : '7 Dec'), raw: (s: string) => s, ic: (n: string) => `<${n}>`, dynKindL: (k: string) => k[0]!.toUpperCase() + k.slice(1), wcHtml: (c?: { line: string }) => c?.line ?? '', info: () => '', wcInfo: () => '',
     };
-    return new Function(...Object.keys(stubs), src)(...Object.values(stubs)) as {
+    stubs.AG = () => undefined; stubs.agLabel = (id: string) => id;
+    return new Function(...Object.keys(stubs), `${avatar}\n${src}`)(...Object.values(stubs)) as {
       tmSwitchH: (t: unknown, o?: unknown) => string; tmSwUse: (c?: unknown, u?: unknown) => string; tmSwMeta: (x: unknown, kind?: string | null) => string;
     };
   })();
@@ -198,7 +201,7 @@ describe('the Teams popup, a team switcher', () => {
     expect(h).toContain('<span class="tsw-ic" aria-hidden="true">AC</span>');
     expect(h).toContain('<b>Acme</b>(Running:ok)(Current team:acc)');
     expect(h).toContain('<span class="meta">Research · 5 members · 3 doing, 0 in review</span>');
-    expect(h).toContain('<span class="av">CO</span><span class="av">RE</span><span class="av">RE</span><span class="av">WR</span><span class="av more">+1</span>');
+    expect(h).toContain('<span class="av" aria-hidden="true" title="Coordinator">CO</span><span class="av" aria-hidden="true" title="Researcher 1">RE</span><span class="av" aria-hidden="true" title="Researcher 2">RE</span><span class="av" aria-hidden="true" title="Writer">WR</span><span class="av more">+1</span>');
     expect(h.match(/<button\b/g)).toHaveLength(1);
   });
 

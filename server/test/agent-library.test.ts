@@ -652,3 +652,19 @@ describe('brief_read', () => {
     await m.close();
   });
 });
+
+describe('brief_read in compact replies (feedback fb_fhbk3rsfymsli)', () => {
+  it('after a brief-changed notice, a compact brief_read still carries the brief text in its data', async () => {
+    const W = await world();
+    const key = app.keys.createAppKey({ machineId: W.pc, appName: 'claude-code', maxLiveSessions: 10 }, sys).secret;
+    const m = new Client({ name: 'compact-brief-test', version: '1' });
+    await m.connect(new StreamableHTTPClientTransport(new URL(base + '/mcp'), { requestInit: { headers: { Authorization: `Bearer ${key}` } } }));
+    try {
+      const { structuredContent } = await m.callTool({ name: 'session_login', arguments: { session_key: W.dev.secret, compact: true } });
+      const read = await m.callTool({ name: 'brief_read', arguments: { session_token: structuredContent?.session_token } }) as { structuredContent: { text?: string; version?: number; size?: number } };
+      expect(read.structuredContent.version).toBeTruthy();
+      expect(read.structuredContent.text).toContain('<!-- conclave:brief v');
+      expect(Buffer.byteLength(read.structuredContent.text!)).toBe(read.structuredContent.size);
+    } finally { await m.close(); }
+  });
+});

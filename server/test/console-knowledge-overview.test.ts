@@ -8,7 +8,7 @@ const end = source.indexOf('const kgAka', start);
 type Graph = { b: string; after?: () => void };
 const ctx: Record<string, unknown> = {
   vaultRoot: () => '/vault', esc: (v: unknown) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'), fmt: String, kTok: String,
-  none: (_icon: string, text: string) => text, overline: (text: string) => text,
+  none: (_icon: string, text: string) => text, overline: (text: string) => text, agAv: () => '',
   info: () => '', row: (r: { title: string; meta?: string }) => `${r.title} ${r.meta || ''}`,
   kv: (label: string, value: string) => `${label} ${value}`, agLabel: String, initials: String,
   raw: String, ic: () => '', kgPct: (n: number, d: number) => n / d * 100, kgMeter: String,

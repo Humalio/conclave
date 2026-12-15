@@ -259,7 +259,7 @@ export async function buildApp(config: Config, extras: { demo?: import('./demo/d
     }
   };
   connector.turns = { held: (a) => teams.turns.held(a).map((h) => ({ task_id: h.task_id, phase: h.turn.phase })), open: (t) => teams.turns.current(t) !== null,
-    delivered: (t, a) => teams.turns.delivered(t, a), refused: (t, a, turn, tool) => teams.wakeAccessRefused(t, a, turn, tool) };
+    delivered: (t, a) => teams.turns.delivered(t, a), refused: (t, a, turn, tool, cause, path) => teams.wakeAccessRefused(t, a, turn, tool, cause, path) };
   // Notices follow the owner, and an owner whose account ends tells their agents at once (docs/authorization.md#owner-enforcement).
   keys.noticeFilter = (agentId, ref) => ownerScope.maySeeNotice(agentId, ref);
   users.onOwnerAccess = (userId, why) => {

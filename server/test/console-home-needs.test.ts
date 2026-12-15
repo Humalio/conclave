@@ -173,7 +173,7 @@ describe('The Needs you screen: each card leads with its title and is decided fr
       },
       bpLoad: async () => ({ items: [] }), bpProposal: (p: { id: string }) => `[${p.id}]`,
       navName: () => {}, matchMedia: () => ({ matches: false }), placed: async () => [],
-      ic: () => '', esc: String, blLink: () => '', moreBtn: () => '',
+      ic: () => '', esc: String, blLink: () => '', moreBtn: () => '', URLSearchParams,
     });
     vm.runInContext(line('bpPropIn') + part('VIEWS.blueprint = async', '\n};') + '\n', ctx);
     for (const { id } of proposals) {

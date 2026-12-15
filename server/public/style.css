@@ -2142,6 +2142,10 @@ rect[class^=ser-]{fill:var(--ser)}i[class^=ser-]{background:var(--ser)}
 .ap-cl{background:#d97757;color:#fff}
 .ap-cx{background:#111;color:#fff;box-shadow:inset 0 0 0 1px #333}
 .ap-hm{background:#6d5bd0;color:#fff}
+/* An agent avatar with its app logo (agAv in app.js): the logo fills the tile as in the Send to picker; at 24 px it stays legible. */
+.av.ag-logo{color:#fff}
+.av.ag-logo .i{width:16px;height:16px}
+.av.ag-logo:not(.lg) .i{width:14px;height:14px}
 .ap-no{background:var(--panel-3);color:var(--muted)}
 .ap-model{flex:none;padding:1px 6px;border-radius:var(--r-chip);background:var(--panel-3);color:var(--muted);font:600 11px/16px var(--font-sans);white-space:nowrap}
 .ap-model.top{background:var(--accent-soft);color:var(--accent-t)}
@@ -3729,7 +3733,7 @@ button.bp-rarea:hover,button.bp-rarea[aria-pressed="true"]{background:var(--pane
 .bp-rs-ac{font:var(--t-meta);color:var(--muted);margin:var(--s1) 0 0;padding-left:var(--s4)}
 .bp-rs-ac li{margin:3px 0}
 .bp-rs-none{display:flex;align-items:center;gap:var(--s2);margin-top:10px}
-.bp-flist .lrow.bp-on{background:var(--accent-soft);border-radius:var(--r-md);box-shadow:inset 3px 0 0 var(--accent);padding-inline:10px}
+.bp-flist .lrow.bp-on{background:var(--accent-soft);border-radius:var(--r-md);padding-inline:10px}
 @media (max-width:1199.98px){.bp-rl{display:block}.bp-rail{display:none}}
 .bp-fnd{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:var(--s4);align-items:start}
 .bp-fnd-main{display:flex;flex-direction:column;gap:var(--s3);min-width:0}
@@ -5508,7 +5512,7 @@ button.pc-tile:hover{border-color:var(--line-2);background:var(--panel-2)}
 .pd-del{color:var(--bad-t);text-decoration:line-through;background:var(--bad-soft)}
 .pd-text .pd-md{white-space:normal} /* Markdown text in a proposal (mdDiff): the renderer makes the breaks */
 .pd-md>:first-child{margin-top:0}.pd-md>:last-child{margin-bottom:0}
-.pd-blk{border-left:3px solid var(--line-2);padding-left:var(--s2);margin:var(--s2) 0}.pd-blk.pd-ins{border-color:var(--ok);text-decoration:none}.pd-blk.pd-del{border-color:var(--bad)}
+.pd-blk{border-left:1px solid var(--line-2);padding-left:var(--s2);margin:var(--s2) 0}.pd-blk.pd-ins{text-decoration:none} /* added and removed read by their tint and words, not a coloured edge */
 .pd-blk.pd-del :is(p,td,th,code,li){text-decoration:line-through}
 .pd-from{color:var(--muted)} .pd-to{color:var(--text);font-weight:600}
 .pd-takes{display:flex;flex-wrap:wrap;gap:var(--s1);align-items:center;margin-top:var(--s2)}
@@ -6549,7 +6553,7 @@ body:has(.reqpop) .toast{z-index:81}
 .ch-sw:checked{background:var(--accent)}.ch-sw:checked::after{left:15px}
 .ap-oa{background:#10a37f;color:#fff}
 .ch-sheet .sheet-acts{align-items:center}
-.ch-sheet .sheet-acts .btn{flex:none;width:auto}
+.ch-sheet .sheet-acts .btn,.ch-sheet .sheet-form .sheet-acts .btn.lg{flex:none;width:auto} /* .sheet-form .btn.lg is 100% wide */
 .ch-sheet .ch-preview{flex:1;min-width:0;font:var(--t-meta);color:var(--muted);overflow-wrap:anywhere}
 .ch-sheet .ch-preview.bad{color:var(--bad-t)}
 @media (max-width:767px){

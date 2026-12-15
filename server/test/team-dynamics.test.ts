@@ -36,7 +36,7 @@ const ok200 = async (method: string, path: string, body?: unknown) => {
 type Res = { isError?: boolean; structuredContent?: any; content: { text: string }[] };
 type Call = (name: string, args?: Record<string, unknown>) => Promise<Res>;
 const clients: Client[] = [];
-const code = (r: Res) => (!r.isError ? 'ok' : r.structuredContent?.error ?? (/Input validation error/.test(r.content[0]?.text ?? '') ? 'invalid_argument' : 'error'));
+const code = (r: Res) => (!r.isError ? 'ok' : r.structuredContent?.error ?? (/^invalid_argument: |Input validation error/.test(r.content[0]?.text ?? '') ? 'invalid_argument' : 'error'));
 const ok = (r: Res) => { expect(r.isError, JSON.stringify(r.structuredContent ?? r.content)).toBeFalsy(); return r.structuredContent; };
 
 let n = 0;

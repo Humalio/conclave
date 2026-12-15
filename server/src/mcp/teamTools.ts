@@ -36,8 +36,8 @@ const WORK_ACCESS_TEXT: Record<string, string> = {
   folder_missing: 'The agent has no registered folder on its PC.',
   folder_mismatch: 'The folder is neither the agent’s own folder nor a work folder approved for it on its PC. Approve it on that PC’s connector screen, under Work folders.',
   unmanaged_permissions: 'The folder matched, but the client’s file and command permissions are unverified.',
-  files_allowed: 'The agent’s woken runs may edit files in this folder: the connector verified a small write there. Shell commands are off unless the PC user sets the agent to Files and commands (shown as unknown for a connector older than 1.0.20).',
-  files_and_commands_allowed: 'The agent’s woken runs may edit files in this folder (the connector verified a small write) and run shell commands, which the PC user turned on. On Windows those commands are not confined to the folder.',
+  files_allowed: 'The agent’s woken runs may edit files in this folder: the connector verified one small test write there. Runs write through the client’s edit tools only; shell commands are off unless the PC user sets the agent to Files and commands (shown as unknown for a connector older than 1.0.20). Edits under .claude/, .mcp.json and .codex/ are always refused in woken runs.',
+  files_and_commands_allowed: 'The agent’s woken runs may edit files in this folder (the connector verified one small test write) and run shell commands, which the PC user turned on. On Windows those commands are not confined to the folder. Edits under .claude/, .mcp.json and .codex/ are always refused in woken runs.',
   work_provider_unsupported: 'Only Claude Code agents edit files in their woken runs. This agent runs another program.',
   work_runtime_unavailable: 'The configured runtime could not be found on this PC.',
   work_read_only: 'The connector could not write to the folder because it is read-only or access was refused.',
@@ -99,6 +99,10 @@ export function registerTeamTools(reg: Reg, teams: Teams, ToolError: ToolErrorCt
     if (other) throw new ToolError('invalid_argument', 'Give local paths, or inline attachments and shares, not both in one call.');
     if (!opts.localFiles || !att) throw new ToolError('invalid_state', 'This hub does not take task attachments.');
     if (paths.length > ATTACH_LIMITS.files) throw new ToolError('too_large', `At most ${ATTACH_LIMITS.files} files per set.`);
+    // Two files with one name cannot both be sent (the upload's paths must be unique). Refuse it here, by name, before the task changes.
+    const names = paths.map((p) => p.split(/[\\/]/).pop() ?? p);
+    const clash = names.find((n, i) => names.findIndex((m) => m.toLowerCase() === n.toLowerCase()) !== i);
+    if (clash !== undefined) throw new ToolError('invalid_argument', `Two of the files are named "${clash}". Give each file its own name, or send them in separate tasks.`);
     return run(() => opts.localFiles!.resolve(ctx, paths));
   };
   /** Start the upload once the task changed; its outcome is a line of the answer (the task change stands either way). */

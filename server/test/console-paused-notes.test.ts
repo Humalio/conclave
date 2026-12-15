@@ -123,7 +123,7 @@ describe('each surface', () => {
   it('the question box on a task', () => {
     const v = block('VIEWS.task = async', '\nVIEWS.tstatus');
     expect(v).toContain('<div id="tkQPz"></div>');
-    expect(v).toContain("$('#tkQPz').innerHTML = pzNoteH(t, 'question', nm(b.dataset.tq));");
+    expect(v).toContain("$('#tkQPz').innerHTML = pzNoteH(t, 'question', nm(agent));");
     expect(v).toContain("toast(pzToast('Question sent', t))");
   });
   it('Ask for an update, on Coordinator reports and in the team page sheet', () => {

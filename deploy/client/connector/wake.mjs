@@ -357,6 +357,23 @@ function firstLine(t) {
 
 // Compare the target and its closest existing ancestor to the approved scope. A link out
 // of the approved folder, a broken link or a protected settings path earns no retry.
+/** The paths a background run may never edit, even in a verified work folder (clients/claude.mjs settingsDenyRules). */
+const PROTECTED_PATH = /(?:^|\/)\.claude(?:\/|$)|(?:^|\/)\.mcp\.json$|(?:^|\/)\.codex(?:\/|$)/i;
+/**
+ * Why a background run's refused step was refused although its folder is verified (report fb_scad2lnubfjzm): `shell_off` for a
+ * shell command while commands are off, `protected_path` for an edit under .claude/, .mcp.json or .codex/, `other` for any other
+ * refused file step inside a verified work folder. Null when the step was outside the run's folders (a permission question covers
+ * those) or the run had no verified scope.
+ */
+export function refusalCause(denial, deniedFile, scope) {
+  if (!denial || !scope) return null;
+  if (denial.tool === 'Bash') return scope.commands ? null : 'shell_off';
+  // By the path alone: withinWorkFolder leaves out the protected paths themselves, which are the case to name here.
+  const inside = folder => { const f = pathKey(folder).replace(/[\\/]+$/, ''), p = pathKey(deniedFile); return p === f || p.startsWith(f + pathKey(sep)); };
+  if (!deniedFile || !(scope.dirs ?? []).some(inside)) return null;
+  return PROTECTED_PATH.test(String(deniedFile).replace(/\\/g, '/')) ? 'protected_path' : 'other';
+}
+
 function withinWorkFolder(file, folder) {
   const inside = path => pathKey(path) === pathKey(folder) || pathKey(path).startsWith(pathKey(folder).replace(/[\\/]$/, '') + pathKey(sep));
   const protectedPath = path => /(?:^|[\\/])(?:\.git|\.claude|\.codex|\.mcp\.json)(?:$|[\\/])/i.test(path);
@@ -1030,8 +1047,10 @@ export function createWake({ home, log = () => {}, broker = null, deps = {} }) {
       save(home, ctx.hubKey, d);
       log(`wake: ${a.label}: ${seen.denial?.tool ?? 'a tool'} needed approval; the turn ended`);
       const currentBinding = folderOf(ctx, a.label);
+      const cause = refusalCause(seen.denial, seen.deniedFile, run.permissionScope);
+      if (cause) log(`wake: ${a.label}: refused inside a verified work folder (${cause === 'shell_off' ? 'shell commands are off' : cause === 'protected_path' ? 'a protected path' : 'refused by the client'})`);
       const denial = seen.denial && currentBinding && !workPermissionControl(home, currentBinding).remote
-        ? { ...seen.denial, remote_control: false } : seen.denial;
+        ? { ...seen.denial, remote_control: false, ...(cause ? { cause } : {}) } : seen.denial && cause ? { ...seen.denial, cause } : seen.denial;
       await report(ctx, agentId, a, 'needs_approval', { run: run.id, task: run.task, turn: run.turn, ...routeScope(run), session: run.session, denial });
       return;
     }

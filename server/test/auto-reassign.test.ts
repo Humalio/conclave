@@ -433,3 +433,32 @@ describe('the task timeline', () => {
     expect(labels).toContain("reviewer_away: 'Reviewer away'");
   });
 });
+
+describe('the coordinator assigning its own task (feedback fb_6dn6qqphkzsc6)', () => {
+  it('is told it is the only one who could review, with the three choices, when review by the coordinator is on', async () => {
+    // This file's app key has reached its live-session limit by now, so this test logs in with a key of its own.
+    const sharedKey = appKey;
+    const pc = app.keys.createMachine('self-assign-pc', null, sys).id;
+    appKey = app.keys.createAppKey({ machineId: pc, appName: 'claude-code', maxLiveSessions: 10 }, sys).secret;
+    try {
+      const name = `SelfAssign${++n}`;
+      const agent = async (label: string) => {
+        const a = app.keys.createAgent(`${name}-${label}`, null, sys);
+        const k = app.keys.createSessionKey({ agentId: a.id, label }, sys);
+        app.keys.setRules(k.credential.policy_id, [{ effect: 'allow', actions: ['tool.invoke'], resource: 'tool:*' }], 'test', sys);
+        return { id: a.id, cred: k.credential.id, call: await session(k.secret) };
+      };
+      const [c, w] = [await agent('coord'), await agent('worker')];
+      const id = app.teams.create({ name, goal: 'g', members: [{ agent_id: c.id, role: 'coordinator', credential_id: c.cred },
+        { agent_id: w.id, role: 'worker', credential_id: w.cred }] }, sys).id;
+      app.teams.start(id, sys);
+      app.teams.update(id, { coordinator_reviews: true }, sys);
+      const t = ok(await c.call('task_create', { team_id: id, title: 'Own work' })).task;
+      const self = await c.call('task_assign', { task_id: t.id, agent_id: c.id });
+      expect(self.structuredContent?.error).toBe('invalid_state');
+      expect(self.structuredContent?.message).toContain('The coordinator is the only agent who can review this task');
+      expect(self.structuredContent?.message).toContain('assign a worker to the task, add a reviewer agent, or set the task');
+      expect(self.structuredContent?.message).not.toContain('allow the coordinator to review');
+    } finally { appKey = sharedKey; }
+  });
+});

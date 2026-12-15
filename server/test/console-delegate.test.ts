@@ -13,7 +13,8 @@ const js = readFileSync(join(process.cwd(), 'public', 'app.js'), 'utf8').replace
 describe('console: a delegated agent on the agent page', () => {
   it('reads, draws and acts only through the agent.delegate slot', () => {
     expect(js).toContain("slot('agent.delegate') ? Promise.resolve().then(() => slot('agent.delegate').load(u)).catch(() => null) : null,");
-    expect(js).toContain("${dl ? slot('agent.delegate')?.row(dl, dlgUi()) || '' : ''}${kv('Team'");
+    // The delegation row closes the Access and ownership list, after Owner, Team and Project.
+    expect(js).toContain("${a.project ? kv('Project', esc(a.project)) : ''}\n        ${dl ? slot('agent.delegate')?.row(dl, dlgUi()) || '' : ''}</div>");
     expect(js).toContain("...(dl ? slot('agent.delegate')?.actions(a, dl, reopen, dlgUi()) || [] : []),");
     expect(js).toContain("${dl ? slot('agent.delegate')?.badge(dl) || '' : ''}</h2>");
     expect(js).toContain("const dlgUi = () => ({ kv, clients: clientLabels, permNames: CO_PERM, pcs: () => S.pcs || [], meId: S.me?.id });");
@@ -47,7 +48,8 @@ describe('console: what waits on a member\'s Home', () => {
 describe('console: "via <member>" where an item names who wrote it', () => {
   it('labels the agent "via" the member it works for', () => {
     expect(js).toContain('esc(e.actor.label + viaTxt(e.actor))');
-    expect(js).toContain('esc(who + viaTxt(pr))');
+    // A proposal's meta line escapes each part, the author "via" their member first.
+    expect(js).toContain('const meta = [who + viaTxt(pr), bpPropTeam(pr),');
     expect(js).toContain('const viaTxt = (o) => { const n = typeof o?.via === \'string\'');
   });
   it('one helper adds "via <member>" to every place that names who wrote', () => {

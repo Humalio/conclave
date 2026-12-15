@@ -37,12 +37,12 @@ describe('the card draws what a collaborator may see, like the operator graph', 
   const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
   const trunc = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
   const S = { agents: [], teams: [] };
-  const build = new Function('S', 'esc', 'plural', 'trunc', 'overline', 'row', 'kd', 'cap', 'ago', 'AG', 'DR', 'REC_MS', 'tasksLabel', 'linkKindLabel',
+  const build = new Function('S', 'esc', 'plural', 'trunc', 'overline', 'row', 'kd', 'cap', 'ago', 'AG', 'DR', 'REC_MS', 'tasksLabel', 'linkKindLabel', 'agAv',
     `const TG_S = { win: 86400000, layers: { team: true, msg: true, link: true }, focus: null }, TEAM_TOOLS = /^(team_|task_|work_)/, NO_PROJECT = 'No project', TEAM_TONE = {};
 const recency = (t) => (!t ? 'old' : Date.now() - t < 30000 ? 'act' : 'rec');
 ${heads.map(decl).join('\n')}
 return { ${names.join(', ')} };`)(S, esc, plural, trunc, (t: string) => `<h>${esc(t)}</h>`, (o: { title: string; meta: string; trail: string }) => `<r>${esc(o.title)}|${esc(o.meta)}|${o.trail}</r>`,
-    (t: string, r: string) => `<k>${t}${r}</k>`, (s: string) => s[0].toUpperCase() + s.slice(1), () => '1m', () => undefined, { type: null }, 1, () => '', () => '') as Record<string, (...a: any[]) => any>;
+    (t: string, r: string) => `<k>${t}${r}</k>`, (s: string) => s[0].toUpperCase() + s.slice(1), () => '1m', () => undefined, { type: null }, 1, () => '', () => '', () => '') as Record<string, (...a: any[]) => any>;
 
   const label = (n: string) => `ECHO · ${n}`;
   const topo = {

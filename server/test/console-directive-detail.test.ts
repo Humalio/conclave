@@ -29,7 +29,8 @@ const helpers = ['const esc = ', 'const ic = ', 'const plural = ', 'const raw = 
   'const pill = ', 'function listOverline(', 'function csChipsHtml(', 'function chipSearch(', 'const none = ', 'const cap = ', 'const kv = ', 'const sec = ', 'const dirFirstLine = ', 'const dirReadPill = ', 'const dirTarget = ',
   'const DIR_CATS = ', 'const DIR_CAT_LABEL = ', 'const RID = ', 'const emptyAct = ', 'const filterBtn = ',
   'const libSourcePath = ', 'function libSourcesHtml(', 'const DIR_AG = ', 'const DIR_AG_CHIPS = ', 'const DIR_AG_RANK = ', 'const dirAgArgs = ', 'const dirAgOk = ', 'const dirAgStr = ', 'const dirAgSplit = ', 'const dirAgMatch = ',
-  'const dirAgTeams = ', 'const dirAgTeamLabel = ', 'const dirAgChips = ', 'const DAG_MORE = ', 'function dirAgRow(', 'function dirAgBody(', 'function dirAgSection(', 'function dirMetaLine(', 'function dirClashSection('].map(decl).join('\n');
+  'const dirAgTeams = ', 'const dirAgTeamLabel = ', 'const dirAgChips = ', 'const DAG_MORE = ', 'function dirAgRow(', 'function dirAgBody(', 'function dirAgSection(', 'function dirMetaLine(', 'function dirClashSection(', 'const AP_APPS = ', 'function agAv('].map(decl).join('\n')
+  + '\nconst AG = () => undefined, agLabel = (id) => id;';
 
 /* GET /api/directives/:id for a hub-wide rule kept off one team (still in force) and one project (lifted). */
 const DETAIL = {

@@ -17,7 +17,7 @@ import { approvalId } from './workDestination.js';
 import { SUSPENDED_PC_LINE } from './identity.js';
 import type { TransferPacks } from '../checkout/packs.js';
 import { PACK_CHUNK_MAX, PACK_CHUNKS_MAX, PACK_MEMBER_MAX, PACK_ERRORS } from '../checkout/packs.js';
-import { Connector, CLIENTS, WAKE_PROBLEMS, DELIVER_REASONS, DELIVER_VIA, WORK_ACCESS_CODES, WORK_GRANT_CODES, WAKE_STATES, ISOLATION, LEFTOVER_KIND_WORDS, KEY_STORES, DESTINATION_RE, PC_REPORTED, RESET_RESULT_CODES, VERSION_RE, MODULE_SWITCH_RE, type OrderResultRejection } from './connector.js';
+import { Connector, CLIENTS, WAKE_PROBLEMS, DELIVER_REASONS, DELIVER_VIA, WORK_ACCESS_CODES, WORK_GRANT_CODES, WAKE_STATES, REFUSAL_CAUSES, ISOLATION, LEFTOVER_KIND_WORDS, KEY_STORES, DESTINATION_RE, PC_REPORTED, RESET_RESULT_CODES, VERSION_RE, MODULE_SWITCH_RE, type OrderResultRejection } from './connector.js';
 
 const STATUS: Record<string, number> = { invalid_argument: 400, contains_key: 400, forbidden: 403, not_found: 404, conflict: 409, invalid_state: 409, too_large: 413, lockdown: 423 };
 const version = z.string().max(40).regex(VERSION_RE);
@@ -404,7 +404,7 @@ export function registerConnector(f: FastifyInstance, db: Db, connector: Connect
     if (!b) throw new KeyError('not_found', 'Agent not found on this PC');
     return { version: b.version, text: b.text, files: b.files, size: b.size, shortened: b.shortened.map((x) => x.id) };
   }));
-  f.post('/connector/v1/wake/report', withPc((pc, req) => reportWithBrief(pc, z.object({ brief_version: z.string().regex(/^[0-9a-f]{12}$/).optional(), agent_id: wakeId, state: z.enum(WAKE_STATES), run: wakeId.optional(), turn: wakeId.optional(), task: wakeId.optional(), route_epoch: count.optional(), session_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/).optional(), last_activity: count.optional(), resumes_at: count.optional(), waiting_on: wakeId.optional(), problem: z.enum(WAKE_PROBLEMS).optional(), denial: z.object({ tool: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/), path: z.string().max(200).optional(), remote_control: z.literal(false).optional() }).strict().optional() }).strict().parse(req.body ?? {}))));
+  f.post('/connector/v1/wake/report', withPc((pc, req) => reportWithBrief(pc, z.object({ brief_version: z.string().regex(/^[0-9a-f]{12}$/).optional(), agent_id: wakeId, state: z.enum(WAKE_STATES), run: wakeId.optional(), turn: wakeId.optional(), task: wakeId.optional(), route_epoch: count.optional(), session_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/).optional(), last_activity: count.optional(), resumes_at: count.optional(), waiting_on: wakeId.optional(), problem: z.enum(WAKE_PROBLEMS).optional(), denial: z.object({ tool: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/), path: z.string().max(200).optional(), remote_control: z.literal(false).optional(), cause: z.enum(REFUSAL_CAUSES).optional() }).strict().optional() }).strict().parse(req.body ?? {}))));
   f.post('/connector/v1/wake/check', withPc((pc, req) => {
     const b = z.object({ agent_id: wakeId, task: wakeId.optional(), route_epoch: count.optional() }).strict().parse(req.body ?? {});
     return connector.wakeCheck(pc, b.agent_id, b.task, b.route_epoch);

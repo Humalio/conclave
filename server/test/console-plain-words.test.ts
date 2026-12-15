@@ -26,7 +26,9 @@ describe('plain words in the console', () => {
 
   it('the hub-wide Reset is Delete hub data, in the title, the danger zone, the sheet and its button', () => {
     expect(js).toContain("t: `${ic('rot')}Delete hub data`");
-    expect(js).toContain("dz('rot', 'Delete hub data'");
+    // Settings lists it by that name (the danger zone row went with the Settings index).
+    expect(js).toContain("['Delete hub data', 'reset']");
+    expect(js).toContain("reset: navUnder(() => ['db'], 'Delete hub data')");
     expect(js).toContain("title: `Delete ${plural(n, 'part')}?`");
     expect(js).toContain("${ic('trash')}Delete</button>");
     expect(js).not.toContain("Reset selected");

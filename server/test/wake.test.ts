@@ -221,6 +221,50 @@ describe('a run the connector started', () => {
     expect(app.connector.wakeRuns(w.pc)[0]!.problem).toBeNull();
   });
 
+  it('says why a run was refused inside its verified work folder, on the task and to the coordinator (fb_scad2lnubfjzm)', async () => {
+    const w = await world('task-refusal-cause-pc');
+    const coordinator = app.keys.createAgent('Cause coordinator', null, sys).id;
+    const cred = app.keys.createSessionKey({ agentId: coordinator, label: 'Cause coordinator', machineId: w.pc }, sys).credential;
+    const worker = app.keys.createAgent('Cause worker', null, sys).id;
+    const workerKey = app.keys.createSessionKey({ agentId: worker, label: 'Cause worker', machineId: w.pc }, sys).credential;
+    const reviewer = app.keys.createAgent('Cause reviewer', null, sys).id;
+    const reviewKey = app.keys.createSessionKey({ agentId: reviewer, label: 'Cause reviewer', machineId: w.pc }, sys).credential;
+    const team = app.teams.create({ name: 'Refusal cause fixture', goal: 'Check the refusal cause', members: [
+      { agent_id: coordinator, role: 'coordinator', credential_id: cred.id }, { agent_id: worker, role: 'worker', credential_id: workerKey.id },
+      { agent_id: reviewer, role: 'reviewer', credential_id: reviewKey.id },
+    ] }, sys).id;
+    app.teams.start(team, sys);
+    const who = { agentId: coordinator, credId: cred.id, tokenHash: 'cause', rules: app.keys.rulesFor(cred.id), cap: [] };
+    const lines = (id: string) => (app.db.prepare("SELECT note FROM task_events WHERE task_id=? AND tool='wake_refusal'").all(id) as { note: string }[]).map(r => r.note);
+    const refuse = async (title: string, denial: Record<string, unknown>) => {
+      const task = app.teams.create_task(who, { team_id: team, title, operator_request: { source: 'Fixture request', start_now: true } });
+      app.teams.assign(who, { task_id: task.id, agent_id: worker });
+      const run = { agent_id: worker, task: task.id, session_id: `s-${task.id}`, run: `r-${task.id}`, turn: app.teams.turns.current(task.id)!.id };
+      expect((await cn('POST', '/wake/report', w.appKey, { ...run, state: 'running' })).status).toBe(200);
+      app.teams.start_task({ agentId: worker, credId: workerKey.id, tokenHash: 'cause-worker', rules: app.keys.rulesFor(workerKey.id), cap: [] }, task.id);
+      expect((await cn('POST', '/wake/report', w.appKey, { ...run, state: 'needs_approval', denial })).status).toBe(200);
+      const notice = (app.db.prepare("SELECT body FROM agent_notices WHERE agent_id=? AND ref_id=? AND kind='task_access_refused'").get(coordinator, task.id) as { body: string }).body;
+      return { lines: lines(task.id), notice };
+    };
+    const shell = await refuse('Shell refused', { tool: 'Bash', cause: 'shell_off' });
+    // The agent's name is marked as agent text (l2), so the line is checked around it.
+    expect(shell.lines).toHaveLength(1);
+    expect(shell.lines[0]).toMatch(/^A background run of .*Cause worker.* was refused a shell command inside its verified work folder: shell commands are off on that PC\. Its runs write through the edit tools; the PC user can set the agent to Files and commands\.$/);
+    expect(shell.notice.startsWith(shell.lines[0]!)).toBe(true);
+    const guarded = await refuse('Settings refused', { tool: 'Edit', path: 'C:/work/app/.claude/settings.json', cause: 'protected_path' });
+    expect(guarded.lines).toHaveLength(1);
+    expect(guarded.lines[0]).toContain('settings.json');
+    expect(guarded.lines[0]).toMatch(/was refused an edit \(.*\) inside its verified work folder: \.claude\/, \.mcp\.json and \.codex\/ are always protected in background runs\.$/);
+    const other = await refuse('Other refused', { tool: 'Write', path: 'C:/work/app/out.txt', cause: 'other' });
+    expect(other.lines[0]).toMatch(/was refused .*Write.* \(.*out\.txt.*\) inside its verified work folder, by the PC's own permission settings for that run\.$/);
+    // Without a cause (outside the folder, or an older connector) the task gets no line and the notice is as before.
+    const plain = await refuse('Plain refused', { tool: 'Bash' });
+    expect(plain.lines).toEqual([]);
+    expect(plain.notice).toMatch(/^The PC of .*Cause worker.* refused .*Bash/);
+    // A cause outside the fixed words is refused at the door.
+    expect((await cn('POST', '/wake/report', w.appKey, { agent_id: worker, state: 'needs_approval', denial: { tool: 'Bash', cause: 'because' } })).status).toBe(400);
+  });
+
   it('wakes the coordinator once after a refusal and lets it finish the same task', async () => {
     const w = await world('task-refusal-pc');
     const coordinator = app.keys.createAgent('Fixture coordinator', null, sys).id;

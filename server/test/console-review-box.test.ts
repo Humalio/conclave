@@ -16,7 +16,7 @@ describe('the review timeline cards', () => {
     expect(card).toContain('border:1px solid var(--line)');
     expect(card).toContain('border-radius:var(--r-md)');
     expect(card).toContain('padding:var(--s3) var(--s4)');
-    expect(card).toContain('background:var(--panel-2)');
+    expect(card).toContain('background:var(--panel-3)');
     expect(js).toContain('<li class="rd-sub"><article class="rd-card"><header class="rd-h"><h5 class="rd-title">Submission</h5>');
     expect(js).toContain('<li class="rd-rev ${v[1]}"><article class="rd-card"><header class="rd-h"><h5 class="rd-title">Review</h5>');
     expect(js).not.toContain('class="rd-n"');

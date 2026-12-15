@@ -12,6 +12,8 @@ import { join } from 'node:path';
 
 const read = (f: string) => readFileSync(join(process.cwd(), 'public', f), 'utf8').replace(/\r\n/g, '\n');
 const js = read('app.js'), css = read('style.css'), html = read('index.html');
+// The shared agent avatar (agAv) and the app logo set it draws from, as app.js has them.
+const avatar = (() => { const a = js.indexOf('const AP_APPS = '), f = js.indexOf('function agAv('); return js.slice(a, js.indexOf('\n', a) + 1) + js.slice(f, js.indexOf('\n}\n', f) + 3); })();
 const block = (src: string, start: string, end: string) => {
   const i = src.indexOf(start);
   expect(i, start).toBeGreaterThanOrEqual(0);
@@ -34,10 +36,10 @@ function load(S: Any, DIR_PROJ: Any[], skills = false) {
     switchBtn: (l: string, on: boolean, a: string) => `<button class="switch${on ? ' on' : ''}" ${a}></button>`, ago: () => '2h', cap: (s: string) => s[0].toUpperCase() + s.slice(1),
     dirFirstLine: (b: string) => String(b).split('\n')[0], DIR_V: { list: null }, dirLiveTeams: () => S.teams,
     mdPlain: (l: string) => l.replace(/^#+\s*/, '').replace(/\*\*/g, '').trim(),
-    initials: (n: string) => n.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase(),
+    initials: (n: string) => n.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase(), agLabel: (id: string) => id,
   };
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  return new Function(...Object.keys(stubs), `${helpers}\n${lib}\nreturn { libArgs, libArgStr, libKindsHtml, libHere, libAt, libRow, libRetireText, LIB_LEGEND, libResourceCard, libNodes, libWho, libReachLine, libScopeName, libGuideFields, briefParts, briefState, briefCardBody, briefRoleRows, LIB_V };`)(...Object.values(stubs));
+  return new Function(...Object.keys(stubs), `${helpers}\n${avatar}\n${lib}\nreturn { libArgs, libArgStr, libKindsHtml, libHere, libAt, libRow, libRetireText, LIB_LEGEND, libResourceCard, libNodes, libWho, libReachLine, libScopeName, libGuideFields, briefParts, briefState, briefCardBody, briefRoleRows, LIB_V };`)(...Object.values(stubs));
 }
 const S = { teams: [{ id: 'tm_a', name: 'Case Command', project_id: 'prj_1', agent_ids: ['ag_1', 'ag_2'] }, { id: 'tm_b', name: 'Signals Lab', project_id: 'prj_2', agent_ids: ['ag_3'] }],
   agents: [{ id: 'ag_1', label: 'Quentin' }, { id: 'ag_2', label: 'Mira' }, { id: 'ag_3', label: 'Orla' }] };
@@ -192,7 +194,7 @@ describe('Library list', () => {
     const r = L.libRow({ ...A, reached: who }, 'project', 'prj_1');
     expect(r).toContain('<span class="dir-b role">Team role</span>');
     expect(r).toContain('<button type="button" class="lib-reachb" data-lwho="Code reviewer" aria-label="Reaches 3 agents: show who"><span class="lib-avs" aria-hidden="true">'
-      + '<span class="av" title="Quentin">Q</span><span class="av" title="Mira">M</span><span class="av" title="Orla">O</span></span><span class="dir-reach">3 agents</span></button>');
+      + '<span class="av ag-logo ap-cl" aria-hidden="true" title="Quentin · Claude Code"><i data-ic="app-claude"></i></span><span class="av ag-logo ap-cl" aria-hidden="true" title="Mira · Claude Code"><i data-ic="app-claude"></i></span><span class="av ag-logo ap-cl" aria-hidden="true" title="Orla · Claude Code"><i data-ic="app-claude"></i></span></span><span class="dir-reach">3 agents</span></button>');
     expect(r).toContain('data-lsw="Code reviewer"');
     const c = L.libRow(C, 'hub', null);
     expect(c).not.toMatch(/dir-b |agent|lib-reachb|lib-avs/);

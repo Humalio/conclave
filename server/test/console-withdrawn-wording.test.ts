@@ -34,10 +34,11 @@ describe('console: the blocked and withdrawn alerts end their sentence once', ()
 });
 
 describe('console: the task timeline names a withdrawn proposal', () => {
-  const from = js.indexOf('  const days = new Set(events.map'), to = js.indexOf('  const fold = (cls, label, body', from);
+  const from = js.indexOf('  const tlRows = dayTimelineRows('), to = js.indexOf('  const fold = (cls, label, body', from);
+  const days = js.slice(js.indexOf('function dayTimelineRows('), js.indexOf('\n}\n', js.indexOf('function dayTimelineRows(')) + 3);
   const labels = /^const TE_LABEL = {.*};/m.exec(js)![0];
   const titles = (events: Record<string, unknown>[]) => {
-    const rowsOf = new Function('events', 'row', 'raw', 'esc', 'overline', 'planDate', 'auTime', 'proseLine', 'prose', 'agLabel', 'nm', 'evActor', `${labels}\n${js.slice(from, to)}\nreturn tlRows;`);
+    const rowsOf = new Function('events', 'row', 'raw', 'esc', 'overline', 'planDate', 'auTime', 'proseLine', 'prose', 'agLabel', 'nm', 'evActor', `${labels}\n${days}\n${js.slice(from, to)}\nreturn tlRows;`);
     const seen: string[] = [], same = (t: unknown) => String(t);
     rowsOf(events.map((e) => ({ actor_kind: 'agent', actor_id: 'agent-a', created_at: 0, ...e })), (o: { attrs: { title: string } }) => { seen.push(o.attrs.title); return ''; },
       same, same, same, same, same, same, same, same, () => 'Dev', () => 'Dev');

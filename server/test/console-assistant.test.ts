@@ -79,6 +79,8 @@ function consoleWith(me: Record<string, unknown> = { id: 'me', role: 'admin', to
     ...over,
   };
   const body = `${HELPERS}
+${line('const AP_APPS = ')}${line('const initials = ')}${cut('function agAv(', '\nfunction agentPicker(')}
+const AG = () => undefined;
 const mdCtx = (from = '', extra = {}) => ({ alias: '', from, ...extra });
 ${['function mdText(', 'function mdDoc(', 'function prose('].map(line).join('\n')}
 ${BLOCK}

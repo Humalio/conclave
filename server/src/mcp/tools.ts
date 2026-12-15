@@ -29,6 +29,7 @@ export { TURN_DENIED } from './accessPolicy.js';
 import type { AssistantService } from '../assistant/service.js';
 import type { Decisions } from '../teams/decisions.js';
 import { sha256Hex } from '../util/crypto.js';
+import { noteToolSchema, toolSchemaMark, shapeOf, readJsonText, argsError } from './toolSchemas.js';
 import { parseRef } from '../util/refs.js';
 import type { Setup } from '../setup/setup.js';
 import type { Links } from '../links/links.js';
@@ -161,6 +162,28 @@ export function buildMcpServer(deps: McpDeps, app: Credential, source: string | 
   const modules = deps.modules ?? allModulesOn();
   const { defaultTools } = modules.contributions;
   const server = new McpServer({ name: 'conclave', version: HUB_VERSION }, { instructions: headerToken ? HEADER_INSTRUCTIONS : INSTRUCTIONS });
+  // Arguments, for every tool, before the SDK checks them (toolSchemas.ts): an array or object sent as JSON text is read as that JSON,
+  // and a call that still does not fit is refused in plain words, saying so when the session's tool list is older than the tool.
+  const sdk = server as unknown as { validateToolInput: (tool: { inputSchema?: unknown }, args: unknown, name: string) => Promise<unknown> };
+  const validate = sdk.validateToolInput.bind(server);
+  const signedInAt = (args: unknown): number | null => {
+    const t = headerToken ?? (args && typeof args === 'object' && typeof (args as { session_token?: unknown }).session_token === 'string' ? (args as { session_token: string }).session_token : null);
+    if (!t) return null;
+    try { return (db.prepare('SELECT created_at FROM session_tokens WHERE token_hash=?').get(sha256Hex(t)) as { created_at: number } | undefined)?.created_at ?? null; } catch { return null; }
+  };
+  sdk.validateToolInput = async (tool, args, name) => {
+    const shape = shapeOf(tool.inputSchema);
+    const read = shape ? readJsonText(shape, args) : args;
+    try { return await validate(tool, read, name); }
+    catch (e) {
+      const schema = tool.inputSchema as z.ZodType | undefined;
+      const r = shape && schema && typeof schema.safeParse === 'function' ? schema.safeParse(read ?? {}) : null;
+      if (!r || r.success) throw e;
+      const mark = toolSchemaMark(name), since = signedInAt(read);
+      // In the hub's own error form (`code: message`), so a client reads the code as it does for any other refusal.
+      throw new Error('invalid_argument: ' + argsError(name, shape!, read, r.error.issues, mark && mark.changed_at > 0 && since !== null && mark.changed_at > since ? mark.changed_at : null));
+    }
+  };
 
   const fail = (code: string, message: string, extra?: Record<string, unknown>): CallToolResult => ({
     isError: true, content: [{ type: 'text', text: `${code}: ${message}` }], structuredContent: { error: code, message, ...extra },
@@ -408,6 +431,7 @@ Known: ${known.id} – operator guidance (L0): ${known.guidance}`; extra = { ...
   const reg = (name: string, description: string, shape: z.ZodRawShape, needsToken: boolean, fn: (ctx: Ctx, a: any) => Promise<Out>) => {
     // A connection that signs in by header (the connector: X-Agent-Hub-Session) never needs session_token, so its schemas leave
     // it out; the schema stays loose so a stray token still reaches the pipeline and a different one is refused.
+    noteToolSchema(db, name, shape);
     server.registerTool(name, { description, inputSchema: !needsToken ? shape : headerToken ? z.object(shape).loose() : { session_token: tokenField, ...shape } },
       ((args: Record<string, unknown>, extra?: { signal?: AbortSignal }) => pipeline(name, args, needsToken, fn, extra?.signal)) as never);
     // After the server took it: a name it already has throws above, and the sets keep describing the first tool.
@@ -1022,7 +1046,8 @@ export const toolsDigest = (server: McpServer): string | null => digests.get(ser
 /** Narrows tools/list to these names, keeping the SDK's own answer (schemas, annotations) for each; digest: for a header session (X-Agent-Hub-Tools). */
 function listFor(server: McpServer, names: string[], digest = true): void {
   const shown = new Set(names);
-  if (digest) digests.set(server, sha256Hex(names.slice().sort().join(',')).slice(0, 16));
+  // Names and each tool's schema fingerprint: a deploy that changes a tool's arguments changes the digest too, so the client is told.
+  if (digest) digests.set(server, sha256Hex(names.slice().sort().map((n) => `${n}:${toolSchemaMark(n)?.hash ?? ''}`).join(',')).slice(0, 16));
   const inner = (server.server as unknown as { _requestHandlers: Map<string, (req: unknown, extra: unknown) => Promise<{ tools: { name: string }[] }>> })._requestHandlers.get('tools/list');
   if (!inner) return;
   server.server.setRequestHandler(ListToolsRequestSchema, (async (req: unknown, extra: unknown) => {

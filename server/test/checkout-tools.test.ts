@@ -55,7 +55,7 @@ async function login(appKey: string, secret: string): Promise<Call> {
   return call;
 }
 /** The tool's error code; a schema refusal by the MCP layer (-32602) counts as invalid_argument. */
-const code = (r: Res) => (!r.isError ? 'ok' : r.structuredContent?.error ?? (/Input validation error/.test(r.content[0]?.text ?? '') ? 'invalid_argument' : 'error'));
+const code = (r: Res) => (!r.isError ? 'ok' : r.structuredContent?.error ?? (/^invalid_argument: |Input validation error/.test(r.content[0]?.text ?? '') ? 'invalid_argument' : 'error'));
 const ok = (r: Res) => { expect(r.isError, JSON.stringify(r.structuredContent ?? r.content)).toBeFalsy(); return r.structuredContent; };
 
 let seq = 0;

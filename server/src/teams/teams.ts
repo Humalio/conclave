@@ -1091,7 +1091,7 @@ export class Teams {
   /** Tell one team's coordinators, and wake them. */
   notifyTeamCoordinators(teamId: string, kind: string, body: string): void { this.notifyMembers(teamId, kind, body, ['coordinator']); }
   /** Give a permission refusal to the coordinator using the existing task notice and wake route. */
-  wakeAccessRefused(taskId: string, agentId: string, turn: string, tool?: string): void {
+  wakeAccessRefused(taskId: string, agentId: string, turn: string, tool?: string, cause?: 'shell_off' | 'protected_path' | 'other', path?: string): void {
     const task = this.task(taskId);
     if (!task?.team_id) return;
     const team = this.mustTeam(task.team_id);
@@ -1102,6 +1102,11 @@ export class Teams {
     if (!coordinator) return;
     const review = task.status === 'in_review';
     const refused = tool ? `refused ${l2(tool)}` : 'refused a step';
+    // A refusal inside the verified work folder (report fb_scad2lnubfjzm): "verified" proves one test write, and the run also obeys the client's own limits.
+    const who = l2(this.keys.agent(agentId)?.label ?? agentId), where = path ? ` (${l2(path)})` : '';
+    const why = cause === 'shell_off' ? `A background run of ${who} was refused a shell command inside its verified work folder: shell commands are off on that PC. Its runs write through the edit tools; the PC user can set the agent to Files and commands.`
+      : cause === 'protected_path' ? `A background run of ${who} was refused an edit${where} inside its verified work folder: .claude/, .mcp.json and .codex/ are always protected in background runs.`
+      : cause === 'other' ? `A background run of ${who} was refused ${tool ? l2(tool) : 'a step'}${where} inside its verified work folder, by the PC's own permission settings for that run.` : null;
     const recovery = 'Check team_work_permission for this refusal first. If you are delegated to approve it and the access is needed for the task, answer that permission question. Otherwise leave it for the operator. ' + (review ? 'Verify another reviewer has the required access before changing the reviewer with task_update.'
       : 'Verify the required access with team_check_work_access before moving the task. If you have it, take the task with task_assign (agent_id: "me"). Otherwise, assign only a worker whose access you verified.');
     tx(this.db, () => {
@@ -1111,9 +1116,10 @@ export class Teams {
       const phase = review ? 'review' : 'work';
       if (this.db.prepare(`SELECT 1 FROM audit_events WHERE action='task.wake_refusal_notified' AND target_id=?
         AND json_extract(details,'$.progress')=? AND json_extract(details,'$.phase')=? LIMIT 1`).get(taskId, progress, phase)) return;
-      this.audit.event(this.sys, 'task.wake_refusal_notified', { kind: 'task', id: taskId }, { turn, agent: agentId, progress, phase });
+      this.audit.event(this.sys, 'task.wake_refusal_notified', { kind: 'task', id: taskId }, { turn, agent: agentId, progress, phase, ...(cause ? { cause } : {}) });
+      if (why) this.event(taskId, task.status, task.status, this.sys, 'wake_refusal', why);
       this.keys.notify(coordinator.agent_id, 'task_access_refused',
-        `The PC of ${l2(this.keys.agent(agentId)?.label ?? agentId)} ${refused} during "${l2(task.title)}" (${taskId}). ${recovery} Check the existing work before repeating any action. If nobody has verified access, leave the assignment in place and ask once for the exact access required.`,
+        `${why ? `${why} ` : ''}The PC of ${l2(this.keys.agent(agentId)?.label ?? agentId)} ${refused} during "${l2(task.title)}" (${taskId}). ${recovery} Check the existing work before repeating any action. If nobody has verified access, leave the assignment in place and ask once for the exact access required.`,
         { task: taskId, state: task.status }, team.id);
     });
   }
@@ -2792,6 +2798,9 @@ export class Teams {
         : !key ? 'has no session key for this membership' : null;
       if (reason) throw err('invalid_state', `The named reviewer ${reason}. Restore their review access if applicable, or ask the coordinator to name another eligible reviewer.`);
     }
+    // The coordinator assigned its own task and is the only agent who could review it: say so, with the choices.
+    if (!members.length && this.members(team.id).find((m) => m.agent_id === assignee)?.role === 'coordinator' && team.coordinator_reviews)
+      throw err('invalid_state', 'The coordinator is the only agent who can review this task, and it cannot review its own work. Choose one: assign a worker to the task, add a reviewer agent, or set the task’s review to none.');
     if (members.length) throw err('invalid_state', 'No reviewer is available for this task. Ask the coordinator to name one with task_update (reviewer).');
     const approvals = approvalsOf(this.db);
     const alternate = approvals === OPERATOR_APPROVALS ? '' : ` or ${anA(capFirst(approvals.noun))}`;

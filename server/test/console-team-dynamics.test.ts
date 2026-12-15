@@ -83,7 +83,7 @@ const stubs: Record<string, unknown> = {
   mdText: (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;'), // plain text, escaped (console-alert-markdown checks the real one)
   fbVal: (_: unknown, id: string) => (id === 'dynName' ? (sheet().values.name ?? fields(sheet().html).name!.value).trim() : ''),
 };
-const helpers = [line('const ic = '), line('const esc = '), line('const ago = '), line('const plural = '), line('const raw = (html)'), line('const txt = '), line('const safeHref = '), fn('function row({'), line('const overline = '), line('const cap = '), line('const OB_TR = '), line('const obTr = '), line('const initials = '),
+const helpers = [line('const ic = '), line('const esc = '), line('const ago = '), line('const plural = '), line('const raw = (html)'), line('const txt = '), line('const safeHref = '), fn('function row({'), line('const overline = '), line('const cap = '), line('const OB_TR = '), line('const obTr = '), line('const initials = '), line('const AP_APPS = '), fn('function agAv('), 'const AG = () => undefined, agLabel = (id) => id;',
   line('const pill = '), line('const info = (text)'), line('const vnote = '), line('const twRow = '), line('const switchBtn = '), line('const flipSwitch = ')].join('\n');
 const members = [between('/* A member on standby (docs/team-dynamics.md) is greyed out', '/* The team\'s attention:'), between('const START_CODE = ', '/* The team\'s conversations')].join('\n');
 const names = 'dynNote,dynPickHtml, dynPreviewHtml, dynSheet, dynEditor, dynFormHtml, dynApply, dynDiff, dynMissing, dynChanges, memberRow, startLine, startMeta, startState, teamStartSheet';

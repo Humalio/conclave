@@ -33,6 +33,6 @@ export function registerBriefTools(reg: Reg, library: Library, ToolError: ToolEr
     const b = run(() => (a.ack ? library.seen(me) : library.current(me)));
     if (!b) return { text: 'You have no brief on this hub.', data: { trust: 'L0', brief: null } };
     return { text: b.text + (a.ack ? `\n\nRecorded that you read brief v${b.version}.` : ''),
-      data: { trust: 'L0', version: b.version, size: b.size, shortened: b.shortened.map((x) => x.id), files: b.files.map((f) => ({ kind: f.kind, name: f.name, sha256: f.sha256 })), ...(a.ack ? { acked: b.version } : {}) } };
+      data: { trust: 'L0', version: b.version, size: b.size, text: b.text, shortened: b.shortened.map((x) => x.id), files: b.files.map((f) => ({ kind: f.kind, name: f.name, sha256: f.sha256 })), ...(a.ack ? { acked: b.version } : {}) } };
   });
 }

@@ -111,14 +111,18 @@ describe('console source', () => {
   });
 
   it('says how many ops a proposal diff leaves out', () => {
-    expect(js).toContain('and ${pr.ops.length - BP_DIFF_MAX} more');
+    // Past BP_DIFF_MAX, the rest folds behind "Show N more changes".
+    expect(js).toContain('const more = pr.ops.length - BP_DIFF_MAX;');
+    expect(js).toContain("<summary>Show ${plural(more, 'more change')}</summary>");
   });
 
   it('defines each shared helper once', () => {
     expect(count(/const dz = /g)).toBe(1);
     expect(count(/const plural = /g)).toBe(1);
     expect(count(/const (fbPlural|tmPlural) = /g)).toBe(0);
-    expect(count(/document\.createElement\('a'\)/g)).toBe(1);
+    // One helper downloads through a link; other links made in code (a key in prose) download nothing.
+    expect(count(/const download = /g)).toBe(1);
+    expect(count(/createElement\('a'\);[^\n]*\.download = /g)).toBe(1);
     expect(count(/const obHubFacts = /g)).toBe(1);
   });
 

@@ -127,7 +127,11 @@ describe('9. The small items', () => {
     expect(js).toContain("arm($('#pcReEnrol'), () => run(() => obReEnrol(p)), 'Yes, revoke its keys now');");
   });
   it('the console asks GET /api/session before /api/me', () => {
-    expect(js).toContain("fetch('/api/session', { credentials: 'same-origin' }).then((r) => r.json()).then((x) => (x.signed_in ? start() : showLogin()), start);");
+    const boot = js.slice(js.indexOf('async function startConsole() {'));
+    const probe = boot.indexOf("const state = await fetch('/api/session', { credentials: 'same-origin'"), me = boot.indexOf("await enter(await api('/me'));");
+    expect(probe).toBeGreaterThan(-1);
+    expect(me).toBeGreaterThan(probe);
+    expect(boot).toContain("if (state?.signed_in === false) { showLogin(); return; }");
   });
   it('the Approve box says what leaving both fields empty grants', () => {
     expect(read('public', 'requests.js')).toContain('Left empty, Approve grants what was asked: ${esc(reqKnown(r).join(\', \') || \'—\')} on the whole resource, for ${r.requested_duration_s ? fmtD(Math.min(r.requested_duration_s, 7 * 86400)) : \'1 hour\'}.');

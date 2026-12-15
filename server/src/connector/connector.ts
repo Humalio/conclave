@@ -119,6 +119,8 @@ export const REHAND_MS = 2 * 60_000;
 export const WAKE_QUIET_MS = 30 * 60_000;
 /** Why a woken run could not go on, in fixed words: the model ones come from Hermes runs, `claude_signed_out` from Claude Code runs. */
 export const WAKE_PROBLEMS = ['model_credentials', 'rate_limited', 'model_unavailable', 'claude_signed_out', 'work_scope_lost', 'team_budget'] as const;
+/** Why a background run was refused a step inside its verified work folder (wake.mjs refusalCause). */
+export const REFUSAL_CAUSES = ['shell_off', 'protected_path', 'other'] as const;
 export const WAKE_STATES = ['running', 'waiting', 'paused_usage', 'needs_approval', 'ended', 'stopped'] as const;
 /** The states of a run that still lives, which Stop can end. */
 const WAKE_LIVE: readonly string[] = ['running', 'waiting', 'paused_usage'];
@@ -751,7 +753,7 @@ export class Connector {
   // ───── the wake (docs/connector.md, "The wake") ─────
   /** Set in app.ts: the task turns the hub keeps (who each task waits on), read-only, for the completion check. */
   turns: { held(agentId: string): { task_id: string; phase: string }[]; open(taskId: string): boolean; paused?(agentId: string, machineId: string): boolean; delivered?(taskId: string, agentId: string): boolean;
-    refused?(taskId: string, agentId: string, turn: string, tool?: string): void } | null = null;
+    refused?(taskId: string, agentId: string, turn: string, tool?: string, cause?: (typeof REFUSAL_CAUSES)[number], path?: string): void } | null = null;
   /** Set in app.ts: whether standby holds an agent's wakes (teams/dynamics.ts). A reset and a stop still go. */
   wakeHold: ((agentId: string) => 'stopping' | 'standby' | null) | null = null;
   /** Set in app.ts: whether a checkout or transfer of the agent, or of its team, is open. */
@@ -797,7 +799,7 @@ export class Connector {
    * start and task, and nothing is audited. A pause or a needed approval is audited once when it begins; a return to running within the
    * same run is not a new start. Reports naming recently superseded run IDs cannot replace the current attempt.
    */
-  wakeReport(machineId: string, b: { agent_id: string; state: (typeof WAKE_STATES)[number]; run?: string; turn?: string; task?: string; route_epoch?: number; session_id?: string; last_activity?: number; resumes_at?: number; waiting_on?: string; problem?: (typeof WAKE_PROBLEMS)[number]; denial?: { tool: string; path?: string; remote_control?: false } }) {
+  wakeReport(machineId: string, b: { agent_id: string; state: (typeof WAKE_STATES)[number]; run?: string; turn?: string; task?: string; route_epoch?: number; session_id?: string; last_activity?: number; resumes_at?: number; waiting_on?: string; problem?: (typeof WAKE_PROBLEMS)[number]; denial?: { tool: string; path?: string; remote_control?: false; cause?: (typeof REFUSAL_CAUSES)[number] } }) {
     const was = this.db.prepare('SELECT * FROM wake_runs_by_pc WHERE agent_id=? AND machine_id=?').get(b.agent_id, machineId) as WakeRunRow | undefined;
     const live = !!was && WAKE_LIVE.includes(was.state);
     const bound = this.ownAgents(machineId).has(b.agent_id);
@@ -880,7 +882,7 @@ export class Connector {
         ORDER BY opened_at DESC LIMIT 1`).get(task, r.agent_id, was.started_at, was.started_at) as { id: string } | undefined : undefined;
       const attempt = r.turn ?? start?.id;
       if (current && attempt && this.sameAssignment(task, r.agent_id, attempt, current)) {
-        this.turns?.refused?.(task, r.agent_id, current.id, r.denial?.tool);
+        this.turns?.refused?.(task, r.agent_id, current.id, r.denial?.tool, r.denial?.cause, r.denial?.path);
       }
     }
     return { ok: true };

@@ -48,8 +48,9 @@ describe('the topology draws the short name and keeps the full one elsewhere', (
   });
   it('the side panel and Most active avatars use the short name too, and their titles keep the full one', () => {
     const lead = js.split('\n').find((l) => l.includes('const lead = (x) => (x.kind === \'agent\''))!;
-    expect(lead).toContain('initials(x.name ?? x.label)');
-    const rank = js.split('\n').find((l) => l.includes('initials(EGO.G?.nodes.get(aid)?.name ?? agLabel(aid))'));
+    // The avatar's initials come from the short name (agAv's label), its label and tooltip from the full one (full).
+    expect(lead).toContain('agAv({ id: x.id, label: x.name ?? x.label }, { st: M.live.has(x.id) ? \'on\' : \'\', full: x.label })');
+    const rank = js.split('\n').find((l) => l.includes('agAv({ id: aid, label: EGO.G?.nodes.get(aid)?.name ?? agLabel(aid) }, { st: M.live.has(aid) ? \'on\' : \'\', full: agLabel(aid) })'));
     expect(rank).toBeDefined();
     expect(rank).toContain('title: agLabel(aid)');
     expect(js).not.toMatch(/initials\(x\.label\)/);
